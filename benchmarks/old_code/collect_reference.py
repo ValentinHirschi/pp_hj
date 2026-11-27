@@ -98,6 +98,42 @@ def reason_class(entry):
     return f"{entry['status']}: {text[:60]}" if text else entry["status"]
 
 
+def by_stratum(results, strata):
+    """W + Z cost per point for each stratum, and the mean weighted with the strata's shares of the old table.
+
+    The sample over-represents the expensive regions on purpose; the weighted mean estimates what an average
+    point of the old Monte Carlo table costs.
+    """
+    total = sum(stratum["n_in_table"] for stratum in strata)
+    out = {"strata": {}, "population_weighted_mean": {}}
+    for mode in MODES:
+        weighted_wall, weighted_cpu, complete = 0.0, 0.0, True
+        for stratum in strata:
+            walls, cpus, failed = [], [], 0
+            for r in results:
+                if r.get("stratum") != stratum["name"]:
+                    continue
+                pair = [r[c][mode] for c in ("W", "Z") if r.get(c) and mode in r[c]]
+                if len(pair) != 2:
+                    continue
+                if all(e["status"] == "ok" for e in pair):
+                    walls.append(pair[0]["wall_s"] + pair[1]["wall_s"])
+                    cpus.append(sum(e["user_s"] + e["sys_s"] for e in pair))
+                else:
+                    failed += 1
+            if not walls:
+                complete = False
+                continue
+            share = stratum["n_in_table"] / total
+            out["strata"].setdefault(stratum["name"], {"share_of_table": share, "definition": stratum["definition"]})[mode] = {
+                "n_points": len(walls), "n_failed": failed, "wall_s": stats(walls), "cpu_s": stats(cpus)}
+            weighted_wall += share * statistics.fmean(walls)
+            weighted_cpu += share * statistics.fmean(cpus)
+        if complete:
+            out["population_weighted_mean"][mode] = {"wall_s": weighted_wall, "cpu_s": weighted_cpu}
+    return out
+
+
 def summarise(results):
     summary = {"timing": {}, "failures": {}, "agreement": {}, "transports": {}}
     for mode in MODES:
@@ -273,6 +309,8 @@ def main():
         "summary": summarise(results),
         "results": results,
     }
+    if points_doc.get("strata"):
+        document["summary"]["w_plus_z_by_stratum"] = by_stratum(results, points_doc["strata"])
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(document, indent=None, separators=(",", ":")) + "\n")
     print(f"wrote {out} ({out.stat().st_size / 1e6:.2f} MB, {len(results)} points)")

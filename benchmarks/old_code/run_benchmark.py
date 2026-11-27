@@ -86,9 +86,12 @@ def siblings(cpu):
     return result
 
 
-def lock_cpu(lock_dir, cpu):
-    """Reserve a logical CPU for this process, so that concurrent runs never pin two kernels to one CPU."""
-    path = lock_dir / f"cpu{cpu}.lock"
+def acquire_lock(lock_dir, name):
+    """Create the lock file <name>.lock for this process; None if a live process holds it.
+
+    Used to reserve a logical CPU, so that concurrent runs never pin two kernels to one CPU.
+    """
+    path = lock_dir / f"{name}.lock"
     for _ in range(2):
         try:
             handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
@@ -129,7 +132,7 @@ def pick_cpus(count, lock_dir, wanted=None):
     lock_dir.mkdir(parents=True, exist_ok=True)
     chosen, locks = [], []
     for score, _, cpu in candidates:
-        lock = lock_cpu(lock_dir, cpu)
+        lock = acquire_lock(lock_dir, f"cpu{cpu}")
         if lock is None:
             continue
         locks.append(lock)

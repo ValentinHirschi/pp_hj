@@ -80,6 +80,24 @@ def section(document):
                 f"{fmt(kernels['final_max_rss_mb'].get('max'), 0)} MB")
     if extra:
         lines += [""] + extra
+    strata = summary.get("w_plus_z_by_stratum")
+    if strata:
+        lines += ["", "W + Z per point by stratum (seconds; the sample over-represents the expensive regions, the "
+                  "last row weights the stratum means with the strata's shares of the old Monte Carlo table):", "",
+                  row(["stratum", "share of table", "points", "syscall wall median", "mean", "max", "syscall CPU mean",
+                       "persistent wall median", "mean", "max", "persistent CPU mean"]),
+                  row(["---"] * 11)]
+        for name, block in strata["strata"].items():
+            a, b = block.get("syscall"), block.get("persistent")
+            lines.append(row([
+                name, f"{100 * block['share_of_table']:.2f} %", (a or b)["n_points"],
+                fmt(a and a["wall_s"]["median"]), fmt(a and a["wall_s"]["mean"]), fmt(a and a["wall_s"]["max"]),
+                fmt(a and a["cpu_s"]["mean"]),
+                fmt(b and b["wall_s"]["median"]), fmt(b and b["wall_s"]["mean"]), fmt(b and b["wall_s"]["max"]),
+                fmt(b and b["cpu_s"]["mean"])]))
+        a, b = strata["population_weighted_mean"].get("syscall"), strata["population_weighted_mean"].get("persistent")
+        lines.append(row(["**table-weighted mean**", "100 %", "", "", fmt(a and a["wall_s"]), "", fmt(a and a["cpu_s"]),
+                          "", fmt(b and b["wall_s"]), "", fmt(b and b["cpu_s"])]))
     lines += ["", "Failures:", ""]
     any_failure = False
     for mode in ("syscall", "persistent"):
