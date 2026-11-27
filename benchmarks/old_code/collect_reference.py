@@ -2,7 +2,7 @@
 """Merge the result files of run_benchmark.py into one reference document per point set.
 
 Writes benchmarks/reference/<set>.json (schema pp_hj.old_code_reference.v1, documented in
-benchmarks/reference/README.md): for every point the inputs, the old code's form factors per channel and
+benchmarks/old_code/REFERENCE.md): for every point the inputs, the old code's form factors per channel and
 mode with all printed digits, status and failure reason, the measurements, and the squared matrix elements
 assembled from the form factors as the old plugin did (old_me.py). A timing and failure summary is embedded
 under "summary". Only the Python standard library is used.

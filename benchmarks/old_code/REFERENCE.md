@@ -1,16 +1,44 @@
-# Old-code reference results (`benchmarks/reference`)
+# Schemas of the point sets and of the old-code reference results
 
-Results of the old higgsew Mathematica code on the point sets of `benchmarks/points`, with the
-measurements taken while producing them. Everything here is generated; see
-`benchmarks/old_code/README.md` for how, and `SUMMARY.md` for the timing, memory and failure tables.
+The JSON files live in `benchmarks/points` (inputs) and `benchmarks/reference` (results of the old code
+with the measurements taken while producing them). Everything in `benchmarks/reference` is generated; see
+`README.md` in this directory for how, and `SUMMARY.md` for the timing, memory and failure tables.
 
 | file | content |
 | --- | --- |
-| `check_sa.json` | the check_sa point of the user's email: W, Z and top form factors in both modes, with repetitions |
-| `mc200.json` | the 200 Monte Carlo points: W, Z and top in both modes |
-| `scan.json` | the regular scan (persistent mode only), if present |
-| `kernel_startup.json` | cost of a bare kernel start in three runtime configurations (`measure_startup.py`) |
-| `SUMMARY.md` | tables made from the documents above (`summarize.py`) |
+| `points/check_sa.json` | the check_sa point of the user's email |
+| `points/mc200.json` | 200 points drawn with a fixed seed from the old Monte Carlo table, stratified |
+| `points/scan.json` | regular 10 x 10 scan in sqrt(s) and cos(theta*) for plots |
+| `reference/check_sa.json` | check_sa: W, Z and top form factors in both modes, with repetitions |
+| `reference/mc200.json` | the 200 Monte Carlo points: W, Z and top in both modes |
+| `reference/scan.json` | the scan (persistent mode only) |
+| `reference/kernel_startup.json` | cost of a bare kernel start in three runtime configurations (`measure_startup.py`) |
+| `reference/summary.json` | the statistics behind `SUMMARY.md`, per point set (`summarize.py`) |
+
+## Schema `pp_hj.points.v1` (point sets)
+
+One JSON object: `name`, `description`, `conventions` (the definitions below, repeated in every file),
+set-specific header keys (`parameters` for check_sa; `source_table`, `seed`, `sampler`, `strata` for
+mc200; `scan_axes` for the scan), `n_points` and `points`. Each point has
+
+- `id`: unique name (`mc200-<row>` carries the zero-based row of the old table).
+- `momenta`: four rows (E, px, py, pz) in GeV in MadGraph leg order g(p1) g(p2) > H(p3) g(p4), p1 and p2
+  incoming. `momenta_exact: false` (check_sa only) marks momenta known to the printed digits only.
+- `s`, `t`, `u`: s = (p1 + p2)^2, t = (p1 - p4)^2, u = mH^2 - s - t in GeV^2. `s` and `t` are the
+  authoritative inputs of the form-factor codes: they are computed in IEEE double precision with exactly
+  the expression of the old C++ bridge (for check_sa they are the values the old bridge printed).
+- `mH` (GeV), `G` (strong coupling g_s), `alpha_s` = G^2 / (4 pi), `mu_r` (renormalisation scale, GeV).
+- `old_code_args`: `s`, `t`, `mH` as the strings the old bridge passed to Mathematica (`%.17e`); the runner
+  appends the boson or top mass.
+- `sqrt_s`, `pt` (transverse momentum of the gluon), `eg_star` = (s - mH^2) / (2 sqrt_s) (gluon energy in
+  the partonic rest frame), `cos_theta_star` = 1 + 2 t / (s - mH^2).
+- `tags`: any of `multi_tev` (sqrt_s >= 2 TeV), `tev` (1 to 2 TeV), `soft` and `near_threshold`
+  (eg_star < 2 GeV), `deep_soft` (eg_star < 0.1 GeV), `collinear` (min(-t, -u)/(s - mH^2) < 1e-3),
+  `low_pt` (pt < 1 GeV), `outside_old_grid_range` (sqrt_s > 4381 GeV or pt outside 0.0053 to 2183 GeV, the
+  range covered by the old boundary grid), `check_sa`, `bulk`.
+- mc200 only: `stratum` (the stratum the point was drawn from), `table_row`, `table_me` (the value stored
+  in the old table: the old code's averaged 2 Re(EW HEFT^*) at that point with the row's G).
+- scan only: `scan_sqrt_s`, `scan_cos_theta_star`.
 
 ## Schema `pp_hj.old_code_reference.v1`
 

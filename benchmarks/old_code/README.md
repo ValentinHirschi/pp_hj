@@ -10,7 +10,8 @@ that it can serve as
 
 Nothing of this is part of the pp_hj crate. Mathematica is used here only to run the old code.
 
-Results and measurements are in `benchmarks/reference` (tables: `benchmarks/reference/SUMMARY.md`).
+Results and measurements are in `benchmarks/reference`; the tables made from them are in `SUMMARY.md`
+and the schemas of the point sets and of the reference documents in `REFERENCE.md` (both in this directory).
 
 ## Files
 
@@ -21,7 +22,8 @@ Results and measurements are in `benchmarks/reference` (tables: `benchmarks/refe
 | `run_syscall.wl` | loader for system-call mode: runs one ORIGINAL script unchanged for one point |
 | `run_persistent.wl`, `persist_common.wl` | loader and measurement probes for persistent mode |
 | `run_benchmark.py` | runs a point set in either mode on pinned kernels and records results and measurements |
-| `collect_reference.py`, `summarize.py` | merge runs into `benchmarks/reference/<set>.json` and `SUMMARY.md` |
+| `collect_reference.py`, `summarize.py` | merge runs into `benchmarks/reference/<set>.json`; write `SUMMARY.md` and `benchmarks/reference/summary.json` |
+| `REFERENCE.md`, `SUMMARY.md` | schemas of the JSON files; generated timing, memory and failure tables |
 | `old_me.py` | squared matrix elements assembled from the old form factors (the old plugin's normalisation) |
 | `make_points.py` | builds the point sets in `benchmarks/points` |
 | `measure_startup.py` | measures the cost of a bare kernel start in three runtime configurations |
@@ -178,8 +180,8 @@ kernel start-up, not the old code:
 - With `KMP_BLOCKTIME=0` the excess disappears; with `OMP_THREAD_LIMIT=1` the pool is not created at all
   (11 threads). Pinned to one CPU, user plus system time agrees with the wall time to a few per cent.
 
-`measure_startup.py` documents this with numbers (`benchmarks/reference/kernel_startup.json`, quoted in
-`SUMMARY.md` of that directory). The benchmark therefore runs every kernel with the quiet environment and
+`measure_startup.py` documents this with numbers (`benchmarks/reference/kernel_startup.json`, tabulated
+at the end of `SUMMARY.md`). The benchmark therefore runs every kernel with the quiet environment and
 pinned to its own CPU, and records wall time **and** CPU time; on this shared host the CPU time of the
 pinned process is the more robust figure. A bare kernel start costs about 7 s of wall time here
 (licence check-out and initialisation); it is part of every system-call evaluation, is reported separately
@@ -225,7 +227,7 @@ runs never share a CPU. The idle fraction of each chosen CPU and the load averag
 
 ## Recommended comparison protocol
 
-See the end of `benchmarks/reference/SUMMARY.md` for the numbers behind these recommendations.
+The numbers behind these recommendations are in `SUMMARY.md`.
 
 - **Throughput in a Monte Carlo run** (the use case of pp_hj): compare with **persistent mode with
   preloading**, per-request CPU time, W and Z summed per point. It is the most favourable configuration
