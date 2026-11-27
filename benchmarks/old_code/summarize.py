@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""Write benchmarks/reference/SUMMARY.md from the reference documents written by collect_reference.py.
+
+The tables give, per point set, mode and channel: the number of successful evaluations, the wall time
+(median, mean, 10th and 90th percentile, maximum), the CPU time and the peak resident memory, followed by
+the failure counts, the agreement between the modes and the transport statistics. Only the Python standard
+library is used.
+"""
+
+import argparse
+import json
+import pathlib
+
+
+def fmt(value, digits=1):
+    return "-" if value is None else f"{value:.{digits}f}"
+
+
+def row(cells):
+    return "| " + " | ".join(str(cell) for cell in cells) + " |"
+
+
+def timing_table(summary):
+    lines = [
+        row(["mode", "channel", "ok / all", "wall median", "mean", "p10", "p90", "max", "CPU median", "CPU mean",
+             "RSS median (MB)", "RSS max (MB)"]),
+        row(["---"] * 12),
+    ]
+    for mode in ("syscall", "persistent"):
+        for channel in ("W", "Z", "W+Z", "top"):
+            block = summary["timing"].get(mode, {}).get(channel)
+            if not block:
+                continue
+            wall, cpu = block["wall_s"], block["cpu_s"]
+            rss = block.get("max_rss_mb", {})
+            count = (f"{block['n_ok']} / {block['n_evaluations']}" if "n_ok" in block else f"{block['n_points']} points")
+            lines.append(row([
+                mode, channel, count, fmt(wall.get("median")), fmt(wall.get("mean")), fmt(wall.get("p10")),
+                fmt(wall.get("p90")), fmt(wall.get("max")), fmt(cpu.get("median")), fmt(cpu.get("mean")),
+                fmt(rss.get("median"), 0), fmt(rss.get("max"), 0)]))
+    return lines
+
+
+def section(document):
+    summary = document["summary"]
+    lines = [f"## {document['point_set']} ({len(document['results'])} points)", ""]
+    for run in document["runs"]:
+        host = run.get("host") or {}
+        load = host.get("loadavg") or [None]
+        lines.append(
+            f"- run `{run['name']}`: {run['mode']}, channels {', '.join(run['channels'])}, {run['workers']} pinned "
+            f"kernels, {run['n_evaluations']} evaluations, started {run['started_utc']}, 1-minute load average "
+            f"{fmt(load[0], 0)} on {host.get('logical_cpus')} logical CPUs"
+            + (f", wall {fmt(run.get('wall_s'), 0)} s" if run.get("wall_s") else "")
+            + (f", licence retries {run['licence_retries']}" if run.get("licence_retries") else ""))
+    lines += ["", "Times in seconds per evaluation (successful evaluations only).", ""]
+    lines += timing_table(summary)
+    extra = []
+    for channel in ("W", "Z", "top"):
+        block = summary["timing"].get("syscall", {}).get(channel)
+        if block and block.get("kernel_boot_s", {}).get("n"):
+            extra.append(f"- syscall {channel}: kernel start-up median {fmt(block['kernel_boot_s']['median'])} s "
+                         f"(max {fmt(block['kernel_boot_s']['max'])}), script proper median "
+                         f"{fmt(block['script_wall_s']['median'])} s (mean {fmt(block['script_wall_s']['mean'])})")
+        block = summary["timing"].get("persistent", {}).get(channel)
+        if block and block.get("wall_s_excluding_first_request_of_each_kernel", {}).get("n"):
+            steady = block["wall_s_excluding_first_request_of_each_kernel"]
+            extra.append(f"- persistent {channel}: without the first request of each kernel, median "
+                         f"{fmt(steady['median'])} s, mean {fmt(steady['mean'])} s ({steady['n']} evaluations)")
+    for run in document["runs"]:
+        kernels = run.get("kernels")
+        if kernels:
+            extra.append(
+                f"- run `{run['name']}`: {kernels['n']} kernels, start-up median {fmt(kernels['boot_s'].get('median'))} s, "
+                f"start-up plus one-off loading median {fmt(kernels['boot_plus_load_s'].get('median'))} s, "
+                f"requests per kernel median {fmt(kernels['requests_per_kernel'].get('median'), 0)}, peak RSS at kernel "
+                f"exit median {fmt(kernels['final_max_rss_mb'].get('median'), 0)} MB, max "
+                f"{fmt(kernels['final_max_rss_mb'].get('max'), 0)} MB")
+    if extra:
+        lines += [""] + extra
+    lines += ["", "Failures:", ""]
+    any_failure = False
+    for mode in ("syscall", "persistent"):
+        for channel in ("W", "Z", "top"):
+            block = summary["failures"].get(mode, {}).get(channel)
+            if not block:
+                continue
+            detail = "; ".join(f"{count} x {label}" for label, count in sorted(block["by_reason"].items())) or "none"
+            lines.append(f"- {mode} {channel}: {block['n_failed']} of {block['n_evaluations']} "
+                         f"({100 * block['failure_rate']:.1f} %): {detail}")
+            any_failure = any_failure or block["n_failed"] > 0
+    lines += ["", "Agreement between the modes and repeatability (all printed digits):", ""]
+    for channel, block in summary["agreement"].items():
+        text = (f"- {channel}: {block['n_identical_printed_digits']} of {block['n_ok_in_both']} points that succeeded "
+                f"in both modes are identical; same status on {block['n_same_status']} of "
+                f"{block['n_points_with_both_modes']} points")
+        if "n_repetitions" in block:
+            text += f"; {block['n_repetitions_identical']} of {block['n_repetitions']} repeated evaluations identical"
+        lines.append(text)
+    if summary["transports"]:
+        lines += ["", "Transports (persistent mode; distance is the Euclidean distance in (s, t, mH^2)/mV^2 between "
+                  "the start point on the grid and the requested point, as used by the old nearest-point search):", ""]
+        for channel, block in summary["transports"].items():
+            seg, dist, wall = block["segments"], block["distance"], block["wall_s"]
+            lines.append(
+                f"- {channel}: {block['n_transports']} transports, {block['n_already_on_grid']} already on the grid; "
+                f"segments median {fmt(seg.get('median'), 0)}, mean {fmt(seg.get('mean'), 2)}, max {fmt(seg.get('max'), 0)}; "
+                f"distance median {dist.get('median', 0):.3g}, max {dist.get('max', 0):.3g}; time per transport median "
+                f"{fmt(wall.get('median'), 2)} s, mean {fmt(wall.get('mean'), 2)} s, max {fmt(wall.get('max'), 1)} s"
+                + "".join(f"; {family} median {fmt(s.get('median'), 2)} s" for family, s in block["by_family_wall_s"].items()))
+    table = [r["matrix_elements"].get("ew_heft_over_table_minus_1") for r in document["results"]]
+    table = [abs(x) for x in table if x is not None]
+    if table:
+        ordered = sorted(table)
+        lines += ["", f"Old Monte Carlo table: |2 Re(EW HEFT^*) / table - 1| over {len(table)} points: median "
+                  f"{ordered[len(ordered) // 2]:.1e}, maximum {ordered[-1]:.1e}."]
+    return lines + [""]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    default = pathlib.Path(__file__).resolve().parents[1] / "reference"
+    parser.add_argument("--reference", type=pathlib.Path, default=default)
+    parser.add_argument("--sets", default="check_sa,mc200,scan")
+    args = parser.parse_args()
+    lines = ["# Old-code baseline: timing, memory and failure summary", "",
+             "Generated by `benchmarks/old_code/summarize.py` from the reference documents in this directory; do "
+             "not edit by hand. Definitions and the measurement protocol are in `benchmarks/old_code/README.md`, "
+             "the schema in `README.md`.", ""]
+    for name in args.sets.split(","):
+        path = args.reference / f"{name}.json"
+        if path.exists():
+            lines += section(json.loads(path.read_text()))
+    (args.reference / "SUMMARY.md").write_text("\n".join(lines))
+    print("\n".join(lines))
+
+
+if __name__ == "__main__":
+    main()

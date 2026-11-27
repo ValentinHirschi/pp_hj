@@ -1,0 +1,267 @@
+# The old code as a reproducible baseline (`benchmarks/old_code`)
+
+The old MadGraph plugin "higgsew" obtained the form factors of g g > H g from Mathematica: `expew.wls`
+for the two-loop mixed QCD-electroweak amplitude (one call per boson, W or Z) and `exphj1l.wls` for the
+one-loop top amplitude. This directory makes that code runnable on this host as it was meant to run, so
+that it can serve as
+
+- the **oracle** for validating pp_hj (reference numbers with all printed digits), and
+- the **baseline** of the timing and memory comparison in `docs/benchmark.pdf`.
+
+Nothing of this is part of the pp_hj crate. Mathematica is used here only to run the old code.
+
+Results and measurements are in `benchmarks/reference` (tables: `benchmarks/reference/SUMMARY.md`).
+
+## Files
+
+| file | purpose |
+| --- | --- |
+| `setup_runtree.py` | builds the private "run tree": verified copies of the original scripts, the derived persistent scripts, and a view of the boundary grid keyed for the installed Mathematica |
+| `old_code_edits.py` | the complete list of edits that derive the persistent scripts from the originals, each with its reason |
+| `run_syscall.wl` | loader for system-call mode: runs one ORIGINAL script unchanged for one point |
+| `run_persistent.wl`, `persist_common.wl` | loader and measurement probes for persistent mode |
+| `run_benchmark.py` | runs a point set in either mode on pinned kernels and records results and measurements |
+| `collect_reference.py`, `summarize.py` | merge runs into `benchmarks/reference/<set>.json` and `SUMMARY.md` |
+| `old_me.py` | squared matrix elements assembled from the old form factors (the old plugin's normalisation) |
+| `make_points.py` | builds the point sets in `benchmarks/points` |
+| `measure_startup.py` | measures the cost of a bare kernel start in three runtime configurations |
+
+All Python is standard library only (Python 3.9 or later).
+
+## Quick start
+
+```
+source /shared/vhirschi/t3code/pp_hj/SCRATCHPAD/ops/env.sh        # WOLFRAM_KERNEL, WOLFRAMINIT
+cd benchmarks
+python3 old_code/setup_runtree.py                                  # about 80 s; default run tree under SCRATCHPAD/work/baseline
+python3 old_code/run_benchmark.py --points points/check_sa.json --mode syscall    --channels Z,W --name cs_sys --workers 2
+python3 old_code/run_benchmark.py --points points/check_sa.json --mode persistent --channels Z,W --name cs_per --workers 1
+python3 old_code/collect_reference.py --points points/check_sa.json --runs <work>/runs/cs_sys <work>/runs/cs_per --out /tmp/cs.json
+```
+
+One point by hand, exactly the recipe of the email (system-call mode, W boson at the check_sa point):
+
+```
+R=/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runtree
+PPHJ_OLD_SCRIPT=$R/ew/expew.wls \
+PPHJ_OLD_ARGS='["1.00000000000000000e+06","-2.95745822106593405e+05","1.25090000000000003e+02","8.03849940447737197e+01","/absolute/path/out.tmp"]' \
+OMP_THREAD_LIMIT=1 KMP_BLOCKTIME=0 taskset -c <cpu> "$WOLFRAM_KERNEL" -noinit -noprompt -script old_code/run_syscall.wl
+```
+
+`out.tmp` then holds `START_OUTPUT_STREAM`, four real parts, four imaginary parts, `END_OUTPUT_STREAM`.
+For the one-loop script use `$R/hj1l/exphj1l.wls` with the four arguments s, t, mH, mT; its result is
+printed on standard output (and it appends to the grid inside `$R/hj1l`, see below).
+
+## The two modes
+
+**System-call mode** is what the plugin did by default and what the email describes: for every phase-space
+point and boson the C++ bridge starts `expew.wls s t mH mV outfile` and reads the eight numbers from the
+output file (for the top loop: `exphj1l.wls s t mH mT`, read from standard output). `run_syscall.wl` runs
+the **original, byte-identical script** (the run tree's copies are checked against SHA-256 sums). Time and
+memory are those of the whole process: wall time, user and system CPU time and peak resident set size
+from `wait4()`, i.e. what `/usr/bin/time -v` reports.
+
+**Persistent mode** is what the old fifo mode (`set_IO_mode fifo`, `expew_fifo.wls`) was for: the kernel
+stays alive and serves many points. The scripts run here are derived from `expew_fifo.wls` and
+`expewmi_fifo.m` by the edits listed below; the numerical statements are untouched, and the two modes
+agree to all printed digits on every point of the reference sets. With preloading (the default) the
+kernel reads the differential-equation matrices, derives the letter lists, parses the index of grid
+points and loads the form-factor expressions once; `--preload none` reproduces the original fifo
+behaviour of repeating this for every request. Time and memory are measured inside the kernel for every
+request. The old code has no fifo variant of the one-loop script; `exphj1l_persistent.wls` is derived
+from `exphj1l.wls` in the same way.
+
+## Every change relative to the original files
+
+### 1. Changes around the old code (both modes; the old scripts themselves are unchanged)
+
+1. **Mathematica 15 Hash values.** The boundary grid consists of files
+   `BClist_<family>_p<Hash[{s,t,b}]>.txt`, the name being Mathematica's expression hash of the list of
+   three exact rationals. Mathematica 15.0.1 returns other values than the version that produced the grid
+   (for the planar base point {-1/10, -1/25, -1/50}: 4954499880451656909 then, 2756420209868435926 now), so
+   the unchanged code cannot find a single boundary file. Fix: `setup_runtree.py` reads the point stored in
+   the head of each grid file, asks the installed kernel for its Hash, and creates a symbolic link with
+   that name in the run tree's `BClist` directory. The old code then runs with the kernel's native Hash,
+   with no override and no cost per call. The loaders refuse to run if the kernel version differs from the
+   one the view was keyed for.
+2. **Script arguments.** The scripts read `$ScriptCommandLine`, which `wolframscript` fills but which is
+   empty when a kernel is started with `-script` on a loader file. The loader supplies it with
+   `Block[{$ScriptCommandLine = {script, args...}}, Get[script]]`.
+3. **The grid is never written to.** The old code uses its grid directory as scratch space: every call
+   writes eight new boundary files into `BClist`, reads them back and deletes them. In the run tree
+   `BClist` is a real directory that contains links to the grid files, so new files are created next to
+   the links and the 7 GB grid stays read-only. Log files of the old code (`err_log.txt`,
+   `logcut_log.txt`, `srcut_log.txt`) also land in the run tree.
+4. **Glued lines in the `Exists` index.** The index of grid points is a text file with one `{s, t, b}` per
+   line, appended to by concurrent processes. Four lines are glued (`{..}{..}`, a lost newline): one in
+   Planar-Z, two in NP-W, one in NP-Z. Mathematica reads such a line as the element-wise product of the
+   two points, i.e. a bogus grid point without a boundary file; whenever it is the nearest neighbour of a
+   request, the old code fails. The run tree's copies of the six index files have these lines split
+   (16300 W and 16296 Z points per family afterwards). The grid's own files are not modified.
+5. **Unlisted boundary files.** The grid holds 93 (planar) and 91 (non-planar) boundary files whose points
+   are not in any index: leftovers of calls that did not delete their temporary files. The old code never
+   uses them as start points and would overwrite them if such a point were requested again. They are not
+   linked into the view, which is equivalent and makes it impossible to write through a link.
+6. **The binary `FFlist.mx`.** The form-factor expressions are loaded from a Mathematica 12 `DumpSave`
+   file. It loads under 15.0.1 (0.05 s) and the loaded `fflist` is identical (`===`) to the portable
+   `FFlist.txt` (0.56 s to read). It is therefore used as is.
+7. **Runtime configuration.** `SetSystemOptions["ParallelOptions" -> {"ParallelThreadNumber" -> 1,
+   "MKLThreadNumber" -> 1}]` in the loaders, and the environment `OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
+   OMP_THREAD_LIMIT=1 KMP_BLOCKTIME=0`; each kernel is pinned to one logical CPU with `taskset`. See
+   "CPU time versus wall time" below for why.
+8. **Probes.** `$Epilog` writes the kernel's own view of the call (start-up time, time of the script
+   proper, peak memory) to a side file when the kernel exits. A definition on `PutAppend` remembers the
+   text the old code appends to `err_log.txt`, so that the reason of an abort can be recorded; the entry
+   is written exactly as before.
+
+### 2. Persistent mode: edits to `expew_fifo.wls` and `expewmi_fifo.m`
+
+The derived files are produced by exact-string replacement (`old_code_edits.py`; every anchor must occur
+exactly once in the original) and the unified diffs are written next to them in the run tree
+(`ew/expew_persistent.diff`, `ew/expewmi_persistent.diff`). The edits, by kind:
+
+- **Source of requests** (`ew-2`, `ew-3`, `ew-7`): a list file with one request per line
+  (`id s t mH mV outfile`) replaces the named pipe, which the original polls with an external `cat` and
+  `Pause[1]`, i.e. with up to one second of latency per request that is not charged to the old code here.
+- **Robustness** (`ew-1`, `ew-3`, `ew-7`): in the original a failing point ends the listener, because
+  `PrintAndSaveErrorAbort` ends with `If[$script, Quit[], Abort[]]` and `$script` is `True` (the old grid
+  filler restarted its listeners every 30 minutes and retried each point up to three times). Here
+  `$script=False`, the request body is wrapped in `CheckAbort`, the working directory is restored after an
+  abort (the old code changes into the family directory and would not find its scripts again), and
+  `saveQ=True` is reset per request (the abort handler clears it, after which a surviving kernel would
+  neither write nor find its boundary values). `TimeConstrained` applies the per-request limit of 700 s
+  that the old grid filler enforced from outside.
+- **The global delete flag** (`ew-3`): `$delQ=True` is set once before the loop in the original, and
+  `expewmi_fifo.m` sets it to `False` whenever a requested point is already on the grid (so that grid
+  files are not deleted). It is never set back, so from then on that kernel leaves all temporary boundary
+  files behind. It is now set at the start of every request, which is the system-call behaviour.
+- **Load once** (`ew-2`, `ew-4`, `ew-5`, `mi-1` to `mi-4`, `mi-7`): `atilde_<family>.txt`,
+  `preCan_functions_<family>.txt`, the derived lists (`DEFactors`, `DEFactorsRat`,
+  `AlgebraicArguments`), the index of grid points of the boson and `FFlist.mx` are loaded once per kernel
+  and kept; the original repeats this for every request. Switch off with `--preload none`.
+- **Probes** (`ew-3`, `ew-5`, `ew-6`, `mi-4` to `mi-7`): time stamps, memory counters and one record per
+  transport (start point, end point, number of segments, error estimates, time).
+
+Not changed: every statement that produces numbers, the output through `python3 -c "open(...).write(...)"`
+into the per-request file, the start-point search, and the fact that the kernel's memory grows from request
+to request (see "Behaviour of the old code").
+
+### 3. One-loop script (`exphj1l.wls`, engine `ExpCan3_Resc.m`, family HJ1L)
+
+- System-call mode runs the original script unchanged, with the same loader.
+- The grid of this script (363 small files in the plugin repository, 317 of them listed) is **copied**
+  into the run tree and re-keyed like the two-loop grid (the 46 unlisted files are left out).
+- **The grid grows.** `HJ1L.m` calls `SaveRes[]` for every crossing of every call, which writes the new
+  boundary file and appends the point to the index, without locking. A result therefore depends on which
+  points were evaluated before, and concurrent calls race on the index. For the benchmark every worker
+  gets a private copy of the grid, and the copy is reset to its pristine content before each evaluation
+  (`--hj1l-grow` disables the reset). Within one call the four crossings still see each other's results,
+  as in the original. With the reset the two modes agree to all printed digits and repeated runs are
+  identical.
+- Persistent mode: `exphj1l_persistent.wls` and `HJ1L/HJ1L_persistent.m` are derived by the edits `hj-1`
+  to `hj-6` and `hm-1` to `hm-6` (request loop, load once, probes, and `PrintAndSaveErrorAbort` redefined
+  to abort the request instead of `Quit[]`, exactly as `expew_fifo.wls` does for the two-loop code). One
+  missing semicolon had to be added (`hj-5`) because the statement now sits inside a loop.
+
+## CPU time versus wall time
+
+The first measurement on this host showed 47 s wall but 111 s user CPU for one W call. The cause is the
+kernel start-up, not the old code:
+
+- The host has 384 logical CPUs. While it starts, the kernel creates one OpenMP worker thread per logical
+  CPU (394 threads in total) and runs a few parallel regions; with Intel's OpenMP runtime the workers then
+  spin for `KMP_BLOCKTIME` = 200 ms each before they sleep. `SetSystemOptions[... "ParallelThreadNumber"
+  -> 1]` comes too late to prevent this, and `OMP_NUM_THREADS=1` does not prevent it either.
+- After the start-up the old code is strictly single-threaded: during a transport only the main thread
+  accumulates CPU time (checked through `/proc/<pid>/task/*/stat`), and there is no parallel garbage
+  collection.
+- With `KMP_BLOCKTIME=0` the excess disappears; with `OMP_THREAD_LIMIT=1` the pool is not created at all
+  (11 threads). Pinned to one CPU, user plus system time agrees with the wall time to a few per cent.
+
+`measure_startup.py` documents this with numbers (`benchmarks/reference/kernel_startup.json`, quoted in
+`SUMMARY.md` of that directory). The benchmark therefore runs every kernel with the quiet environment and
+pinned to its own CPU, and records wall time **and** CPU time; on this shared host the CPU time of the
+pinned process is the more robust figure. A bare kernel start costs about 7 s of wall time here
+(licence check-out and initialisation); it is part of every system-call evaluation, is reported separately
+(`kernel_boot_s`), and is absent from persistent-mode times.
+
+The CPUs are chosen at the start of a run among the idlest ones, judged together with their hyper-thread
+sibling (cores without an active sibling are preferred), and reserved through lock files so that concurrent
+runs never share a CPU. The idle fraction of each chosen CPU and the load average are stored with the run.
+
+## Behaviour of the old code that a fair comparison must take into account
+
+- **Inputs are rationalised.** s, t, mH and mV are read as decimal strings with 17 significant digits,
+  converted to exact rationals, and the ratios s/mV^2, t/mV^2 are rationalised with tolerance 1e-16. The
+  old code thus evaluates at a point that differs from the requested one at the 1e-16 level.
+- **The mass ratio is snapped.** mH^2/mV^2 must be within 1e-4 of 13074/5399 (W) or 14631/7775 (Z) and is
+  replaced by that rational; otherwise the call aborts ("no mass ratio"). The overall factor mV^-4 uses
+  the mass passed in. With MW = 80.38499404477372 (legacy card) the snapped ratio differs from the true one
+  by 1.5e-7 relative: a code that uses the physical ratio differs from the old numbers at that level, and
+  the old code cannot be run for other masses.
+- **Certified accuracy.** The transport stops when its own error estimate on the master integrals is below
+  1e-16 (absolute, on quantities of order 1 to 1e3); the form factors are printed as doubles after
+  `Rationalize[..., 1e-32]`. Digits beyond that are not meaningful, although the code is deterministic and
+  reproduces them.
+- **Cost depends on the kinematics.** Each evaluation performs eight transports (two families at four
+  crossings; the non-planar (s,u) crossing is computed but never used by the form factors), each from the
+  nearest of about 4000 grid points per crossing region. Their number of expansion segments varies with the
+  point; see `SUMMARY.md` for the distribution. The grid was built from sampled events of the old runs and
+  covers sqrt(s) from 125.1 to 4381 GeV and pT from 0.005 to 2183 GeV.
+- **Newly computed boundary values are thrown away.** With `$grid=False; $delQ=True` (production setting)
+  the eight boundary files of a call are deleted after use: the grid does not improve with use, and a
+  repeated point costs the same again (the plugin's only reuse is an in-memory cache of the last 1000
+  points with an exact-match key).
+- **Failure handling.** In system-call mode an abort prints `NaN` on standard output only, which the
+  bridge discards; the bridge then finds no numbers in the output file. The benchmark records the abort
+  reason from the old code's error log instead. The old grid filler allowed 700 s per matrix element (W
+  plus Z) and three attempts; here the limit is 700 s per boson and there is one attempt.
+- **Persistent mode leaks memory.** The kernel's memory in use grows with every request (order 100 MB per
+  request for expensive points), because the solver keeps indexed definitions on Module-local symbols,
+  which Mathematica does not reclaim. The old production restarted its listeners every 30 minutes. The
+  benchmark records the growth instead of hiding it; a kernel serves about 50 requests here.
+- **One-loop script.** Its grid grows with every call (see above), most of the shipped grid points are at
+  the unphysical mH^2/mT^2 = 1/2, and it works at 200 digits.
+
+## Recommended comparison protocol
+
+See the end of `benchmarks/reference/SUMMARY.md` for the numbers behind these recommendations.
+
+- **Throughput in a Monte Carlo run** (the use case of pp_hj): compare with **persistent mode with
+  preloading**, per-request CPU time, W and Z summed per point. It is the most favourable configuration
+  the old code offers: no kernel start-up, no reloading, no pipe latency. Quote the median and the mean
+  (the distribution has a long tail) and the 90th percentile, per kinematic stratum where relevant.
+- **Out-of-the-box cost of one matrix element** (what a user of the old plugin experienced, and the
+  "about 47 core-seconds per point" of the old production logs): compare with **system-call mode**, whole
+  process, W plus Z. State the kernel start-up share separately, because it is a property of Mathematica
+  and of this host rather than of the old algorithm.
+- **Memory:** peak resident set size of one system-call process for the per-call figure; for persistent
+  mode quote the growth per request and the value after a stated number of requests.
+- **Accuracy and robustness:** compare numbers on the reference sets with a tolerance that respects the
+  old code's certified accuracy and the snapped mass ratio, and compare failure rates on the same points.
+- Run both codes pinned to one CPU each, on cores without an active hyper-thread sibling, and record the
+  host load; prefer CPU time to wall time when the host is shared.
+
+## Reproducing the reference files
+
+```
+source /shared/vhirschi/t3code/pp_hj/SCRATCHPAD/ops/env.sh
+cd benchmarks
+python3 old_code/make_points.py                      # point sets (deterministic)
+python3 old_code/setup_runtree.py                    # run tree
+W=/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs
+for set in check_sa mc200; do
+  python3 old_code/run_benchmark.py --points points/$set.json --mode syscall    --channels Z,W --name ${set}_sys
+  python3 old_code/run_benchmark.py --points points/$set.json --mode persistent --channels Z,W --name ${set}_per
+  python3 old_code/run_benchmark.py --points points/$set.json --mode syscall    --channels top --name ${set}_top_sys
+  python3 old_code/run_benchmark.py --points points/$set.json --mode persistent --channels top --name ${set}_top_per
+  python3 old_code/collect_reference.py --points points/$set.json \
+      --runs $W/${set}_sys $W/${set}_per $W/${set}_top_sys $W/${set}_top_per
+done
+python3 old_code/measure_startup.py --call
+python3 old_code/summarize.py
+```
+
+Repetitions for the determinism check are further runs with other `--name`s appended to `--runs`. Two
+two-loop runs must not use the same run tree at the same time (they would share temporary boundary
+files); a two-loop run and a top run can.

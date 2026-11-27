@@ -308,6 +308,7 @@ class Runner:
         wanted = None if args.cpus == "auto" else [int(cpu) for cpu in args.cpus.split(",")]
         self.cpus, self.cpu_locks = pick_cpus(args.workers, args.work.resolve() / "cpu_locks", wanted)
         self.licence_retries = 0
+        self.busy, self.busy_lock = set(), threading.Lock()
 
     def emit(self, record):
         with self.out_lock:
@@ -349,13 +350,27 @@ class Runner:
                 job = jobs.get_nowait()
             except queue.Empty:
                 return
-            for attempt in range(1, self.args.licence_attempts + 1):
-                record = self.syscall_once(index, cpu, job, tree)
-                if record["status"] != "licence":
-                    break
-                self.licence_retries += 1
-                log(f"worker {index}: licence problem for {job.tag}, attempt {attempt}; waiting")
-                time.sleep(30 * attempt)
+            # The same point and channel must never run in two kernels at once: the old code names its
+            # temporary boundary files after the point, so the two calls would share them (--repeat).
+            with self.busy_lock:
+                clash = job.tag in self.busy
+                if not clash:
+                    self.busy.add(job.tag)
+            if clash:
+                jobs.put(job)
+                time.sleep(1.0)
+                continue
+            try:
+                for attempt in range(1, self.args.licence_attempts + 1):
+                    record = self.syscall_once(index, cpu, job, tree)
+                    if record["status"] != "licence":
+                        break
+                    self.licence_retries += 1
+                    log(f"worker {index}: licence problem for {job.tag}, attempt {attempt}; waiting")
+                    time.sleep(30 * attempt)
+            finally:
+                with self.busy_lock:
+                    self.busy.discard(job.tag)
             record["licence_attempts"] = attempt
             self.emit(record)
             log(f"worker {index} cpu {cpu}: {job.tag} {record['status']} wall {record['wall_s']:.1f} s "
@@ -606,10 +621,14 @@ class Runner:
                 threads.append(threading.Thread(target=self.syscall_worker, args=(index, shared)))
         else:
             # Whole points are dealt round-robin, so that every kernel sees a similar mix of kinematics.
-            per_point = len(self.channels)
+            # All evaluations of one point (channels, repetitions) go to the same kernel, in order: two
+            # kernels must never work on the same point and channel at once (shared temporary files).
             shares = [[] for _ in self.cpus]
-            for number in range(len(self.jobs) // per_point):
-                shares[number % len(shares)].extend(self.jobs[number * per_point:(number + 1) * per_point])
+            owner = {}
+            for job in self.jobs:
+                if job.point_id not in owner:
+                    owner[job.point_id] = len(owner) % len(shares)
+                shares[owner[job.point_id]].append(job)
             for index, share in enumerate(shares):
                 if share:
                     threads.append(threading.Thread(target=self.persistent_worker, args=(index, share)))
