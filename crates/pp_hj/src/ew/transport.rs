@@ -515,6 +515,13 @@ fn rational_of(atom: &Atom) -> Result<Rational> {
     )))
 }
 
+/// What is known about a target before anything is transported.
+struct Plan {
+    chamber: Chamber,
+    sheets: Vec<bool>,
+    candidates: Vec<Arc<BoundaryRecord>>,
+}
+
 /// RustFlow failures that concern one source or one path, after which the next stored
 /// boundary is tried.
 fn concerns_the_path(error: &symbolica_amflow::Error) -> bool {
@@ -739,18 +746,15 @@ impl EwEvaluator {
         })
     }
 
-    /// Stored boundaries that can serve `target`: same chamber (including the side of
-    /// the non-planar branch surface), enough verified digits. Returns them nearest
-    /// first, together with the number of records the source offered.
-    fn candidates(
-        &self,
-        family: Family,
-        target: &[Rational; 3],
-        chamber: Chamber,
-    ) -> Result<(Vec<Arc<BoundaryRecord>>, usize)> {
+    /// Classify `target` and select the stored boundaries that can serve it: same
+    /// chamber (including the side of the non-planar branch surface) and enough verified
+    /// digits, nearest first. Nothing is transported.
+    fn plan(&self, family: Family, target: &[Rational; 3]) -> Result<Plan> {
+        let chamber = Chamber::of(family, target)?;
+        let sheets = physical_root_sheets(family, target)?;
         let total = self.source.len(family);
         let mut limit = self.options.max_candidates;
-        loop {
+        let (candidates, offered) = loop {
             let offered = self.source.nearest(family, target, limit)?;
             let count = offered.len();
             let usable: Vec<_> = offered
@@ -762,10 +766,31 @@ impl EwEvaluator {
                 })
                 .collect();
             if usable.len() >= self.options.max_candidates || count < limit || limit >= total {
-                return Ok((usable, count));
+                break (usable, count);
             }
             limit = limit.saturating_mul(4);
+        };
+        if candidates.is_empty() {
+            let hint = if chamber.root6 == Some(Sign::Positive) {
+                " The point lies on the side 4 - b + s > 0 of the non-planar branch surface \
+                 (a crossed invariant |t| or |u| below (4 - b) mV^2), which the shipped seeds \
+                 do not cover."
+            } else {
+                ""
+            };
+            return Err(Error::Cache(format!(
+                "no stored boundary can reach (s, t, b) = {} of the {family:?} family: the source \
+                 holds {total} record(s) of this family and offered {offered}, none of them in \
+                 chamber {chamber} with at least {} verified digits.{hint}",
+                approximate(target),
+                self.options.digits,
+            )));
         }
+        Ok(Plan {
+            chamber,
+            sheets,
+            candidates,
+        })
     }
 
     /// Canonical masters of `family` at `target = (s, t, b)` on the physical root
@@ -777,27 +802,12 @@ impl EwEvaluator {
     /// when no stored boundary can reach it (none in its chamber, or every candidate
     /// path was rejected), [`Error::RustFlow`] for failures unrelated to the path.
     pub fn masters(&self, family: Family, target: &[Rational; 3]) -> Result<Masters> {
+        let plan = self.plan(family, target)?;
+        self.transport(family, target, &plan)
+    }
+
+    fn transport(&self, family: Family, target: &[Rational; 3], plan: &Plan) -> Result<Masters> {
         let system = self.system(family);
-        let chamber = Chamber::of(family, target)?;
-        let sheets = physical_root_sheets(family, target)?;
-        let (candidates, offered) = self.candidates(family, target, chamber)?;
-        if candidates.is_empty() {
-            let hint = if chamber.root6 == Some(Sign::Positive) {
-                " The point lies on the side 4 - b + s > 0 of the non-planar branch surface \
-                 (a crossed invariant |t| or |u| below (4 - b) mV^2), which the shipped seeds \
-                 do not cover."
-            } else {
-                ""
-            };
-            return Err(Error::Cache(format!(
-                "no stored boundary can reach (s, t, b) = {} of the {family:?} family: the source \
-                 holds {} record(s) of this family and offered {offered}, none of them in chamber \
-                 {chamber} with at least {} verified digits.{hint}",
-                approximate(target),
-                self.source.len(family),
-                self.options.digits,
-            )));
-        }
         let mut report = TransportReport {
             family,
             target: target.clone(),
@@ -810,15 +820,16 @@ impl EwEvaluator {
             expansion_order: 0,
             source_verified_digits: 0,
             verified_digits: 0,
-            candidates: candidates.len(),
+            candidates: plan.candidates.len(),
             rejections: Vec::new(),
             inserted: 0,
             convert: StageTime::default(),
             transport: StageTime::default(),
         };
-        if let Some(hit) = candidates
+        if let Some(hit) = plan
+            .candidates
             .iter()
-            .find(|record| record.point == *target && record.root_sheets == sheets)
+            .find(|record| record.point == *target && record.root_sheets == plan.sheets)
         {
             let watch = Stopwatch::start();
             let boundary = self.to_cached_boundary(hit)?;
@@ -833,9 +844,9 @@ impl EwEvaluator {
             });
         }
         let destination = self.coordinates(family, target);
-        let germ = root_germ(system, &sheets)?;
+        let germ = root_germ(system, &plan.sheets)?;
         let context = RunContext::default();
-        for candidate in candidates.iter().take(self.options.max_candidates) {
+        for candidate in plan.candidates.iter().take(self.options.max_candidates) {
             let label = approximate(&candidate.point);
             let watch = Stopwatch::start();
             let mut cache = RustFlowCache::default();
@@ -896,8 +907,9 @@ impl EwEvaluator {
         }
         Err(Error::Cache(format!(
             "no stored boundary could be transported to (s, t, b) = {} of the {family:?} family \
-             (chamber {chamber}); {} candidate(s) tried: {}",
+             (chamber {}); {} candidate(s) tried: {}",
             approximate(target),
+            plan.chamber,
             report.rejections.len(),
             report.rejections.join("; ")
         )))
@@ -1069,28 +1081,46 @@ impl EwEvaluator {
                 })
             }));
         }
+        // Select sources for every target first. A point with a target no stored boundary
+        // can reach fails here, before any of its other targets is transported.
+        let plans = self.run(&tasks, |(family, target)| self.plan(*family, target));
+        let mut wanted = vec![false; tasks.len()];
+        for wires in &wiring {
+            if wires.iter().all(|&wire| plans[wire].is_ok()) {
+                for &wire in wires {
+                    wanted[wire] = true;
+                }
+            }
+        }
         // Longest tasks first: the non-planar transports dominate the wall time.
-        let mut order: Vec<usize> = (0..tasks.len()).collect();
+        let mut order: Vec<usize> = (0..tasks.len()).filter(|&task| wanted[task]).collect();
         order.sort_by_key(|&task| (tasks[task].0 == Family::Planar, task));
         let computed = self.run(&order, |&task| {
             let (family, target) = &tasks[task];
-            self.masters(*family, target)
+            match &plans[task] {
+                Ok(plan) => self.transport(*family, target, plan),
+                Err(error) => Err(duplicate(error)),
+            }
         });
         let mut masters: Vec<Option<Result<Masters>>> = (0..tasks.len()).map(|_| None).collect();
         for (task, result) in order.into_iter().zip(computed) {
             masters[task] = Some(result);
         }
-        let masters: Vec<Result<Masters>> = masters
-            .into_iter()
-            .map(|result| result.expect("every task was run"))
-            .collect();
         let jobs: Vec<(&EwPoint, &[usize; 7])> = points.iter().zip(&wiring).collect();
         self.run(&jobs, |&(point, wires)| {
+            if let Some(error) = wires.iter().find_map(|&wire| plans[wire].as_ref().err()) {
+                return Err(duplicate(error));
+            }
             let mut inputs = Vec::with_capacity(7);
             for &wire in wires {
                 match &masters[wire] {
-                    Ok(masters) => inputs.push(masters),
-                    Err(error) => return Err(duplicate(error)),
+                    Some(Ok(masters)) => inputs.push(masters),
+                    Some(Err(error)) => return Err(duplicate(error)),
+                    None => {
+                        return Err(Error::InvalidInput(
+                            "a planned transport was not run".into(),
+                        ));
+                    }
                 }
             }
             let inputs: [&Masters; 7] = inputs
