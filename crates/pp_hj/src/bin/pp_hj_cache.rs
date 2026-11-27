@@ -18,6 +18,7 @@ use pp_hj::cache::{
 use pp_hj::ew::{BoundarySource, Family};
 use pp_hj::symbolica::domains::rational::Rational;
 use pp_hj::{Error, Result};
+use sha2::Digest;
 
 #[derive(Parser)]
 #[command(
@@ -131,6 +132,10 @@ enum Command {
         /// Write selection and coverage statistics as JSON to this file.
         #[arg(long)]
         report: Option<PathBuf>,
+        /// Write a manifest of the output files (sizes, checksums, selection rule,
+        /// coverage) as JSON to this file.
+        #[arg(long)]
+        manifest: Option<PathBuf>,
     },
     /// Measure how well a thinned bank covers a full one.
     Coverage {
@@ -322,7 +327,11 @@ fn print_stats(stats: &BankStats) {
         "  {} records, {} bytes of encoded records ({:.0} bytes per record)",
         stats.records,
         stats.stored_bytes,
-        if stats.records == 0 { 0.0 } else { stats.stored_bytes as f64 / stats.records as f64 }
+        if stats.records == 0 {
+            0.0
+        } else {
+            stats.stored_bytes as f64 / stats.records as f64
+        }
     );
     println!("  records per boson and chamber:");
     for ((b, chamber), count) in &stats.by_b_and_chamber {
@@ -331,11 +340,21 @@ fn print_stats(stats: &BankStats) {
             boson_label(b),
             chamber.to_string(),
             count,
-            if chamber.is_physical() { "" } else { "  (not a physical chamber)" }
+            if chamber.is_physical() {
+                ""
+            } else {
+                "  (not a physical chamber)"
+            }
         );
     }
-    println!("  records per verified digits: {:?}", stats.by_verified_digits);
-    println!("  records per stored precision in bits: {:?}", stats.by_bits);
+    println!(
+        "  records per verified digits: {:?}",
+        stats.by_verified_digits
+    );
+    println!(
+        "  records per stored precision in bits: {:?}",
+        stats.by_bits
+    );
     println!("  records per provenance:");
     for (text, count) in &stats.by_provenance {
         println!("    {count:>7}  {text}");
@@ -379,10 +398,22 @@ fn print_coverage(report: &thin::CoverageReport) {
         "distance in (ln|t|, ln|u|) from each group to the nearest retained group of its cell:\n  median {:.3}, 90% {:.3}, 99% {:.3}, max {:.3}, mean {:.3} (worst factor in |t| or |u|: {:.2})",
         q.median, q.p90, q.p99, q.max, q.mean, report.worst_factor
     );
-    println!("Euclidean distance in (s, t, b) from each record to the nearest retained record of the same boson and chamber:");
+    println!(
+        "Euclidean distance in (s, t, b) from each record to the nearest retained record of the same boson and chamber:"
+    );
     println!(
         "  {:<10} {:<4} {:<34} {:>7} {:>8} {:>10} {:>10} {:>10} {:>10} {:>9} {:>9}",
-        "family", "V", "chamber", "records", "retained", "median", "90%", "99%", "max", "rel.med", "rel.max"
+        "family",
+        "V",
+        "chamber",
+        "records",
+        "retained",
+        "median",
+        "90%",
+        "99%",
+        "max",
+        "rel.med",
+        "rel.max"
     );
     for c in &report.chambers {
         println!(
@@ -590,9 +621,7 @@ fn run(command: Command) -> Result<()> {
                     save_families(&bank, &directory, &prefix)?;
                 }
                 (None, None) => {
-                    return Err(Error::InvalidInput(
-                        "give --output or --output-dir".into(),
-                    ));
+                    return Err(Error::InvalidInput("give --output or --output-dir".into()));
                 }
             }
             Ok(())
@@ -635,6 +664,7 @@ fn run(command: Command) -> Result<()> {
             prefix,
             threads,
             report,
+            manifest,
         } => {
             let bank = load_all(&input)?;
             let seed_bank = load_all(&seeds)?;
@@ -664,7 +694,10 @@ fn run(command: Command) -> Result<()> {
             );
             println!(
                 "covering radius in (ln|t|, ln|u|) after the selection: {:.3}",
-                plan.covering_radius.last().copied().unwrap_or(f64::INFINITY)
+                plan.covering_radius
+                    .last()
+                    .copied()
+                    .unwrap_or(f64::INFINITY)
             );
             let thinned = thin::apply(&bank, &plan)?;
             let merged = thinned.extend(&seed_bank)?;
@@ -682,6 +715,55 @@ fn run(command: Command) -> Result<()> {
             }
             let coverage = pool(threads)?.install(|| thin::coverage(&bank, &thinned));
             print_coverage(&coverage);
+            if let Some(path) = manifest {
+                let name = |path: &PathBuf| {
+                    path.file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default()
+                };
+                let mut files = Vec::new();
+                for (file, bytes) in &written {
+                    let content = std::fs::read(file)?;
+                    let family = PointBank::verify_file(file, false)?.family;
+                    files.push(serde_json::json!({
+                        "file": name(file),
+                        "family": family_name(family),
+                        "fingerprint": cache::fingerprint(family),
+                        "bytes": bytes,
+                        "records": thinned.len(family),
+                        "blake3": blake3::hash(&content).to_hex().to_string(),
+                        "sha256": sha2::Sha256::digest(&content).iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+                    }));
+                }
+                write_json(
+                    &path,
+                    &serde_json::json!({
+                        "schema": "pp_hj-point-bank-manifest-v1",
+                        "format_version": cache::SCHEMA_VERSION,
+                        "files": files,
+                        "total_bytes": total,
+                        "sources": input.iter().map(name).collect::<Vec<_>>(),
+                        "source_records": { "planar": bank.len(Family::Planar), "nonplanar": bank.len(Family::Nonplanar) },
+                        "seeds": seeds.iter().map(name).collect::<Vec<_>>(),
+                        "seed_records": { "planar": seed_bank.len(Family::Planar), "nonplanar": seed_bank.len(Family::Nonplanar) },
+                        "selection": {
+                            "rule": "farthest-point sampling of complete crossing groups in (ln|t|, ln|u|), separately in each cell (b, sign(4-b+u), sign(4-b+t)); seed groups first; records outside the physical chambers kept",
+                            "max_bytes": max_bytes,
+                            "max_groups": max_groups,
+                            "radius": radius,
+                            "complete_groups": plan.complete_groups,
+                            "incomplete_groups": plan.incomplete_groups,
+                            "cells": plan.cells,
+                            "selected_groups": plan.selected.len(),
+                            "forced_groups": plan.forced_groups,
+                        },
+                        "covering_radius": coverage.log_distance.max,
+                        "worst_factor": coverage.worst_factor,
+                        "log_distance": quantiles_json(&coverage.log_distance),
+                        "chambers": coverage_json(&coverage)["chambers"],
+                    }),
+                )?;
+            }
             if let Some(path) = report {
                 write_json(
                     &path,
@@ -839,7 +921,8 @@ fn run(command: Command) -> Result<()> {
                     family_name(family),
                     cache::Chamber::of(family, &target)
                 );
-                for (distance2, info) in bank.nearest_info(family, &target, &Query::nearest(limit)) {
+                for (distance2, info) in bank.nearest_info(family, &target, &Query::nearest(limit))
+                {
                     println!(
                         "  distance {:.6e}  s = {}  t = {}  b = {}  digits {}  bits {}  {} bytes",
                         distance2.to_f64().sqrt(),
@@ -916,7 +999,11 @@ fn run(command: Command) -> Result<()> {
                     found,
                     1.0e3 * fetch / targets.len() as f64,
                     decoded,
-                    if decoded == 0 { 0.0 } else { 1.0e3 * (fetch - search) / decoded as f64 }
+                    if decoded == 0 {
+                        0.0
+                    } else {
+                        1.0e3 * (fetch - search) / decoded as f64
+                    }
                 );
             }
             Ok(())

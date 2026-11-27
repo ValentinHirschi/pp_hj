@@ -892,7 +892,11 @@ impl PolynomialParser<'_> {
     }
 
     fn peek(&mut self) -> Option<u8> {
-        while self.bytes.get(self.position).is_some_and(|c| c.is_ascii_whitespace()) {
+        while self
+            .bytes
+            .get(self.position)
+            .is_some_and(|c| c.is_ascii_whitespace())
+        {
             self.position += 1;
         }
         self.bytes.get(self.position).copied()
@@ -901,7 +905,11 @@ impl PolynomialParser<'_> {
     fn unsigned(&mut self) -> Result<u64> {
         self.peek();
         let start = self.position;
-        while self.bytes.get(self.position).is_some_and(|c| c.is_ascii_digit()) {
+        while self
+            .bytes
+            .get(self.position)
+            .is_some_and(|c| c.is_ascii_digit())
+        {
             self.position += 1;
         }
         std::str::from_utf8(&self.bytes[start..self.position])
@@ -1003,16 +1011,18 @@ enum SheetRule {
     Principal,
     /// The radicand is `threshold - variable`, with the variable `s`, `t`, `b` or `u`
     /// (index 0..=3): opposite sheet when the variable exceeds the threshold.
-    Threshold { variable: usize, threshold: Rational },
+    Threshold {
+        variable: usize,
+        threshold: Rational,
+    },
 }
 
 fn sheet_rules(family: Family) -> &'static [SheetRule] {
     static RULES: OnceLock<[Vec<SheetRule>; 2]> = OnceLock::new();
     let rules = RULES.get_or_init(|| {
-        let document: serde_json::Value = serde_json::from_str(include_str!(
-            "../../../../data/gg_hg/integral-systems.json"
-        ))
-        .expect("embedded integral-systems.json is valid JSON");
+        let document: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../data/gg_hg/integral-systems.json"))
+                .expect("embedded integral-systems.json is valid JSON");
         let build = |family: Family| -> Vec<SheetRule> {
             let system = document["systems"]
                 .as_array()
@@ -1031,8 +1041,7 @@ fn sheet_rules(family: Family) -> &'static [SheetRule] {
             let t = polynomial_variable(1);
             let b = polynomial_variable(2);
             let u = polynomial_add(&polynomial_add(&b, &s, -1), &t, -1);
-            let candidates: [(&Polynomial, &[i64]); 4] =
-                [
+            let candidates: [(&Polynomial, &[i64]); 4] = [
                 (&s, &[0, 1][..]),
                 (&t, &[0, 1][..]),
                 (&b, &[0, 1, 4][..]),
@@ -1146,8 +1155,7 @@ pub fn legacy_record(
     options: &LegacyOptions,
 ) -> Result<BoundaryRecord> {
     let dimension = family.dimension();
-    if boundary.rows.len() != EPSILON_ORDERS || boundary.rows.iter().any(|r| r.len() != dimension)
-    {
+    if boundary.rows.len() != EPSILON_ORDERS || boundary.rows.iter().any(|r| r.len() != dimension) {
         return Err(Error::InvalidInput(format!(
             "legacy file has {} rows of {:?} entries, expected {EPSILON_ORDERS} rows of {dimension} for {}",
             boundary.rows.len(),
@@ -1176,15 +1184,19 @@ pub fn legacy_record(
         let (re, re_exact) = value.re.on_grid(grid_bits);
         let (im, im_exact) = value.im.on_grid(grid_bits);
         widest = widest.max(re.significant_bits()).max(im.significant_bits());
-        parts.push((re, im, re_exact && im_exact, value.re.is_exact() && value.im.is_exact()));
+        parts.push((
+            re,
+            im,
+            re_exact && im_exact,
+            value.re.is_exact() && value.im.is_exact(),
+        ));
     }
     let bits = u32::try_from(widest.div_ceil(64).max(1) * 64)
         .map_err(|_| Error::InvalidInput("legacy value too large".into()))?;
 
     // Rounding each part by at most half a grid step moves the complex value by less
     // than one grid step.
-    let inexact_error =
-        Float::from_rational_round(&(&delta + &grid), 53, RoundingDirection::Up);
+    let inexact_error = Float::from_rational_round(&(&delta + &grid), 53, RoundingDirection::Up);
     let rounded_error = Float::from_rational_round(&grid, 53, RoundingDirection::Up);
     let zero_error = Float::with_val(53, 0);
 
@@ -1514,7 +1526,9 @@ mod tests {
 
     fn rational(text: &str) -> Rational {
         match text.split_once('/') {
-            Some((n, d)) => Rational::new(n.parse::<Integer>().unwrap(), d.parse::<Integer>().unwrap()),
+            Some((n, d)) => {
+                Rational::new(n.parse::<Integer>().unwrap(), d.parse::<Integer>().unwrap())
+            }
             None => Rational::from(text.parse::<Integer>().unwrap()),
         }
     }
@@ -1533,7 +1547,10 @@ mod tests {
             u.denominator()
         );
         let parsed = parse_bclist(&text).unwrap();
-        assert_eq!(parsed.point, [rational("-3/7"), rational("5"), rational("13074/5399")]);
+        assert_eq!(
+            parsed.point,
+            [rational("-3/7"), rational("5"), rational("13074/5399")]
+        );
         assert_eq!(parsed.u, u);
         let row = &parsed.rows[0];
         assert_eq!(row.len(), 8);
@@ -1578,12 +1595,17 @@ mod tests {
 
     #[test]
     fn exists_lists_and_inventories() {
-        let list = parse_exists("{1/2, -3, 13074/5399}\n{2, -1/5, 13074/5399}{-7/3, 4, 13074/5399}\n").unwrap();
+        let list =
+            parse_exists("{1/2, -3, 13074/5399}\n{2, -1/5, 13074/5399}{-7/3, 4, 13074/5399}\n")
+                .unwrap();
         assert_eq!(list.points.len(), 3);
         assert_eq!(list.lines, 2);
         assert_eq!(list.glued_lines, 1);
         assert_eq!(list.points[2][0], rational("-7/3"));
-        let inventory = parse_hash_inventory("<|\n{1/2,-3,13074/5399}->\"12345\",\n{-1/10, -1/25, -1/50}->\"99\"\n|>\n").unwrap();
+        let inventory = parse_hash_inventory(
+            "<|\n{1/2,-3,13074/5399}->\"12345\",\n{-1/10, -1/25, -1/50}->\"99\"\n|>\n",
+        )
+        .unwrap();
         assert_eq!(inventory.len(), 2);
         assert_eq!(inventory[1].1, "99");
         assert_eq!(inventory[1].0[2], rational("-1/50"));
@@ -1604,7 +1626,12 @@ mod tests {
         assert_eq!(floor_log2(&rational("3")), 1);
         assert_eq!(floor_log2(&rational("1/2")), -1);
         assert_eq!(floor_log2(&rational("3/8")), -2);
-        assert_eq!(floor_log2(&rational("1357375274338501/10000000000000000000000000000000000000000000")), -93);
+        assert_eq!(
+            floor_log2(&rational(
+                "1357375274338501/10000000000000000000000000000000000000000000"
+            )),
+            -93
+        );
     }
 
     #[test]
@@ -1623,12 +1650,27 @@ mod tests {
             );
         }
         let sheets = |x: &str, y: &str| physical_root_sheets(Family::Nonplanar, &point(x, y));
-        assert_eq!(sheets(s, u), vec![false, true, false, false, false, false, false, false]);
-        assert_eq!(sheets(s, t), vec![false, true, false, false, false, false, false, false]);
-        assert_eq!(sheets(u, t), vec![false, true, true, false, false, false, false, false]);
-        assert_eq!(sheets(t, s), vec![false, true, false, false, false, false, true, false]);
+        assert_eq!(
+            sheets(s, u),
+            vec![false, true, false, false, false, false, false, false]
+        );
+        assert_eq!(
+            sheets(s, t),
+            vec![false, true, false, false, false, false, false, false]
+        );
+        assert_eq!(
+            sheets(u, t),
+            vec![false, true, true, false, false, false, false, false]
+        );
+        assert_eq!(
+            sheets(t, s),
+            vec![false, true, false, false, false, false, true, false]
+        );
         // Euclidean points are on the principal sheet of every root.
         let anchor = [rational("-1/10"), rational("-1/5"), rational("-1")];
-        assert_eq!(physical_root_sheets(Family::Nonplanar, &anchor), vec![false; 8]);
+        assert_eq!(
+            physical_root_sheets(Family::Nonplanar, &anchor),
+            vec![false; 8]
+        );
     }
 }

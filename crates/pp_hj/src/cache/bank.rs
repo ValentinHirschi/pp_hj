@@ -178,7 +178,8 @@ impl Store {
         codec::put_identity(&mut key, self.family, &head.point, head.sheets);
         if let Some(&id) = self.keys.get(&key) {
             let existing = &mut self.entries[id as usize];
-            if existing.check == check || !supersedes((&head, &check), (&existing.head, &existing.check))
+            if existing.check == check
+                || !supersedes((&head, &check), (&existing.head, &existing.check))
             {
                 return Ok(InsertOutcome::Kept);
             }
@@ -255,6 +256,7 @@ impl Store {
             let head = &self.entries[id as usize].head;
             head.verified_digits >= query.min_verified_digits
                 && sheets.is_none_or(|mask| mask == head.sheets)
+                && (!query.same_b || head.point[2] == target[2])
         };
         let approximate = coordinates_of(target);
         let candidates: Vec<u32> = if approximate.iter().all(|x| x.is_finite()) {
@@ -275,7 +277,9 @@ impl Store {
                 let radius = (worst + 2.0e-14 * (norm + worst)) * (1.0 + 1.0e-13);
                 let radius2 = radius * radius;
                 let mut inside: Vec<Candidate> = Vec::new();
-                index.tree.within(&approximate, radius2, &accept, &mut inside);
+                index
+                    .tree
+                    .within(&approximate, radius2, &accept, &mut inside);
                 let mut ids: Vec<u32> = inside.into_iter().map(|c| c.id).collect();
                 for &id in &index.ids[index.indexed..] {
                     if distance2(&approximate, &self.entries[id as usize].coordinates) <= radius2
@@ -293,7 +297,12 @@ impl Store {
         };
         let mut ranked: Vec<(Rational, u32)> = candidates
             .into_iter()
-            .map(|id| (squared_distance(target, &self.entries[id as usize].head.point), id))
+            .map(|id| {
+                (
+                    squared_distance(target, &self.entries[id as usize].head.point),
+                    id,
+                )
+            })
             .collect();
         ranked.sort_by(|a, b| self.rank(a, b));
         ranked.truncate(query.limit);
@@ -303,7 +312,10 @@ impl Store {
     /// Order of two candidates: exact distance, then more verified digits, then the
     /// point itself and the sheets, so that the order never depends on insertion.
     fn rank(&self, a: &(Rational, u32), b: &(Rational, u32)) -> Ordering {
-        let (x, y) = (&self.entries[a.1 as usize].head, &self.entries[b.1 as usize].head);
+        let (x, y) = (
+            &self.entries[a.1 as usize].head,
+            &self.entries[b.1 as usize].head,
+        );
         a.0.cmp(&b.0)
             .then(y.verified_digits.cmp(&x.verified_digits))
             .then_with(|| x.point.cmp(&y.point))
@@ -314,7 +326,10 @@ impl Store {
     fn canonical_order(&self) -> Vec<u32> {
         let mut ids: Vec<u32> = (0..self.entries.len() as u32).collect();
         ids.sort_by(|&a, &b| {
-            let (x, y) = (&self.entries[a as usize].head, &self.entries[b as usize].head);
+            let (x, y) = (
+                &self.entries[a as usize].head,
+                &self.entries[b as usize].head,
+            );
             x.point.cmp(&y.point).then(x.sheets.cmp(&y.sheets))
         });
         ids
@@ -330,6 +345,9 @@ pub struct Query {
     pub min_verified_digits: u32,
     /// When set, only records on exactly these root sheets are considered.
     pub root_sheets: Option<Vec<bool>>,
+    /// When set, only records with exactly the `b` of the target are considered, i.e.
+    /// starting points from which `b` need not be transported.
+    pub same_b: bool,
 }
 
 impl Default for Query {
@@ -338,6 +356,7 @@ impl Default for Query {
             limit: 1,
             min_verified_digits: 0,
             root_sheets: None,
+            same_b: false,
         }
     }
 }
@@ -573,7 +592,11 @@ impl PointBank {
         let mut paths = Vec::new();
         for entry in std::fs::read_dir(directory.as_ref())? {
             let path = entry?.path();
-            if path.extension().is_some_and(|e| e == format::FILE_EXTENSION) && path.is_file() {
+            if path
+                .extension()
+                .is_some_and(|e| e == format::FILE_EXTENSION)
+                && path.is_file()
+            {
                 paths.push(path);
             }
         }
@@ -638,7 +661,10 @@ impl PointBank {
             store.register_string(text).map_err(context)?;
         }
         for (record, blob) in index.records.into_iter().zip(blobs) {
-            match store.add(record.head, record.check, blob).map_err(context)? {
+            match store
+                .add(record.head, record.check, blob)
+                .map_err(context)?
+            {
                 InsertOutcome::Added => report.added += 1,
                 InsertOutcome::Replaced => report.replaced += 1,
                 InsertOutcome::Kept => report.kept += 1,
@@ -681,9 +707,7 @@ impl PointBank {
             file_bytes,
             damage: match end {
                 ScanEnd::Clean => None,
-                ScanEnd::Damaged { offset, reason } => {
-                    Some(format!("{reason} at offset {offset}"))
-                }
+                ScanEnd::Damaged { offset, reason } => Some(format!("{reason} at offset {offset}")),
             },
         };
         let mut store = self.write(family);
@@ -772,7 +796,9 @@ impl PointBank {
         })
         .map_err(context)?;
         if let ScanEnd::Damaged { offset, reason } = end {
-            return Err(context(Error::Cache(format!("{reason} at offset {offset}"))));
+            return Err(context(Error::Cache(format!(
+                "{reason} at offset {offset}"
+            ))));
         }
         if position != index.records.len() || text_order != index.strings {
             return Err(context(Error::Cache(
@@ -808,7 +834,11 @@ impl PointBank {
             let mut writer = BankWriter::create(file, family)?;
             for item in &snapshot {
                 writer.add_string(&item.text)?;
-                writer.add_record(&item.blob.fetch(&item.check)?, item.head.clone(), item.check)?;
+                writer.add_record(
+                    &item.blob.fetch(&item.check)?,
+                    item.head.clone(),
+                    item.check,
+                )?;
             }
             let records = writer.record_count();
             let (_, file_bytes) = writer.finish()?;
@@ -902,7 +932,11 @@ impl PointBank {
         let before = writer.record_count();
         for item in wanted {
             writer.add_string(&item.text)?;
-            writer.add_record(&item.blob.fetch(&item.check)?, item.head.clone(), item.check)?;
+            writer.add_record(
+                &item.blob.fetch(&item.check)?,
+                item.head.clone(),
+                item.check,
+            )?;
         }
         let records_in_file = writer.record_count();
         let (file, file_bytes) = writer.finish()?;
@@ -1026,7 +1060,11 @@ impl PointBank {
                 .into_iter()
                 .map(|(_, id)| {
                     let entry = &store.entries[id as usize];
-                    (entry.blob.clone(), entry.check, store.text(entry.head.provenance))
+                    (
+                        entry.blob.clone(),
+                        entry.check,
+                        store.text(entry.head.provenance),
+                    )
                 })
                 .collect()
         };
@@ -1070,12 +1108,21 @@ impl PointBank {
             codec::canonical_rational(&point[2]),
         ];
         let mut key = Vec::new();
-        codec::put_identity(&mut key, family, &canonical, codec::sheets_mask(root_sheets));
+        codec::put_identity(
+            &mut key,
+            family,
+            &canonical,
+            codec::sheets_mask(root_sheets),
+        );
         let item = {
             let store = self.read(family);
             store.keys.get(&key).map(|&id| {
                 let entry = &store.entries[id as usize];
-                (entry.blob.clone(), entry.check, store.text(entry.head.provenance))
+                (
+                    entry.blob.clone(),
+                    entry.check,
+                    store.text(entry.head.provenance),
+                )
             })
         };
         match item {
@@ -1102,7 +1149,10 @@ impl PointBank {
 
     /// Number of records of both families.
     pub fn total_len(&self) -> usize {
-        FAMILIES.iter().map(|&family| self.read(family).entries.len()).sum()
+        FAMILIES
+            .iter()
+            .map(|&family| self.read(family).entries.len())
+            .sum()
     }
 
     /// Counts of the records of `family` by boson mass ratio, chamber, accuracy,

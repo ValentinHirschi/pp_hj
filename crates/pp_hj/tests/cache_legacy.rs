@@ -27,7 +27,9 @@ use pp_hj::cache::legacy::{
     legacy_family_name, legacy_grid_bits, legacy_provenance, legacy_record, parse_bclist,
     parse_hash_inventory, physical_root_sheets,
 };
-use pp_hj::cache::{FAMILIES, PointBank, family_name, format_rational, json, parse_rational, record_bits};
+use pp_hj::cache::{
+    FAMILIES, PointBank, family_name, format_rational, json, parse_rational, record_bits,
+};
 use pp_hj::ew::{BoundaryRecord, BoundarySource, Family};
 use pp_hj::symbolica::domains::backend::float::RoundingDirection;
 use pp_hj::symbolica::domains::float::Float;
@@ -81,7 +83,10 @@ fn power_of_ten(exponent: i64) -> Rational {
 /// The exact value of a decimal string such as `-12.5`, `3.4E-99` or `1.6*^-27`, and the
 /// power of ten of its last written digit.
 fn decimal(text: &str) -> (Rational, i64) {
-    let (mantissa, exponent) = match text.split_once("*^").or_else(|| text.split_once(['E', 'e'])) {
+    let (mantissa, exponent) = match text
+        .split_once("*^")
+        .or_else(|| text.split_once(['E', 'e']))
+    {
         Some((mantissa, exponent)) => (mantissa, exponent.parse::<i64>().unwrap()),
         None => (text, 0),
     };
@@ -109,7 +114,11 @@ fn abs(value: Rational) -> Rational {
 fn random_number(rng: &mut Rng) -> (String, Rational) {
     let digits: String = (0..40 + rng.below(40))
         .map(|index| {
-            let digit = if index == 0 { 1 + rng.below(9) } else { rng.below(10) };
+            let digit = if index == 0 {
+                1 + rng.below(9)
+            } else {
+                rng.below(10)
+            };
             char::from(b'0' + digit as u8)
         })
         .collect();
@@ -237,7 +246,10 @@ fn assert_record_matches(
     let (grid_bits, error) = error_of(delta, options);
     let half_step = Rational::new(Integer::one(), Integer::one() << (grid_bits + 1) as u64);
     assert_eq!(record.verified_digits, 24);
-    assert_eq!(record.root_sheets, physical_root_sheets(record.family, &record.point));
+    assert_eq!(
+        record.root_sheets,
+        physical_root_sheets(record.family, &record.point)
+    );
     for (order, row) in rows.iter().enumerate() {
         for (master, (re, im, exact)) in row.iter().enumerate() {
             let stored = &record.coefficients[order][master];
@@ -263,7 +275,8 @@ fn a_small_grid_directory_is_converted() {
     let grid = scratch.0.join(name);
     std::fs::create_dir_all(grid.join("BClist/backup")).unwrap();
     std::fs::create_dir_all(grid.join("Exists")).unwrap();
-    let point = |s: &str, t: &str, b: Rational| [parse_rational(s).unwrap(), parse_rational(t).unwrap(), b];
+    let point =
+        |s: &str, t: &str, b: Rational| [parse_rational(s).unwrap(), parse_rational(t).unwrap(), b];
     let listed_w = point("7971503245/51071474", "-2233407629/25953770", legacy_b_w());
     let listed_z = point("-2760486785/41279998", "5130094459/42294614", legacy_b_z());
     let glued_z = point("-13/7", "-5/11", legacy_b_z());
@@ -307,7 +320,12 @@ fn a_small_grid_directory_is_converted() {
     std::fs::write(bclist_path(family, &grid, "77"), stray_text).unwrap();
     std::fs::write(grid.join("BClist/notes.txt"), "not a grid file").unwrap();
     let line = |p: &[Rational; 3]| {
-        format!("{{{}, {}, {}}}", format_rational(&p[0]), format_rational(&p[1]), format_rational(&p[2]))
+        format!(
+            "{{{}, {}, {}}}",
+            format_rational(&p[0]),
+            format_rational(&p[1]),
+            format_rational(&p[2])
+        )
     };
     std::fs::write(
         grid.join(format!("Exists/Exists_BClist_{name}_pWlist.txt")),
@@ -330,7 +348,10 @@ fn a_small_grid_directory_is_converted() {
     let report = convert_grid(family, &grid, Some(&inventory_path), &options, &bank).unwrap();
     assert_eq!((report.files, report.converted), (6, 5));
     assert_eq!(report.skipped.len(), 1);
-    assert_eq!(report.skipped[0].0, format!("BClist_{name}_p713435753044295829.txt"));
+    assert_eq!(
+        report.skipped[0].0,
+        format!("BClist_{name}_p713435753044295829.txt")
+    );
     assert!(report.skipped[0].1.contains("symbolic entry"));
     assert_eq!(
         report.by_listing,
@@ -341,12 +362,24 @@ fn a_small_grid_directory_is_converted() {
             (Listing::Unlisted, 1)
         ])
     );
-    assert_eq!(report.exists_points, BTreeMap::from([("W".into(), 2), ("Z".into(), 2), ("plain".into(), 1)]));
-    assert_eq!(report.glued_lines, BTreeMap::from([("W".into(), 0), ("Z".into(), 1), ("plain".into(), 0)]));
+    assert_eq!(
+        report.exists_points,
+        BTreeMap::from([("W".into(), 2), ("Z".into(), 2), ("plain".into(), 1)])
+    );
+    assert_eq!(
+        report.glued_lines,
+        BTreeMap::from([("W".into(), 0), ("Z".into(), 1), ("plain".into(), 0)])
+    );
     assert_eq!(report.listed_without_file, vec![missing.clone()]);
-    assert_eq!(report.files_not_in_inventory, vec![format!("BClist_{name}_p77.txt")]);
+    assert_eq!(
+        report.files_not_in_inventory,
+        vec![format!("BClist_{name}_p77.txt")]
+    );
     assert_eq!(report.outcomes, (5, 0, 0));
-    assert_eq!(report.delta_range, (1.6271224168565797e-27, 1.6271224168565797e-27));
+    assert_eq!(
+        report.delta_range,
+        (1.6271224168565797e-27, 1.6271224168565797e-27)
+    );
     assert_eq!(bank.len(family), 5);
     for info in bank.infos(family) {
         let record = bank.record(&info).unwrap().unwrap();
@@ -360,22 +393,43 @@ fn a_small_grid_directory_is_converted() {
             .provenance
             .to_string()
     };
-    assert_eq!(listing_of(&listed_w), legacy_provenance(family, Listing::ListedW, &options));
-    assert_eq!(listing_of(&glued_z), legacy_provenance(family, Listing::ListedZ, &options));
-    assert_eq!(listing_of(&unlisted), legacy_provenance(family, Listing::Unlisted, &options));
-    assert_eq!(listing_of(&anchor), legacy_provenance(family, Listing::Anchor, &options));
+    assert_eq!(
+        listing_of(&listed_w),
+        legacy_provenance(family, Listing::ListedW, &options)
+    );
+    assert_eq!(
+        listing_of(&glued_z),
+        legacy_provenance(family, Listing::ListedZ, &options)
+    );
+    assert_eq!(
+        listing_of(&unlisted),
+        legacy_provenance(family, Listing::Unlisted, &options)
+    );
+    assert_eq!(
+        listing_of(&anchor),
+        legacy_provenance(family, Listing::Anchor, &options)
+    );
 
     // Without an inventory every grid file of the directory is read.
     let everything = PointBank::new();
     let report = convert_grid(family, &grid, None, &options, &everything).unwrap();
-    assert_eq!((report.files, report.converted, report.skipped.len()), (7, 6, 1));
+    assert_eq!(
+        (report.files, report.converted, report.skipped.len()),
+        (7, 6, 1)
+    );
     assert!(report.files_not_in_inventory.is_empty());
 
     // An inventory that names another point for a file is an error, as is a file of the
     // other family.
     std::fs::write(&inventory_path, "<|\n{3,-1/3,13074/5399}->\"42\"\n|>\n").unwrap();
     assert!(matches!(
-        convert_grid(family, &grid, Some(&inventory_path), &options, &PointBank::new()),
+        convert_grid(
+            family,
+            &grid,
+            Some(&inventory_path),
+            &options,
+            &PointBank::new()
+        ),
         Err(Error::InvalidInput(_))
     ));
     let (planar_text, _) = synthetic_file(Family::Planar, &listed_w, delta, 9);
@@ -389,7 +443,11 @@ fn a_small_grid_directory_is_converted() {
 
 #[test]
 fn guard_bits_set_the_stored_precision() {
-    let point = [parse_rational("30").unwrap(), parse_rational("-10").unwrap(), legacy_b_w()];
+    let point = [
+        parse_rational("30").unwrap(),
+        parse_rational("-10").unwrap(),
+        legacy_b_w(),
+    ];
     let delta = "8.2*^-27";
     let (text, rows) = synthetic_file(Family::Planar, &point, delta, 17);
     let boundary = parse_bclist(&text).unwrap();
@@ -401,7 +459,10 @@ fn guard_bits_set_the_stored_precision() {
             digits_cap: 24,
         };
         // 8.2e-27 lies between 2^-87 and 2^-86.
-        assert_eq!(legacy_grid_bits(&delta, &options).unwrap(), i64::from(guard_bits) + 87);
+        assert_eq!(
+            legacy_grid_bits(&delta, &options).unwrap(),
+            i64::from(guard_bits) + 87
+        );
         let record = legacy_record(Family::Planar, &boundary, "test", &options).unwrap();
         assert_record_matches(&record, &rows, &delta, &options);
         pp_hj::cache::validate_record(&record).unwrap();
@@ -466,7 +527,9 @@ fn parser_reproduces_every_digit_of_the_rustflow_fixture() {
             .map(|x| parse_rational(x.as_str().unwrap()).unwrap())
             .collect();
         let start = <[Rational; 3]>::try_from(start).unwrap();
-        let hash = hashes[&family].get(&start).unwrap_or_else(|| panic!("{label}: point not in the inventory"));
+        let hash = hashes[&family]
+            .get(&start)
+            .unwrap_or_else(|| panic!("{label}: point not in the inventory"));
         let path = bclist_path(family, &grids.join(legacy_family_name(family)), hash);
         let boundary = parse_bclist(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(boundary.point, start, "{label}");
@@ -485,9 +548,16 @@ fn parser_reproduces_every_digit_of_the_rustflow_fixture() {
                 other => panic!("unknown germ {other}"),
             })
             .collect();
-        assert_eq!(physical_root_sheets(family, &start), germs, "{label}: root sheets");
+        assert_eq!(
+            physical_root_sheets(family, &start),
+            germs,
+            "{label}: root sheets"
+        );
         let record = legacy_record(family, &boundary, "fixture comparison", &options).unwrap();
-        assert_eq!(u64::from(record.verified_digits), case["source_verified_digits_cap"].as_u64().unwrap());
+        assert_eq!(
+            u64::from(record.verified_digits),
+            case["source_verified_digits_cap"].as_u64().unwrap()
+        );
         let values = case["source_values"].as_array().unwrap();
         assert_eq!(values.len(), 5);
         for (order, row) in values.iter().enumerate() {
@@ -511,38 +581,57 @@ fn parser_reproduces_every_digit_of_the_rustflow_fixture() {
                         // The reference has 100 significant digits (trailing zeros may
                         // not be written): agreement to half a unit of the 100th digit.
                         let leading = last_digit + written_digits(text) as i64 - 1;
-                        let half_unit =
-                            &power_of_ten(leading - 99) * &Rational::from((1i64, 2i64));
-                        assert!(difference <= half_unit, "{label} [{order}][{master}] {key}: {text}");
+                        let half_unit = &power_of_ten(leading - 99) * &Rational::from((1i64, 2i64));
+                        assert!(
+                            difference <= half_unit,
+                            "{label} [{order}][{master}] {key}: {text}"
+                        );
                         if written_digits(text) == 100 {
                             full_precision += 1;
                         }
                     }
                     // The same value through the floating-point route, at 400 bits.
                     let float = part.to_float(400).to_rational();
-                    assert!(abs(&float - &exact) * Rational::from(Integer::one() << 399u64) <= abs(exact.clone()));
+                    assert!(
+                        abs(&float - &exact) * Rational::from(Integer::one() << 399u64)
+                            <= abs(exact.clone())
+                    );
                     let rounded = &converted.to_rational() - &reference;
                     distance_squared += &(&rounded * &rounded);
                     compared += 1;
                 }
                 // The converted record agrees with the reference within its own error.
                 let error = record.errors[order][master].to_rational();
-                assert!(distance_squared <= &error * &error, "{label} [{order}][{master}]");
-                let reference_error = decimal(case["source_errors"][order][master].as_str().unwrap()).0;
-                assert_eq!(error.is_zero(), reference_error.is_zero(), "{label} [{order}][{master}]: exactness");
+                assert!(
+                    distance_squared <= &error * &error,
+                    "{label} [{order}][{master}]"
+                );
+                let reference_error =
+                    decimal(case["source_errors"][order][master].as_str().unwrap()).0;
+                assert_eq!(
+                    error.is_zero(),
+                    reference_error.is_zero(),
+                    "{label} [{order}][{master}]: exactness"
+                );
             }
         }
     }
     assert_eq!(compared, 2 * 4360);
-    assert!(full_precision > 5000, "{full_precision} parts were compared to 100 digits");
+    assert!(
+        full_precision > 5000,
+        "{full_precision} parts were compared to 100 digits"
+    );
 }
 
 fn legacy_banks() -> PointBank {
     let directory = environment("PPHJ_LEGACY_BANKS");
     let bank = PointBank::new();
     for family in FAMILIES {
-        bank.load_family(directory.join(format!("legacy_{}.pphj", family_name(family))), family)
-            .unwrap();
+        bank.load_family(
+            directory.join(format!("legacy_{}.pphj", family_name(family))),
+            family,
+        )
+        .unwrap();
     }
     bank
 }
@@ -558,12 +647,14 @@ fn converted_points_equal_the_legacy_inventory() {
     ] {
         let listed = inventory(family);
         assert_eq!(listed.len(), files);
-        let mut expected: HashSet<[Rational; 3]> = listed.into_iter().map(|(point, _)| point).collect();
+        let mut expected: HashSet<[Rational; 3]> =
+            listed.into_iter().map(|(point, _)| point).collect();
         assert_eq!(expected.len(), files, "inventory points are distinct");
         // The one documented exception: the symbolic boundary condition at the origin.
         assert!(expected.remove(&origin));
         let infos = bank.infos(family);
-        let converted: HashSet<[Rational; 3]> = infos.iter().map(|info| info.point.clone()).collect();
+        let converted: HashSet<[Rational; 3]> =
+            infos.iter().map(|info| info.point.clone()).collect();
         assert_eq!(converted.len(), infos.len(), "one record per point");
         assert_eq!(converted, expected);
         let by_b = bank.stats(family).by_b();
@@ -574,7 +665,10 @@ fn converted_points_equal_the_legacy_inventory() {
             assert_eq!(info.verified_digits, 24);
             assert!(info.max_error < 2.3e-26 && info.max_error > 0.0);
             assert_eq!(info.root_sheets, physical_root_sheets(family, &info.point));
-            assert!(info.provenance.starts_with("Legacy higgsew Mathematica boundary grid"));
+            assert!(
+                info.provenance
+                    .starts_with("Legacy higgsew Mathematica boundary grid")
+            );
         }
     }
 }
@@ -597,7 +691,10 @@ fn legacy_records_agree_with_the_native_seeds() {
             .unwrap_or_else(|| panic!("no legacy record at the seed point {:?}", seed.point));
         for order in 0..5 {
             for master in 0..seed.family.dimension() {
-                let (a, b) = (&old.coefficients[order][master], &seed.coefficients[order][master]);
+                let (a, b) = (
+                    &old.coefficients[order][master],
+                    &seed.coefficients[order][master],
+                );
                 let re = &a.re.to_rational() - &b.re.to_rational();
                 let im = &a.im.to_rational() - &b.im.to_rational();
                 let distance_squared = &(&re * &re) + &(&im * &im);

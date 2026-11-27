@@ -136,12 +136,7 @@ impl KdTree {
     }
 
     /// Offer every accepted point that can still improve `best`.
-    pub(crate) fn nearest(
-        &self,
-        target: &[f64; 3],
-        accept: &dyn Fn(u32) -> bool,
-        best: &mut Best,
-    ) {
+    pub(crate) fn nearest(&self, target: &[f64; 3], accept: &dyn Fn(u32) -> bool, best: &mut Best) {
         self.nearest_in(0, self.points.len(), target, accept, best);
     }
 

@@ -141,8 +141,14 @@ fn record_from_bundle(entry: &BundleRecord) -> Result<BoundaryRecord> {
         || entry.leading_power != 0
         || entry.coefficients.len() != EPSILON_ORDERS
         || entry.comparison_errors.len() != EPSILON_ORDERS
-        || entry.coefficients.iter().any(|row| row.len() != family.dimension())
-        || entry.comparison_errors.iter().any(|row| row.len() != family.dimension())
+        || entry
+            .coefficients
+            .iter()
+            .any(|row| row.len() != family.dimension())
+        || entry
+            .comparison_errors
+            .iter()
+            .any(|row| row.len() != family.dimension())
     {
         return Err(context(invalid(
             "dimension, leading power or coefficient shape does not match the family",
@@ -422,7 +428,9 @@ pub fn check_manifest(manifest: impl AsRef<Path>, bundle: impl AsRef<Path>) -> R
     let document: serde_json::Value = serde_json::from_str(&text)
         .map_err(|error| invalid(format!("malformed manifest: {error}")))?;
     if document["schema"] != MANIFEST_SCHEMA {
-        return Err(Error::Cache("unsupported seed-bundle manifest schema".into()));
+        return Err(Error::Cache(
+            "unsupported seed-bundle manifest schema".into(),
+        ));
     }
     let digest = hex(&Sha256::digest(std::fs::read(bundle.as_ref())?));
     if document["sha256"] != digest.as_str() {

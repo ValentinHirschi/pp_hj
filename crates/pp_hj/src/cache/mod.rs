@@ -37,6 +37,8 @@
 //! does not change its value). [`normalize_precision`] applies the same normalisation to
 //! a record in memory.
 
+#![warn(missing_docs)]
+
 use std::fmt;
 
 use symbolica::domains::float::{Complex, Float};
@@ -137,9 +139,9 @@ pub fn parse_rational(text: &str) -> Result<Rational> {
                 "'{text}' is not an exact rational number"
             )));
         }
-        digits.parse::<Integer>().map_err(|_| {
-            Error::InvalidInput(format!("'{text}' is not an exact rational number"))
-        })
+        digits
+            .parse::<Integer>()
+            .map_err(|_| Error::InvalidInput(format!("'{text}' is not an exact rational number")))
     };
     let (numerator, denominator) = match text.split_once('/') {
         Some((n, d)) => (integer(n.trim())?, integer(d.trim())?),
@@ -187,7 +189,11 @@ impl Chamber {
         }
         let mut key = 0u16;
         for (position, value) in signs.iter().enumerate() {
-            let code = if position == 5 && !has_sixth { 3 } else { (value + 1) as u16 };
+            let code = if position == 5 && !has_sixth {
+                3
+            } else {
+                (value + 1) as u16
+            };
             key |= code << (2 * position);
         }
         Chamber(key)
@@ -302,9 +308,10 @@ pub fn records_identical(a: &BoundaryRecord, b: &BoundaryRecord) -> bool {
         && a.coefficients.iter().zip(&b.coefficients).all(|(x, y)| {
             x.len() == y.len() && x.iter().zip(y).all(|(p, q)| complex_identical(p, q))
         })
-        && a.errors.iter().zip(&b.errors).all(|(x, y)| {
-            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| float_identical(p, q))
-        })
+        && a.errors
+            .iter()
+            .zip(&b.errors)
+            .all(|(x, y)| x.len() == y.len() && x.iter().zip(y).all(|(p, q)| float_identical(p, q)))
 }
 
 /// Replace every error estimate of `record` by an upper bound with a mantissa of at most
@@ -320,9 +327,9 @@ pub fn compact_errors(record: &mut BoundaryRecord, mantissa_bits: u32) -> Result
         ));
     }
     for error in record.errors.iter_mut().flatten() {
-        let exact = error.try_to_rational().ok_or_else(|| {
-            Error::InvalidInput("error estimate is not a finite number".into())
-        })?;
+        let exact = error
+            .try_to_rational()
+            .ok_or_else(|| Error::InvalidInput("error estimate is not a finite number".into()))?;
         *error = Float::from_rational_round(
             &exact,
             mantissa_bits,

@@ -185,8 +185,7 @@ pub(crate) fn put_rational(out: &mut Vec<u8>, value: &Rational) {
 /// equal points always have equal encodings.
 pub(crate) fn read_rational(reader: &mut Reader<'_>) -> Result<Rational> {
     let numerator = read_signed_integer(reader)?;
-    let length =
-        usize::try_from(reader.varint()?).map_err(|_| corrupt("denominator too long"))?;
+    let length = usize::try_from(reader.varint()?).map_err(|_| corrupt("denominator too long"))?;
     if length == 0 || length > MAX_INTEGER_BYTES {
         return Err(corrupt("denominator of a coordinate is zero or too long"));
     }
@@ -348,8 +347,7 @@ fn read_dyadic<'a>(reader: &mut Reader<'a>, exponent_base: i64) -> Result<(bool,
     }
     let negative = tag & 1 == 1;
     let length = if tag >= 254 {
-        let length =
-            usize::try_from(reader.varint()?).map_err(|_| corrupt("mantissa too long"))?;
+        let length = usize::try_from(reader.varint()?).map_err(|_| corrupt("mantissa too long"))?;
         if length <= 126 || length > (MAX_BITS as usize).div_ceil(8) {
             return Err(corrupt("mantissa length is not canonical or too long"));
         }
@@ -394,7 +392,9 @@ pub(crate) fn sheets_mask(sheets: &[bool]) -> u32 {
     sheets
         .iter()
         .enumerate()
-        .fold(0u32, |mask, (k, &opposite)| mask | (u32::from(opposite) << k))
+        .fold(0u32, |mask, (k, &opposite)| {
+            mask | (u32::from(opposite) << k)
+        })
 }
 
 /// Unpack a bit mask into the sheets of the `family` roots.
@@ -608,7 +608,9 @@ fn unpack_indices(reader: &mut Reader<'_>, count: usize, width: u32) -> Result<V
             let bytes = reader.bytes(count.div_ceil(per_byte))?;
             for position in 0..count {
                 let byte = bytes[position / per_byte];
-                indices.push(u32::from(byte >> ((position % per_byte) as u32 * width) & mask));
+                indices.push(u32::from(
+                    byte >> ((position % per_byte) as u32 * width) & mask,
+                ));
             }
             let used = count % per_byte;
             if used != 0 && bytes[bytes.len() - 1] >> (used as u32 * width) != 0 {
@@ -938,7 +940,10 @@ mod tests {
                 read_dyadic(&mut reader, dyadic.exponent - 3).unwrap();
             assert!(reader.is_finished());
             let back = float_of(negative, mantissa, exponent, value.prec()).unwrap();
-            assert!(super::super::float_identical(value, &back), "{value:?} != {back:?}");
+            assert!(
+                super::super::float_identical(value, &back),
+                "{value:?} != {back:?}"
+            );
         }
         assert!(dyadic_of(&Float::with_val(53, f64::NAN)).is_err());
         assert!(dyadic_of(&Float::with_val(53, f64::INFINITY)).is_err());

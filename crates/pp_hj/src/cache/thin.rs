@@ -62,7 +62,11 @@ impl CrossingGroup {
         let [first, second, b] = point;
         let third = &(b - first) - second;
         let four_minus_b = &Rational::from(4) - b;
-        (sign(first) < 0 && sign(second) < 0 && sign(&third) > 0 && sign(b) > 0 && sign(&four_minus_b) > 0)
+        (sign(first) < 0
+            && sign(second) < 0
+            && sign(&third) > 0
+            && sign(b) > 0
+            && sign(&four_minus_b) > 0)
             .then(|| CrossingGroup {
                 b: b.clone(),
                 s: third,
@@ -141,9 +145,11 @@ pub fn grouping(bank: &PointBank) -> Grouping {
     let mut incomplete = Vec::new();
     for group in candidates {
         let crossings = group.crossings();
-        let all_present = present
-            .iter()
-            .all(|&family| crossings.iter().all(|point| bytes_at[family].contains_key(point)));
+        let all_present = present.iter().all(|&family| {
+            crossings
+                .iter()
+                .all(|point| bytes_at[family].contains_key(point))
+        });
         if all_present {
             complete.push(group);
         } else {
@@ -158,7 +164,12 @@ pub fn grouping(bank: &PointBank) -> Grouping {
             let crossings = group.crossings();
             present
                 .iter()
-                .map(|&family| crossings.iter().map(|point| bytes_at[family][point]).sum::<u64>())
+                .map(|&family| {
+                    crossings
+                        .iter()
+                        .map(|point| bytes_at[family][point])
+                        .sum::<u64>()
+                })
                 .sum()
         })
         .collect();
@@ -310,7 +321,10 @@ pub fn plan(bank: &PointBank, options: &ThinOptions) -> Result<ThinPlan> {
     }
 
     loop {
-        if options.max_groups.is_some_and(|limit| chosen.iter().filter(|&&c| c).count() >= limit) {
+        if options
+            .max_groups
+            .is_some_and(|limit| chosen.iter().filter(|&&c| c).count() >= limit)
+        {
             break;
         }
         // The farthest group; an uncovered cell (infinite distance) comes first and is
@@ -462,7 +476,10 @@ pub fn coverage(full: &PointBank, thinned: &PointBank) -> CoverageReport {
     let retained = grouping(thinned).complete;
     let mut by_cell: HashMap<(Rational, i8, i8), Vec<[f64; 2]>> = HashMap::new();
     for group in &retained {
-        by_cell.entry(group.cell()).or_default().push(group.coordinates());
+        by_cell
+            .entry(group.cell())
+            .or_default()
+            .push(group.coordinates());
     }
     let mut uncovered_groups = 0;
     let mut log_distances = Vec::with_capacity(full_groups.len());
@@ -494,19 +511,23 @@ pub fn coverage(full: &PointBank, thinned: &PointBank) -> CoverageReport {
         for info in &infos {
             by_b.entry(info.point[2].clone()).or_default().push(info);
         }
+        let mut retained_counts: HashMap<(Rational, Chamber), usize> = HashMap::new();
+        for info in thinned.infos(family) {
+            *retained_counts
+                .entry((info.point[2].clone(), info.chamber))
+                .or_insert(0) += 1;
+        }
+        let same_boson = Query {
+            limit: 1,
+            same_b: true,
+            ..Query::default()
+        };
         for (b, members) in by_b {
-            let same_boson = thinned
-                .filtered(|info| info.family == family && info.point[2] == b)
-                .expect("a subset of a consistent bank is consistent");
-            let mut retained_counts: HashMap<Chamber, usize> = HashMap::new();
-            for info in same_boson.infos(family) {
-                *retained_counts.entry(info.chamber).or_insert(0) += 1;
-            }
             let nearest: Vec<Option<(f64, f64)>> = members
                 .par_iter()
                 .map(|info| {
-                    same_boson
-                        .nearest_info(family, &info.point, &Query::nearest(1))
+                    thinned
+                        .nearest_info(family, &info.point, &same_boson)
                         .first()
                         .map(|(distance2, _)| {
                             let distance = distance2.to_f64().sqrt();
@@ -534,7 +555,10 @@ pub fn coverage(full: &PointBank, thinned: &PointBank) -> CoverageReport {
                     b: b.clone(),
                     chamber,
                     records,
-                    retained: retained_counts.get(&chamber).copied().unwrap_or(0),
+                    retained: retained_counts
+                        .get(&(b.clone(), chamber))
+                        .copied()
+                        .unwrap_or(0),
                     distance: Quantiles::of(distances),
                     relative_distance: Quantiles::of(relatives),
                 });

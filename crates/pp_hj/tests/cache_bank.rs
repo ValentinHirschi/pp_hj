@@ -95,7 +95,12 @@ fn physical_point(rng: &mut Rng, b: &Rational) -> CrossingGroup {
 }
 
 /// A record with pseudo-random values that satisfies its own accuracy claim.
-fn synthetic_record(family: Family, point: [Rational; 3], seed: u64, digits: u32) -> BoundaryRecord {
+fn synthetic_record(
+    family: Family,
+    point: [Rational; 3],
+    seed: u64,
+    digits: u32,
+) -> BoundaryRecord {
     let mut rng = Rng(seed);
     let error = 10f64.powi(-(digits as i32) - 1);
     let mut coefficients = Vec::new();
@@ -116,7 +121,10 @@ fn synthetic_record(family: Family, point: [Rational; 3], seed: u64, digits: u32
             } else {
                 Float::with_val(53, error)
             });
-            row.push(Complex::new(Float::with_val(64, re), Float::with_val(64, im)));
+            row.push(Complex::new(
+                Float::with_val(64, re),
+                Float::with_val(64, im),
+            ));
         }
         coefficients.push(row);
         errors.push(row_errors);
@@ -137,7 +145,11 @@ fn synthetic_groups(seed: u64, count: usize) -> Vec<CrossingGroup> {
     let mut rng = Rng(seed);
     (0..count)
         .map(|index| {
-            let b = if index % 2 == 0 { legacy_b_w() } else { legacy_b_z() };
+            let b = if index % 2 == 0 {
+                legacy_b_w()
+            } else {
+                legacy_b_z()
+            };
             physical_point(&mut rng, &b)
         })
         .collect()
@@ -169,7 +181,10 @@ fn squared_distance(a: &[Rational; 3], b: &[Rational; 3]) -> Rational {
 }
 
 fn sheet_mask(sheets: &[bool]) -> u32 {
-    sheets.iter().enumerate().fold(0, |mask, (k, &opposite)| mask | (u32::from(opposite) << k))
+    sheets
+        .iter()
+        .enumerate()
+        .fold(0, |mask, (k, &opposite)| mask | (u32::from(opposite) << k))
 }
 
 /// The exhaustive exact search that `nearest` must reproduce.
@@ -224,7 +239,11 @@ fn search_targets(infos: &[RecordInfo], seed: u64, count: usize) -> Vec<[Rationa
                 }
             }
             _ => {
-                let b = if rng.below(2) == 0 { legacy_b_w() } else { legacy_b_z() };
+                let b = if rng.below(2) == 0 {
+                    legacy_b_w()
+                } else {
+                    legacy_b_z()
+                };
                 let group = physical_point(&mut rng, &b);
                 group.crossings()[rng.below(4)].clone()
             }
@@ -234,7 +253,10 @@ fn search_targets(infos: &[RecordInfo], seed: u64, count: usize) -> Vec<[Rationa
 
 /// A pool of eight worker threads: the tests must not occupy a shared host.
 fn workers() -> rayon::ThreadPool {
-    rayon::ThreadPoolBuilder::new().num_threads(8).build().unwrap()
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(8)
+        .build()
+        .unwrap()
 }
 
 fn assert_search_matches_brute_force(bank: &PointBank, family: Family, seed: u64, count: usize) {
@@ -252,12 +274,16 @@ fn assert_search_matches_brute_force(bank: &PointBank, family: Family, seed: u64
                     .into_iter()
                     .map(|(distance, info)| (distance, info.point, info.root_sheets))
                     .collect();
-                (found != expected)
-                    .then(|| format!("target {target:?}: {found:?} != {expected:?}"))
+                (found != expected).then(|| format!("target {target:?}: {found:?} != {expected:?}"))
             })
             .collect()
     });
-    assert!(mismatches.is_empty(), "{} mismatches, first: {}", mismatches.len(), mismatches[0]);
+    assert!(
+        mismatches.is_empty(),
+        "{} mismatches, first: {}",
+        mismatches.len(),
+        mismatches[0]
+    );
     // The records returned through the trait are the ones the metadata search names.
     for target in targets.iter().take(20) {
         let records = bank.nearest(family, target, limit).unwrap();
@@ -273,7 +299,12 @@ fn assert_search_matches_brute_force(bank: &PointBank, family: Family, seed: u64
 
 fn synthetic_bank(seed: u64, groups: usize) -> PointBank {
     let bank = PointBank::new();
-    insert_groups(&bank, &synthetic_groups(seed, groups), &FAMILIES, 1000 * seed);
+    insert_groups(
+        &bank,
+        &synthetic_groups(seed, groups),
+        &FAMILIES,
+        1000 * seed,
+    );
     bank
 }
 
@@ -306,8 +337,14 @@ fn chambers_follow_the_signs_of_the_invariants() {
     // 4 - b + s changes sign at s = b - 4, which splits the non-planar chambers only.
     let near = [exact(-1.0), exact(-0.5), b.clone()];
     let far = [exact(-3.0), exact(-0.5), b.clone()];
-    assert_eq!(Chamber::of(Family::Planar, &near), Chamber::of(Family::Planar, &far));
-    assert_ne!(Chamber::of(Family::Nonplanar, &near), Chamber::of(Family::Nonplanar, &far));
+    assert_eq!(
+        Chamber::of(Family::Planar, &near),
+        Chamber::of(Family::Planar, &far)
+    );
+    assert_ne!(
+        Chamber::of(Family::Nonplanar, &near),
+        Chamber::of(Family::Nonplanar, &far)
+    );
     assert_eq!(Chamber::of(Family::Nonplanar, &near).signs().1, Some(1));
     assert_eq!(Chamber::of(Family::Nonplanar, &far).signs().1, Some(-1));
     let euclidean = [exact(-0.1), exact(-0.2), exact(-1.0)];
@@ -326,7 +363,12 @@ fn save_and_load_round_trip_is_bit_exact_and_deterministic() {
     insert_groups(&bank, &groups, &FAMILIES, 500);
     // Records with unusual content: mixed precisions, large and tiny magnitudes, signed
     // zeros, distinct errors for every coefficient.
-    let mut special = synthetic_record(Family::Nonplanar, [exact(-0.1), exact(-0.2), exact(-1.0)], 77, 30);
+    let mut special = synthetic_record(
+        Family::Nonplanar,
+        [exact(-0.1), exact(-0.2), exact(-1.0)],
+        77,
+        30,
+    );
     for (index, value) in special.coefficients.iter_mut().flatten().enumerate() {
         let third = Rational::from((1i64 + index as i64, 3i64));
         value.re = Float::from_rational_round(
@@ -386,7 +428,12 @@ fn save_and_load_round_trip_is_bit_exact_and_deterministic() {
     for eager in [false, true] {
         let loaded = PointBank::new();
         for path in &files {
-            let report = if eager { loaded.load_eager(path) } else { loaded.load(path) }.unwrap();
+            let report = if eager {
+                loaded.load_eager(path)
+            } else {
+                loaded.load(path)
+            }
+            .unwrap();
             assert_eq!(report.added, report.records_in_file);
             assert_eq!(report.replaced + report.kept, 0);
         }
@@ -435,24 +482,44 @@ fn invalid_records_are_refused() {
     let good = synthetic_record(Family::Planar, point.clone(), 1, 15);
     let mut short = good.clone();
     short.coefficients[2].pop();
-    assert!(matches!(bank.insert_record(&short), Err(Error::InvalidInput(_))));
+    assert!(matches!(
+        bank.insert_record(&short),
+        Err(Error::InvalidInput(_))
+    ));
     let mut sheets = good.clone();
     sheets.root_sheets.push(false);
-    assert!(matches!(bank.insert_record(&sheets), Err(Error::InvalidInput(_))));
+    assert!(matches!(
+        bank.insert_record(&sheets),
+        Err(Error::InvalidInput(_))
+    ));
     let mut infinite = good.clone();
     infinite.coefficients[0][0].re = Float::with_val(64, f64::INFINITY);
-    assert!(matches!(bank.insert_record(&infinite), Err(Error::InvalidInput(_))));
+    assert!(matches!(
+        bank.insert_record(&infinite),
+        Err(Error::InvalidInput(_))
+    ));
     let mut negative = good.clone();
     negative.errors[1][1] = Float::with_val(53, -1.0e-30);
-    assert!(matches!(bank.insert_record(&negative), Err(Error::InvalidInput(_))));
+    assert!(matches!(
+        bank.insert_record(&negative),
+        Err(Error::InvalidInput(_))
+    ));
     // An error of 1e-3 on a coefficient of modulus below 1 contradicts 15 digits ...
     let mut overclaimed = good.clone();
-    overclaimed.coefficients[1][0] = Complex::new(Float::with_val(64, 0.5), Float::with_val(64, 0.0));
+    overclaimed.coefficients[1][0] =
+        Complex::new(Float::with_val(64, 0.5), Float::with_val(64, 0.0));
     overclaimed.errors[1][0] = Float::with_val(53, 1.0e-3);
-    assert!(matches!(bank.insert_record(&overclaimed), Err(Error::Accuracy(_))));
+    assert!(matches!(
+        bank.insert_record(&overclaimed),
+        Err(Error::Accuracy(_))
+    ));
     // ... but is consistent on a coefficient of modulus 1e13.
-    overclaimed.coefficients[1][0] = Complex::new(Float::with_val(64, 6.0e12), Float::with_val(64, -8.0e12));
-    assert_eq!(bank.insert_record(&overclaimed).unwrap(), InsertOutcome::Added);
+    overclaimed.coefficients[1][0] =
+        Complex::new(Float::with_val(64, 6.0e12), Float::with_val(64, -8.0e12));
+    assert_eq!(
+        bank.insert_record(&overclaimed).unwrap(),
+        InsertOutcome::Added
+    );
     assert_eq!(bank.total_len(), 1);
 }
 
@@ -465,7 +532,11 @@ fn the_more_accurate_record_wins_in_every_order() {
     for error in finer_errors.errors.iter_mut().flatten() {
         *error = Float::with_val(53, 1.0e-25);
     }
-    let get = |bank: &PointBank| bank.get(Family::Planar, &point, &fine.root_sheets).unwrap().unwrap();
+    let get = |bank: &PointBank| {
+        bank.get(Family::Planar, &point, &fine.root_sheets)
+            .unwrap()
+            .unwrap()
+    };
 
     let bank = PointBank::new();
     assert_eq!(bank.insert_record(&coarse).unwrap(), InsertOutcome::Added);
@@ -474,7 +545,10 @@ fn the_more_accurate_record_wins_in_every_order() {
     assert_eq!(bank.insert_record(&coarse).unwrap(), InsertOutcome::Kept);
     assert!(records_identical(&get(&bank), &fine));
     // Same verified digits: the smaller largest error wins.
-    assert_eq!(bank.insert_record(&finer_errors).unwrap(), InsertOutcome::Replaced);
+    assert_eq!(
+        bank.insert_record(&finer_errors).unwrap(),
+        InsertOutcome::Replaced
+    );
     assert_eq!(bank.insert_record(&fine).unwrap(), InsertOutcome::Kept);
     assert!(records_identical(&get(&bank), &finer_errors));
     assert_eq!(bank.len(Family::Planar), 1);
@@ -482,22 +556,29 @@ fn the_more_accurate_record_wins_in_every_order() {
     // The same point on other root sheets is a different record.
     let mut other_sheet = coarse.clone();
     other_sheet.root_sheets[0] = !other_sheet.root_sheets[0];
-    assert_eq!(bank.insert_record(&other_sheet).unwrap(), InsertOutcome::Added);
+    assert_eq!(
+        bank.insert_record(&other_sheet).unwrap(),
+        InsertOutcome::Added
+    );
     assert_eq!(bank.len(Family::Planar), 2);
     let on_sheet = Query {
         limit: 5,
-        min_verified_digits: 0,
         root_sheets: Some(other_sheet.root_sheets.clone()),
+        ..Query::default()
     };
-    let found = bank.nearest_query(Family::Planar, &point, &on_sheet).unwrap();
+    let found = bank
+        .nearest_query(Family::Planar, &point, &on_sheet)
+        .unwrap();
     assert_eq!(found.len(), 1);
     assert!(records_identical(&found[0], &other_sheet));
     let accurate = Query {
         limit: 5,
         min_verified_digits: 13,
-        root_sheets: None,
+        ..Query::default()
     };
-    let found = bank.nearest_query(Family::Planar, &point, &accurate).unwrap();
+    let found = bank
+        .nearest_query(Family::Planar, &point, &accurate)
+        .unwrap();
     assert_eq!(found.len(), 1);
     assert!(records_identical(&found[0], &finer_errors));
 
@@ -506,7 +587,9 @@ fn the_more_accurate_record_wins_in_every_order() {
     first.insert_record(&coarse).unwrap();
     let second = PointBank::new();
     second.insert_record(&fine).unwrap();
-    second.insert_record(&synthetic_record(Family::Nonplanar, point.clone(), 9, 15)).unwrap();
+    second
+        .insert_record(&synthetic_record(Family::Nonplanar, point.clone(), 9, 15))
+        .unwrap();
     let forward = PointBank::new();
     forward.extend(&first).unwrap();
     let report = forward.extend(&second).unwrap();
@@ -541,13 +624,18 @@ fn append_extends_a_file_without_rewriting_it() {
     insert_groups(&bank, &groups[3..], &[Family::Planar], 950);
     let improved_point = groups[0].crossings()[1].clone();
     let improved = synthetic_record(Family::Planar, improved_point.clone(), 4242, 18);
-    assert_eq!(bank.insert_record(&improved).unwrap(), InsertOutcome::Replaced);
+    assert_eq!(
+        bank.insert_record(&improved).unwrap(),
+        InsertOutcome::Replaced
+    );
     let second = bank.append(Family::Planar, &path).unwrap();
     assert_eq!((second.appended, second.records_in_file), (13, 25));
     let grown = std::fs::read(&path).unwrap();
     // Existing frames are kept byte for byte: everything before the old footer.
     let frames = u64::from_le_bytes(
-        original[original.len() - 48..original.len() - 40].try_into().unwrap(),
+        original[original.len() - 48..original.len() - 40]
+            .try_into()
+            .unwrap(),
     ) as usize;
     assert_eq!(grown[..frames], original[..frames]);
 
@@ -559,7 +647,10 @@ fn append_extends_a_file_without_rewriting_it() {
     assert_eq!(report.added, 24);
     assert_eq!(report.replaced + report.kept, 1);
     assert_eq!(loaded.len(Family::Planar), 24);
-    let back = loaded.get(Family::Planar, &improved_point, &improved.root_sheets).unwrap().unwrap();
+    let back = loaded
+        .get(Family::Planar, &improved_point, &improved.root_sheets)
+        .unwrap()
+        .unwrap();
     assert!(records_identical(&back, &improved));
 
     // Rewriting compacts the file: the superseded frame is gone.
@@ -567,12 +658,20 @@ fn append_extends_a_file_without_rewriting_it() {
     assert_eq!(loaded.save(Family::Planar, &compact).unwrap().records, 24);
     let direct = scratch.file("direct.pphj");
     bank.save(Family::Planar, &direct).unwrap();
-    assert_eq!(std::fs::read(&compact).unwrap(), std::fs::read(&direct).unwrap());
+    assert_eq!(
+        std::fs::read(&compact).unwrap(),
+        std::fs::read(&direct).unwrap()
+    );
 
     // A file of the other family cannot be extended with planar records.
     let other = scratch.file("nonplanar.pphj");
-    synthetic_bank(3, 1).save(Family::Nonplanar, &other).unwrap();
-    assert!(matches!(bank.append(Family::Planar, &other), Err(Error::Cache(_))));
+    synthetic_bank(3, 1)
+        .save(Family::Nonplanar, &other)
+        .unwrap();
+    assert!(matches!(
+        bank.append(Family::Planar, &other),
+        Err(Error::Cache(_))
+    ));
 }
 
 /// Load a file lazily and fetch every record. `Ok` carries the records by point.
@@ -603,14 +702,29 @@ fn corrupted_and_wrong_family_files_are_rejected() {
         PointBank::new().load_family(&path, Family::Nonplanar),
         Err(Error::Cache(_))
     ));
-    assert_eq!(PointBank::new().load_family(&path, family).unwrap().added, 8);
+    assert_eq!(
+        PointBank::new().load_family(&path, family).unwrap().added,
+        8
+    );
 
     // Flip one bit at a time across the whole file: the full check always notices, and a
     // lazy load either fails with a cache error or returns exactly the original records
     // (damage confined to the redundant copy of a provenance text).
     let damaged = scratch.file("damaged.pphj");
     let mut positions: Vec<usize> = (0..good.len()).step_by(41).collect();
-    positions.extend([8, 12, 13, 96, 127, 128, 129, 133, good.len() - 48, good.len() - 40, good.len() - 1]);
+    positions.extend([
+        8,
+        12,
+        13,
+        96,
+        127,
+        128,
+        129,
+        133,
+        good.len() - 48,
+        good.len() - 40,
+        good.len() - 1,
+    ]);
     let mut silent = 0;
     for &position in &positions {
         let mut bytes = good.clone();
@@ -627,19 +741,29 @@ fn corrupted_and_wrong_family_files_are_rejected() {
                 silent += 1;
                 assert_eq!(records.len(), originals.len());
                 for (record, original) in records.iter().zip(&originals) {
-                    assert!(records_identical(record, original), "wrong data after a bit flip at byte {position}");
+                    assert!(
+                        records_identical(record, original),
+                        "wrong data after a bit flip at byte {position}"
+                    );
                 }
             }
         }
     }
-    assert!(silent < positions.len() / 10, "{silent} of {} flips went unnoticed by a lazy load", positions.len());
+    assert!(
+        silent < positions.len() / 10,
+        "{silent} of {} flips went unnoticed by a lazy load",
+        positions.len()
+    );
 
     // A header that names the other family: first with the stale header checksum, then
     // with a consistent one, where the fingerprint no longer fits the declared family.
     let mut wrong_family = good.clone();
     wrong_family[12] = 2;
     std::fs::write(&damaged, &wrong_family).unwrap();
-    assert!(matches!(PointBank::new().load(&damaged), Err(Error::Cache(_))));
+    assert!(matches!(
+        PointBank::new().load(&damaged),
+        Err(Error::Cache(_))
+    ));
     wrong_family[13] = 8;
     wrong_family[14..16].copy_from_slice(&61u16.to_le_bytes());
     let digest = blake3::hash(&wrong_family[..96]);
@@ -647,24 +771,45 @@ fn corrupted_and_wrong_family_files_are_rejected() {
     std::fs::write(&damaged, &wrong_family).unwrap();
     match PointBank::new().load(&damaged) {
         Err(Error::Cache(message)) => assert!(message.contains("fingerprint"), "{message}"),
-        other => panic!("wrong-family header accepted: {:?}", other.map(|report| report.family)),
+        other => panic!(
+            "wrong-family header accepted: {:?}",
+            other.map(|report| report.family)
+        ),
     }
 
     // Truncated files, empty files and files that are not banks.
-    for length in [0, 5, 127, 128, 500, good.len() / 2, good.len() - 49, good.len() - 1] {
+    for length in [
+        0,
+        5,
+        127,
+        128,
+        500,
+        good.len() / 2,
+        good.len() - 49,
+        good.len() - 1,
+    ] {
         std::fs::write(&damaged, &good[..length]).unwrap();
         assert!(
             matches!(PointBank::new().load(&damaged), Err(Error::Cache(_))),
             "truncation to {length} bytes accepted"
         );
-        assert!(matches!(PointBank::verify_file(&damaged, false), Err(Error::Cache(_))));
+        assert!(matches!(
+            PointBank::verify_file(&damaged, false),
+            Err(Error::Cache(_))
+        ));
     }
     std::fs::write(&damaged, b"{{vv[1] -> 1/2}, {{0}}, 0}\n".repeat(40)).unwrap();
-    assert!(matches!(PointBank::new().load(&damaged), Err(Error::Cache(_))));
+    assert!(matches!(
+        PointBank::new().load(&damaged),
+        Err(Error::Cache(_))
+    ));
     let mut appended = good.clone();
     appended.extend_from_slice(b"trailing garbage");
     std::fs::write(&damaged, &appended).unwrap();
-    assert!(matches!(PointBank::new().load(&damaged), Err(Error::Cache(_))));
+    assert!(matches!(
+        PointBank::new().load(&damaged),
+        Err(Error::Cache(_))
+    ));
 
     // Recovery reads the complete frames of a file that lost its footer.
     let footer_offset =
@@ -700,15 +845,39 @@ fn nearest_equals_exhaustive_exact_search() {
     let stats = bank.stats(Family::Nonplanar);
     assert_eq!(stats.by_chamber().len(), 5);
     assert_eq!(bank.stats(Family::Planar).by_chamber().len(), 3);
+    // Restricting to the boson of the target never returns the other boson's records.
+    for target in search_targets(&bank.infos(Family::Planar), 909, 50) {
+        let same_boson = Query {
+            limit: 6,
+            same_b: true,
+            ..Query::default()
+        };
+        let found = bank.nearest_info(Family::Planar, &target, &same_boson);
+        assert!(found.iter().all(|(_, info)| info.point[2] == target[2]));
+        let any = bank.nearest_info(Family::Planar, &target, &Query::nearest(6));
+        if target[2] == legacy_b_w() || target[2] == legacy_b_z() {
+            assert_eq!(found.len(), 6);
+            assert!(found[0].0 >= any[0].0);
+        } else {
+            assert!(found.is_empty() && any.len() == 6);
+        }
+    }
     // An empty chamber and a zero limit give no records.
     let euclidean = [exact(-0.1), exact(-0.2), exact(-1.0)];
-    assert!(bank.nearest(Family::Planar, &euclidean, 3).unwrap().is_empty());
+    assert!(
+        bank.nearest(Family::Planar, &euclidean, 3)
+            .unwrap()
+            .is_empty()
+    );
     let target = bank.infos(Family::Planar)[0].point.clone();
     assert!(bank.nearest(Family::Planar, &target, 0).unwrap().is_empty());
     // A limit beyond the size of the chamber returns the whole chamber, sorted.
     let everything = bank.nearest_info(Family::Planar, &target, &Query::nearest(100_000));
     let chamber = Chamber::of(Family::Planar, &target);
-    assert_eq!(everything.len(), bank.stats(Family::Planar).by_chamber()[&chamber]);
+    assert_eq!(
+        everything.len(),
+        bank.stats(Family::Planar).by_chamber()[&chamber]
+    );
     assert!(everything.windows(2).all(|pair| pair[0].0 <= pair[1].0));
     assert!(everything[0].0.is_zero());
 }
@@ -740,20 +909,34 @@ fn concurrent_inserts_and_queries() {
     for (index, group) in later.iter().enumerate() {
         for (crossing, point) in group.crossings().into_iter().enumerate() {
             for family in FAMILIES {
-                new_records.push(synthetic_record(family, point.clone(), 9000 + (8 * index + crossing) as u64, 15));
+                new_records.push(synthetic_record(
+                    family,
+                    point.clone(),
+                    9000 + (8 * index + crossing) as u64,
+                    15,
+                ));
             }
         }
     }
     let mut improved = Vec::new();
     for (index, group) in initial.iter().enumerate() {
         let point = group.crossings()[index % 4].clone();
-        improved.push(synthetic_record(FAMILIES[index % 2], point, 20_000 + index as u64, 18));
+        improved.push(synthetic_record(
+            FAMILIES[index % 2],
+            point,
+            20_000 + index as u64,
+            18,
+        ));
     }
     let targets: Vec<(Family, [Rational; 3])> = {
         let mut rng = Rng(99);
         (0..3000)
             .map(|index| {
-                let b = if index % 2 == 0 { legacy_b_w() } else { legacy_b_z() };
+                let b = if index % 2 == 0 {
+                    legacy_b_w()
+                } else {
+                    legacy_b_z()
+                };
                 let group = physical_point(&mut rng, &b);
                 (FAMILIES[index % 2], group.crossings()[rng.below(4)].clone())
             })
@@ -793,7 +976,10 @@ fn concurrent_inserts_and_queries() {
         assert_eq!(bank.len(family), 1600);
     }
     for record in new_records.iter().chain(&improved) {
-        let stored = bank.get(record.family, &record.point, &record.root_sheets).unwrap().unwrap();
+        let stored = bank
+            .get(record.family, &record.point, &record.root_sheets)
+            .unwrap()
+            .unwrap();
         assert!(records_identical(&stored, record));
     }
     // After the concurrent phase the index is consistent.
@@ -810,14 +996,17 @@ fn thinning_keeps_complete_crossing_groups_and_every_cell() {
     let mut rng = Rng(1234);
     let incomplete = physical_point(&mut rng, &legacy_b_w());
     for (crossing, point) in incomplete.crossings().into_iter().enumerate() {
-        bank.insert_record(&synthetic_record(Family::Planar, point.clone(), 1, 15)).unwrap();
+        bank.insert_record(&synthetic_record(Family::Planar, point.clone(), 1, 15))
+            .unwrap();
         if crossing != 3 {
-            bank.insert_record(&synthetic_record(Family::Nonplanar, point, 2, 15)).unwrap();
+            bank.insert_record(&synthetic_record(Family::Nonplanar, point, 2, 15))
+                .unwrap();
         }
     }
     let euclidean = [exact(-0.1), exact(-0.2), exact(-1.0)];
     for family in FAMILIES {
-        bank.insert_record(&synthetic_record(family, euclidean.clone(), 3, 15)).unwrap();
+        bank.insert_record(&synthetic_record(family, euclidean.clone(), 3, 15))
+            .unwrap();
     }
 
     let arranged = thin::grouping(&bank);
@@ -846,22 +1035,43 @@ fn thinning_keeps_complete_crossing_groups_and_every_cell() {
     assert_eq!(large.incomplete_groups, 1);
     // Both bosons, each with all four sign combinations of (4-b+u, 4-b+t).
     assert_eq!(large.cells, 8);
-    let cells: std::collections::HashSet<_> = large.selected[..8].iter().map(CrossingGroup::cell).collect();
-    assert_eq!(cells.len(), 8, "every cell is seeded before any cell gets a second group");
+    let cells: std::collections::HashSet<_> = large.selected[..8]
+        .iter()
+        .map(CrossingGroup::cell)
+        .collect();
+    assert_eq!(
+        cells.len(),
+        8,
+        "every cell is seeded before any cell gets a second group"
+    );
     assert!(large.covering_radius[..7].iter().all(|r| r.is_infinite()));
-    assert!(large.covering_radius[7..].windows(2).all(|pair| pair[1] <= pair[0]));
+    assert!(
+        large.covering_radius[7..]
+            .windows(2)
+            .all(|pair| pair[1] <= pair[0])
+    );
     assert!(!large.selected.contains(&incomplete));
 
     let thinned = thin::apply(&bank, &large).unwrap();
     for family in FAMILIES {
         assert_eq!(thinned.len(family), 4 * 60 + 1);
-        assert_eq!(bank.stats(family).by_chamber().len(), thinned.stats(family).by_chamber().len());
+        assert_eq!(
+            bank.stats(family).by_chamber().len(),
+            thinned.stats(family).by_chamber().len()
+        );
     }
     let rearranged = thin::grouping(&thinned);
     assert_eq!(rearranged.complete.len(), 60);
     assert_eq!(rearranged.orphan_records, [0, 0]);
     let coverage = workers().install(|| thin::coverage(&bank, &thinned));
-    assert_eq!((coverage.groups, coverage.retained_groups, coverage.uncovered_groups), (300, 60, 0));
+    assert_eq!(
+        (
+            coverage.groups,
+            coverage.retained_groups,
+            coverage.uncovered_groups
+        ),
+        (300, 60, 0)
+    );
     let radius = *large.covering_radius.last().unwrap();
     assert!((coverage.log_distance.max - radius).abs() <= 1.0e-12 * radius);
     assert!(coverage.log_distance.median <= radius);
@@ -889,13 +1099,22 @@ fn thinning_keeps_complete_crossing_groups_and_every_cell() {
     let mut total = 0;
     for family in FAMILIES {
         total += subset
-            .save(family, scratch.file(&format!("{}.pphj", family_name(family))))
+            .save(
+                family,
+                scratch.file(&format!("{}.pphj", family_name(family))),
+            )
             .unwrap()
             .file_bytes;
     }
-    assert!(total <= budget, "{total} bytes written for a budget of {budget}");
+    assert!(
+        total <= budget,
+        "{total} bytes written for a budget of {budget}"
+    );
     assert!(by_size.estimated_bytes >= total && by_size.estimated_bytes - total < 4096);
-    assert!(total > budget * 9 / 10, "the budget is used: {total} of {budget}");
+    assert!(
+        total > budget * 9 / 10,
+        "the budget is used: {total} of {budget}"
+    );
 
     // A radius limit stops the selection once every group is that close to a kept one.
     let by_radius = thin::plan(
@@ -911,7 +1130,9 @@ fn thinning_keeps_complete_crossing_groups_and_every_cell() {
 }
 
 fn repository(relative: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(relative)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(relative)
 }
 
 #[test]
@@ -925,7 +1146,10 @@ fn seed_bundle_round_trips_through_a_bank() {
     for record in &records {
         assert_eq!(record.verified_digits, 40);
         assert_eq!(pp_hj::cache::record_bits(record), 415);
-        assert_eq!(record.root_sheets, physical_root_sheets(record.family, &record.point));
+        assert_eq!(
+            record.root_sheets,
+            physical_root_sheets(record.family, &record.point)
+        );
         assert_eq!(bank.insert_record(record).unwrap(), InsertOutcome::Added);
     }
     let reloaded = PointBank::new();
@@ -937,7 +1161,10 @@ fn seed_bundle_round_trips_through_a_bank() {
         reloaded.load(&path).unwrap();
     }
     for record in &records {
-        let back = reloaded.get(record.family, &record.point, &record.root_sheets).unwrap().unwrap();
+        let back = reloaded
+            .get(record.family, &record.point, &record.root_sheets)
+            .unwrap()
+            .unwrap();
         assert!(records_identical(&back, record));
     }
 
@@ -946,9 +1173,13 @@ fn seed_bundle_round_trips_through_a_bank() {
     let manifest = scratch.file("exported-manifest.json");
     let summary = json::write_bundle_file(
         &exported,
-        records.iter().map(|record| -> pp_hj::Result<Arc<BoundaryRecord>> {
-            Ok(reloaded.get(record.family, &record.point, &record.root_sheets)?.expect("stored"))
-        }),
+        records
+            .iter()
+            .map(|record| -> pp_hj::Result<Arc<BoundaryRecord>> {
+                Ok(reloaded
+                    .get(record.family, &record.point, &record.root_sheets)?
+                    .expect("stored"))
+            }),
         "round-trip test",
         Some(&manifest),
     )
@@ -970,7 +1201,12 @@ fn seed_bundle_round_trips_through_a_bank() {
     assert_eq!(original["schema"], written["schema"]);
     assert_eq!(original["encoding"], written["encoding"]);
     let again = json::read_bundle_file(&exported).unwrap();
-    assert!(again.iter().zip(&records).all(|(a, b)| records_identical(a, b)));
+    assert!(
+        again
+            .iter()
+            .zip(&records)
+            .all(|(a, b)| records_identical(a, b))
+    );
 
     // A manifest for another file or another system is refused.
     assert!(matches!(
@@ -979,7 +1215,12 @@ fn seed_bundle_round_trips_through_a_bank() {
     ));
     // Records that never were in a bundle are exported with generated metadata.
     let plain = scratch.file("plain.json");
-    let synthetic = synthetic_record(Family::Planar, [exact(30.0), exact(-10.0), legacy_b_z()], 1, 15);
+    let synthetic = synthetic_record(
+        Family::Planar,
+        [exact(30.0), exact(-10.0), legacy_b_z()],
+        1,
+        15,
+    );
     json::write_bundle_file(&plain, [Ok(Arc::new(synthetic.clone()))], "synthetic", None).unwrap();
     let back = json::read_bundle_file(&plain).unwrap();
     assert_eq!(back.len(), 1);
@@ -1002,12 +1243,24 @@ fn shipped_bank_is_intact_and_usable() {
         assert_eq!(verified.family, family);
         assert_eq!(verified.record_frames, verified.live_records);
         total_bytes += verified.file_bytes;
-        assert_eq!(bank.load_family(&path, family).unwrap().added, verified.live_records);
+        assert_eq!(
+            bank.load_family(&path, family).unwrap().added,
+            verified.live_records
+        );
     }
-    assert!(total_bytes <= 15_000_000, "shipped bank has {total_bytes} bytes");
+    assert!(
+        total_bytes <= 15_000_000,
+        "shipped bank has {total_bytes} bytes"
+    );
     for record in json::read_bundle_file(repository("data/seeds/boundaries.json.gz")).unwrap() {
-        let stored = bank.get(record.family, &record.point, &record.root_sheets).unwrap().unwrap();
-        assert!(records_identical(&stored, &record), "seed differs in the shipped bank");
+        let stored = bank
+            .get(record.family, &record.point, &record.root_sheets)
+            .unwrap()
+            .unwrap();
+        assert!(
+            records_identical(&stored, &record),
+            "seed differs in the shipped bank"
+        );
     }
     let arranged = thin::grouping(&bank);
     assert!(arranged.complete.len() >= 200);
@@ -1043,8 +1296,11 @@ fn legacy_banks() -> PointBank {
         .expect("set PPHJ_LEGACY_BANKS to the directory holding legacy_planar.pphj and legacy_nonplanar.pphj");
     let bank = PointBank::new();
     for family in FAMILIES {
-        bank.load_family(directory.join(format!("legacy_{}.pphj", family_name(family))), family)
-            .unwrap();
+        bank.load_family(
+            directory.join(format!("legacy_{}.pphj", family_name(family))),
+            family,
+        )
+        .unwrap();
     }
     bank
 }
@@ -1081,13 +1337,20 @@ fn shipped_bank_covers_every_chamber_of_the_legacy_grid() {
     )
     .unwrap();
     let documented = manifest["covering_radius"].as_f64().unwrap();
-    assert!((coverage.log_distance.max - documented).abs() < 1.0e-9, "{} vs {documented}", coverage.log_distance.max);
+    assert!(
+        (coverage.log_distance.max - documented).abs() < 1.0e-9,
+        "{} vs {documented}",
+        coverage.log_distance.max
+    );
     assert!(documented < 3.0);
     // Shipped records that came from the legacy grid are identical to the full bank's.
     for family in FAMILIES {
         for info in shipped.infos(family) {
             if info.verified_digits == 24 {
-                let full_record = full.record(&info).unwrap().expect("shipped legacy record is in the full bank");
+                let full_record = full
+                    .record(&info)
+                    .unwrap()
+                    .expect("shipped legacy record is in the full bank");
                 let shipped_record = shipped.record(&info).unwrap().unwrap();
                 assert!(records_identical(&full_record, &shipped_record));
             }
