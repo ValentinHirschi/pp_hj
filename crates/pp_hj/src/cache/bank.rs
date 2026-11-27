@@ -552,6 +552,9 @@ impl PointBank {
         Ok(bank)
     }
 
+    // A poisoned lock is taken over instead of reported. A store is only modified by
+    // `Store::add` and `Store::reindex`; an update interrupted by a panic leaves at worst
+    // a valid record that is stored but not yet indexed, i.e. not found by searches.
     fn read(&self, family: Family) -> RwLockReadGuard<'_, Store> {
         self.stores[family_index(family)]
             .read()
@@ -927,6 +930,11 @@ impl PointBank {
             };
             file.unlock()?;
             return Ok(report);
+        }
+        // Read and check every payload once before the footer of the target is removed,
+        // so that a damaged source cannot leave the target unsealed.
+        for item in &wanted {
+            item.blob.fetch(&item.check)?;
         }
         let mut writer = match existing {
             None => BankWriter::create(file, family)?,
