@@ -1,0 +1,92 @@
+//! Two-loop mixed QCD-electroweak form factors of `g g -> H g`.
+//!
+//! The form factors are linear combinations of canonical master integrals of a planar
+//! (48 masters) and a non-planar (61 masters) family, each needed at several crossings of
+//! the invariants. The masters are obtained by transporting stored boundary values to the
+//! requested point with RustFlow. This module fixes the interchange types between the
+//! storage of boundary values ([`BoundaryRecord`], [`BoundarySource`]) and the transport.
+
+use std::sync::Arc;
+
+use symbolica::domains::float::{Complex, Float};
+use symbolica::domains::rational::Rational;
+
+use crate::Result;
+
+pub mod germ;
+pub mod seeds;
+pub mod transport;
+
+/// The two canonical systems of master integrals.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub enum Family {
+    /// `Planar_EW1`, 48 masters, 2 square roots.
+    Planar,
+    /// `NP_EW1`, 61 masters, 8 square roots.
+    Nonplanar,
+}
+
+impl Family {
+    /// Number of master integrals.
+    pub fn dimension(self) -> usize {
+        match self {
+            Family::Planar => 48,
+            Family::Nonplanar => 61,
+        }
+    }
+
+    /// Number of registered square roots of the canonical system.
+    pub fn roots(self) -> usize {
+        match self {
+            Family::Planar => 2,
+            Family::Nonplanar => 8,
+        }
+    }
+}
+
+/// Values of all masters of one family at one point: the unit stored in caches.
+///
+/// `point` holds the three coordinates of the canonical system, `(s, t, b)` in units of the
+/// vector-boson mass squared with `b = mH^2 / mV^2`, as exact rationals. A crossing of the
+/// physical invariants is a different point. `root_sheets[k]` is `true` when root `k + 1`
+/// of the system is on the sheet opposite to the principal square root at `point`.
+/// `coefficients[n][i]` is the coefficient of `epsilon^n` of master `i`, for `n = 0..=4`,
+/// and `errors[n][i]` an estimate of its absolute error.
+#[derive(Clone, Debug)]
+pub struct BoundaryRecord {
+    /// Family the values belong to.
+    pub family: Family,
+    /// `(s, t, b)` in units of `mV^2`.
+    pub point: [Rational; 3],
+    /// Sheet of each registered square root; length [`Family::roots`].
+    pub root_sheets: Vec<bool>,
+    /// `[epsilon order][master]`, five rows of [`Family::dimension`] entries.
+    pub coefficients: Vec<Vec<Complex<Float>>>,
+    /// Absolute error estimates, same shape as `coefficients`.
+    pub errors: Vec<Vec<Float>>,
+    /// Decimal digits to which the values are trusted, in the sense
+    /// `error <= 10^-digits * max(1, |value|)`.
+    pub verified_digits: u32,
+    /// Free-text origin of the values.
+    pub provenance: String,
+}
+
+/// A store of boundary values that the transport draws its starting points from and feeds
+/// its verified results back into.
+pub trait BoundarySource: Send + Sync {
+    /// Up to `limit` records of `family` in the same kinematic chamber as `target`
+    /// (same signs of `s`, `t`, `u = b - s - t`, `b` and `4 - b`), nearest first.
+    fn nearest(
+        &self,
+        family: Family,
+        target: &[Rational; 3],
+        limit: usize,
+    ) -> Result<Vec<Arc<BoundaryRecord>>>;
+
+    /// Add a record. Implementations decide whether a record at an existing point replaces
+    /// the stored one (it should when it is more accurate).
+    fn insert(&self, record: BoundaryRecord) -> Result<()>;
+
+    /// Number of stored records of `family`.
+    fn len(&self, family: Family) -> usize;
+}

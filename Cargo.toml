@@ -1,0 +1,51 @@
+[workspace]
+resolver = "3"
+members = ["crates/pp_hj"]
+default-members = ["crates/pp_hj"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.96"
+repository = "https://github.com/valentinHirschi/pp_hj"
+description = "Two-loop mixed QCD-EW, finite-top one-loop and HEFT amplitudes for p p > h j, built on HEPKit and RustFlow"
+
+[workspace.dependencies]
+# One Symbolica kernel for the whole graph: see [patch.crates-io] below.
+symbolica = { version = "3.0.2", default-features = false }
+# RustFlow: series transport of the canonical master integrals, boundary cache, Higgs+jet systems.
+symbolica-amflow = { git = "https://github.com/alphal00p/RustFlow", rev = "8a084e10cb662b9bb42c8eb37dc70a132c3a3ac9", default-features = false }
+# HEPKit / FeynKIT. These must use the same source identity as RustFlow's own declarations
+# (branch, not rev); the exact commit is pinned by Cargo.lock.
+feynkit-model = { git = "https://github.com/alphal00p/gammaloop", branch = "feynkit", default-features = false }
+feynkit-amplitude = { git = "https://github.com/alphal00p/gammaloop", branch = "feynkit", default-features = false }
+feynkit-generator = { git = "https://github.com/alphal00p/gammaloop", branch = "feynkit", default-features = false }
+feynkit-graph = { git = "https://github.com/alphal00p/gammaloop", branch = "feynkit", default-features = false }
+feynkit-kinematics = { git = "https://github.com/alphal00p/gammaloop", branch = "feynkit", default-features = false }
+feynkit-tensor = { git = "https://github.com/alphal00p/gammaloop", branch = "feynkit", default-features = false }
+spenso = { git = "https://github.com/alphal00p/gammaloop", branch = "feynkit", default-features = false }
+idenso = { git = "https://github.com/alphal00p/gammaloop", branch = "feynkit", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+rayon = "1.11"
+flate2 = "1"
+blake3 = "1"
+sha2 = "0.10"
+bincode = { version = "2.0.1", features = ["serde"] }
+clap = { version = "4.6", features = ["derive"] }
+
+# Cargo ignores the patch tables of dependencies: every crate of the graph must resolve
+# symbolica / numerica / graphica from the community branch that HEPKit and RustFlow share.
+[patch.crates-io]
+symbolica = { git = "https://github.com/symbolica-dev/symbolica", branch = "community" }
+numerica = { git = "https://github.com/symbolica-dev/symbolica", branch = "community" }
+graphica = { git = "https://github.com/symbolica-dev/symbolica", branch = "community" }
+symbolica-typst-plugin = { git = "https://github.com/symbolica-dev/symbolica-typst-plugin", rev = "57b7455b37c30f4f87353c0073e49f5225e937ab" }
+
+# Dependencies carry the numerics; keep them optimised in debug and test builds too.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+debug = 1

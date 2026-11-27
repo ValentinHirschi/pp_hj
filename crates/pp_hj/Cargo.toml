@@ -1,0 +1,36 @@
+[package]
+name = "pp_hj"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description.workspace = true
+
+[features]
+default = ["native"]
+# GMP/MPFR arithmetic and the native (threaded) RustFlow engine, including automatic boundary generation.
+native = [
+    "symbolica/integer-gmp", "symbolica/float-mpfr",
+    "symbolica-amflow/native", "symbolica-amflow/automatic",
+    "feynkit-kinematics/native", "feynkit-amplitude/native", "feynkit-tensor/native",
+    "spenso/native", "idenso/native",
+]
+
+[dependencies]
+symbolica = { workspace = true, features = ["bincode", "serde"] }
+symbolica-amflow = { workspace = true }
+feynkit-model = { workspace = true }
+feynkit-amplitude = { workspace = true }
+feynkit-kinematics = { workspace = true }
+feynkit-tensor = { workspace = true }
+spenso = { workspace = true, features = ["shadowing"] }
+idenso = { workspace = true }
+rayon = { workspace = true }
+flate2 = { workspace = true }
+blake3 = { workspace = true }
+sha2 = { workspace = true }
+bincode = { workspace = true }
+clap = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
