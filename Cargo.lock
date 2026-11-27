@@ -2558,6 +2558,8 @@ dependencies = [
  "blake3",
  "clap",
  "feynkit-amplitude",
+ "feynkit-generator",
+ "feynkit-graph",
  "feynkit-kinematics",
  "feynkit-model",
  "feynkit-tensor",

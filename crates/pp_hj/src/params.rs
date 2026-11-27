@@ -1,1 +1,842 @@
-//! Placeholder: implemented in a later step.
+//! Standard Model inputs, derived parameters and the coupling prefactors of the
+//! contributions.
+//!
+//! # Scheme
+//!
+//! The inputs are those of the Standard Model UFO in the `(aEWM1, Gf, MZ)` scheme, plus
+//! the masses that enter the process: `aEWM1`, `Gf`, `MZ`, `MH`, `MT`, `ymt` and `aS`
+//! ([`SmInputs`]). Every dependent quantity is taken from FeynKIT's bundled Standard Model
+//! (`feynkit_model::Model::standard_model()`), extended by RustFlow with the effective
+//! `g g g H` vertices of the old plugin
+//! (`HiggsJetAmplitude::with_form_factor_vertices`): the model's own expressions for `MW`,
+//! `sw2`, `cw`, `sw`, `ee`, `gw`, `vev`, `yt`, `G`, `CHEFT` and the effective couplings are
+//! expanded down to the inputs and evaluated with Symbolica, at 64 guard bits above the
+//! requested precision.
+//!
+//! ```text
+//! aEW = 1/aEWM1,  MW^2 = MZ^2/2 + sqrt(MZ^4/4 - pi aEW MZ^2 / (sqrt(2) Gf)),  sw2 = 1 - MW^2/MZ^2,
+//! ee = sqrt(4 pi aEW),  gw = ee/sw,  vev = 2 MW sw / ee,  yt = sqrt(2) ymt / vev,  G = sqrt(4 pi aS)
+//! ```
+//!
+//! # Coupling prefactors
+//!
+//! The tensor coefficients of a contribution are `C_i = prefactor * F_i`, with the form
+//! factors `F_i` in the normalisation documented in [`crate::types`]:
+//!
+//! ```text
+//! Heft:     -1/2 CHEFT G,                 CHEFT = -aS / (3 pi vev)
+//! TopLoop:   i (yt / sqrt(2)) G^3
+//! EwW:       i/2 G^3 gw^3 MW
+//! EwZ:       i/2 G^3 gw^3 MW (5/8 - 7 sw^2/6 + 11 sw^4/9) / cw^4
+//! ```
+//!
+//! All four are proportional to `aS^(3/2)`. [`Parameters`] stores them divided by that
+//! power, so changing the strong coupling per phase-space point costs one square root
+//! ([`Parameters::prefactor_with_alpha_s`]).
+//!
+//! # Exact inputs
+//!
+//! Inputs are stored as exact rationals. A binary64 input is read as the shortest decimal
+//! that round-trips to it (`91.1876` means `911876/10000`), so that higher-precision
+//! evaluations refer to the decimal number the user wrote.
+
+use std::collections::HashMap;
+use std::str::FromStr;
+use std::sync::OnceLock;
+
+use feynkit_model::Model;
+use symbolica::atom::{Atom, AtomCore};
+use symbolica::domains::float::{Complex, Float, FloatLike, Real};
+use symbolica::domains::integer::Integer;
+use symbolica::domains::rational::Rational;
+use symbolica::symbol;
+use symbolica_amflow::gg_hg::amplitude::HiggsJetAmplitude;
+
+use crate::kinematics::Scalar;
+use crate::{Contribution, Error, Result};
+
+/// Guard bits added to the requested precision when model expressions are evaluated.
+const GUARD_BITS: u32 = 64;
+
+/// Parse a decimal number such as `91.1876`, `-3`, `1.16639e-5` or `1E3` into the exact
+/// rational it denotes.
+pub fn decimal(text: &str) -> Result<Rational> {
+    let invalid = || Error::InvalidInput(format!("'{text}' is not a decimal number"));
+    let trimmed = text.trim();
+    let (mantissa, exponent) = match trimmed.find(['e', 'E']) {
+        Some(position) => {
+            let exponent: i64 = trimmed[position + 1..].parse().map_err(|_| invalid())?;
+            (&trimmed[..position], exponent)
+        }
+        None => (trimmed, 0),
+    };
+    let (negative, unsigned) = match mantissa.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, mantissa.strip_prefix('+').unwrap_or(mantissa)),
+    };
+    let (integer, fraction) = unsigned.split_once('.').unwrap_or((unsigned, ""));
+    if integer.is_empty() && fraction.is_empty()
+        || !integer
+            .bytes()
+            .chain(fraction.bytes())
+            .all(|b| b.is_ascii_digit())
+    {
+        return Err(invalid());
+    }
+    let digits = format!("{integer}{fraction}");
+    let numerator = Integer::from_str(&digits).map_err(|_| invalid())?;
+    let scale = exponent
+        .checked_sub(fraction.len() as i64)
+        .ok_or_else(invalid)?;
+    let ten = Rational::from(10_i64);
+    let power = ten.pow(scale.unsigned_abs());
+    let mut value = Rational::from(&numerator);
+    if scale >= 0 {
+        value = value * &power;
+    } else {
+        value = value / &power;
+    }
+    Ok(if negative { -value } else { value })
+}
+
+/// The shortest decimal that round-trips to `value`, as an exact rational.
+pub fn decimal_from_f64(value: f64) -> Result<Rational> {
+    if !value.is_finite() {
+        return Err(Error::InvalidInput(format!(
+            "a parameter must be finite, got {value}"
+        )));
+    }
+    decimal(&format!("{value:e}"))
+}
+
+/// The independent Standard Model inputs, as exact rationals (GeV for masses, GeV^-2 for
+/// `gf`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SmInputs {
+    /// Inverse electromagnetic coupling `aEWM1`.
+    pub aewm1: Rational,
+    /// Fermi constant `Gf`.
+    pub gf: Rational,
+    /// Z-boson mass `MZ`.
+    pub mz: Rational,
+    /// Higgs-boson mass `MH`.
+    pub mh: Rational,
+    /// Top-quark mass `MT` (the mass in the loop of [`Contribution::TopLoop`]).
+    pub mt: Rational,
+    /// Top-quark Yukawa mass `ymt` (enters the coupling `yt`).
+    pub ymt: Rational,
+    /// Reference strong coupling `aS`.
+    pub alpha_s: Rational,
+}
+
+impl SmInputs {
+    /// Build the inputs from decimal strings, in the order
+    /// `aEWM1, Gf, MZ, MH, MT, ymt, aS`.
+    pub fn from_decimals(values: [&str; 7]) -> Result<Self> {
+        let [aewm1, gf, mz, mh, mt, ymt, alpha_s] = values;
+        Ok(Self {
+            aewm1: decimal(aewm1)?,
+            gf: decimal(gf)?,
+            mz: decimal(mz)?,
+            mh: decimal(mh)?,
+            mt: decimal(mt)?,
+            ymt: decimal(ymt)?,
+            alpha_s: decimal(alpha_s)?,
+        })
+    }
+
+    /// Build the inputs from binary64 numbers, each read as its shortest round-trip
+    /// decimal, in the order `aEWM1, Gf, MZ, MH, MT, ymt, aS`.
+    pub fn from_f64(values: [f64; 7]) -> Result<Self> {
+        let [aewm1, gf, mz, mh, mt, ymt, alpha_s] = values;
+        Ok(Self {
+            aewm1: decimal_from_f64(aewm1)?,
+            gf: decimal_from_f64(gf)?,
+            mz: decimal_from_f64(mz)?,
+            mh: decimal_from_f64(mh)?,
+            mt: decimal_from_f64(mt)?,
+            ymt: decimal_from_f64(ymt)?,
+            alpha_s: decimal_from_f64(alpha_s)?,
+        })
+    }
+
+    /// The defaults of `pp_hj`: `aEWM1 = 132.2319487142026`, `Gf = 1.16639e-5`,
+    /// `MZ = 91.1876`, `MH = 125.09`, `MT = ymt = 173`, `aS = 0.118`. They give
+    /// `MW = 80.385` to better than 1e-15, so that `MH^2/MW^2` and `MH^2/MZ^2` agree with
+    /// the rational ratios 13074/5399 and 14631/7775 of the shipped boundary cache to
+    /// 7.3e-10 and 3.3e-9 respectively.
+    pub fn pp_hj_default() -> Self {
+        Self::from_decimals([
+            "132.2319487142026",
+            "1.16639e-5",
+            "91.1876",
+            "125.09",
+            "173",
+            "173",
+            "0.118",
+        ])
+        .expect("the built-in default inputs are valid decimals")
+    }
+
+    /// The inputs of the old plugin's `param_card.dat`, in which `aEWM1` is truncated to
+    /// `132.2319` (giving `MW = 80.38499404477372`). The reference numbers of the old
+    /// code were produced with this card.
+    pub fn legacy_param_card() -> Self {
+        Self {
+            aewm1: decimal("132.2319").expect("valid decimal"),
+            ..Self::pp_hj_default()
+        }
+    }
+
+    /// The inputs with their model names.
+    fn named(&self) -> [(&'static str, &Rational); 7] {
+        [
+            ("aEWM1", &self.aewm1),
+            ("Gf", &self.gf),
+            ("MZ", &self.mz),
+            ("MH", &self.mh),
+            ("MT", &self.mt),
+            ("ymt", &self.ymt),
+            ("aS", &self.alpha_s),
+        ]
+    }
+}
+
+impl Default for SmInputs {
+    fn default() -> Self {
+        Self::pp_hj_default()
+    }
+}
+
+/// Inputs and derived electroweak parameters at one working precision. None of them
+/// depends on the strong coupling.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DerivedParameters<T> {
+    /// Input `aEWM1`.
+    pub aewm1: T,
+    /// Input `Gf` in GeV^-2.
+    pub gf: T,
+    /// Input `MZ` in GeV.
+    pub mz: T,
+    /// Input `MH` in GeV.
+    pub mh: T,
+    /// Input `MT` in GeV.
+    pub mt: T,
+    /// Input `ymt` in GeV.
+    pub ymt: T,
+    /// `aEW = 1/aEWM1`.
+    pub aew: T,
+    /// W-boson mass in GeV.
+    pub mw: T,
+    /// `sw2 = 1 - MW^2/MZ^2`.
+    pub sw2: T,
+    /// Sine of the weak mixing angle.
+    pub sw: T,
+    /// Cosine of the weak mixing angle.
+    pub cw: T,
+    /// Electromagnetic coupling `ee = sqrt(4 pi aEW)`.
+    pub ee: T,
+    /// Weak coupling `gw = ee/sw`.
+    pub gw: T,
+    /// Vacuum expectation value `vev = 2 MW sw / ee` in GeV.
+    pub vev: T,
+    /// Top Yukawa coupling `yt = sqrt(2) ymt / vev`.
+    pub yt: T,
+}
+
+/// Model names of the derived parameters, in the order they are evaluated.
+const DERIVED_NAMES: [&str; 9] = ["aEW", "MW", "sw2", "sw", "cw", "ee", "gw", "vev", "yt"];
+
+/// Position of a contribution in the prefactor tables.
+const fn slot(contribution: Contribution) -> usize {
+    match contribution {
+        Contribution::Heft => 0,
+        Contribution::TopLoop => 1,
+        Contribution::EwW => 2,
+        Contribution::EwZ => 3,
+    }
+}
+
+/// The expressions taken from the extended FeynKIT model, in terms of the input symbols
+/// `UFO::aEWM1`, `UFO::Gf`, `UFO::MZ`, `UFO::MH`, `UFO::MT`, `UFO::ymt` and `UFO::aS`.
+struct ModelExpressions {
+    /// The parameters of [`DERIVED_NAMES`].
+    derived: [Atom; 9],
+    /// Coupling prefactors, indexed by [`slot`].
+    prefactors: [Atom; 4],
+    /// The prefactors divided by `aS^(3/2)`; free of `aS`.
+    stripped: [Atom; 4],
+}
+
+fn ufo(name: &str) -> Atom {
+    Atom::var(symbol!(&format!("UFO::{name}")))
+}
+
+fn model_error(error: impl std::fmt::Display) -> Error {
+    Error::InvalidInput(format!("FeynKIT model: {error}"))
+}
+
+fn build_model_expressions() -> Result<ModelExpressions> {
+    crate::data::install();
+    let model = HiggsJetAmplitude::with_form_factor_vertices(&Model::standard_model())?;
+    let expand = |expression: &Atom| model.expand_parameters(expression).map_err(model_error);
+
+    let derived = DERIVED_NAMES
+        .iter()
+        .map(|name| {
+            model.parameter(name).map_err(model_error)?;
+            expand(&ufo(name))
+        })
+        .collect::<Result<Vec<_>>>()?
+        .try_into()
+        .expect("nine derived parameters");
+
+    // The coefficient of the i-th tensor structure is `coupling_i`; setting the form
+    // factor to one leaves the prefactor, which must be the same for all four structures.
+    let prefactor_of = |vertex: &str, unit: &dyn Fn(usize, &Atom) -> Atom| -> Result<Atom> {
+        let mut found: Option<Atom> = None;
+        for index in 1..=4 {
+            let name = format!("{vertex}_C{index}");
+            let coupling = &model.coupling(&name).map_err(model_error)?.expression;
+            let prefactor = expand(&unit(index, coupling))?;
+            match &found {
+                None => found = Some(prefactor),
+                Some(first) if *first == prefactor => {}
+                Some(_) => {
+                    return Err(Error::InvalidInput(format!(
+                        "the couplings of vertex {vertex} do not share one prefactor"
+                    )));
+                }
+            }
+        }
+        Ok(found.expect("four couplings were inspected"))
+    };
+    let heft = prefactor_of("GGGH_HEFT", &|index, coupling| {
+        coupling
+            .replace(ufo(&format!("GGGH_HEFT_ForFac{index}")))
+            .with(Atom::num(1))
+    })?;
+    let electroweak = |tag: &'static str| {
+        prefactor_of(tag, &move |index, coupling| {
+            coupling
+                .replace(ufo(&format!("{tag}_ForFac{index}_RE")))
+                .with(Atom::num(1))
+                .replace(ufo(&format!("{tag}_ForFac{index}_IM")))
+                .with(Atom::Zero)
+        })
+    };
+    let ew_w = electroweak("GGGHEWWW")?;
+    let ew_z = electroweak("GGGHEWZZ")?;
+    // The old model's `AllGGGHQCDCoup`; the effective top-loop vertex is not part of
+    // RustFlow's vertex document, the parameters `yt` and `G` are the model's.
+    let top = expand(&(Atom::i() * ufo("yt") * ufo("G").pow(3) / Atom::num(2).sqrt()))?;
+
+    let prefactors = [heft, top, ew_w, ew_z];
+    let alpha_s = ufo("aS");
+    let inverse_power = alpha_s.pow(Atom::num(Rational::from((-3_i64, 2_i64))));
+    let stripped: [Atom; 4] = std::array::from_fn(|i| &prefactors[i] * &inverse_power);
+    if stripped.iter().any(|atom| atom.contains(alpha_s.as_view())) {
+        return Err(Error::InvalidInput(
+            "a coupling prefactor is not proportional to aS^(3/2)".into(),
+        ));
+    }
+    Ok(ModelExpressions {
+        derived,
+        prefactors,
+        stripped,
+    })
+}
+
+fn model_expressions() -> Result<&'static ModelExpressions> {
+    static EXPRESSIONS: OnceLock<std::result::Result<ModelExpressions, String>> = OnceLock::new();
+    EXPRESSIONS
+        .get_or_init(|| build_model_expressions().map_err(|error| error.to_string()))
+        .as_ref()
+        .map_err(|message| Error::InvalidInput(message.clone()))
+}
+
+/// Evaluate a model expression at the given inputs with `bits` binary digits.
+fn evaluate(expression: &Atom, inputs: &SmInputs, bits: u32) -> Result<Complex<Float>> {
+    let zero = Float::with_val(bits, 0);
+    let values: HashMap<Atom, Complex<Float>> = inputs
+        .named()
+        .into_iter()
+        .map(|(name, value)| {
+            (
+                ufo(name),
+                Complex::new(value.to_multi_prec_float(bits), zero.clone()),
+            )
+        })
+        .collect();
+    let value = expression
+        .evaluate_with_prec(&values, bits)
+        .map_err(|error| {
+            Error::InvalidInput(format!("cannot evaluate a model expression: {error}"))
+        })?;
+    if !value.re.is_finite() || !value.im.is_finite() {
+        return Err(Error::InvalidInput(
+            "the Standard Model inputs give a non-finite derived parameter".into(),
+        ));
+    }
+    Ok(value)
+}
+
+/// Convert an MPFR number to another scalar type at the precision of `representative`.
+fn convert<T: Scalar>(value: &Float, representative: &T) -> T {
+    representative.from_rational(&value.to_rational())
+}
+
+/// The Standard Model parameters of one run: exact inputs, binary64 derived values and
+/// the coupling prefactors of the four contributions.
+#[derive(Clone, Debug)]
+pub struct Parameters {
+    inputs: SmInputs,
+    values: DerivedParameters<f64>,
+    /// Prefactors divided by `aS^(3/2)`, indexed by [`slot`].
+    stripped: [Complex<f64>; 4],
+    alpha_s: f64,
+}
+
+impl Parameters {
+    /// Derive all parameters from the inputs.
+    ///
+    /// Fails if an input is not positive or if the inputs do not admit a real W mass
+    /// below the Z mass.
+    pub fn new(inputs: SmInputs) -> Result<Self> {
+        for (name, value) in inputs.named() {
+            if !(*value > Rational::zero()) {
+                return Err(Error::InvalidInput(format!(
+                    "the input {name} must be positive, got {value}"
+                )));
+            }
+        }
+        let representative = 0.0_f64;
+        let values = Self::derive(&inputs, &representative)?;
+        let expressions = model_expressions()?;
+        let bits = representative.get_precision() + GUARD_BITS;
+        let mut stripped = [Complex::new(0.0, 0.0); 4];
+        for (value, expression) in stripped.iter_mut().zip(&expressions.stripped) {
+            *value = evaluate(expression, &inputs, bits)?.to_f64();
+        }
+        let alpha_s = inputs.alpha_s.to_f64();
+        Ok(Self {
+            inputs,
+            values,
+            stripped,
+            alpha_s,
+        })
+    }
+
+    /// The parameters of the old plugin's `param_card.dat` ([`SmInputs::legacy_param_card`]).
+    pub fn legacy_param_card() -> Self {
+        Self::new(SmInputs::legacy_param_card()).expect("the legacy parameter card is valid")
+    }
+
+    fn derive<T: Scalar>(inputs: &SmInputs, representative: &T) -> Result<DerivedParameters<T>> {
+        let expressions = model_expressions()?;
+        let bits = representative.get_precision() + GUARD_BITS;
+        let mut derived = Vec::with_capacity(DERIVED_NAMES.len());
+        for (name, expression) in DERIVED_NAMES.iter().zip(&expressions.derived) {
+            let value = evaluate(expression, inputs, bits)?;
+            // A complex W mass (negative discriminant) shows up as an imaginary part.
+            let tiny =
+                Float::with_val(bits, 1) / &Float::with_val(bits, 2).pow(u64::from(bits / 2));
+            if value.im.norm() > tiny {
+                return Err(Error::InvalidInput(format!(
+                    "the inputs aEWM1, Gf and MZ give a complex {name}: no real W mass exists"
+                )));
+            }
+            derived.push(value.re);
+        }
+        let [aew, mw, sw2, sw, cw, ee, gw, vev, yt]: [Float; 9] =
+            derived.try_into().expect("nine derived parameters");
+        let zero = Float::with_val(bits, 0);
+        if !(mw > zero) || !(sw2 > zero) || !(sw2 < Float::with_val(bits, 1)) {
+            return Err(Error::InvalidInput(format!(
+                "the inputs give MW = {mw} and sw2 = {sw2}, outside 0 < sw2 < 1"
+            )));
+        }
+        let input = |value: &Rational| representative.from_rational(value);
+        Ok(DerivedParameters {
+            aewm1: input(&inputs.aewm1),
+            gf: input(&inputs.gf),
+            mz: input(&inputs.mz),
+            mh: input(&inputs.mh),
+            mt: input(&inputs.mt),
+            ymt: input(&inputs.ymt),
+            aew: convert(&aew, representative),
+            mw: convert(&mw, representative),
+            sw2: convert(&sw2, representative),
+            sw: convert(&sw, representative),
+            cw: convert(&cw, representative),
+            ee: convert(&ee, representative),
+            gw: convert(&gw, representative),
+            vev: convert(&vev, representative),
+            yt: convert(&yt, representative),
+        })
+    }
+
+    /// The exact inputs.
+    pub fn inputs(&self) -> &SmInputs {
+        &self.inputs
+    }
+
+    /// Inputs and derived parameters in binary64 (correctly rounded from a
+    /// higher-precision evaluation).
+    pub fn values(&self) -> &DerivedParameters<f64> {
+        &self.values
+    }
+
+    /// Inputs and derived parameters at the precision of `representative` (any value of
+    /// the target type; for Symbolica's `Float` its precision is the one used).
+    pub fn values_at<T: Scalar>(&self, representative: &T) -> Result<DerivedParameters<T>> {
+        Self::derive(&self.inputs, representative)
+    }
+
+    /// Higgs-boson mass in GeV.
+    pub fn mh(&self) -> f64 {
+        self.values.mh
+    }
+
+    /// Squared Higgs-boson mass in GeV^2.
+    pub fn mh2(&self) -> f64 {
+        self.values.mh * self.values.mh
+    }
+
+    /// W-boson mass in GeV.
+    pub fn mw(&self) -> f64 {
+        self.values.mw
+    }
+
+    /// Z-boson mass in GeV.
+    pub fn mz(&self) -> f64 {
+        self.values.mz
+    }
+
+    /// Top-quark mass in GeV.
+    pub fn mt(&self) -> f64 {
+        self.values.mt
+    }
+
+    /// Vacuum expectation value in GeV.
+    pub fn vev(&self) -> f64 {
+        self.values.vev
+    }
+
+    /// The reference strong coupling: the input `aS` unless changed by
+    /// [`Self::set_alpha_s`].
+    pub fn alpha_s(&self) -> f64 {
+        self.alpha_s
+    }
+
+    /// Change the reference strong coupling. Nothing is re-derived: only `aS` itself and
+    /// the `aS^(3/2)` of the prefactors depend on it.
+    pub fn set_alpha_s(&mut self, alpha_s: f64) -> Result<()> {
+        if !(alpha_s > 0.0) || !alpha_s.is_finite() {
+            return Err(Error::InvalidInput(format!(
+                "the strong coupling must be positive and finite, got {alpha_s}"
+            )));
+        }
+        self.inputs.alpha_s = decimal_from_f64(alpha_s)?;
+        self.alpha_s = alpha_s;
+        Ok(())
+    }
+
+    /// A copy with another reference strong coupling.
+    pub fn with_alpha_s(&self, alpha_s: f64) -> Result<Self> {
+        let mut copy = self.clone();
+        copy.set_alpha_s(alpha_s)?;
+        Ok(copy)
+    }
+
+    /// Strong coupling constant `G = sqrt(4 pi aS)` at the reference `aS`.
+    pub fn g(&self) -> f64 {
+        (4.0 * std::f64::consts::PI * self.alpha_s).sqrt()
+    }
+
+    /// The HEFT Wilson coefficient `CHEFT = -aS / (3 pi vev)` at the reference `aS`, in
+    /// GeV^-1.
+    pub fn cheft(&self) -> f64 {
+        -self.alpha_s / (3.0 * std::f64::consts::PI * self.values.vev)
+    }
+
+    /// The coupling prefactor of a contribution divided by `aS^(3/2)`.
+    pub fn stripped_prefactor(&self, contribution: Contribution) -> Complex<f64> {
+        self.stripped[slot(contribution)]
+    }
+
+    /// The coupling prefactor of a contribution at the reference strong coupling.
+    pub fn prefactor(&self, contribution: Contribution) -> Complex<f64> {
+        self.prefactor_with_alpha_s(contribution, self.alpha_s)
+    }
+
+    /// The coupling prefactor of a contribution at the given strong coupling. This is the
+    /// per-phase-space-point entry: one square root and two multiplications.
+    #[inline]
+    pub fn prefactor_with_alpha_s(&self, contribution: Contribution, alpha_s: f64) -> Complex<f64> {
+        let power = alpha_s * alpha_s.sqrt();
+        let stripped = &self.stripped[slot(contribution)];
+        Complex::new(stripped.re * power, stripped.im * power)
+    }
+
+    /// The coupling prefactor of a contribution divided by `aS^(3/2)`, at the precision
+    /// of `representative`.
+    pub fn stripped_prefactor_at<T: Scalar>(
+        &self,
+        contribution: Contribution,
+        representative: &T,
+    ) -> Result<Complex<T>> {
+        let expressions = model_expressions()?;
+        let bits = representative.get_precision() + GUARD_BITS;
+        let value = evaluate(
+            &expressions.stripped[slot(contribution)],
+            &self.inputs,
+            bits,
+        )?;
+        Ok(Complex::new(
+            convert(&value.re, representative),
+            convert(&value.im, representative),
+        ))
+    }
+
+    /// The coupling prefactor of a contribution at the strong coupling `alpha_s`, at the
+    /// precision of `alpha_s`.
+    pub fn prefactor_at<T: Scalar>(
+        &self,
+        contribution: Contribution,
+        alpha_s: &T,
+    ) -> Result<Complex<T>> {
+        let stripped = self.stripped_prefactor_at(contribution, alpha_s)?;
+        let power = alpha_s.clone() * &alpha_s.sqrt();
+        Ok(Complex::new(stripped.re * &power, stripped.im * &power))
+    }
+
+    /// The model's symbolic expression of a coupling prefactor in terms of the input
+    /// symbols `UFO::aEWM1`, `UFO::Gf`, `UFO::MZ`, `UFO::ymt` and `UFO::aS`.
+    pub fn prefactor_expression(contribution: Contribution) -> Result<Atom> {
+        Ok(model_expressions()?.prefactors[slot(contribution)].clone())
+    }
+
+    /// Evaluate [`Self::prefactor_expression`] at the exact inputs (including the input
+    /// `aS`) with `bits` binary digits, without using the `aS^(3/2)` factorisation.
+    pub fn prefactor_from_expression(
+        &self,
+        contribution: Contribution,
+        bits: u32,
+    ) -> Result<Complex<Float>> {
+        evaluate(
+            &model_expressions()?.prefactors[slot(contribution)],
+            &self.inputs,
+            bits + GUARD_BITS,
+        )
+    }
+}
+
+impl Default for Parameters {
+    /// The parameters at [`SmInputs::pp_hj_default`].
+    fn default() -> Self {
+        Self::new(SmInputs::pp_hj_default()).expect("the built-in default inputs are valid")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use symbolica::domains::float::{DoubleFloat, RealLike};
+
+    const ALL: [Contribution; 4] = [
+        Contribution::Heft,
+        Contribution::TopLoop,
+        Contribution::EwW,
+        Contribution::EwZ,
+    ];
+
+    fn close(a: f64, b: f64, tolerance: f64) -> bool {
+        (a - b).abs() <= tolerance * a.abs().max(b.abs())
+    }
+
+    #[test]
+    fn decimals_are_parsed_exactly() {
+        assert_eq!(
+            decimal("91.1876").unwrap(),
+            Rational::from((911876_i64, 10000_i64))
+        );
+        assert_eq!(
+            decimal("1.16639e-5").unwrap(),
+            Rational::from((116639_i64, 10_000_000_000_i64))
+        );
+        assert_eq!(decimal("-3").unwrap(), Rational::from(-3_i64));
+        assert_eq!(decimal("+1E3").unwrap(), Rational::from(1000_i64));
+        assert_eq!(decimal(".5").unwrap(), Rational::from((1_i64, 2_i64)));
+        assert_eq!(decimal("2.").unwrap(), Rational::from(2_i64));
+        for bad in ["", ".", "1e", "1.2.3", "abc", "1e2.5", "--1", "0x10"] {
+            assert!(decimal(bad).is_err(), "'{bad}' was accepted");
+        }
+        assert_eq!(
+            decimal_from_f64(132.2319487142026).unwrap(),
+            decimal("132.2319487142026").unwrap()
+        );
+        assert_eq!(
+            decimal_from_f64(1.16639e-5).unwrap(),
+            decimal("0.0000116639").unwrap()
+        );
+        assert!(decimal_from_f64(f64::NAN).is_err());
+        assert_eq!(
+            SmInputs::from_f64([
+                132.2319487142026,
+                1.16639e-5,
+                91.1876,
+                125.09,
+                173.0,
+                173.0,
+                0.118
+            ])
+            .unwrap(),
+            SmInputs::pp_hj_default()
+        );
+    }
+
+    #[test]
+    fn defaults_give_the_w_mass_of_the_shipped_cache() {
+        let parameters = Parameters::default();
+        let v = parameters.values();
+        assert!(close(v.mw, 80.385, 1e-15), "MW = {}", v.mw);
+        // The rational mass ratios the boundary cache was built for.
+        let ratio_w = v.mh * v.mh / (v.mw * v.mw) / (13074.0 / 5399.0) - 1.0;
+        let ratio_z = v.mh * v.mh / (v.mz * v.mz) / (14631.0 / 7775.0) - 1.0;
+        assert!(
+            (ratio_w + 7.309e-10).abs() < 1e-12,
+            "W ratio off by {ratio_w}"
+        );
+        assert!(
+            (ratio_z - 3.2747e-9).abs() < 1e-12,
+            "Z ratio off by {ratio_z}"
+        );
+        // vev is fixed by Gf alone: (sqrt(2) Gf)^(-1/2).
+        let vev = (2.0_f64.sqrt() * 1.16639e-5).powf(-0.5);
+        assert!(close(v.vev, vev, 2e-15), "vev = {}", v.vev);
+        assert_eq!((v.mz, v.mh, v.mt, v.ymt), (91.1876, 125.09, 173.0, 173.0));
+        assert!(close(v.sw2, 1.0 - v.mw * v.mw / (v.mz * v.mz), 1e-14));
+        assert!(close(v.sw * v.sw + v.cw * v.cw, 1.0, 1e-15));
+        assert!(close(
+            v.ee * v.ee,
+            4.0 * std::f64::consts::PI / 132.2319487142026,
+            1e-15
+        ));
+        assert!(close(v.gw * v.sw, v.ee, 1e-15));
+        assert!(close(v.yt * v.vev, 2.0_f64.sqrt() * 173.0, 1e-15));
+        assert_eq!(parameters.alpha_s(), 0.118);
+    }
+
+    #[test]
+    fn legacy_card_reproduces_the_old_w_mass_and_prefactors() {
+        let parameters = Parameters::legacy_param_card();
+        let v = parameters.values();
+        // The W mass printed in the user's description of the old run.
+        assert!(close(v.mw, 80.38499404477372, 2e-15), "MW = {}", v.mw);
+        // Prefactors from the old UFO formulas, in binary64.
+        let pi = std::f64::consts::PI;
+        let g = (4.0 * pi * 0.118_f64).sqrt();
+        let cheft = -0.118 / (3.0 * pi * v.vev);
+        let heft = -0.5 * cheft * g;
+        let top = v.yt / 2.0_f64.sqrt() * g.powi(3);
+        let w = 0.5 * g.powi(3) * v.gw.powi(3) * v.mw;
+        let z = w / v.cw.powi(4) * (5.0 / 8.0 - 7.0 * v.sw2 / 6.0 + 11.0 * v.sw2 * v.sw2 / 9.0);
+        let expected = [(heft, 0.0), (0.0, top), (0.0, w), (0.0, z)];
+        for (contribution, (re, im)) in ALL.into_iter().zip(expected) {
+            let value = parameters.prefactor(contribution);
+            assert!(
+                close(value.re, re, 4e-15) && close(value.im, im, 4e-15),
+                "{contribution:?}: {value} vs ({re}, {im})"
+            );
+        }
+        assert!(close(parameters.g(), g, 1e-15) && close(parameters.cheft(), cheft, 1e-15));
+    }
+
+    #[test]
+    fn prefactors_scale_as_alpha_s_to_the_three_halves() {
+        let parameters = Parameters::default();
+        for contribution in ALL {
+            // The symbolic expression evaluated at the input aS, against stripped * aS^1.5.
+            let exact = parameters
+                .prefactor_from_expression(contribution, 200)
+                .unwrap();
+            let fast = parameters.prefactor(contribution);
+            assert!(
+                close(fast.re, exact.re.to_f64(), 3e-16)
+                    && close(fast.im, exact.im.to_f64(), 3e-16)
+            );
+            let other = parameters.prefactor_with_alpha_s(contribution, 0.112636390033);
+            let ratio = (0.112636390033_f64 / 0.118).powf(1.5);
+            assert!(
+                close(other.re, fast.re * ratio, 1e-15) && close(other.im, fast.im * ratio, 1e-15)
+            );
+            let moved = parameters.with_alpha_s(0.112636390033).unwrap();
+            assert_eq!(moved.prefactor(contribution), other);
+            assert_eq!(
+                moved.stripped_prefactor(contribution),
+                parameters.stripped_prefactor(contribution)
+            );
+        }
+        assert!(parameters.with_alpha_s(-0.1).is_err());
+        assert!(parameters.with_alpha_s(f64::NAN).is_err());
+    }
+
+    #[test]
+    fn parameters_and_prefactors_at_higher_precision() {
+        let parameters = Parameters::default();
+        let low = parameters.values();
+        let dd = parameters.values_at(&DoubleFloat::from(0.0)).unwrap();
+        let mp = parameters.values_at(&Float::with_val(400, 0)).unwrap();
+        for (a, b, c) in [
+            (low.mw, &dd.mw, &mp.mw),
+            (low.sw2, &dd.sw2, &mp.sw2),
+            (low.vev, &dd.vev, &mp.vev),
+            (low.gw, &dd.gw, &mp.gw),
+            (low.yt, &dd.yt, &mp.yt),
+        ] {
+            assert!(close(a, b.to_f64(), 2e-16));
+            let difference = (Float::from(b.clone()) - c).norm().to_f64();
+            assert!(
+                difference <= 1e-30 * a.abs(),
+                "double-double vs MPFR: {difference}"
+            );
+        }
+        // Closed relations hold to the working precision: MW^2 (MZ^2 - MW^2) = pi aEW MZ^2 / (sqrt2 Gf).
+        let two = Float::with_val(400, 2);
+        let lhs = mp.mw.clone() * &mp.mw * &(mp.mz.clone() * &mp.mz - mp.mw.clone() * &mp.mw);
+        let rhs = mp.mw.pi() * &mp.aew * &mp.mz * &mp.mz / &(two.sqrt() * &mp.gf);
+        assert!(((lhs - &rhs) / &rhs).norm().to_f64() < 1e-100);
+
+        for contribution in ALL {
+            let alpha_s = Float::with_val(400, 118) / &Float::with_val(400, 1000);
+            let high = parameters.prefactor_at(contribution, &alpha_s).unwrap();
+            let exact = parameters
+                .prefactor_from_expression(contribution, 400)
+                .unwrap();
+            let scale = exact.re.norm().to_f64() + exact.im.norm().to_f64();
+            assert!((high.re.clone() - &exact.re).norm().to_f64() <= 1e-100 * scale);
+            assert!((high.im.clone() - &exact.im).norm().to_f64() <= 1e-100 * scale);
+            let double = parameters.prefactor_at(contribution, &0.118_f64).unwrap();
+            let fast = parameters.prefactor(contribution);
+            assert!(close(double.re, fast.re, 3e-16) && close(double.im, fast.im, 3e-16));
+            let dd = parameters
+                .prefactor_at(contribution, &DoubleFloat::from(0.118))
+                .unwrap();
+            assert!(close(dd.re.to_f64(), fast.re, 3e-16) && close(dd.im.to_f64(), fast.im, 3e-16));
+        }
+    }
+
+    #[test]
+    fn invalid_inputs_are_rejected() {
+        let mut inputs = SmInputs::pp_hj_default();
+        inputs.mz = decimal("-91.1876").unwrap();
+        assert!(matches!(Parameters::new(inputs), Err(Error::InvalidInput(m)) if m.contains("MZ")));
+        // A Fermi constant so small that MZ^4/4 - pi aEW MZ^2/(sqrt2 Gf) is negative.
+        let mut inputs = SmInputs::pp_hj_default();
+        inputs.gf = decimal("1e-6").unwrap();
+        assert!(
+            matches!(Parameters::new(inputs), Err(Error::InvalidInput(m)) if m.contains("no real W mass"))
+        );
+    }
+}
