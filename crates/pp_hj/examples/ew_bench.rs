@@ -8,14 +8,21 @@
 //!
 //! * `mode` \[`point`\]: `point` evaluates one phase-space point per listed boson and
 //!   prints every stage; `batch` evaluates `n` generated points for W and Z as one batch
-//!   and prints the throughput.
+//!   and prints the throughput; `neighbours` evaluates the point, writes the results
+//!   back, and then evaluates the points with `s` and `t` multiplied by each of `scales`
+//!   from that enlarged store without writing back (cost against the distance from the
+//!   nearest stored boundary); `masters` transports one vector of masters, selected
+//!   with `family` \[`planar`\] and `crossing` \[2\].
 //! * `sqrts` \[1000\] or `s` (GeV^2), `t` \[-295745.822106593405\] (GeV^2), `mh` \[125.09\],
 //!   `mw` \[80.38499404477372\], `mz` \[91.1876\], `bosons` \[`W,Z`\].
-//! * `digits` \[16\], `guard` \[20\], `order` \[32\], `attempts` \[3\], `strategy`
-//!   \[`halving`\] (or `bracketed`), `candidates` \[3\], `threads` \[1\], `projection` \[60\].
+//! * `digits` \[16\], `guard` \[20\], `order` \[32\], `attempts` \[3\], `steps` \[1000\], `strategy`
+//!   \[`halving`\] (or `bracketed`), `margin` \[3\], `candidates` \[3\], `threads` \[1\], `projection` \[60\].
+//! * `verification` \[`checked`\] (or `single`: one RustFlow pass, nominal errors).
 //! * `rationalization` \[`simplest`\] (or `dyadic`), `tolerance` \[1e-16\], `snap` \[1e-6\].
 //! * `repeat` \[1\]: evaluate the point this many times (later passes are cache hits).
-//! * `n` \[8\], `seed` \[1\], `smin` \[400\], `smax` \[3000\] (GeV): batch mode.
+//! * `n` \[8\], `seed` \[1\], `smin` \[900\], `smax` \[1100\] (GeV), `fmin` \[0.3\], `fmax` \[0.7\]
+//!   (`t = -(s - mH^2) f`): batch mode.
+//! * `scales` \[`1.001,1.01,1.05,1.2`\]: neighbours mode.
 //! * `json`: path of a file that receives one JSON document per evaluation.
 //!
 //! Requires `SYMBOLICA_LICENSE` for more than one thread.
@@ -27,6 +34,7 @@ use std::time::Instant;
 use pp_hj::ew::Family;
 use pp_hj::ew::transport::{
     EwEvaluator, EwOptions, EwPoint, EwResult, KinematicsPolicy, Rationalization, StageTime,
+    Verification,
 };
 use pp_hj::rustflow::StepSizeStrategy;
 use pp_hj::types::Invariants;
@@ -206,11 +214,18 @@ fn main() {
         guard_digits: integer("guard", 20) as u32,
         series_order: integer("order", 32),
         max_precision_attempts: integer("attempts", 3),
+        max_steps: integer("steps", 1000),
         step_size_strategy: match text("strategy", "halving").as_str() {
             "halving" => StepSizeStrategy::Halving,
             "bracketed" => StepSizeStrategy::Bracketed,
             other => panic!("unknown strategy {other}"),
         },
+        verification: match text("verification", "checked").as_str() {
+            "checked" => Verification::Checked,
+            "single" => Verification::SinglePass,
+            other => panic!("unknown verification {other}"),
+        },
+        source_margin_digits: integer("margin", 3) as u32,
         max_candidates: integer("candidates", 3),
         threads: integer("threads", 1),
         projection_digits: integer("projection", 60) as u32,
@@ -317,19 +332,15 @@ fn main() {
         "batch" => {
             let count = integer("n", 8);
             let mut generator = Generator(integer("seed", 1) as u64);
-            let (smin, smax) = (number("smin", 400.0), number("smax", 3000.0));
-            // Reachable with the shipped seeds: |t| and |u| above (4 - b) mV^2 for both
-            // bosons, i.e. above (4 mZ^2 - mH^2) with a margin.
-            let floor = 1.2 * (4.0 * mz * mz - mh * mh);
+            let (smin, smax) = (number("smin", 900.0), number("smax", 1100.0));
+            // t = -(s - mH^2) f with f uniform in [fmin, fmax]; the shipped seeds sit at
+            // sqrt(s) = 1004 GeV with f = 0.565 (crossings with t) and 0.435 (with u).
+            let (fmin, fmax) = (number("fmin", 0.3), number("fmax", 0.7));
             let mut invariants = Vec::new();
             while invariants.len() < count {
                 let sqrts = smin * (smax / smin).powf(generator.uniform());
                 let s = sqrts * sqrts;
-                let range = s - mh * mh - 2.0 * floor;
-                if range <= 0.0 {
-                    continue;
-                }
-                let t = -(floor + range * generator.uniform());
+                let t = -(s - mh * mh) * (fmin + (fmax - fmin) * generator.uniform());
                 invariants.push(Invariants { s, t, mh2: mh * mh });
             }
             let wall = Instant::now();
@@ -395,6 +406,122 @@ fn main() {
                 "failures": failures, "steps": steps, "worst_relative_error": worst,
                 "peak_memory_mb": peak_memory_mb(),
             }));
+        }
+        "masters" => {
+            // One vector of masters: `family=planar|nonplanar crossing=1..4`.
+            let s = arguments
+                .get("s")
+                .map_or_else(|| number("sqrts", 1000.0).powi(2), |_| number("s", 0.0));
+            let t = number("t", -2.957_458_221_065_934e5);
+            let family = match text("family", "planar").as_str() {
+                "planar" => Family::Planar,
+                "nonplanar" => Family::Nonplanar,
+                other => panic!("unknown family {other}"),
+            };
+            let crossing = integer("crossing", 2);
+            for boson in text("bosons", "W").split(',') {
+                let mv = match boson {
+                    "W" => mw,
+                    "Z" => mz,
+                    other => panic!("unknown boson {other}"),
+                };
+                let point = EwPoint::from_f64(s, t, mh * mh, mv * mv, &options.kinematics)
+                    .expect("physical point");
+                let target = &point.crossings()[crossing - 1];
+                let wall = Instant::now();
+                match evaluator.masters(family, target) {
+                    Ok(masters) => {
+                        let r = &masters.report;
+                        let (w, c) = seconds(r.transport);
+                        println!(
+                            "masters {boson} {family:?} crossing {crossing} s={s:e} t={t:e}: steps {} (+{} rejected) bits {} order {} dist {:.3} digits {} verified {} transport wall {w:.2}s cpu {c:.2}s rejections {:?}",
+                            r.steps,
+                            r.rejected_steps,
+                            r.working_bits,
+                            r.expansion_order,
+                            r.distance,
+                            r.verified_digits,
+                            r.verified,
+                            r.rejections
+                        );
+                        emit(serde_json::json!({
+                            "stage": "masters", "boson": boson, "family": format!("{family:?}"),
+                            "crossing": crossing, "s": s, "t": t, "steps": r.steps,
+                            "rejected_steps": r.rejected_steps, "working_bits": r.working_bits,
+                            "expansion_order": r.expansion_order, "distance": r.distance,
+                            "verified_digits": r.verified_digits, "transport_wall": w,
+                            "transport_cpu": c, "rejections": r.rejections,
+                        }));
+                    }
+                    Err(error) => println!(
+                        "masters {boson} {family:?} crossing {crossing} s={s:e} t={t:e}: FAILED after {:.2}s: {error}",
+                        wall.elapsed().as_secs_f64()
+                    ),
+                }
+            }
+        }
+        "neighbours" => {
+            let s = arguments
+                .get("s")
+                .map_or_else(|| number("sqrts", 1000.0).powi(2), |_| number("s", 0.0));
+            let t = number("t", -2.957_458_221_065_934e5);
+            // The base point is always computed with the checked transport and written
+            // back; the neighbours use the configured verification and write nothing.
+            let base = EwEvaluator::new(
+                evaluator.source().clone(),
+                EwOptions {
+                    verification: Verification::Checked,
+                    insert_results: true,
+                    ..options.clone()
+                },
+            )
+            .expect("base evaluator");
+            let frozen = EwEvaluator::new(
+                evaluator.source().clone(),
+                EwOptions {
+                    insert_results: false,
+                    ..options.clone()
+                },
+            )
+            .expect("second evaluator");
+            let scales: Vec<f64> = text("scales", "1.001,1.01,1.05,1.2")
+                .split(',')
+                .map(|scale| scale.parse().expect("scale"))
+                .collect();
+            for boson in text("bosons", "W,Z").split(',') {
+                let mv = match boson {
+                    "W" => mw,
+                    "Z" => mz,
+                    other => panic!("unknown boson {other}"),
+                };
+                let mut run = |label: String, evaluator: &EwEvaluator, scale: f64| {
+                    let wall = Instant::now();
+                    let cpu = total_cpu_seconds();
+                    match evaluator.evaluate_f64(s * scale, t * scale, mh * mh, mv * mv) {
+                        Ok(result) => {
+                            let wall = wall.elapsed().as_secs_f64();
+                            let cpu = total_cpu_seconds() - cpu;
+                            println!(
+                                "{label} scale {scale}: wall {wall:.2}s, process cpu {cpu:.2}s"
+                            );
+                            let mut value = report(boson, &result);
+                            value["pass"] = 0.into();
+                            value["scale"] = scale.into();
+                            value["s"] = (s * scale).into();
+                            value["t"] = (t * scale).into();
+                            value["mv"] = mv.into();
+                            value["wall"] = wall.into();
+                            value["process_cpu"] = cpu.into();
+                            emit(value);
+                        }
+                        Err(error) => println!("{label} scale {scale}: FAILED: {error}"),
+                    }
+                };
+                run(format!("{boson} base"), &base, 1.0);
+                for &scale in &scales {
+                    run(format!("{boson} neighbour"), &frozen, scale);
+                }
+            }
         }
         other => panic!("unknown mode {other}"),
     }

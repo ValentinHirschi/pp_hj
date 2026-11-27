@@ -48,11 +48,14 @@ use symbolica::atom::{Atom, AtomCore, AtomView, Symbol};
 use symbolica::coefficient::Coefficient;
 use symbolica::domains::float::{Complex, Float, RealLike};
 use symbolica::domains::rational::Rational;
+use symbolica_amflow::algebraic::RootSeed;
 use symbolica_amflow::gg_hg::{HiggsJetFormFactors, HiggsJetIntegralSystem};
+use symbolica_amflow::kinematics::KinematicPath;
 use symbolica_amflow::transport_cache::{
-    BoundaryAccuracy, CachedBoundary, CachedPoint, EpsilonRange, PointKind, RustFlowCache,
+    BoundaryAccuracy, CachedBoundary, CachedPoint, EpsilonRange, PointKind, RootGerm, RootSheet,
+    RustFlowCache,
 };
-use symbolica_amflow::{FlowOptions, Precision, RunContext, StepSizeStrategy};
+use symbolica_amflow::{FlowDiagnostics, FlowOptions, Precision, RunContext, StepSizeStrategy};
 
 use super::germ::{Chamber, Sign, physical_root_sheets, plugin_kind, root_germ, root_sheets};
 use super::seeds::{EPSILON_ORDERS, MemoryBoundarySource, load_seeds, transport_distance};
@@ -266,6 +269,24 @@ fn approximate(point: &[Rational; 3]) -> String {
     )
 }
 
+/// How a transported vector of masters is validated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verification {
+    /// RustFlow's checked transport: the continuation is repeated at a higher working
+    /// precision and series order, the two results must agree to the requested digits,
+    /// and the error estimate of every coefficient is the measured difference plus the
+    /// propagated error of the stored boundary. Results are written back to the source.
+    Checked,
+    /// One RustFlow continuation at the first working precision and series order. Every
+    /// step still passes RustFlow's local acceptance checks (series tail, defect of the
+    /// differential equation, conditioning, root sheets), but the result is not
+    /// recomputed: the reported errors are the *nominal* `10^-digits * max(1, |value|)`,
+    /// an assumption backed by the local tolerance of `10^-(digits + 8)` or tighter, not
+    /// a measurement. Results are never written back to the source, so only checked
+    /// values are ever used as starting points.
+    SinglePass,
+}
+
 /// Options of [`EwEvaluator`].
 #[derive(Clone, Debug)]
 pub struct EwOptions {
@@ -279,8 +300,19 @@ pub struct EwOptions {
     pub series_order: usize,
     /// Upper bound on RustFlow's precision and order refinements of one transport.
     pub max_precision_attempts: usize,
+    /// Upper bound on the step proposals of one RustFlow continuation; a path that
+    /// needs more is given up and the next stored boundary is tried.
+    pub max_steps: usize,
     /// RustFlow's step proposal policy.
     pub step_size_strategy: StepSizeStrategy,
+    /// Validation of transported results.
+    pub verification: Verification,
+    /// Verified digits a stored boundary must have beyond `digits` to be used as the
+    /// start of a transport. RustFlow propagates the error of the starting values and
+    /// rejects the result, after the full transport, when it exceeds the requested
+    /// accuracy; a boundary known only to the requested digits always ends that way.
+    /// A stored boundary at exactly the requested point needs `digits` only.
+    pub source_margin_digits: u32,
     /// Number of stored boundaries tried, nearest first, before a point is given up.
     pub max_candidates: usize,
     /// Worker threads for independent transports and projections. With one thread
@@ -290,7 +322,8 @@ pub struct EwOptions {
     pub projection_digits: u32,
     /// Conversion of requested kinematics into the evaluated point.
     pub kinematics: KinematicsPolicy,
-    /// Write every verified destination back to the boundary source.
+    /// Write every verified destination back to the boundary source
+    /// ([`Verification::Checked`] only).
     pub insert_results: bool,
     /// Also write back the verified intermediate endpoints of multi-step transports.
     pub insert_checkpoints: bool,
@@ -303,7 +336,10 @@ impl Default for EwOptions {
             guard_digits: 20,
             series_order: 32,
             max_precision_attempts: 3,
+            max_steps: 1000,
             step_size_strategy: StepSizeStrategy::Halving,
+            verification: Verification::Checked,
+            source_margin_digits: 3,
             max_candidates: 3,
             threads: 1,
             projection_digits: 60,
@@ -322,6 +358,7 @@ impl EwOptions {
             guard_digits: self.guard_digits,
             series_order: self.series_order,
             max_precision_attempts: self.max_precision_attempts,
+            max_steps: self.max_steps,
             step_size_strategy: self.step_size_strategy,
             max_boundary_attempts: 1,
             workers: 1,
@@ -408,8 +445,11 @@ pub struct TransportReport {
     pub expansion_order: usize,
     /// Verified digits of the source boundary.
     pub source_verified_digits: u32,
-    /// Verified digits RustFlow attributes to the result (mixed scale).
+    /// Digits of the result in RustFlow's mixed scale: verified by recomputation for
+    /// [`Verification::Checked`], nominal for [`Verification::SinglePass`].
     pub verified_digits: u32,
+    /// `false` when the digits and errors of the result are nominal.
+    pub verified: bool,
     /// Usable stored boundaries that were available for this target.
     pub candidates: usize,
     /// Reasons why nearer candidates were given up, in the order they were tried.
@@ -753,6 +793,8 @@ impl EwEvaluator {
         let chamber = Chamber::of(family, target)?;
         let sheets = physical_root_sheets(family, target)?;
         let total = self.source.len(family);
+        let digits = self.options.digits;
+        let source_digits = digits.saturating_add(self.options.source_margin_digits);
         let mut limit = self.options.max_candidates;
         let (candidates, offered) = loop {
             let offered = self.source.nearest(family, target, limit)?;
@@ -760,8 +802,10 @@ impl EwEvaluator {
             let usable: Vec<_> = offered
                 .into_iter()
                 .filter(|record| {
+                    let hit = record.point == *target && record.root_sheets == sheets;
+                    let needed = if hit { digits } else { source_digits };
                     record.family == family
-                        && record.verified_digits >= self.options.digits
+                        && record.verified_digits >= needed
                         && Chamber::of(family, &record.point).is_ok_and(|c| c == chamber)
                 })
                 .collect();
@@ -781,9 +825,8 @@ impl EwEvaluator {
             return Err(Error::Cache(format!(
                 "no stored boundary can reach (s, t, b) = {} of the {family:?} family: the source \
                  holds {total} record(s) of this family and offered {offered}, none of them in \
-                 chamber {chamber} with at least {} verified digits.{hint}",
+                 chamber {chamber} with at least {source_digits} verified digits.{hint}",
                 approximate(target),
-                self.options.digits,
             )));
         }
         Ok(Plan {
@@ -791,6 +834,21 @@ impl EwEvaluator {
             sheets,
             candidates,
         })
+    }
+
+    /// Check, without transporting anything, that the boundary source holds a usable
+    /// starting point (same chamber, enough verified digits) for each of the seven
+    /// vectors of masters `point` needs. A straight path can still be rejected by
+    /// RustFlow later; this is the cheap necessary condition.
+    ///
+    /// # Errors
+    /// [`Error::Kinematics`] or [`Error::Cache`] for the first target without one.
+    pub fn reachable(&self, point: &EwPoint) -> Result<()> {
+        let crossed = point.crossings();
+        for (family, crossing) in NEEDED {
+            self.plan(family, &crossed[crossing])?;
+        }
+        Ok(())
     }
 
     /// Canonical masters of `family` at `target = (s, t, b)` on the physical root
@@ -820,6 +878,7 @@ impl EwEvaluator {
             expansion_order: 0,
             source_verified_digits: 0,
             verified_digits: 0,
+            verified: true,
             candidates: plan.candidates.len(),
             rejections: Vec::new(),
             inserted: 0,
@@ -849,21 +908,37 @@ impl EwEvaluator {
         for candidate in plan.candidates.iter().take(self.options.max_candidates) {
             let label = approximate(&candidate.point);
             let watch = Stopwatch::start();
-            let mut cache = RustFlowCache::default();
-            let converted = self
-                .to_cached_boundary(candidate)
-                .and_then(|boundary| Ok(cache.insert(boundary)?));
+            let source = match self.to_cached_boundary(candidate) {
+                Ok(source) => source,
+                Err(error) => {
+                    report
+                        .rejections
+                        .push(format!("source {label}: unusable record: {error}"));
+                    continue;
+                }
+            };
             let convert = watch.stop();
-            if let Err(error) = converted {
-                report
-                    .rejections
-                    .push(format!("source {label}: unusable record: {error}"));
-                continue;
-            }
             let watch = Stopwatch::start();
-            let outcome = system.evaluate(&mut cache, &destination, &germ, 4, &self.flow, &context);
+            let mut cache = RustFlowCache::default();
+            let outcome = match self.options.verification {
+                Verification::Checked => cache.insert(source).and_then(|()| {
+                    let result = system.evaluate(
+                        &mut cache,
+                        &destination,
+                        &germ,
+                        EPSILON_ORDERS as i32 - 1,
+                        &self.flow,
+                        &context,
+                    )?;
+                    let diagnostics = result.transport.map(|solution| solution.diagnostics);
+                    Ok((result.boundary, diagnostics))
+                }),
+                Verification::SinglePass => self
+                    .single_pass(system, &source, &destination, &germ, &context)
+                    .map(|(boundary, diagnostics)| (boundary, Some(diagnostics))),
+            };
             let transport = watch.stop();
-            let result = match outcome {
+            let (boundary, diagnostics) = match outcome {
                 Ok(result) => result,
                 Err(error) if concerns_the_path(&error) => {
                     report.rejections.push(format!("source {label}: {error}"));
@@ -871,20 +946,22 @@ impl EwEvaluator {
                 }
                 Err(error) => return Err(error.into()),
             };
-            let record = Arc::new(self.to_record(family, &result.boundary)?);
-            if let Some(solution) = &result.transport {
-                report.steps = solution.diagnostics.steps;
-                report.rejected_steps = solution.diagnostics.rejected_steps;
-                report.working_bits = solution.diagnostics.working_bits;
-                report.expansion_order = solution.diagnostics.expansion_order;
+            let record = Arc::new(self.to_record(family, &boundary)?);
+            if let Some(diagnostics) = diagnostics {
+                report.steps = diagnostics.steps;
+                report.rejected_steps = diagnostics.rejected_steps;
+                report.working_bits = diagnostics.working_bits;
+                report.expansion_order = diagnostics.expansion_order;
             }
+            let checked = self.options.verification == Verification::Checked;
+            report.verified = checked;
             report.source = candidate.point.clone();
             report.distance = transport_distance(&candidate.point, target);
             report.source_verified_digits = candidate.verified_digits;
             report.verified_digits = record.verified_digits;
             report.convert = convert;
             report.transport = transport;
-            if self.options.insert_results {
+            if self.options.insert_results && checked {
                 self.source.insert((*record).clone())?;
                 report.inserted += 1;
                 if self.options.insert_checkpoints {
@@ -902,7 +979,7 @@ impl EwEvaluator {
             return Ok(Masters {
                 record,
                 report,
-                boundary: result.boundary,
+                boundary,
             });
         }
         Err(Error::Cache(format!(
@@ -913,6 +990,141 @@ impl EwEvaluator {
             report.rejections.len(),
             report.rejections.join("; ")
         )))
+    }
+
+    /// One RustFlow continuation along the straight segment from `source` to
+    /// `destination` at the first working precision and series order of the options,
+    /// through RustFlow's public path, compile and transport interfaces. The path is
+    /// admitted by RustFlow's own domain and root-sheet guard, and the root sheets reached
+    /// at the end are compared with the requested germ.
+    fn single_pass(
+        &self,
+        system: &HiggsJetIntegralSystem,
+        source: &CachedBoundary,
+        destination: &BTreeMap<Symbol, Atom>,
+        germ: &RootGerm,
+        context: &RunContext,
+    ) -> std::result::Result<(CachedBoundary, FlowDiagnostics), symbolica_amflow::Error> {
+        use symbolica_amflow::Error as Flow;
+        let identity = system.transport().identity();
+        let digits = self.flow.digits;
+        let precision = Precision::decimal(digits + self.flow.guard_digits)?;
+        let target = CachedPoint::Exact(destination.clone()).with_root_germ(germ.clone())?;
+        if !identity.conditions_admit_straight_path(&source.point, &target, precision, digits)? {
+            return Err(Flow::Unsupported(
+                "the straight path leaves the regular domain of the system or does not reach the \
+                 requested root sheets"
+                    .into(),
+            ));
+        }
+        let path = KinematicPath::straight_line(
+            symbolica::symbol!("pp_hj::ew_path_parameter"),
+            &source.point.restart_coordinates()?,
+            destination,
+        )?;
+        let range = EpsilonRange::new(0, EPSILON_ORDERS as i32 - 1)?;
+        let compiled = system
+            .canonical_system()
+            .pullback(&path, EPSILON_ORDERS - 1)?
+            .prepare_with_context(context)?
+            .compile_with_context(precision, context)?;
+        let (zero, one) = (precision.real(0), precision.real(1));
+        if compiled.singularities().iter().any(|pole| {
+            pole.re >= zero
+                && pole.re <= one
+                && precision.norm(&Complex::new(zero.clone(), pole.im.clone()))
+                    <= precision.tolerance(digits + 8)
+        }) {
+            return Err(Flow::Unsupported(
+                "the straight path meets a singularity of the system".into(),
+            ));
+        }
+        let source_germ = source
+            .point
+            .root_germ()
+            .ok_or_else(|| Flow::InvalidInput("stored boundary without a root germ".into()))?;
+        let seeds: BTreeMap<Symbol, RootSeed> = source_germ
+            .sheets
+            .iter()
+            .map(|(&symbol, sheet)| {
+                (
+                    symbol,
+                    match sheet {
+                        RootSheet::Principal => RootSeed::Principal,
+                        RootSheet::Opposite => RootSeed::Opposite,
+                    },
+                )
+            })
+            .collect();
+        let boundary = source.as_epsilon_boundary(&Atom::new(), range, precision)?;
+        let result = compiled.transport(
+            &boundary,
+            &[precision.i(1)],
+            &seeds,
+            &self.flow,
+            context,
+            false,
+        )?;
+        // The sheets reached at the end, relative to the principal roots there.
+        let principal: BTreeMap<Symbol, RootSeed> = seeds
+            .keys()
+            .map(|&symbol| (symbol, RootSeed::Principal))
+            .collect();
+        let reference = compiled.branch_state_at(&result.branches.point, &principal)?;
+        for ((symbol, value), (_, positive)) in result.branches.roots.iter().zip(&reference.roots) {
+            let scale = precision.norm(positive);
+            let reached = if precision.norm(&precision.sub(value, positive)) * 4 < scale {
+                RootSheet::Principal
+            } else if precision.norm(&precision.add(value, positive)) * 4 < scale {
+                RootSheet::Opposite
+            } else {
+                return Err(Flow::Accuracy("transported root sheet is ambiguous".into()));
+            };
+            if germ.sheets.get(symbol) != Some(&reached) {
+                return Err(Flow::Unsupported(
+                    "the straight path reaches a root sheet other than the physical one".into(),
+                ));
+            }
+        }
+        let nominal = digits.min(source.accuracy.verified_digits());
+        let tolerance = precision.tolerance(nominal);
+        let coefficients = result.solution.coefficients;
+        let errors: Vec<Vec<Float>> = coefficients
+            .iter()
+            .map(|row| {
+                row.iter()
+                    .map(|value| {
+                        let norm = precision.norm(value);
+                        if norm > one {
+                            tolerance.clone() * &norm
+                        } else {
+                            tolerance.clone()
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let boundary = CachedBoundary {
+            identity: identity.clone(),
+            point: target,
+            kind: PointKind::Physical,
+            range,
+            coefficients,
+            accuracy: BoundaryAccuracy::supplied(
+                nominal,
+                precision.bits,
+                errors,
+                &format!(
+                    "single RustFlow continuation at {} decimal digits and series order {}, \
+                     not recomputed: nominal accuracy; source: {}",
+                    digits + self.flow.guard_digits,
+                    self.flow.series_order,
+                    source.accuracy.provenance()
+                ),
+            )?,
+        };
+        boundary.validate()?;
+        Ok((boundary, result.solution.diagnostics))
     }
 
     /// A boundary at `point` with all masters equal to `value` and no error, used where

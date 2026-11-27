@@ -16,7 +16,7 @@ use pp_hj::Error;
 use pp_hj::ew::germ::physical_root_sheets;
 use pp_hj::ew::seeds::{MemoryBoundarySource, load_seeds, parse_rational};
 use pp_hj::ew::transport::{
-    EwEvaluator, EwOptions, EwPoint, EwResult, KinematicsPolicy, MassRatio, crossings,
+    EwEvaluator, EwOptions, EwPoint, EwResult, KinematicsPolicy, MassRatio, Verification, crossings,
 };
 use pp_hj::ew::{BoundarySource, Family};
 use pp_hj::types::Invariants;
@@ -123,9 +123,26 @@ fn assert_matches_old_code(
                 .iter()
                 .fold(0.0f64, |a, &b| a.max(b));
             let steps: Vec<_> = result.transports.iter().map(|t| t.steps).collect();
+            let cpu: Vec<_> = result
+                .transports
+                .iter()
+                .map(|t| {
+                    t.transport
+                        .cpu
+                        .map_or(f64::NAN, |cpu| cpu.as_secs_f64().round())
+                })
+                .collect();
+            let distance: Vec<_> = result
+                .transports
+                .iter()
+                .map(|t| (t.distance * 100.0).round() / 100.0)
+                .collect();
             eprintln!(
-                "s={:e} t={:e} {boson}: max |value/old - 1| = {worst:.2e}; estimated relative error {estimate:.1e}; steps {steps:?}",
-                point.s, point.t
+                "s={:e} t={:e} {boson}: max |value/old - 1| = {worst:.2e}; estimated relative error {estimate:.1e}; steps {steps:?}; distance {distance:?}; transport cpu seconds {cpu:?} (sum {:.0}); projection {:.2}s",
+                point.s,
+                point.t,
+                cpu.iter().sum::<f64>(),
+                result.projection.wall.as_secs_f64()
             );
             if !(worst <= tolerance) {
                 failures.push(format!("s={} t={} {boson}: {worst:.2e}", point.s, point.t));
@@ -487,4 +504,371 @@ fn z_form_factors_from_w_seeds_transport_in_the_mass_ratio() {
         crossings(&result.point.point)[1],
         result.transports[1].target
     );
+}
+
+/// Five further points at moderate distance from the shipped seeds (sqrt(s) from 800 to
+/// 2000 GeV, central, forward and backward scattering), evaluated with the original
+/// `expew.wls` on this host (Mathematica 15, legacy parameter card, 2026-11-27).
+const ORACLE: [OldCode; 5] = [
+    OldCode {
+        s: 6.4e5,
+        t: -2.8e5,
+        w: [
+            "2.1676752515588488e-14",
+            "2.1879675473137266e-14",
+            "-2.7270340238726866e-14",
+            "4.172202579556124e-14",
+            "-8.452137165209385e-14",
+            "-2.911897145740386e-14",
+            "2.7070319426684534e-14",
+            "-1.0888461360408573e-13",
+        ],
+        z: [
+            "1.602066212463359e-14",
+            "1.7839579121445628e-14",
+            "-2.2612624027219982e-14",
+            "3.2255720366973777e-14",
+            "-6.625678053224386e-14",
+            "-2.3095471859952623e-14",
+            "2.1488358401101134e-14",
+            "-8.572477906094304e-14",
+        ],
+    },
+    OldCode {
+        s: 1.69e6,
+        t: -7.5e5,
+        w: [
+            "4.129599043288172e-15",
+            "4.098133122551112e-15",
+            "-5.071330523033796e-15",
+            "7.880634729365282e-15",
+            "-1.8027554114432786e-14",
+            "-6.188207420922752e-15",
+            "5.7432235239435634e-15",
+            "-2.292258378663228e-14",
+        ],
+        z: [
+            "3.2522677894559328e-15",
+            "3.4880866247690413e-15",
+            "-4.373659505790894e-15",
+            "6.433866437233238e-15",
+            "-1.4671045788615838e-14",
+            "-5.00880794817723e-15",
+            "4.629124186533542e-15",
+            "-1.865095507247199e-14",
+        ],
+    },
+    OldCode {
+        s: 4.0e6,
+        t: -2.0e6,
+        w: [
+            "8.222555505524181e-16",
+            "9.849514738772276e-16",
+            "-9.77366762942186e-16",
+            "1.7197681503850624e-15",
+            "-3.909979978476764e-15",
+            "-1.4642396398759739e-15",
+            "1.4680649472810804e-15",
+            "-5.470560313012811e-15",
+        ],
+        z: [
+            "6.764170555601365e-16",
+            "8.661095029721174e-16",
+            "-8.59100633577659e-16",
+            "1.455727935803519e-15",
+            "-3.2721500663232575e-15",
+            "-1.2083370732653712e-15",
+            "1.2117285691064132e-15",
+            "-4.5684751167660644e-15",
+        ],
+    },
+    OldCode {
+        s: 1.0e6,
+        t: -1.2e5,
+        w: [
+            "3.815779465625697e-14",
+            "6.807747959919413e-15",
+            "-6.620884612409853e-14",
+            "4.951624656901974e-14",
+            "-2.410444925414771e-13",
+            "-2.6055906144394766e-14",
+            "-2.525264579056159e-15",
+            "-2.341711545285771e-13",
+        ],
+        z: [
+            "2.3875414155837222e-14",
+            "4.80660551334085e-15",
+            "-5.74548467929951e-14",
+            "3.352600124259993e-14",
+            "-1.842232139899627e-13",
+            "-1.9948588996487683e-14",
+            "-3.035061701102145e-15",
+            "-1.7914419320133642e-13",
+        ],
+    },
+    OldCode {
+        s: 1.0e6,
+        t: -8.6e5,
+        w: [
+            "5.3012162838822705e-15",
+            "6.316080242457121e-14",
+            "-6.825829723571995e-15",
+            "4.782796637279423e-14",
+            "-3.314078854734291e-14",
+            "1.3216284600993756e-15",
+            "2.5619745010419932e-14",
+            "-2.2280633958735329e-13",
+        ],
+        z: [
+            "3.3463523388864684e-15",
+            "5.480396608767154e-14",
+            "-4.8529772857458395e-15",
+            "3.262665536161729e-14",
+            "-2.536636846526238e-14",
+            "2.034440365909018e-15",
+            "1.9644736865590876e-14",
+            "-1.7070891096585483e-13",
+        ],
+    },
+];
+
+/// Five points evaluated with the original `expew.wls` on this host that lie in the
+/// chambers of the shipped seeds but far from them (sqrt(s) = 300 GeV; sqrt(s) = 500 GeV
+/// forward; |t| close to the non-planar branch surface; sqrt(s) = 4 TeV; |u| small at
+/// 1.5 TeV). RustFlow's straight transports from the sixteen seeds are long there (a
+/// single planar transport to sqrt(s) = 500 or 4000 GeV takes 60 to 70 accepted steps)
+/// and exhaust the step budget at sqrt(s) = 300 GeV, so these numbers are reference
+/// data for a denser boundary bank. The old code took 28 to 277 s per boson at them.
+const ORACLE_FAR: [OldCode; 5] = [
+    OldCode {
+        s: 9.0e4,
+        t: -3.5e4,
+        w: [
+            "5.544964460363955e-13",
+            "5.315926696529754e-13",
+            "-6.110542045009386e-13",
+            "1.102540527702784e-12",
+            "-1.751691550888825e-12",
+            "-6.241486675394795e-13",
+            "6.198931100175994e-13",
+            "-2.554098081728744e-12",
+        ],
+        z: [
+            "3.3257606358223924e-13",
+            "3.6177423691981086e-13",
+            "-4.2150064784939406e-13",
+            "6.9564833714184e-13",
+            "-1.2599245219083508e-12",
+            "-4.907351011893981e-13",
+            "4.947125954788123e-13",
+            "-1.8754814744874247e-12",
+        ],
+    },
+    OldCode {
+        s: 2.5e5,
+        t: -3.0e4,
+        w: [
+            "3.6467925630498337e-13",
+            "6.412131793773281e-14",
+            "-6.253554926545103e-13",
+            "4.673134971960295e-13",
+            "-1.7519058582651555e-12",
+            "-1.9271142720234123e-13",
+            "2.394967233959527e-14",
+            "-1.731512220583525e-12",
+        ],
+        z: [
+            "1.9947329393944651e-13",
+            "4.0262469373584684e-14",
+            "-5.026442823377442e-13",
+            "2.7871017577075485e-13",
+            "-1.2631185828005139e-12",
+            "-1.4184722295102517e-13",
+            "3.971770245882659e-14",
+            "-1.2597958579670347e-12",
+        ],
+    },
+    OldCode {
+        s: 1.0e6,
+        t: -2.0e4,
+        w: [
+            "3.7776311367606153e-13",
+            "8.385013867250543e-15",
+            "-6.071588008666451e-13",
+            "4.0194729776175667e-13",
+            "-2.7964765993886027e-12",
+            "-5.397558697823103e-14",
+            "-3.2881096409780017e-13",
+            "-2.749225576201441e-12",
+        ],
+        z: [
+            "1.4099077092182e-13",
+            "3.5682024526983195e-15",
+            "-5.24230612699031e-13",
+            "1.6240238990042945e-13",
+            "-1.9858273509324946e-12",
+            "-3.8372961332322167e-14",
+            "-2.5923955987167163e-13",
+            "-1.9533376723245325e-12",
+        ],
+    },
+    OldCode {
+        s: 1.6e7,
+        t: -1.0e6,
+        w: [
+            "6.286507834876226e-16",
+            "5.17475830955269e-17",
+            "-1.1607635227993352e-15",
+            "7.523069628671746e-16",
+            "-8.47175961851811e-15",
+            "-4.97418984753429e-16",
+            "-2.907106558164317e-16",
+            "-8.250302956525333e-15",
+        ],
+        z: [
+            "4.2445069204134695e-16",
+            "3.811303266508828e-17",
+            "-1.073995602252965e-15",
+            "5.383404615500471e-16",
+            "-6.986935193798683e-15",
+            "-4.0832583958766184e-16",
+            "-3.060618884856387e-16",
+            "-6.7892691594741076e-15",
+        ],
+    },
+    OldCode {
+        s: 2.25e6,
+        t: -2.2e6,
+        w: [
+            "2.3613941838511593e-15",
+            "2.1571872596182365e-13",
+            "-2.498977574018208e-15",
+            "1.5847497476881766e-13",
+            "-2.0925063203142656e-14",
+            "1.4421973857244077e-13",
+            "1.9887797220707832e-14",
+            "-1.3214908914003213e-12",
+        ],
+        z: [
+            "8.653052873240795e-16",
+            "1.9141745370745784e-13",
+            "-1.0201465303651293e-15",
+            "6.196752282094012e-14",
+            "-1.5166025962984547e-14",
+            "1.2145063004086863e-13",
+            "1.4401502897494652e-14",
+            "-9.573440899797257e-13",
+        ],
+    },
+];
+
+/// Agreement with the old code away from the check_sa point.
+#[test]
+#[ignore = "seventy transports from the shipped seeds: about one CPU-hour"]
+fn further_points_match_the_old_code() {
+    let evaluator = EwEvaluator::with_seeds(parallel_options()).unwrap();
+    let points: Vec<&OldCode> = ORACLE.iter().collect();
+    assert_matches_old_code(&evaluator, &points, 1e-11);
+}
+
+/// The far reference points are physical and each of their fourteen targets has a seed
+/// in its chamber; whether a straight transport gets there is a matter of cost.
+#[test]
+fn far_reference_points_lie_in_the_seed_chambers() {
+    let evaluator = EwEvaluator::with_seeds(EwOptions::default()).unwrap();
+    let policy = KinematicsPolicy::default();
+    for point in ORACLE_FAR.iter().chain(&ORACLE).chain([&CHECK_SA]) {
+        for (mv, ratio, reference) in [(MW, MassRatio::W, &point.w), (MZ, MassRatio::Z, &point.z)] {
+            let exact = EwPoint::from_f64(point.s, point.t, MH * MH, mv * mv, &policy).unwrap();
+            assert_eq!(exact.snapped, Some(ratio));
+            evaluator.reachable(&exact).unwrap();
+            assert!(
+                reference
+                    .iter()
+                    .all(|number| Float::parse(number, Some(64)).is_ok())
+            );
+        }
+    }
+    // The pre-check agrees with the evaluation on an unreachable point.
+    let low = EwPoint::from_f64(1.0e6, -5.0e3, MH * MH, MW * MW, &policy).unwrap();
+    assert!(matches!(evaluator.reachable(&low), Err(Error::Cache(_))));
+}
+
+fn single_pass_options() -> EwOptions {
+    EwOptions {
+        verification: Verification::SinglePass,
+        ..parallel_options()
+    }
+}
+
+/// One RustFlow continuation without recomputation gives the same masters as the
+/// checked transport, flags its accuracy as nominal and writes nothing back.
+#[test]
+fn single_pass_agrees_with_the_checked_transport() {
+    let target = [
+        parse_rational("3985777158237/25535737000").unwrap(),
+        parse_rational("-2233407629/25953770").unwrap(),
+        MassRatio::W.value(),
+    ];
+    let checked = EwEvaluator::with_seeds(EwOptions::default())
+        .unwrap()
+        .masters(Family::Planar, &target)
+        .unwrap();
+    let evaluator = EwEvaluator::with_seeds(EwOptions {
+        verification: Verification::SinglePass,
+        ..EwOptions::default()
+    })
+    .unwrap();
+    let single = evaluator.masters(Family::Planar, &target).unwrap();
+    assert!(checked.report.verified);
+    assert!(!single.report.verified);
+    assert_eq!(single.report.inserted, 0);
+    assert_eq!(single.report.verified_digits, 16);
+    assert!(single.record.provenance.contains("nominal accuracy"));
+    assert_eq!(evaluator.source().len(Family::Planar), 8);
+    assert_eq!(single.record.root_sheets, checked.record.root_sheets);
+    let mut worst: f64 = 0.0;
+    for (a, b) in single
+        .record
+        .coefficients
+        .iter()
+        .flatten()
+        .zip(checked.record.coefficients.iter().flatten())
+    {
+        for (x, y) in [(&a.re, &b.re), (&a.im, &b.im)] {
+            let scale = y.to_f64().abs().max(1.0);
+            worst = worst.max((x.clone() - y).to_f64().abs() / scale);
+        }
+    }
+    eprintln!("single pass against checked masters: {worst:.2e}");
+    assert!(worst < 1e-20, "{worst:e}");
+    // The second request transports again: nothing was stored.
+    assert!(
+        !evaluator
+            .masters(Family::Planar, &target)
+            .unwrap()
+            .report
+            .cache_hit
+    );
+}
+
+/// The single-pass mode at the check_sa point, against the old code.
+#[test]
+#[ignore = "fourteen single-pass transports from the shipped seeds: about 2 CPU-minutes"]
+fn single_pass_matches_the_old_code_at_check_sa() {
+    let evaluator = EwEvaluator::with_seeds(single_pass_options()).unwrap();
+    let results = assert_matches_old_code(&evaluator, &[&CHECK_SA], 1e-11);
+    for result in &results[0] {
+        assert!(
+            result
+                .transports
+                .iter()
+                .all(|t| !t.verified && t.inserted == 0)
+        );
+        // Nominal errors: sixteen digits on the masters leave eleven or more on the
+        // form factors at this point.
+        assert!(result.relative_errors().iter().all(|&error| error < 1e-10));
+    }
+    assert_eq!(evaluator.source().len(Family::Planar), 8);
+    assert_eq!(evaluator.source().len(Family::Nonplanar), 8);
 }
