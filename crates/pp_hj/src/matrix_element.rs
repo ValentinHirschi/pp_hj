@@ -78,8 +78,14 @@ pub const INITIAL_STATE_AVERAGE: u32 = 256;
 /// The two electroweak contributions, whose coherent sum is the old plugin's `GGGHEW`.
 pub const EW: [Contribution; 2] = [Contribution::EwW, Contribution::EwZ];
 
-/// Batches below this size are assembled on the calling thread.
-const MIN_PARALLEL_CHUNK: usize = 2048;
+/// Smallest number of points handed to one rayon task by the assembly. A point costs
+/// some tens of nanoseconds, so smaller tasks would be dominated by scheduling; batches
+/// below this size run on the calling thread.
+const MIN_PARALLEL_CHUNK: usize = 1 << 15;
+
+/// Smallest number of points per rayon task where explicit helicity amplitudes are built
+/// (about a microsecond per point).
+const MIN_PARALLEL_CHUNK_AMPLITUDES: usize = 1 << 10;
 
 /// A source of form factors for one or more contributions.
 ///
@@ -681,7 +687,7 @@ impl MatrixElement {
         let reference = self.parameters.alpha_s();
         (0..points.len())
             .into_par_iter()
-            .with_min_len(MIN_PARALLEL_CHUNK / 8)
+            .with_min_len(MIN_PARALLEL_CHUNK_AMPLITUDES)
             .map(|index| {
                 let power = alpha_s.power(reference, index);
                 let zero = Complex::new(0.0, 0.0);
@@ -821,7 +827,9 @@ mod tests {
         let parameters = Parameters::default();
         let mh2 = parameters.mh2();
         let engine = MatrixElement::new(parameters.clone());
-        let s: Vec<f64> = (0..5000).map(|i| mh2 * (1.5 + 0.01 * i as f64)).collect();
+        let s: Vec<f64> = (0..70_000)
+            .map(|i| mh2 * (1.5 + 0.001 * i as f64))
+            .collect();
         let t: Vec<f64> = s
             .iter()
             .enumerate()
@@ -837,7 +845,7 @@ mod tests {
                 HelicitySelection::Summed,
             )
             .unwrap();
-        for index in [0, 1, 2047, 2048, 4999] {
+        for index in [0, 1, MIN_PARALLEL_CHUNK - 1, MIN_PARALLEL_CHUNK, 69_999] {
             let k = points.get(index);
             let closed = heft::squared_closed_form(&k, &alpha_s[index], &parameters.vev());
             assert!(close(values[0][index], closed, 4e-15), "point {index}");

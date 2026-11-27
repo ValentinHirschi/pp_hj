@@ -65,6 +65,12 @@
 //!
 //! so `|A|^2 = N^2 |sum_i w_i C_i|^2` needs only invariants, and the polarisation sum is
 //! `G_ij = sum_hel S_i conj(S_j) = (s t u / 4) sum_class w_i w_j` ([`gram_matrix`]).
+//! Three classes pick out a single coefficient. The second one, `l1 = l2 = -l4`, is the
+//! amplitude that vanishes like `mh2^2 / s^2` at high energy; in this tensor basis it
+//! arises from a cancellation between its four terms, so its relative rounding error in
+//! binary64 is about `1e-16 (s / mh2)^2`, while its contribution to the helicity sum is
+//! suppressed by `(mh2 / s)^4`.
+//!
 //! [`helicity_amplitudes_explicit`] contracts all four structures with the polarisation
 //! vectors. Its rounding error on `S_i` is relative to the largest size `S_i` takes in any
 //! class, so the amplitudes of suppressed classes lose digits near the collinear limits
