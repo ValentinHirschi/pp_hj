@@ -34,3 +34,9 @@ clap = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+# Used only by the tests that derive the tensor structures and the squared matrix element
+# from the effective vertices through FeynKIT's diagram generator.
+feynkit-generator = { workspace = true, features = ["native"] }
+feynkit-graph = { workspace = true, features = ["native"] }
