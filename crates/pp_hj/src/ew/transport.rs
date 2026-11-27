@@ -19,6 +19,28 @@
 //! between [`BoundaryRecord`] and RustFlow's `CachedBoundary`, and runs independent
 //! transports on a rayon pool, each with a private RustFlow cache.
 //!
+//! # Which stored boundaries are used
+//!
+//! A stored boundary can serve a target only if it lies in the same [`Chamber`] (for the
+//! non-planar family this includes the side of `4 - b + s = 0`) and carries
+//! [`EwOptions::source_margin_digits`] more verified digits than requested. Candidates
+//! are tried nearest first; a candidate is given up when RustFlow rejects its path or
+//! cannot reach the accuracy, and after [`EwOptions::max_candidates`] failures, or when no
+//! candidate exists, the evaluation ends with [`Error::Cache`]. The cost of a transport
+//! grows steeply with the distance from its source (RustFlow takes steps of a fraction
+//! of the distance to the nearest singularity of the pulled-back system), so the sixteen
+//! shipped seeds serve the neighbourhood of `sqrt(s) = 1 TeV` at central scattering
+//! angles; a dense bank is needed for phase-space integration.
+//!
+//! # Checked and single-pass transports
+//!
+//! [`Verification::Checked`] (the default) is RustFlow's checked transport: every result
+//! is recomputed at twenty more digits and thirty-two more series orders, and carries
+//! RustFlow's error estimate. [`Verification::SinglePass`] keeps the first continuation
+//! only, through RustFlow's public path, compile and transport interfaces; it costs
+//! between one third (many steps) and two thirds (one step) of the checked transport
+//! and its errors are nominal. `examples/ew_bench.rs` measures both.
+//!
 //! # Exact input from `f64` kinematics
 //!
 //! RustFlow needs exact rational coordinates. [`EwPoint::from_f64`] forms the three

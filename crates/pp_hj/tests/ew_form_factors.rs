@@ -8,7 +8,8 @@
 //! cargo test --release -p pp_hj -j 16 --test ew_form_factors -- --ignored --test-threads 1 --nocapture
 //! ```
 //!
-//! `PP_HJ_EW_THREADS` (default 14) sets the worker threads of those tests.
+//! `PP_HJ_EW_THREADS` (default 14) sets the worker threads of those tests; with 14 threads
+//! the five of them take about 25 minutes of wall time.
 
 use std::sync::Arc;
 
@@ -367,7 +368,7 @@ fn repeated_masters_are_a_cache_hit() {
 /// The sixteen reference numbers at the check_sa point, with mass-ratio snapping, and
 /// the pure cache hit of an immediate repeat of the full evaluation.
 #[test]
-#[ignore = "fourteen transports from the shipped seeds: about 5 CPU-minutes"]
+#[ignore = "fourteen transports from the shipped seeds: about 7 CPU-minutes"]
 fn check_sa_point_matches_the_old_code() {
     let evaluator = EwEvaluator::with_seeds(parallel_options()).unwrap();
     let first = assert_matches_old_code(&evaluator, &[&CHECK_SA], 1e-11);
@@ -471,7 +472,7 @@ fn rustflow_validated_destination_reproduces() {
 /// source, the Z form factors at the check_sa point are obtained by transporting in `b`
 /// from 13074/5399 to 14631/7775, and agree with the old code.
 #[test]
-#[ignore = "seven transports in the mass ratio: several CPU-minutes"]
+#[ignore = "seven long transports in the mass ratio: about 25 CPU-minutes"]
 fn z_form_factors_from_w_seeds_transport_in_the_mass_ratio() {
     let source = Arc::new(MemoryBoundarySource::new());
     let evaluator = EwEvaluator::new(source.clone(), parallel_options()).unwrap();
@@ -764,7 +765,7 @@ const ORACLE_FAR: [OldCode; 5] = [
 
 /// Agreement with the old code away from the check_sa point.
 #[test]
-#[ignore = "seventy transports from the shipped seeds: about one CPU-hour"]
+#[ignore = "seventy long transports from the shipped seeds: about 3 CPU-hours"]
 fn further_points_match_the_old_code() {
     let evaluator = EwEvaluator::with_seeds(parallel_options()).unwrap();
     let points: Vec<&OldCode> = ORACLE.iter().collect();
@@ -871,4 +872,62 @@ fn single_pass_matches_the_old_code_at_check_sa() {
     }
     assert_eq!(evaluator.source().len(Family::Planar), 8);
     assert_eq!(evaluator.source().len(Family::Nonplanar), 8);
+}
+
+/// With `insert_checkpoints` the verified intermediate endpoints of a multi-step
+/// transport are stored as well: they lie on the straight segment, carry the physical
+/// root sheets and are valid starting points.
+#[test]
+fn checkpoints_of_a_multi_step_transport_are_stored() {
+    let evaluator = EwEvaluator::with_seeds(EwOptions {
+        insert_checkpoints: true,
+        ..EwOptions::default()
+    })
+    .unwrap();
+    let point = EwPoint::from_f64(
+        CHECK_SA.s,
+        CHECK_SA.t,
+        MH * MH,
+        MW * MW,
+        &KinematicsPolicy::default(),
+    )
+    .unwrap();
+    // Planar crossing (s, u, b): two accepted steps from the seed.
+    let target = point.crossings()[0].clone();
+    let masters = evaluator.masters(Family::Planar, &target).unwrap();
+    assert!(masters.report.steps >= 2);
+    let stored = evaluator.source().len(Family::Planar) - 8;
+    assert_eq!(stored, masters.report.inserted);
+    assert!(
+        stored >= 2,
+        "destination and at least one checkpoint, got {stored}"
+    );
+    let source = &masters.report.source;
+    let records = evaluator
+        .source()
+        .nearest(Family::Planar, &target, 64)
+        .unwrap();
+    let mut checkpoints = 0;
+    for record in &records {
+        if record.point == *source || record.point == target || record.point[0] == source[0] {
+            continue;
+        }
+        // On the segment: the same affine parameter in s and in t, strictly inside (0, 1).
+        let fraction = |index: usize| {
+            (&record.point[index] - &source[index]) / &(&target[index] - &source[index])
+        };
+        if fraction(0) != fraction(1) {
+            continue;
+        }
+        checkpoints += 1;
+        assert!(fraction(0) > Rational::from(0) && fraction(0) < Rational::from(1));
+        assert_eq!(record.point[2], target[2]);
+        assert_eq!(
+            record.root_sheets,
+            physical_root_sheets(Family::Planar, &record.point).unwrap()
+        );
+        assert!(record.verified_digits >= 16);
+        evaluator.to_cached_boundary(record).unwrap();
+    }
+    assert_eq!(checkpoints, stored - 1);
 }
