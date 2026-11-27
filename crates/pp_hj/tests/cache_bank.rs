@@ -308,6 +308,25 @@ fn synthetic_bank(seed: u64, groups: usize) -> PointBank {
     bank
 }
 
+/// The fingerprints written into bank files are those of the systems RustFlow builds
+/// from the data embedded in this crate.
+#[test]
+fn fingerprints_are_those_of_the_pinned_rustflow_systems() {
+    use pp_hj::rustflow::gg_hg::{HiggsJetIntegralSystem, PluginFamilyKind};
+    pp_hj::data::install();
+    for (family, kind) in [
+        (Family::Planar, PluginFamilyKind::Planar),
+        (Family::Nonplanar, PluginFamilyKind::Nonplanar),
+    ] {
+        assert_eq!(kind.dimension(), family.dimension());
+        let system = HiggsJetIntegralSystem::load(kind, "pp_hj_cache_test").unwrap();
+        assert_eq!(
+            system.mathematical_fingerprint(),
+            pp_hj::cache::fingerprint(family)
+        );
+    }
+}
+
 #[test]
 fn chambers_follow_the_signs_of_the_invariants() {
     let b = legacy_b_w();
@@ -1230,11 +1249,81 @@ fn seed_bundle_round_trips_through_a_bank() {
     assert!(back[0].provenance.contains("label=Z-Planar_EW1-p0"));
 }
 
+#[test]
+fn rounding_to_the_error_shrinks_records_without_breaking_their_claims() {
+    let seeds = json::read_bundle_file(repository("data/seeds/boundaries.json.gz")).unwrap();
+    let full = PointBank::new();
+    let compact = PointBank::new();
+    for seed in &seeds {
+        let mut rounded = seed.clone();
+        let grid_bits = pp_hj::cache::round_to_error(&mut rounded, 24)
+            .unwrap()
+            .unwrap();
+        pp_hj::cache::compact_errors(&mut rounded, 16).unwrap();
+        validate_record(&rounded).unwrap();
+        // Errors of 1e-70 to 2e-57 put the grid between 2^-212 and 2^-256.
+        assert!((200..=260).contains(&grid_bits), "grid 2^-{grid_bits}");
+        assert_eq!(rounded.verified_digits, seed.verified_digits);
+        assert!(pp_hj::cache::record_bits(&rounded) <= 320);
+        for ((new, old), error) in rounded
+            .coefficients
+            .iter()
+            .flatten()
+            .zip(seed.coefficients.iter().flatten())
+            .zip(rounded.errors.iter().flatten())
+        {
+            let re = &new.re.to_rational() - &old.re.to_rational();
+            let im = &new.im.to_rational() - &old.im.to_rational();
+            let moved = &(&re * &re) + &(&im * &im);
+            let error = error.to_rational();
+            assert!(moved <= &error * &error);
+            // Values are multiples of the grid step.
+            let scaled = &new.re.to_rational()
+                * &Rational::from(
+                    pp_hj::symbolica::domains::integer::Integer::one() << grid_bits as u64,
+                );
+            assert!(scaled.is_integer());
+        }
+        full.insert_record(seed).unwrap();
+        compact.insert_record(&rounded).unwrap();
+    }
+    for family in FAMILIES {
+        let (before, after) = (
+            full.stats(family).stored_bytes,
+            compact.stats(family).stored_bytes,
+        );
+        assert!(2 * after < before, "{family:?}: {before} -> {after} bytes");
+    }
+    // A record without error estimates is left alone.
+    let mut exact = synthetic_record(
+        Family::Planar,
+        [exact(30.0), exact(-10.0), legacy_b_w()],
+        3,
+        15,
+    );
+    for error in exact.errors.iter_mut().flatten() {
+        *error = Float::with_val(53, 0);
+    }
+    let untouched = exact.clone();
+    assert_eq!(pp_hj::cache::round_to_error(&mut exact, 24).unwrap(), None);
+    assert!(records_identical(&exact, &untouched));
+}
+
 /// The bank shipped in `data/cache`: both files are intact, hold the sixteen native seeds
 /// unchanged, and contain only complete crossing groups besides the Euclidean base points.
 #[test]
 fn shipped_bank_is_intact_and_usable() {
     let directory = repository("data/cache");
+    if std::env::var_os(pp_hj::cache::BANK_DIR_VARIABLE).is_none() {
+        // Without an override the default directory is the shipped one.
+        let default = PointBank::new();
+        let loaded = default.load_dir(pp_hj::cache::default_bank_dir()).unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(
+            default.total_len(),
+            loaded.iter().map(|report| report.added).sum::<usize>()
+        );
+    }
     let bank = PointBank::new();
     let mut total_bytes = 0;
     for family in FAMILIES {

@@ -1,7 +1,7 @@
 //! The in-memory point bank and its persistence.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -681,7 +681,10 @@ impl PointBank {
     pub fn recover(&self, path: impl AsRef<Path>) -> Result<LoadReport> {
         let path = path.as_ref();
         let file = File::open(path)?;
-        let (_, family) = format::read_header(&file)?;
+        let (_, family) = format::read_header(&file).map_err(|error| match error {
+            Error::Cache(message) => Error::Cache(format!("{}: {message}", path.display())),
+            other => other,
+        })?;
         let file_bytes = file.metadata()?.len();
         let mut texts: Vec<String> = Vec::new();
         let mut records: Vec<(RecordHead, [u8; 16], Arc<[u8]>)> = Vec::new();
@@ -744,7 +747,7 @@ impl PointBank {
         let mut texts: HashMap<u64, String> = HashMap::new();
         let mut text_order = Vec::new();
         let mut position = 0usize;
-        let mut keys: HashMap<Vec<u8>, ()> = HashMap::new();
+        let mut keys: HashSet<Vec<u8>> = HashSet::new();
         let (_, end) = format::scan_frames(&file, family, index.footer_offset, &mut |frame| {
             match frame {
                 ScannedFrame::Text { hash, text } => {
@@ -788,7 +791,7 @@ impl PointBank {
                     }
                     let mut key = Vec::new();
                     codec::put_identity(&mut key, family, &head.point, head.sheets);
-                    keys.insert(key, ());
+                    keys.insert(key);
                     position += 1;
                 }
             }

@@ -132,7 +132,7 @@ fn power_of_ten(exponent: u64) -> Integer {
 }
 
 /// `round(numerator / denominator)` for a positive denominator, ties away from zero.
-fn round_quotient(numerator: &Integer, denominator: &Integer) -> Integer {
+pub(super) fn round_quotient(numerator: &Integer, denominator: &Integer) -> Integer {
     let negative = numerator.is_negative();
     let magnitude = numerator.abs();
     let (mut quotient, remainder) = magnitude.quot_rem(denominator);
@@ -1122,7 +1122,7 @@ impl Default for LegacyOptions {
 }
 
 /// `floor(log2(value))` of a positive rational.
-fn floor_log2(value: &Rational) -> i64 {
+pub(super) fn floor_log2(value: &Rational) -> i64 {
     let numerator = value.numerator();
     let denominator = value.denominator();
     let estimate = numerator.significant_bits() as i64 - denominator.significant_bits() as i64;

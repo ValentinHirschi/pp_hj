@@ -379,6 +379,11 @@ of the old form-factor expressions recorded for this project, they do not refer 
 it; if the new projection confirms this, dropping that crossing would shrink the
 non-planar file by a quarter.
 
+**Loading.** `PointBank::load_dir(pp_hj::cache::default_bank_dir())` loads the shipped
+bank: the directory is `data/cache` of the source tree, or the directory named by the
+environment variable `PP_HJ_CACHE_DIR`. Every `*.pphj` file of the directory is merged,
+so the converted grid of section 5 only needs to be placed there.
+
 **Default masses.** The shipped records sit at `mH^2/mW^2 = 13074/5399` and
 `mH^2/mZ^2 = 14631/7775`, the ratios of the old grid (`pp_hj::cache::legacy::legacy_b_w`
 and `legacy_b_z`). Parameters with exactly these ratios find starting points with the
@@ -411,7 +416,33 @@ export reproduces the bank files byte for byte.
 | `nearest` | list the records nearest to a point |
 | `bench` | time loading and queries |
 
-## 9. Versioning
+## 9. Tests
+
+```sh
+cargo test --release -p pp_hj -j 16 --lib cache
+cargo test --release -p pp_hj -j 16 --test cache_bank --test cache_legacy
+```
+
+cover the encodings, bit-exact round trips, determinism, appending, rejection of
+damaged and wrong-family files, recovery, the equality of the nearest search with an
+exhaustive exact search (1,000 targets per family), concurrent inserts and queries,
+thinning, the JSON bundle, a small grid directory in the syntax of the old
+implementation, and the shipped bank. Five further tests need inputs that are not in
+the repository and are ignored by default: the parser against the 16 records of
+RustFlow's `fixtures/gg-hg/full-systems.json` (all 100 stored digits), the set of
+converted points against the inventory of the old grid, the converted records against
+the native seeds, the nearest search on the full banks, and the coverage of the full
+grid by the shipped bank.
+
+```sh
+PPHJ_LEGACY_GRIDS=<dir with Planar_EW1 and NP_EW1> \
+PPHJ_LEGACY_INVENTORY=<dir with legacy_hash_Planar_EW1.m and legacy_hash_NP_EW1.m> \
+PPHJ_RUSTFLOW_FIXTURE=<RustFlow>/fixtures/gg-hg/full-systems.json \
+PPHJ_LEGACY_BANKS=<dir with legacy_planar.pphj and legacy_nonplanar.pphj> \
+cargo test --release -p pp_hj -j 16 --test cache_bank --test cache_legacy -- --include-ignored
+```
+
+## 10. Versioning
 
 The schema version covers the layout and the encodings of this document. A reader
 accepts exactly the versions it knows; version 1 readers reject everything else. The

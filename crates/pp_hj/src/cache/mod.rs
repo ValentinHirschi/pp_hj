@@ -74,6 +74,24 @@ pub const NONPLANAR_FINGERPRINT: &str =
 /// Number of epsilon orders stored per master: the coefficients of `epsilon^0..=epsilon^4`.
 pub const EPSILON_ORDERS: usize = 5;
 
+/// Name of the environment variable that overrides [`default_bank_dir`].
+pub const BANK_DIR_VARIABLE: &str = "PP_HJ_CACHE_DIR";
+
+/// The directory from which the default bank is loaded: the value of the environment
+/// variable `PP_HJ_CACHE_DIR` if it is set, otherwise `data/cache` of the source tree
+/// this crate was built from, which holds the thinned bank shipped with the repository.
+///
+/// The second path is fixed at compile time and exists only where the source tree does;
+/// an installed binary without its source tree needs the variable. Larger banks, such as
+/// the converted grid of the old implementation, can be put into the same directory:
+/// [`PointBank::load_dir`] merges every `*.pphj` file it finds.
+pub fn default_bank_dir() -> std::path::PathBuf {
+    match std::env::var_os(BANK_DIR_VARIABLE) {
+        Some(directory) => directory.into(),
+        None => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/cache"),
+    }
+}
+
 /// The mathematical fingerprint a bank file of `family` must carry.
 ///
 /// The fingerprint identifies the basis, its normalisation, the differential equations
@@ -337,6 +355,99 @@ pub fn compact_errors(record: &mut BoundaryRecord, mantissa_bits: u32) -> Result
         );
     }
     Ok(())
+}
+
+/// Reduce the stored precision of `record` to what its error estimates justify.
+///
+/// Every coefficient part is rounded to the binary grid `2^-q` with
+/// `q = guard_bits - floor(log2(E))`, where `E` is the largest error estimate of the
+/// record: `guard_bits` binary digits are kept below the largest error. The error
+/// estimate of every coefficient that the rounding changed is increased by one grid step
+/// (which bounds the displacement of the complex value) and rounded upward to 53 bits.
+/// If an increased error contradicts the claimed verified digits, the claim is lowered.
+/// The coefficients get the smallest multiple of 64 bits of precision that holds them.
+///
+/// This is the rule by which the grid of the old implementation is stored (see
+/// [`legacy`]); applied to a transport result it shrinks a stored record from its
+/// working precision to about `(guard_bits + log2(|value| / E)) / 8` bytes per part.
+/// Returns `q`, or `None` when all error estimates are zero and nothing was changed.
+pub fn round_to_error(record: &mut BoundaryRecord, guard_bits: u32) -> Result<Option<i64>> {
+    use symbolica::domains::backend::float::RoundingDirection;
+
+    codec::validate_shape(record)?;
+    let finite = |value: &Float| {
+        value
+            .try_to_rational()
+            .ok_or_else(|| Error::InvalidInput("a stored number must be finite".into()))
+    };
+    let mut largest = Rational::zero();
+    for error in record.errors.iter().flatten() {
+        let error = finite(error)?;
+        if error.is_negative() {
+            return Err(Error::InvalidInput(
+                "error estimates must not be negative".into(),
+            ));
+        }
+        if error > largest {
+            largest = error;
+        }
+    }
+    if largest.is_zero() {
+        return Ok(None);
+    }
+    let grid_bits = i64::from(guard_bits) - legacy::floor_log2(&largest);
+    let scale = |value: &Rational| -> (Integer, bool) {
+        let mut numerator = value.numerator();
+        let mut denominator = value.denominator();
+        if grid_bits >= 0 {
+            numerator = numerator << grid_bits as u64;
+        } else {
+            denominator = denominator << grid_bits.unsigned_abs();
+        }
+        let rounded = legacy::round_quotient(&numerator, &denominator);
+        let exact = &rounded * &denominator == numerator;
+        (rounded, exact)
+    };
+    let on_grid = |n: &Integer| -> Rational {
+        if grid_bits >= 0 {
+            Rational::new(n.clone(), Integer::one() << grid_bits as u64)
+        } else {
+            Rational::from(n << grid_bits.unsigned_abs())
+        }
+    };
+    let step = on_grid(&Integer::one());
+
+    let mut rounded = Vec::new();
+    let mut widest = 0u64;
+    for value in record.coefficients.iter().flatten() {
+        let (re, re_exact) = scale(&finite(&value.re)?);
+        let (im, im_exact) = scale(&finite(&value.im)?);
+        widest = widest.max(re.significant_bits()).max(im.significant_bits());
+        rounded.push((re, im, re_exact && im_exact));
+    }
+    let bits = u32::try_from(widest.div_ceil(64).max(1) * 64)
+        .map_err(|_| Error::InvalidInput("coefficient too large to round".into()))?;
+    let mut parts = rounded.into_iter();
+    for (value, error) in record
+        .coefficients
+        .iter_mut()
+        .flatten()
+        .zip(record.errors.iter_mut().flatten())
+    {
+        let (re, im, unchanged) = parts.next().expect("one entry per coefficient");
+        value.re = Float::from_rational_round(&on_grid(&re), bits, RoundingDirection::Nearest);
+        value.im = Float::from_rational_round(&on_grid(&im), bits, RoundingDirection::Nearest);
+        if !unchanged {
+            *error =
+                Float::from_rational_round(&(&finite(error)? + &step), 53, RoundingDirection::Up);
+        }
+    }
+    loop {
+        match codec::validate_accuracy(record) {
+            Err(Error::Accuracy(_)) if record.verified_digits > 0 => record.verified_digits -= 1,
+            other => return other.map(|()| Some(grid_bits)),
+        }
+    }
 }
 
 /// Check that `record` is well formed and that its accuracy claim is consistent:
