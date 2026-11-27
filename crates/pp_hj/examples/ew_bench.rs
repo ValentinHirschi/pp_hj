@@ -39,10 +39,13 @@ use pp_hj::ew::transport::{
 use pp_hj::rustflow::StepSizeStrategy;
 use pp_hj::types::Invariants;
 
+/// Wall and CPU seconds of a stage; a stage that did not run counts as zero, a missing
+/// CPU reading of a stage that ran as NaN.
 fn seconds(time: StageTime) -> (f64, f64) {
+    let missing = if time.wall.is_zero() { 0.0 } else { f64::NAN };
     (
         time.wall.as_secs_f64(),
-        time.cpu.map_or(f64::NAN, |cpu| cpu.as_secs_f64()),
+        time.cpu.map_or(missing, |cpu| cpu.as_secs_f64()),
     )
 }
 
