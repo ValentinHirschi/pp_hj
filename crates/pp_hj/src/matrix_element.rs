@@ -801,6 +801,14 @@ mod tests {
     }
 
     #[test]
+    fn evaluator_can_be_shared_between_threads() {
+        fn shared<T: Send + Sync + Clone>() {}
+        shared::<MatrixElement>();
+        shared::<AmplitudeBatch>();
+        shared::<Parameters>();
+    }
+
+    #[test]
     fn terms_follow_the_square_or_interference_rule() {
         assert!(Term::heft_squared().is_square());
         assert!(Term::ew_squared().is_square());

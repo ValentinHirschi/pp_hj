@@ -481,7 +481,7 @@ impl Parameters {
         &self.inputs
     }
 
-    /// Inputs and derived parameters in binary64 (correctly rounded from a
+    /// Inputs and derived parameters in binary64 (rounded from a
     /// higher-precision evaluation).
     pub fn values(&self) -> &DerivedParameters<f64> {
         &self.values

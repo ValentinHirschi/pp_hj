@@ -27,10 +27,12 @@
 //! ```
 //!
 //! All four structures are odd under `P_i -> -P_i`. MadGraph's ALOHA routines, which the
-//! old plugin used, read `P_i` from the HELAS wavefunctions, which store `-p` for incoming
-//! and `+p` for outgoing particles; the old code's contractions are therefore `-1` times
-//! the ones defined here, for all four structures at once. That global sign drops out of
-//! every squared matrix element and interference.
+//! old plugin used, read `P_i` from the HELAS wavefunctions, and the plugin's HELAS
+//! templates store `-p` for incoming and `+p` for outgoing particles. This implies that
+//! the old code's contractions are `-1` times the ones defined here, for all four
+//! structures at once (an inference from those templates; no per-helicity number of the
+//! old code exists to confirm it). A global sign or phase drops out of every squared
+//! matrix element and interference.
 //!
 //! # Helicity amplitudes
 //!
@@ -65,6 +67,21 @@
 //!
 //! so `|A|^2 = N^2 |sum_i w_i C_i|^2` needs only invariants, and the polarisation sum is
 //! `G_ij = sum_hel S_i conj(S_j) = (s t u / 4) sum_class w_i w_j` ([`gram_matrix`]).
+//!
+//! In a frame with `p1` along `+z` and `p2` along `-z` (the partonic centre-of-mass frame
+//! or any boost of it along the beam axis) and with `az` the azimuth of the outgoing gluon,
+//! the phase is explicit:
+//!
+//! ```text
+//! S_i(l1, l2, l4) = sigma exp(i (l1 - l2) az) sqrt(s t u / 8) w_i ,
+//! sigma = l4 if l1 = l2 = -l4, and sigma = l1 otherwise.
+//! ```
+//!
+//! In other frames it follows from the polarisation vectors. Their on-axis branch is taken
+//! only for a transverse momentum that is exactly zero: a beam momentum with a
+//! rounding-level transverse component selects a rotated basis, which changes the phases
+//! of the amplitudes but not their moduli.
+//!
 //! Three classes pick out a single coefficient. The second one, `l1 = l2 = -l4`, is the
 //! amplitude that vanishes like `mh2^2 / s^2` at high energy; in this tensor basis it
 //! arises from a cancellation between its four terms, so its relative rounding error in
@@ -72,12 +89,13 @@
 //! suppressed by `(mh2 / s)^4`.
 //!
 //! [`helicity_amplitudes_explicit`] contracts all four structures with the polarisation
-//! vectors. Its rounding error on `S_i` is relative to the largest size `S_i` takes in any
-//! class, so the amplitudes of suppressed classes lose digits near the collinear limits
-//! (where `t/u` or `u/t` is large). [`helicity_amplitudes`], the production route,
-//! contracts only the structure that carries the class (`S1`, `S1`, `S2`, `S3` in the
-//! order above) and obtains the others from the exact ratios of the weights, which keeps
-//! every `S_i` accurate relative to itself.
+//! vectors. A structure whose weight is zero then comes out as rounding noise of the size
+//! it has in the other classes, which swamps the amplitudes of suppressed classes near
+//! the collinear limits (where `t/u` or `u/t` is large). [`helicity_amplitudes`], the
+//! production route, contracts only the structure that carries the class (`S1`, `S1`,
+//! `S2`, `S3` in the order above) and obtains the others from the exact ratios of the
+//! weights, so that vanishing structures are exactly zero and every amplitude is accurate
+//! relative to itself.
 //!
 //! Parity gives `S_i(-l1, -l2, -l4) = -conj(S_i(l1, l2, l4))` exactly. Exchanging the two
 //! incoming gluons (momenta and helicities) maps
@@ -95,9 +113,7 @@ use crate::{Error, Result};
 
 /// Physical helicities of the two incoming gluons and of the outgoing gluon, each `+1` or
 /// `-1`.
-#[derive(
-    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct HelicityConfiguration {
     l1: i8,
     l2: i8,
@@ -1003,6 +1019,43 @@ mod tests {
             worst_explicit > 1e-3,
             "the explicit route was expected to lose digits, got {worst_explicit}"
         );
+    }
+
+    #[test]
+    fn phases_are_explicit_in_beam_axis_frames() {
+        // p1 along +z, p2 along -z, any boost along the axis:
+        // S_i = sigma exp(i (l1 - l2) az) sqrt(s t u / 8) w_i.
+        for p in sample_points() {
+            assert!(p.p1()[3] > 0.0 && p.p2()[3] < 0.0);
+            let k = p.mandelstam(&(MH * MH)).unwrap();
+            let weights = helicity_weights(&k);
+            let norm = helicity_norm_squared(&k).sqrt();
+            let azimuth = p.gluon()[2].atan2(p.gluon()[1]);
+            let amplitudes = helicity_amplitudes(&p, &k).unwrap();
+            for h in HelicityConfiguration::ALL {
+                let class = h.class();
+                let sigma = if class == HelicityClass::OutgoingOpposite {
+                    h.l4()
+                } else {
+                    h.l1()
+                };
+                let angle = f64::from(h.l1() - h.l2()) * azimuth;
+                let w = &weights[class as usize];
+                for i in 0..4 {
+                    let modulus = f64::from(sigma) * norm * w[i];
+                    let expected = Complex::new(modulus * angle.cos(), modulus * angle.sin());
+                    let value = &amplitudes.structures(h)[i];
+                    assert!(
+                        (value.re - expected.re).abs() <= 1e-11 * modulus.abs()
+                            && (value.im - expected.im).abs() <= 1e-11 * modulus.abs(),
+                        "{h}, S{}: {} vs {}",
+                        i + 1,
+                        value,
+                        expected
+                    );
+                }
+            }
+        }
     }
 
     #[test]
