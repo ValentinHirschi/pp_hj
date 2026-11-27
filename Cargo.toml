@@ -7,6 +7,7 @@ default-members = ["crates/pp_hj"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.96"
+license = "0BSD"
 repository = "https://github.com/valentinHirschi/pp_hj"
 description = "Two-loop mixed QCD-EW, finite-top one-loop and HEFT amplitudes for p p > h j, built on HEPKit and RustFlow"
 
