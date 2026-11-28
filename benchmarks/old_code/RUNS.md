@@ -25,6 +25,7 @@ output (`results.jsonl` per run, kernel logs) is under
 | `mc200_top_sys_grow` | `R --points points/mc200.json --mode syscall --channels top --workers 8 --hj1l-grow` | one-loop script with a growing grid, as in the old production (`extra_measurements.json`) |
 | `scan_per`, `scan_top_per` | `R --points points/scan.json --mode persistent --channels Z,W --name scan_per --workers 8`; `... --channels top --name scan_top_per --clear-cache` | scan (persistent mode only) |
 | (start-up) | `python3 old_code/measure_startup.py --call` (01:24 UTC) | `kernel_startup.json`, configurations `default_unpinned`, `quiet_unpinned`, `quiet_pinned` |
+| (first starts) | `python3 old_code/measure_startup.py --configurations fresh_userbase_default --repeat 3 --merge` (02:47 UTC), then the same with `--configurations fresh_userbase_quiet,fresh_userbase_default_pinned` (02:48 UTC), after all benchmark runs | `kernel_startup.json`, configurations `fresh_userbase_*` (listed under `additional_measurements`) |
 
 The id lists: the 16 pilot points are `mc200-03929, 07889, 17199, 02607, 18535, 22508, 00056, 09315, 18592,
 00142, 06714, 18628, 00613, 09657, 18938, 01141` (three per stratum, one bulk point); the 29 slow-start

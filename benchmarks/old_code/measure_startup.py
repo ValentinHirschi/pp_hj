@@ -11,8 +11,10 @@ call of a script can take effect. The configurations (all by default; choose wit
   quiet_unpinned          plus OMP_THREAD_LIMIT=1 and KMP_BLOCKTIME=0 (no worker pool, no spinning)
   quiet_pinned            the same, pinned to one logical CPU with taskset: the benchmark configuration
   fresh_userbase_default  as default_unpinned, but every start gets a new, empty user base directory
-                          (MATHEMATICA_USERBASE), i.e. it is the first start of a fresh installation
-                          (empty script only; not in the default list)
+                          (MATHEMATICA_USERBASE, WOLFRAM_USERBASE), i.e. the first start of a fresh installation
+  fresh_userbase_quiet    the same with the quiet environment of quiet_unpinned
+  fresh_userbase_default_pinned  fresh_userbase_default pinned to one logical CPU
+                          (the fresh_userbase_* configurations: empty script only; not in the default list)
 
 For each, an empty script is run --repeat times and, with --call, the check_sa W point is evaluated once
 through run_syscall.wl. Wall time, user and system CPU time, peak resident memory and the number of threads
@@ -48,6 +50,8 @@ CONFIGURATIONS = {
     "quiet_unpinned": (True, False, False),
     "quiet_pinned": (True, True, False),
     "fresh_userbase_default": (False, False, True),
+    "fresh_userbase_quiet": (True, False, True),
+    "fresh_userbase_default_pinned": (False, True, True),
 }
 
 
@@ -122,7 +126,7 @@ def main():
                     if fresh:
                         userbase = scratch / f"{name}_userbase_{index}"
                         userbase.mkdir()
-                        extra = {"MATHEMATICA_USERBASE": str(userbase)}
+                        extra = {"MATHEMATICA_USERBASE": str(userbase), "WOLFRAM_USERBASE": str(userbase)}
                     record = measure(prefix + base + [str(probe)], environment(quiet, extra),
                                      scratch / f"{name}_{index}.log")
                     record["loadavg"] = list(os.getloadavg())

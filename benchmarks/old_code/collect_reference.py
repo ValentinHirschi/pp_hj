@@ -36,6 +36,10 @@ EVAL_KEYS = {
 
 
 def load_run(directory):
+    """(header, evaluations, kernel records, end record) of a run directory.
+
+    The run is named after its directory (a run that was renamed afterwards keeps its original name under
+    `name_at_start`)."""
     header, evals, kernels, end = None, [], [], None
     with open(pathlib.Path(directory) / "results.jsonl") as handle:
         for line in handle:
@@ -49,6 +53,10 @@ def load_run(directory):
                 kernels.append(record)
             elif kind == "end":
                 end = record
+    name = pathlib.Path(directory).resolve().name
+    if header.get("name") != name:
+        header["name_at_start"] = header.get("name")
+        header["name"] = name
     return header, evals, kernels, end
 
 
@@ -233,6 +241,9 @@ def main():
             "name", "mode", "channels", "timeout_s", "preload", "hj1l_reset", "clear_cache", "workers", "cpus", "host",
             "mathematica_version", "environment", "started_utc")}
         run_info["n_evaluations"] = len(evals)
+        run_info["complete"] = end is not None
+        if header.get("name_at_start"):
+            run_info["name_at_start"] = header["name_at_start"]
         if end:
             run_info["wall_s"] = end["wall_s"]
             run_info["licence_retries"] = end.get("licence_retries")

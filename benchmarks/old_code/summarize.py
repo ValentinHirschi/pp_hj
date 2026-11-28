@@ -55,7 +55,8 @@ def section(document):
             f"kernels, {run['n_evaluations']} evaluations, started {run['started_utc']}, 1-minute load average "
             f"{fmt(load[0], 0)} on {host.get('logical_cpus')} logical CPUs"
             + (f", wall {fmt(run.get('wall_s'), 0)} s" if run.get("wall_s") else "")
-            + (f", licence retries {run['licence_retries']}" if run.get("licence_retries") else ""))
+            + (f", licence retries {run['licence_retries']}" if run.get("licence_retries") else "")
+            + ("" if run.get("complete", True) else ", stopped before the end"))
     lines += ["", "Times in seconds per evaluation (successful evaluations only).", ""]
     lines += timing_table(summary)
     extra = []
@@ -114,6 +115,8 @@ def section(document):
                          f"({100 * block['failure_rate']:.1f} %): {detail}")
             any_failure = any_failure or block["n_failed"] > 0
     lines += ["", "Agreement between the modes and repeatability (all printed digits):", ""]
+    if not summary["agreement"]:
+        lines.append("- no point of this set was evaluated in both modes or repeated")
     for channel, block in summary["agreement"].items():
         text = (f"- {channel}: {block['n_identical_printed_digits']} of {block['n_ok_in_both']} points that succeeded "
                 f"in both modes are identical; same status on {block['n_same_status']} of "
@@ -145,8 +148,10 @@ def startup_section(document):
     lines = ["## Kernel start-up (`kernel_startup.json`)", "",
              f"Mathematica {document['mathematica_version']}; {document['host'].get('cpu_model')}, "
              f"{document['host']['logical_cpus']} logical CPUs; 1-minute load average "
-             f"{fmt(document['host']['loadavg'][0], 0)}. Medians over the repetitions of an empty script, and one "
-             "evaluation of the check_sa W point through `run_syscall.wl`.", "",
+             f"{fmt(document['host']['loadavg'][0], 0)} (first measurement). Medians over the repetitions of an empty "
+             "script, and one evaluation of the check_sa W point through `run_syscall.wl`. The `fresh_userbase_*` "
+             "configurations give every start a new, empty user base directory, i.e. they are the first start of a "
+             "fresh installation (see `README.md`).", "",
              row(["configuration", "threads", "empty: wall", "user", "sys", "RSS (MB)",
                   "W call: wall", "user", "sys", "RSS (MB)", "email digits"]),
              row(["---"] * 11)]
@@ -157,7 +162,7 @@ def startup_section(document):
             name, fmt(median.get("threads"), 0), fmt(median.get("wall_s")), fmt(median.get("user_s")),
             fmt(median.get("sys_s")), fmt((median.get("max_rss_kb") or 0) / 1024, 0),
             fmt(call.get("wall_s")), fmt(call.get("user_s")), fmt(call.get("sys_s")),
-            fmt((call.get("max_rss_kb") or 0) / 1024, 0),
+            fmt(call["max_rss_kb"] / 1024 if call.get("max_rss_kb") else None, 0),
             {True: "identical", False: "DIFFERENT", None: "-"}[call.get("reproduces_email")]]))
     return lines + [""]
 

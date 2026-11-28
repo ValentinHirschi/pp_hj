@@ -50,7 +50,9 @@ One JSON object per point set:
 - `old_code`: the old plugin revision, the masses passed to the scripts (as the `%.17e` strings the old C++
   bridge printed) and the parameters used for `matrix_elements`.
 - `conventions`: a short reminder of the conventions below.
-- `runs`: one entry per run of `run_benchmark.py` that contributed: mode, channels, number of pinned
+- `runs`: one entry per run of `run_benchmark.py` that contributed, named after its directory (`name`;
+  `name_at_start` if the directory was renamed afterwards; `complete` is false for a run stopped before
+  its end): mode, channels, number of pinned
   kernels and the chosen CPUs with their idle fraction, host description with the load average at the
   start, Mathematica version, runtime environment, time limit, start time, total wall time, and for
   persistent runs the kernel statistics (start-up time, start-up plus one-off loading, peak memory at exit).
@@ -148,6 +150,11 @@ statistics of the time per evaluation in each run (`<label>_s`) and of the diffe
 
 ## Schema `pp_hj.old_code_kernel_startup.v1`
 
-`configurations.<name>.empty_script.runs[]` and `.median`: wall, user and system time, peak memory and
-thread count of a kernel that runs an empty script; `check_sa_W_call`: the same for one evaluation of the
-check_sa W point through `run_syscall.wl`, with `reproduces_email`.
+`host`, `mathematica_version`, `pinned_cpu`, `started_utc`; `configurations.<name>`: `environment`,
+`pinned`, `fresh_user_base_directory` (every start with a new, empty user base directory, i.e. as the
+first start of a fresh installation), `empty_script.runs[]` and `.median` (wall, user and system time,
+peak memory, thread count, kernel start-up time and, for the fresh configurations, the user base
+directory the kernel reported, of a kernel that runs an empty script) and `check_sa_W_call` (the same for
+one evaluation of the check_sa W point through `run_syscall.wl`, with `reproduces_email`; not for the
+fresh configurations). `additional_measurements[]`: host state and configuration names of later
+measurements merged into the document with `--merge`.

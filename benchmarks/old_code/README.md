@@ -23,10 +23,13 @@ and the schemas of the point sets and of the reference documents in `REFERENCE.m
 | `run_persistent.wl`, `persist_common.wl` | loader and measurement probes for persistent mode |
 | `run_benchmark.py` | runs a point set in either mode on pinned kernels and records results and measurements |
 | `collect_reference.py`, `summarize.py` | merge runs into `benchmarks/reference/<set>.json`; write `SUMMARY.md` and `benchmarks/reference/summary.json` |
+| `collect_extra.py` | paired comparisons between runs (preloading, cache clearing, growing one-loop grid, system-call overhead): `benchmarks/reference/extra_measurements.json` |
 | `REFERENCE.md`, `SUMMARY.md` | schemas of the JSON files; generated timing, memory and failure tables |
+| `RUNS.md` | the runs behind the committed reference files: exact command lines, collection commands, deviations |
+| `oracle.py` | the old code as an oracle for single points (below) |
 | `old_me.py` | squared matrix elements assembled from the old form factors (the old plugin's normalisation) |
 | `make_points.py` | builds the point sets in `benchmarks/points` |
-| `measure_startup.py` | measures the cost of a bare kernel start in three runtime configurations |
+| `measure_startup.py` | measures the cost of a bare kernel start in several runtime configurations, including the first start of a fresh installation |
 
 All Python is standard library only (Python 3.9 or later).
 
@@ -148,6 +151,10 @@ Not changed: every statement that produces numbers, the output through `python3 
 into the per-request file, the start-point search, and the fact that the kernel's memory grows from request
 to request (see "Behaviour of the old code").
 
+Optional, and not something the old code did: with `--clear-cache` the loader (`persist_common.wl`) calls
+`ClearSystemCache[]` after the measurements of each request. It is used for the one-loop persistent
+reference runs and for the memory comparison, never for the two-loop reference runs.
+
 ### 3. One-loop script (`exphj1l.wls`, engine `ExpCan3_Resc.m`, family HJ1L)
 
 - System-call mode runs the original script unchanged, with the same loader.
@@ -171,33 +178,43 @@ to request (see "Behaviour of the old code").
 ## CPU time versus wall time, and the cost of a kernel start
 
 The first measurement on this host showed 47 s wall but 111 s user CPU for one W call. Neither number
-describes the old code; two effects of the kernel start-up were responsible.
+describes the old code: both came from the start-up of a freshly installed Mathematica, which differs
+from every later start.
 
-**OpenMP worker threads.** The host has 384 logical CPUs. While it starts, the kernel creates one OpenMP
-worker thread per logical CPU (394 threads in total) and runs a few parallel regions; with Intel's OpenMP
-runtime the workers then spin for `KMP_BLOCKTIME` = 200 ms each before they sleep. An empty script cost
-43 to 54 s of user CPU time in 8 to 16 s of wall time. `SetSystemOptions[... "ParallelThreadNumber" -> 1]`
-comes too late to prevent this, and `OMP_NUM_THREADS=1` does not prevent it either. With
-`KMP_BLOCKTIME=0` the excess disappears (5 s user); with `OMP_THREAD_LIMIT=1` the pool is not created at
-all (11 threads). After the start-up the old code is strictly single-threaded: in persistent mode the main
+**First starts of a fresh installation.** Until 22:15 UTC on the evening of the measurements every kernel
+start took about 7 s. At 22:15:16 an automatic paclet update of one of the kernels wrote
+`~/.Wolfram/Paclets/Configuration/pacletData_15.0.1.0_*.pmd3` into the user base directory; from then on
+a kernel starts in 1.3 s. Before, each start rebuilt the paclet index, and while doing so the kernel ran
+parallel regions with one OpenMP worker thread per logical CPU (394 threads in total on this host with 384
+logical CPUs); with Intel's OpenMP runtime the workers spin for `KMP_BLOCKTIME` = 200 ms after each region
+before they sleep. `measure_startup.py` reproduces this by giving each start a new, empty user base
+directory (configurations `fresh_userbase_*` in `kernel_startup.json`, medians of three starts of an empty
+script): with the environment as is and not pinned, 7.3 s wall, 41 s user and 7.6 s system CPU, 394
+threads; with `OMP_THREAD_LIMIT=1 KMP_BLOCKTIME=0`, 5.9 s wall, 2.5 s user, 1.9 s system, 11 threads;
+pinned to one CPU (environment as is), 6.1 s wall, 2.8 s user, 2.1 s system, 394 threads. A call to
+`SetSystemOptions[... "ParallelThreadNumber" -> 1]` in a script comes too late to prevent this, and
+`OMP_NUM_THREADS=1` does not prevent it.
+
+**Every later start.** With the paclet index in place a kernel starts with 9 threads in 1.9 s wall and
+1.3 s user CPU, whether the environment is quiet or not (configurations `default_unpinned`,
+`quiet_unpinned`, `quiet_pinned`: 1.9, 2.0 and 1.5 s wall), and one W call at the check_sa point costs
+34.5 s wall and 33.8 s CPU unpinned, 36.1 s wall and 35.4 s CPU pinned (one call each, at a 1-minute load
+average of about 160). The quiet environment is kept in all runs as a safeguard; it changes nothing
+measurable now. After the start-up the old code is strictly single-threaded: in persistent mode the main
 thread accounts for 99.6 % of the user CPU time of the requests (from `/proc/<pid>/task/*/stat`), so there
 is no hidden parallelism and no parallel garbage collection to account for.
 
-**Paclet index.** Until 22:15 UTC on the evening of the measurements every kernel start took about 7 s
-(3 s user and 2.7 s system CPU even when pinned and quiet). At 22:15:16 an automatic paclet update of one
-of the kernels wrote `~/.Wolfram/Paclets/Configuration/pacletData_15.0.1.0_*.pmd3`; from then on a kernel
-starts in 1.3 s. Before that, each start of this freshly installed Mathematica rebuilt the paclet index.
-The 57 system-call evaluations of the mc200 set that had started before were repeated afterwards (run
-`mc200_sys2`), so that the reference timings all refer to the 1.3 s start-up; the earlier ones are kept as
-repetitions.
+The 57 system-call evaluations of the mc200 set that had started before 22:15 were repeated afterwards
+(run `mc200_sys2`), so that the reference timings all refer to the 1.3 s start-up; the earlier ones are
+kept as repetitions. A comparison with figures obtained on a fresh installation (or with a user base
+directory that is not writable, so that the index is rebuilt at every start) must add about 5 s of wall
+time per call, and, unpinned on a many-core host, about 45 CPU-seconds per call.
 
-`measure_startup.py` measures a bare kernel start and one W call in three configurations (environment as
-is, quiet environment, quiet and pinned); the result is `benchmarks/reference/kernel_startup.json`,
-tabulated at the end of `SUMMARY.md`. The benchmark runs every kernel with the quiet environment and
-pinned to its own CPU, and records wall time **and** CPU time. Pinned, user plus system time is 97 % of
-the wall time in the median; on this shared host (load average 220 to 310 on 384 logical CPUs during the
-runs) the CPU time of the pinned process is the more robust figure. The kernel start-up is part of every
-system-call evaluation, is reported separately (`kernel_boot_s`), and is absent from persistent-mode times.
+The benchmark runs every kernel with the quiet environment and pinned to its own CPU, and records wall
+time **and** CPU time. Pinned, user plus system time is 96 to 99 % of the wall time in the median; on this
+shared host (1-minute load average 160 to 300 on 384 logical CPUs during the runs) the CPU time of the
+pinned process is the more robust figure. The kernel start-up is part of every system-call evaluation, is
+reported separately (`kernel_boot_s`), and is absent from persistent-mode times.
 
 The CPUs are chosen at the start of a run among the idlest ones, judged together with their hyper-thread
 sibling (cores without an active sibling are preferred), and reserved through lock files so that concurrent
@@ -239,6 +256,20 @@ runs never share a CPU. The idle fraction of each chosen CPU and the load averag
   bridge discards; the bridge then finds no numbers in the output file. The benchmark records the abort
   reason from the old code's error log instead. The old grid filler allowed 700 s per matrix element (W
   plus Z) and three attempts; here the limit is 700 s per boson and there is one attempt.
+- **Observed failures: none.** No reference evaluation failed: 0 of 1200 on mc200 (W, Z and top, both
+  modes), 0 of 300 on the scan, 0 of 18 at check_sa, and none of the repetitions. The slowest evaluation
+  took 615 s (scan, sqrt(s) = 4 TeV, cos(theta*) = 0.9999, Z), below the limit; by W + Z per point the
+  slowest mc200 points are collinear (up to 765 s in persistent mode) and deep-threshold (up to 720 s).
+  The 8 mc200 points
+  outside the range of the boundary grid (3 at sqrt(s) above 4381 GeV, 5 with pT below 0.0053 GeV) did
+  not fail either; the one at 7.3 TeV starts its transports at a distance of 7.2e3 from the nearest grid
+  point and costs 561 s for W + Z. Aborts do occur for input the old code rejects: an unphysical point
+  (t > 0) aborts with "non-phys point" in both modes (checked in a test run; the persistent kernel then
+  serves the next request normally), and a mass ratio away from the two snapped values aborts with "no
+  mass ratio" (from the code: `PrintAndSaveErrorAbort["no mass ratio"]` in `expew.wls`). Failure modes that
+  the original production met (aborted listeners, shared temporary files, glued index lines) are
+  prevented by the changes listed above, so the failure rate measured here is that of the algorithm
+  itself.
 - **Persistent mode grows in memory, and a grown kernel is slower.** The kernel's memory in use grows with
   every new point: for the two-loop code by 23 MB per request in the median (mean 63 MB), to a peak
   resident size of 3.4 GB in the median (4.2 GB at most) after the 50 requests of a kernel; for the
