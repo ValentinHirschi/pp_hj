@@ -269,7 +269,11 @@ permission bits and group, as for `save`), and appenders waiting for that lock c
 with the new file.
 
 **Symbolic links and special files.** A bank path that is a symbolic link stands for the
-file it points to, for readers and writers alike. Readers open the path and so read that
+file it points to, for readers and writers alike, provided the system lets this user follow
+it: writers first ask the kernel (a `stat` of the path) and refuse with `Error::Io` a link
+the kernel refuses to follow, for example under `fs.protected_symlinks` a link owned by
+another user in a sticky, world-writable directory such as `/tmp`, so a planted link can
+never make a writer overwrite the file it points to. Readers open the path and so read that
 file; `append`, `save`, `compact_file` and `pp_hj_cache unpack` extend, create or replace
 the file the link points to (following chains of links; a relative link target is
 relative to the link's directory) and leave the link a link. Their temporary files go

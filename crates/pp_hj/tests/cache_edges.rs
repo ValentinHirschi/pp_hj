@@ -833,3 +833,111 @@ fn recover_warns_about_reads_without_a_lock() {
     assert_success(&output, "recover with locks");
     assert!(!text(&output.stderr).contains("without a lock"));
 }
+
+/// Whether this host can run the planted-link scenario: `fs.protected_symlinks` is on and
+/// `unshare --map-root-user --map-auto` gives a user namespace with a subordinate uid 1000.
+fn protected_symlinks_available() -> bool {
+    let enabled = std::fs::read_to_string("/proc/sys/fs/protected_symlinks")
+        .map(|s| s.trim() == "1")
+        .unwrap_or(false);
+    enabled
+        && Command::new("unshare")
+            .args(["--map-root-user", "--map-auto", "sh", "-c"])
+            .arg("touch \"$1\" && chown -h 1000:1000 \"$1\"")
+            .arg("sh")
+            .arg(std::env::temp_dir().join(format!("pp_hj-userns-probe-{}", std::process::id())))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+}
+
+/// Writers must not follow a symbolic link that the kernel refuses to follow: with
+/// `fs.protected_symlinks`, a link owned by another user in a sticky, world-writable
+/// directory (as an attacker could plant in /tmp) must not make `save` or `append`
+/// overwrite the file it points to. Runs in a user namespace where root is the calling
+/// user and uid 1000 a subordinate uid that owns the planted links; skipped with a message
+/// where that is not available.
+#[test]
+fn writers_do_not_follow_links_the_kernel_refuses() {
+    let scratch = Scratch::new("protected-symlinks");
+    let _ = std::fs::remove_file(
+        std::env::temp_dir().join(format!("pp_hj-userns-probe-{}", std::process::id())),
+    );
+    if !protected_symlinks_available() {
+        eprintln!(
+            "skipped: fs.protected_symlinks is off or `unshare --map-root-user --map-auto` \
+             with a subordinate uid is unavailable"
+        );
+        return;
+    }
+    let family = Family::Planar;
+    let source = scratch.file("source.pphj");
+    bank_of(&groups(505, 2), family, 500, 15)
+        .save(family, &source)
+        .unwrap();
+    let script = r#"
+set -u
+BIN=$1; SRC=$2; W=$3
+mkdir -p "$W/sticky" "$W/victim"
+chmod 1777 "$W/sticky"
+printf 'precious victim data\n' > "$W/victim/notes.txt"
+: > "$W/victim/empty.pphj"
+ln -s ../victim/notes.txt "$W/sticky/m.pphj"
+ln -s ../victim/empty.pphj "$W/sticky/a.pphj"
+ln -s ../victim/missing.pphj "$W/sticky/d.pphj"
+chown -h 1000:1000 "$W/sticky/m.pphj" "$W/sticky/a.pphj" "$W/sticky/d.pphj"
+"$BIN" merge "$SRC" --output "$W/sticky/m.pphj" 2>"$W/merge.err"; echo "merge=$?"
+"$BIN" append --to "$W/sticky/a.pphj" "$SRC" 2>"$W/append.err"; echo "append=$?"
+"$BIN" append --to "$W/sticky/d.pphj" "$SRC" 2>"$W/dangling.err"; echo "dangling=$?"
+cat "$W/merge.err" "$W/append.err" "$W/dangling.err"
+chown -R 0:0 "$W"
+"#;
+    let output = Command::new("unshare")
+        .args([
+            "--map-root-user",
+            "--map-auto",
+            "bash",
+            "-c",
+            script,
+            "bash",
+        ])
+        .arg(program())
+        .arg(&source)
+        .arg(&scratch.0)
+        .env_remove(pp_hj::cache::BANK_DIR_VARIABLE)
+        .output()
+        .expect("unshare runs");
+    let stdout = text(&output.stdout);
+    for line in ["merge=1", "append=1", "dangling=1"] {
+        assert!(
+            stdout.contains(line),
+            "expected {line}; stdout:\n{stdout}\nstderr:\n{}",
+            text(&output.stderr)
+        );
+    }
+    assert!(
+        stdout
+            .matches("refuses to follow this symbolic link")
+            .count()
+            >= 3,
+        "each writer must say why it refused; stdout:\n{stdout}"
+    );
+    assert_eq!(
+        std::fs::read(scratch.file("victim/notes.txt")).unwrap(),
+        b"precious victim data\n",
+        "the file behind the planted link must be untouched"
+    );
+    assert_eq!(
+        std::fs::metadata(scratch.file("victim/empty.pphj"))
+            .unwrap()
+            .len(),
+        0,
+        "the empty file behind the planted link must stay empty"
+    );
+    assert!(
+        !scratch.file("victim/missing.pphj").exists(),
+        "a dangling planted link must not create its target"
+    );
+}

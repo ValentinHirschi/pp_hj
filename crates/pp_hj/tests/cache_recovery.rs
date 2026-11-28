@@ -575,9 +575,18 @@ fn stale_temporaries_are_removed() {
     assert!(reasons.iter().any(|why| why.contains("is running")));
     assert!(reasons.iter().any(|why| why.contains("locked")));
 
-    // Once the lock is released the dead writer's file goes, at the next compaction.
+    // Once the lock is released the dead writer's file goes, at the next compaction. Other
+    // test threads spawn processes: a child forked while `holder` was open keeps a copy of
+    // its descriptor, and so the lock, until it execs, which can take a while on a loaded
+    // host. Retry the compaction for a few seconds instead of failing on that window.
     drop(holder);
-    PointBank::compact_file(&path).unwrap();
+    for _ in 0..50 {
+        PointBank::compact_file(&path).unwrap();
+        if !locked.exists() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
     assert!(!locked.exists() && live.exists() && other.exists());
 
     // `clean` on the directory considers every bank name.

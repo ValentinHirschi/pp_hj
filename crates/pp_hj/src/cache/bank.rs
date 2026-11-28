@@ -855,7 +855,7 @@ fn create_temporary(path: &Path) -> Result<(PathBuf, File)> {
             Ok(file) => return Ok((temporary, file)),
             // A leftover of an earlier process with the same id: take the next number.
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(io_error_at(&temporary, error)),
         }
     }
 }
@@ -1180,6 +1180,29 @@ const MAX_SYMBOLIC_LINKS: usize = 40;
 /// the directory of the link. Links in the directories of the path are left to the
 /// kernel, which follows them alike for every operation.
 fn follow_links(path: &Path) -> Result<PathBuf> {
+    // Let the kernel decide first whether the chain of links may be followed at all.
+    // Resolving links by hand with read_link would bypass the kernel's checks, notably
+    // fs.protected_symlinks, which refuses to follow a link that another user planted in a
+    // sticky world-writable directory such as /tmp. stat follows the chain with those
+    // checks: it fails with PermissionDenied for a refused link (existing or dangling
+    // target), with NotFound for a dangling link this user may follow, and with
+    // FilesystemLoop for a loop (reported below with the same check by hand).
+    if matches!(std::fs::symlink_metadata(path), Ok(metadata) if metadata.file_type().is_symlink())
+    {
+        if let Err(error) = std::fs::metadata(path) {
+            if error.kind() == std::io::ErrorKind::PermissionDenied {
+                return Err(Error::Io(std::io::Error::new(
+                    error.kind(),
+                    format!(
+                        "{}: the system refuses to follow this symbolic link ({error}); \
+                         for example fs.protected_symlinks refuses links owned by another \
+                         user in a sticky, world-writable directory",
+                        path.display()
+                    ),
+                )));
+            }
+        }
+    }
     let mut current = path.to_path_buf();
     for _ in 0..=MAX_SYMBOLIC_LINKS {
         match std::fs::symlink_metadata(&current) {
@@ -1521,10 +1544,11 @@ impl FirstVersion {
                 if existing.metadata()?.len() != 0 {
                     return Ok(None);
                 }
-                std::fs::rename(&self.temporary, &self.target)?;
+                std::fs::rename(&self.temporary, &self.target)
+                    .map_err(|error| io_error_at(&self.target, error))?;
                 drop(existing);
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(io_error_at(&self.target, error)),
         }
         sync_directory(&self.target)?;
         Ok(Some(AppendReport {
