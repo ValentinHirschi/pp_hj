@@ -43,7 +43,9 @@ use pp_hj::ew::engine::{EngineOptions, EwEstimate, SnapConvention};
 use pp_hj::ew::provider::EwProvider;
 use pp_hj::ew::timing::{peak_resident_bytes, process_cpu_time};
 use pp_hj::kinematics::{KinematicsBatch, MomentumBatch};
-use pp_hj::matrix_element::{AlphaS, FormFactorProvider, HelicitySelection, MatrixElement, Term};
+use pp_hj::matrix_element::{
+    AlphaS, EstimatedFormFactors, FormFactorProvider, HelicitySelection, MatrixElement, Term,
+};
 use pp_hj::params::Parameters;
 use pp_hj::{Contribution, FormFactors, Result};
 
@@ -138,6 +140,31 @@ impl FormFactorProvider<f64> for Recorder {
         self.estimates.lock().unwrap().push((contribution, results));
         Ok(values)
     }
+
+    /// The engine's results at its own tolerance, one per point: a failed point fails
+    /// alone (MatrixElement reports it), and the reported error is zero so that
+    /// MatrixElement does not re-request (the comparison is at the engine's tolerance).
+    fn form_factors_estimated_per_point(
+        &self,
+        contribution: Contribution,
+        points: &KinematicsBatch<f64>,
+        _tolerance: &[f64],
+    ) -> Result<Vec<Result<EstimatedFormFactors<f64>>>> {
+        let tolerance = vec![self.inner.engine().options().tolerance; points.len()];
+        let results = self.inner.evaluate(contribution, points, &tolerance)?;
+        let values = results
+            .iter()
+            .map(|result| match result {
+                Ok(estimate) => Ok(EstimatedFormFactors {
+                    form_factors: estimate.form_factors.clone(),
+                    relative_error: 0.0,
+                }),
+                Err(error) => Err(pp_hj::Error::Cache(error.to_string())),
+            })
+            .collect();
+        self.estimates.lock().unwrap().push((contribution, results));
+        Ok(values)
+    }
 }
 
 fn quantile(sorted: &[f64], q: f64) -> f64 {
@@ -219,16 +246,18 @@ fn old_monte_carlo_table_interference() {
     let alpha_s: Vec<f64> = rows.iter().map(|&row| table.alpha_s[row]).collect();
     let wall = Instant::now();
     let cpu_before = process_cpu_time().unwrap_or_default();
+    // The detailed evaluation keeps failed rows as NaN instead of failing the batch.
     let values = engine
-        .evaluate(
+        .evaluate_detailed(
             &[Term::ew_heft_interference()],
             &points,
             AlphaS::PerPoint(&alpha_s),
             HelicitySelection::Summed,
         )
         .unwrap()
-        .pop()
-        .unwrap();
+        .terms
+        .remove(0)
+        .values;
     let wall = wall.elapsed().as_secs_f64();
     let cpu = (process_cpu_time().unwrap_or_default() - cpu_before).as_secs_f64();
     let estimates = std::mem::take(&mut *recorder.estimates.lock().unwrap());

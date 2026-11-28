@@ -1,7 +1,9 @@
 //! Calibration of the engine's error estimates on rows of the old Monte Carlo table.
 //!
-//! For each selected row and boson the production result (at a given tolerance) is
-//! compared with a much more precise reference of the same engine: every vector
+//! For each selected row and boson the production result (at a given tolerance, at the
+//! exact point the provider evaluates by default: the legacy card's masses without
+//! snapping, the row's `t` and `u`) is compared with a much more precise reference of
+//! the same engine: every vector
 //! transported by RustFlow's kernel at 24 digits with 14 guard digits in MPFR and
 //! projected at 320 bits (its own estimate is about `1e-23` and below). The true error
 //! of the production result is the relative difference in the helicity-summed Gram norm;
@@ -278,4 +280,134 @@ fn error_estimates_bound_the_true_error() {
             "estimates below the true error: {violations:?}"
         );
     }
+}
+
+/// Calibration of the displacement bound (`DISPLACEMENT_SENSITIVITY` times the
+/// transport cost between the evaluated and the described point) on table rows: for
+/// both bosons, both snapping conventions and both parameter cards the snapped point is
+/// evaluated at a tight tolerance, so that its displacement is always evaluated, and
+/// the evaluated change of the amplitude is compared with the cost.
+///
+/// Environment as for `error_estimates_bound_the_true_error`, with
+/// `PPHJ_CALIBRATION_ROWS` (default `random:300:29`); `PPHJ_CALIBRATION_OUT` receives one
+/// line per evaluation.
+#[test]
+#[ignore = "two production evaluations per case at tolerance 1e-10; needs PPHJ_LEGACY_BANKS"]
+fn displacement_bound_calibration() {
+    use pp_hj::ew::engine::DISPLACEMENT_SENSITIVITY;
+    use symbolica::domains::rational::Rational;
+    let path = std::env::var("PPHJ_TABLE").unwrap_or_else(|_| DEFAULT_TABLE.into());
+    let text = std::fs::read_to_string(&path).unwrap();
+    let lines: Vec<&str> = text
+        .lines()
+        .skip(1)
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    if std::env::var("PPHJ_CALIBRATION_ROWS").is_err() {
+        // SAFETY of the test harness: only this test reads the variable here.
+        unsafe { std::env::set_var("PPHJ_CALIBRATION_ROWS", "random:300:29") };
+    }
+    let selected = rows(lines.len());
+    let threads = std::env::var("PPHJ_EW_THREADS")
+        .ok()
+        .map_or(16, |v| v.parse().unwrap());
+    let directory = std::env::var("PPHJ_LEGACY_BANKS").expect("PPHJ_LEGACY_BANKS");
+    let bank = PointBank::new();
+    for file in ["legacy_planar.pphj", "legacy_nonplanar.pphj"] {
+        bank.load(format!("{directory}/{file}")).unwrap();
+    }
+    let engine = EwEngine::new(
+        Arc::new(bank),
+        EngineOptions {
+            threads,
+            strict: false,
+            ..EngineOptions::default()
+        },
+    )
+    .unwrap();
+    let mut out = std::env::var("PPHJ_CALIBRATION_OUT")
+        .ok()
+        .map(|p| std::fs::File::create(p).unwrap());
+    use std::io::Write;
+    if let Some(file) = &mut out {
+        writeln!(
+            file,
+            "row\tcard\tboson\tconvention\ts\tt\tu\tcost\tdisplacement\treference_error\tratio"
+        )
+        .unwrap();
+    }
+    let mut largest = (0.0f64, String::new());
+    for (card, parameters) in [
+        ("legacy", Parameters::legacy_param_card()),
+        ("default", Parameters::default()),
+    ] {
+        let mut points = Vec::new();
+        let mut labels = Vec::new();
+        for &row in &selected {
+            let numbers: Vec<f64> = lines[row]
+                .split_whitespace()
+                .map(|x| x.parse().unwrap())
+                .collect();
+            let k = MomentumBatch::from_rows(&numbers[..16])
+                .unwrap()
+                .mandelstam(&parameters.mh2(), &1e-9)
+                .unwrap()
+                .get(0);
+            for (boson, mv) in [("W", parameters.mw()), ("Z", parameters.mz())] {
+                let r = |x: f64| Rational::try_from(x).unwrap();
+                points.push(EwPoint::from_invariants(k.s, k.t, k.u, k.mh2, mv * mv, 1e-6).unwrap());
+                labels.push((row, boson, "KeepTU", k.s, k.t, k.u));
+                points.push(
+                    EwPoint::from_rationals(r(k.s), r(k.t), r(k.mh2), r(mv * mv), 1e-6).unwrap(),
+                );
+                labels.push((row, boson, "KeepST", k.s, k.t, k.u));
+            }
+        }
+        let results = engine
+            .evaluate(&points, &vec![1e-10; points.len()])
+            .unwrap();
+        let mut ratios = Vec::new();
+        let mut failed = 0usize;
+        for (result, (row, boson, convention, s, t, u)) in results.iter().zip(&labels) {
+            let Ok(estimate) = result else {
+                failed += 1;
+                continue;
+            };
+            let displacement = estimate.displacement;
+            if displacement.cost == 0.0 || !displacement.evaluated {
+                continue;
+            }
+            // The evaluated displacement is the change plus the described point's own
+            // estimate; the change alone is bounded below by subtracting it.
+            let ratio = displacement.relative / displacement.cost;
+            if let Some(file) = &mut out {
+                writeln!(
+                    file,
+                    "{row}\t{card}\t{boson}\t{convention}\t{s:.17e}\t{t:.17e}\t{u:.17e}\t{:.3e}\t{:.3e}\t{:.3e}\t{ratio:.3e}",
+                    displacement.cost,
+                    displacement.relative,
+                    estimate.projection.relative_error,
+                )
+                .unwrap();
+            }
+            if ratio > largest.0 {
+                largest = (ratio, format!("row {row} {card} {boson} {convention}"));
+            }
+            ratios.push(ratio);
+        }
+        ratios.sort_by(f64::total_cmp);
+        println!(
+            "{card} card: {} displacements evaluated ({failed} failed); change / cost: median {:.2e}, 90% {:.2e}, 99% {:.2e}, max {:.2e}",
+            ratios.len(),
+            quantile(&ratios, 0.5),
+            quantile(&ratios, 0.9),
+            quantile(&ratios, 0.99),
+            quantile(&ratios, 1.0)
+        );
+    }
+    println!(
+        "largest change / cost {:.3} at {}; DISPLACEMENT_SENSITIVITY = {DISPLACEMENT_SENSITIVITY}",
+        largest.0, largest.1
+    );
+    assert!(largest.0 <= DISPLACEMENT_SENSITIVITY / 2.0);
 }

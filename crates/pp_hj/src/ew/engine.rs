@@ -6,31 +6,51 @@
 //! For each requested point (an [`EwPoint`]: one boson, one phase-space point) the seven
 //! needed master vectors ([`NEEDED`]) are obtained and projected:
 //!
+//! 0. **Region check.** A point outside [`EngineOptions::supported_region`] (soft or
+//!    collinear beyond the coverage of the banks) fails at once with
+//!    [`Error::Kinematics`].
 //! 1. **Source selection.** The engine keeps its own index of the [`PointBank`]: for
 //!    every record its [`Cell`] (signs of all singular polynomials of the family, see
 //!    [`super::cell`]) and its cost coordinates `ln |P_k|`. A target is served only by
 //!    records of its cell on its physical root sheets. Records at the target's mass
-//!    ratio are preferred ([`EngineOptions::prefer_same_mass_ratio`]), then the smallest
-//!    [`transport_cost`]; records beyond [`EngineOptions::max_cost`] are never tried, so a
-//!    target the bank cannot serve fails at once with [`Error::Cache`].
+//!    ratio (within [`EngineOptions::mass_ratio_tolerance`]) are preferred
+//!    ([`EngineOptions::prefer_same_mass_ratio`]), then the smallest [`transport_cost`]:
+//!    up to [`EngineOptions::candidates`] of each kind, so at most twice that many per
+//!    rung. Records beyond [`EngineOptions::max_cost`] are never tried, so a target the
+//!    bank cannot serve fails at once with [`Error::Cache`].
 //! 2. **Conversion.** A selected record becomes a RustFlow `CachedBoundary` (accuracy
 //!    claim checked; the exact domain test is left to the kernel, which tests both ends
 //!    of every segment) and is memoised in a bounded, thread-safe map keyed by the
 //!    record's content hash ([`EngineOptions::memo_capacity`]).
 //! 3. **Transport.** `RustFlow::transport_from` with the double-double kernel at digits
 //!    that follow the tolerance ([`EngineOptions::kernel`],
-//!    [`EngineOptions::kernel_margin`]); on a rejected path, a missed accuracy or an
-//!    exhausted step budget the next candidate is tried.
+//!    [`EngineOptions::kernel_margin`]), in all three coordinates `(s, t, b)` when the
+//!    source's mass ratio differs from the target's. On a rejected path or a missed
+//!    accuracy the next candidate is tried; after an exhausted step budget only nearer
+//!    candidates are.
 //! 4. **Projection** in double-double with the compiled [`Projection`], which bounds the
 //!    amplitude's relative error in the helicity-summed Gram norm.
 //! 5. **Escalation** while that estimate exceeds the requested tolerance: an MPFR
 //!    projection when the projection's own rounding dominates; for the master vectors
 //!    whose errors dominate, the kernel at more digits (double-double while they fit,
 //!    MPFR beyond) from sources with enough digits ([`EngineOptions::escalation`]),
-//!    then RustFlow's checked transport
-//!    ([`EngineOptions::checked_fallback`], the round-1 [`EwEvaluator`]). When the ladder
-//!    ends the best value is returned with its honest estimate and
-//!    [`EwEstimate::met`] `= false`.
+//!    then RustFlow's checked transport ([`EngineOptions::checked_fallback`], the
+//!    round-1 [`EwEvaluator`]) when it can do better: some source lies within reach,
+//!    the kernel's failures were not all step-budget exhaustions and a source holds the
+//!    digits it needs. A tolerance tighter than the sources allow falls back to the
+//!    kernel at its base digits. When the ladder ends the best value is returned with
+//!    its honest estimate and [`EwEstimate::met`] `= false`.
+//!
+//! Every point has a wall-time budget ([`EngineOptions::escalation_budget`]): its
+//! transports run with a deadline that RustFlow checks between charts (a watchdog
+//! thread cancels them), and the budget is checked between candidates and rungs, so a
+//! point returns within its budget plus one chart.
+//!
+//! A point evaluated at other invariants than the input describes (a snapped mass
+//! ratio, [`SnapConvention`]; an `s + t + u` closure off by more than rounding) carries
+//! the effect in its estimate ([`EwEstimate::displacement`]): a bound
+//! [`DISPLACEMENT_SENSITIVITY`] times the [`transport_cost`] between the two points when
+//! that is below a tenth of the tolerance, otherwise the evaluated difference.
 //!
 //! Optionally ([`EngineOptions::write_back`]) transported vectors are inserted into the
 //! bank, so that later points start nearer; see [`WriteBack`].
@@ -40,13 +60,20 @@
 //!
 //! # Threads and the Symbolica licence
 //!
-//! The kernel transport creates and normalises Symbolica atoms (destination coordinates,
-//! exact segment tests, boundary validation), which an unlicensed Symbolica allows on one
-//! thread per user only (a second thread aborts the process). With
-//! [`EngineOptions::threads`] `= 1` everything runs on the calling thread. More threads
-//! use a private rayon pool when Symbolica is licensed; without a licence the engine
-//! clamps to one thread and records a warning ([`EwEngine::warnings`]). The projection
-//! and the source selection use no Symbolica state.
+//! Without `SYMBOLICA_LICENSE`, Symbolica's symbolic kernel may be used by one thread
+//! per user; the first use by a second thread aborts the process. Every RustFlow kernel
+//! transport uses it (about 66 restricted calls per transport, all inside RustFlow:
+//! normalising the coordinates it reads, comparing source and destination, creating
+//! symbols; see `examples/ew_unlicensed_probe.rs`). Without a licence
+//! the engine therefore clamps to one thread (with a warning, [`EwEngine::warnings`])
+//! and records the thread that built it ([`EwEngine::owner_thread`]): that thread holds
+//! the permit, and [`EwEngine::evaluate`], [`EwEngine::evaluate_fixed`] and
+//! [`EwEngine::cost_study`] called from any other thread return [`Error::Unsupported`]
+//! without touching Symbolica, as does building a second engine on another thread.
+//! Callers that run providers on a thread pool must call this one on the owning thread
+//! when it is set. With a licence, more threads use a private rayon pool. The source
+//! selection, the conversion of stored records and of results for write-back, the
+//! target preparation and the projection use no restricted Symbolica state.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -476,7 +503,9 @@ pub struct Displacement {
     /// Relative change of the amplitude in the helicity-summed Gram norm between the two
     /// points: [`DISPLACEMENT_SENSITIVITY`] times `cost`, or, when that exceeds a tenth
     /// of the tolerance, the evaluated difference plus the described point's own error
-    /// estimate.
+    /// estimate (the described point is evaluated after the requested one, within what
+    /// remains of the point's budget; if it cannot be evaluated the bound is used, and 1
+    /// when the two points lie in different cells).
     pub relative: f64,
     /// Whether `relative` was evaluated rather than bounded.
     pub evaluated: bool,
@@ -2157,10 +2186,12 @@ impl EwEngine {
             estimate.met = estimate.relative_error() <= tolerance;
             return Ok(estimate);
         }
+        // The requested (snapped) point first, so that it is returned within the budget;
+        // the described point gets what remains of it.
+        let mut estimate = self.evaluate_at(point, tolerance, mode, &budget)?;
         let reference = described
             .check_physical_region()
             .and_then(|()| self.evaluate_at(&described, tolerance, mode, &budget));
-        let mut estimate = self.evaluate_at(point, tolerance, mode, &budget)?;
         estimate.displacement = match reference {
             Ok(reference) => {
                 estimate.discarded = estimate.discarded.plus(reference.spent());
@@ -2175,13 +2206,17 @@ impl EwEngine {
                 }
             }
             Err(error) => {
+                // Without the described point the bound stands in, or, when the two
+                // points lie in different cells, the whole amplitude.
+                let relative = if bound.is_finite() { bound } else { 1.0 };
                 estimate.escalations.push(format!(
-                    "the described point could not be evaluated ({}): displacement taken as 100%",
+                    "the described point could not be evaluated ({}): displacement bounded by \
+                     {relative:.2e}",
                     short(&error.to_string(), 200)
                 ));
                 Displacement {
                     cost,
-                    relative: 1.0,
+                    relative,
                     evaluated: false,
                 }
             }

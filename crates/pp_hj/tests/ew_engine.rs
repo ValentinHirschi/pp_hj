@@ -4,7 +4,10 @@
 //!
 //! The default tests use the bank shipped in `data/cache` (or the 16 native seeds) and
 //! need `SYMBOLICA_LICENSE` only for the multi-threaded checks. They share one engine
-//! per process; the compiled projection is built once (about 7 s).
+//! per process; the compiled projection is built once (about 7 s) or loaded from the
+//! evaluator cache. Each test takes as many units of a 16-thread budget as its engines
+//! have threads (`PP_HJ_EW_THREADS`, default 4), so libtest's parallelism cannot exceed
+//! 16 worker threads.
 
 use std::sync::{Arc, OnceLock};
 
@@ -63,6 +66,43 @@ fn threads() -> usize {
     std::env::var("PP_HJ_EW_THREADS")
         .ok()
         .map_or(4, |v| v.parse().unwrap())
+}
+
+/// Worker threads the tests of this file may use at once: each test takes as many units
+/// as its engines have threads before it starts, so that libtest's parallelism (by
+/// default one test per hardware thread) cannot exceed the host's 16-thread budget.
+const THREAD_BUDGET: usize = 16;
+
+struct Threads(usize);
+
+impl Drop for Threads {
+    fn drop(&mut self) {
+        let (lock, signal) = &*thread_budget();
+        *lock.lock().unwrap() += self.0;
+        signal.notify_all();
+    }
+}
+
+fn thread_budget() -> &'static (std::sync::Mutex<usize>, std::sync::Condvar) {
+    static BUDGET: OnceLock<(std::sync::Mutex<usize>, std::sync::Condvar)> = OnceLock::new();
+    BUDGET.get_or_init(|| {
+        (
+            std::sync::Mutex::new(THREAD_BUDGET),
+            std::sync::Condvar::new(),
+        )
+    })
+}
+
+/// Take `units` of the thread budget (released when the guard drops).
+fn take_threads(units: usize) -> Threads {
+    let units = units.min(THREAD_BUDGET);
+    let (lock, signal) = &*thread_budget();
+    let mut free = lock.lock().unwrap();
+    while *free < units {
+        free = signal.wait(free).unwrap();
+    }
+    *free -= units;
+    Threads(units)
 }
 
 fn rational(x: f64) -> Rational {
@@ -130,6 +170,7 @@ fn worst(estimate: &EwEstimate, reference: &[f64; 8]) -> f64 {
 
 #[test]
 fn check_sa_from_the_shipped_bank() {
+    let _threads = take_threads(threads());
     let engine = shipped_engine();
     for (mv, reference) in [(MW_LEGACY, &CHECK_SA_W), (MZ, &CHECK_SA_Z)] {
         let estimate = evaluate(&engine, &check_sa(mv), 1e-13);
@@ -155,6 +196,7 @@ fn check_sa_from_the_shipped_bank() {
 
 #[test]
 fn check_sa_from_the_native_seeds_only() {
+    let _threads = take_threads(threads());
     pp_hj::data::install();
     let planar = HiggsJetIntegralSystem::load(plugin_kind(Family::Planar), NAMESPACE).unwrap();
     let nonplanar =
@@ -201,6 +243,7 @@ fn check_sa_from_the_native_seeds_only() {
 /// against the old code's squared matrix elements (legacy card).
 #[test]
 fn check_sa_squared_matrix_elements_through_the_provider() {
+    let _threads = take_threads(threads());
     let parameters = Parameters::legacy_param_card();
     let provider = Arc::new(EwProvider::with_engine(&parameters, shipped_engine()));
     // The plain form_factors uses the engine's default tolerance (1e-6) with the
@@ -329,6 +372,7 @@ fn gram_difference(a: &[Complex<Float>; 4], b: &[Complex<Float>; 4], point: &[Ra
 /// double-double projection within its own rounding estimate.
 #[test]
 fn projection_matches_rustflow_projector() {
+    let _threads = take_threads(1);
     pp_hj::data::install();
     let projection = Projection::shared().unwrap();
     assert_eq!(projection.len(), 2470);
@@ -420,6 +464,7 @@ fn projection_matches_rustflow_projector() {
 /// non-planar vectors.
 #[test]
 fn bose_mirror_relations_hold() {
+    let _threads = take_threads(threads());
     let engine = shipped_engine();
     let cases = [
         (CHECK_SA_S, CHECK_SA_T, MW_LEGACY),
@@ -472,6 +517,7 @@ fn bose_mirror_relations_hold() {
 
 #[test]
 fn licensed_threads_give_identical_numbers() {
+    let _threads = take_threads(16);
     let points: Vec<EwPoint> = [(4.0e5, -1.0e5), (9.0e5, -6.0e5), (2.0e5, -2.0e3)]
         .iter()
         .flat_map(|&(s, t)| {
@@ -642,6 +688,7 @@ fn unlicensed_child() {
 /// interfere.
 #[test]
 fn unlicensed_symbolica_runs_on_one_thread() {
+    let _threads = take_threads(1);
     let locks = std::env::temp_dir().join(format!("pp_hj_ew_locks_{}", std::process::id()));
     std::fs::create_dir_all(&locks).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -678,6 +725,7 @@ fn unlicensed_symbolica_runs_on_one_thread() {
 /// nearer sources.
 #[test]
 fn grown_bank_serves_later_evaluations() {
+    let _threads = take_threads(threads());
     let directory = std::env::temp_dir().join(format!("pp_hj_ew_growth_{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let growing = Arc::new(shipped_bank());
@@ -770,6 +818,7 @@ fn grown_bank_serves_later_evaluations() {
 
 #[test]
 fn unservable_points_fail_fast_with_clear_errors() {
+    let _threads = take_threads(threads());
     let empty = EwEngine::new(Arc::new(PointBank::new()), EngineOptions::default()).unwrap();
     let started = std::time::Instant::now();
     let result = empty
@@ -1084,6 +1133,7 @@ const ORACLE_ROOT6: [OldCode; 9] = [
 /// when `PPHJ_LEGACY_BANKS` is set; points are built as the old code built them.
 #[test]
 fn old_code_in_the_root6_chamber() {
+    let _threads = take_threads(threads());
     compare_with_old_code_in_the_root6_chamber(false);
 }
 
@@ -1094,6 +1144,7 @@ fn old_code_in_the_root6_chamber() {
 #[test]
 #[ignore = "precise references at the soft and collinear points: about 20 CPU-minutes"]
 fn old_code_root6_disagreements_are_decided() {
+    let _threads = take_threads(threads());
     compare_with_old_code_in_the_root6_chamber(true);
 }
 
@@ -1243,6 +1294,7 @@ const MW_DEFAULT: f64 = 80.385;
 /// reach, the higher rungs are skipped instead of burning minutes.
 #[test]
 fn hard_points_return_within_the_budget() {
+    let _threads = take_threads(threads());
     use std::time::{Duration, Instant};
     let mh2 = MH * MH;
     let mw2 = MW_DEFAULT * MW_DEFAULT;
@@ -1384,6 +1436,7 @@ fn hard_points_return_within_the_budget() {
 /// batch once and returns one result per point.
 #[test]
 fn per_point_results_keep_the_servable_points() {
+    let _threads = take_threads(threads());
     let mh2 = MH * MH;
     let provider = EwProvider::with_engine(&Parameters::default(), shipped_engine());
     let s = vec![4.0e5, 1.0e6, 4.0e6, 9.0e5];
@@ -1431,6 +1484,7 @@ fn per_point_results_keep_the_servable_points() {
 /// estimates. The exact default draws from sources at the stored ratio.
 #[test]
 fn snapping_shift_is_part_of_the_estimate() {
+    let _threads = take_threads(threads());
     let mh2 = MH * MH;
     let engine = shipped_engine();
     let mut largest_ratio: f64 = 0.0;
@@ -1503,6 +1557,7 @@ fn snapping_shift_is_part_of_the_estimate() {
 /// just inside are evaluated.
 #[test]
 fn points_outside_the_supported_region_fail_at_once() {
+    let _threads = take_threads(threads());
     let mh2 = MH * MH;
     let mw2 = MW_DEFAULT * MW_DEFAULT;
     let engine = shipped_engine();
@@ -1537,6 +1592,7 @@ fn points_outside_the_supported_region_fail_at_once() {
 /// is reported; a consistent point carries no displacement.
 #[test]
 fn inconsistent_closure_is_reported() {
+    let _threads = take_threads(threads());
     let mh2 = MH * MH;
     let mw2 = MW_DEFAULT * MW_DEFAULT;
     let engine = shipped_engine();
@@ -1565,6 +1621,7 @@ fn inconsistent_closure_is_reported() {
 /// constructions with bit-identical results, and rebuilt when the file is damaged.
 #[test]
 fn compiled_projection_is_cached_on_disk() {
+    let _threads = take_threads(1);
     use pp_hj::ew::projection::{EvaluatorOrigin, HORNER_ITERATIONS};
     let directory = std::env::temp_dir().join(format!("pp_hj_ew_cache_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&directory);
@@ -1651,6 +1708,7 @@ fn compiled_projection_is_cached_on_disk() {
 /// four digits beyond their claim.
 #[test]
 fn write_back_limits_and_trust_cap() {
+    let _threads = take_threads(threads());
     let bank = Arc::new(shipped_bank());
     let before = bank.total_len();
     let engine = EwEngine::new(
@@ -1706,4 +1764,122 @@ fn write_back_limits_and_trust_cap() {
             assert!(digits >= info.verified_digits);
         }
     }
+}
+
+/// At a soft point an absurd tolerance returns the best value with its estimate within
+/// the budget (round 2: an `Error::Cache` after 335 s at `1e-40`).
+#[test]
+#[ignore = "soft point at tolerance 1e-40: up to the 60 s budget on 4 threads"]
+fn tight_tolerance_at_a_soft_point_returns_the_best_value() {
+    let _threads = take_threads(threads());
+    use std::time::{Duration, Instant};
+    let mh2 = MH * MH;
+    let mw2 = MW_DEFAULT * MW_DEFAULT;
+    let budget = Duration::from_secs(60);
+    let engine = EwEngine::new(
+        Arc::new(shipped_bank()),
+        EngineOptions {
+            threads: threads(),
+            escalation_budget: budget,
+            ..EngineOptions::default()
+        },
+    )
+    .unwrap();
+    let s = mh2 * (1.0 + 3e-6);
+    let t = -(s - mh2) / 3.0;
+    let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mw2, 0.0).unwrap();
+    for tolerance in [1e-6, 1e-40] {
+        let started = Instant::now();
+        let estimate = evaluate(&engine, &point, tolerance);
+        let elapsed = started.elapsed();
+        println!(
+            "soft point (s - mH^2)/mH^2 = 3e-6 at {tolerance:e}: {:.1} s wall, estimate {:.2e}, met {}, \
+             {:.1} CPU-s ({:.1} discarded), escalations: {}",
+            elapsed.as_secs_f64(),
+            estimate.relative_error(),
+            estimate.met,
+            estimate.cpu_seconds(),
+            estimate.discarded.cpu_seconds(),
+            estimate.escalations.join(" | ")
+        );
+        assert!(elapsed <= budget + Duration::from_secs(30), "{elapsed:?}");
+    }
+}
+
+/// Points inside the supported region near its edges, with the shipped bank (or the
+/// legacy banks with `PPHJ_LEGACY_BANKS`): time and outcome of each, for the
+/// documentation of `SupportedRegion`.
+#[test]
+#[ignore = "scan of the supported region's edges: minutes"]
+fn supported_region_scan() {
+    let _threads = take_threads(threads());
+    use std::time::{Duration, Instant};
+    let mh2 = MH * MH;
+    let mw2 = MW_DEFAULT * MW_DEFAULT;
+    let bank = match std::env::var("PPHJ_LEGACY_BANKS") {
+        Ok(directory) => {
+            let bank = PointBank::new();
+            for file in ["legacy_planar.pphj", "legacy_nonplanar.pphj"] {
+                bank.load(format!("{directory}/{file}")).unwrap();
+            }
+            bank
+        }
+        Err(_) => shipped_bank(),
+    };
+    let engine = EwEngine::new(
+        Arc::new(bank),
+        EngineOptions {
+            threads: threads(),
+            escalation_budget: Duration::from_secs(30),
+            ..EngineOptions::default()
+        },
+    )
+    .unwrap();
+    let mut cases = Vec::new();
+    for s in [2.0e4, 1.0e5, 1.0e6, 4.0e6, 1.6e7] {
+        for z in [1e-4, 1e-6, 1e-8, 1e-9, 1e-10, 6e-11] {
+            let x = (s - mh2) / s;
+            if z < x / 2.0 {
+                cases.push((s, -z * s));
+            }
+        }
+    }
+    for x in [1e-5, 3e-6, 1.1e-6] {
+        let s = mh2 / (1.0 - x);
+        cases.push((s, -(s - mh2) / 3.0));
+        cases.push((s, -(s - mh2) * 1e-3));
+    }
+    let mut served = 0;
+    for &(s, t) in &cases {
+        let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mw2, 0.0).unwrap();
+        let started = Instant::now();
+        let outcome = engine
+            .evaluate(std::slice::from_ref(&point), &[1e-6])
+            .unwrap()
+            .pop()
+            .unwrap();
+        let elapsed = started.elapsed().as_secs_f64();
+        let u = mh2 - s - t;
+        let label = format!(
+            "s {s:.3e} t {t:.3e}: x {:.2e} z {:.2e}",
+            (s - mh2) / s,
+            t.abs().min(u.abs()) / s
+        );
+        match outcome {
+            Ok(estimate) => {
+                served += 1;
+                println!(
+                    "{label}: {elapsed:.2} s, estimate {:.2e}, met {}, {:.2} CPU-s",
+                    estimate.relative_error(),
+                    estimate.met,
+                    estimate.cpu_seconds()
+                );
+            }
+            Err(error) => println!(
+                "{label}: {elapsed:.2} s, ERROR {}",
+                &error.to_string()[..200.min(error.to_string().len())]
+            ),
+        }
+    }
+    println!("served {served} of {}", cases.len());
 }
