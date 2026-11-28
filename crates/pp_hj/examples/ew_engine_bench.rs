@@ -11,7 +11,9 @@
 //!   breakdown, the share of escalated points and the cost of each rung, and the peak
 //!   memory; `cost` transports targets from several sources each and prints the
 //!   kernel's cost against the source-selection metric (one line per transport, for a
-//!   fit).
+//!   fit); `compare` evaluates every point at the exact mass ratio, snapped (KeepTU) and
+//!   at the simplest rational within `10^-simple` \[24\] of the exact ratio, alternating
+//!   point by point on one thread, and prints the CPU of each.
 //! * `bank` \[`legacy`\] (directory `banks` \[SCRATCHPAD/work/cache\]) or `shipped`.
 //! * `rows` \[`random:500:3`\]: `random:N:SEED`, `first:N`, `list:I,J,..`.
 //! * `threads` \[16\] (comma-separated list: one measurement per entry), `tolerance`
@@ -375,6 +377,90 @@ fn main() {
                     .unwrap();
                 }
             }
+        }
+        "compare" => {
+            // The exact mass ratio against KeepTU snapping on the same points, alternating
+            // point by point on one thread so that the host's load affects both alike.
+            let engine = EwEngine::new(
+                bank(&bank_kind, &directory),
+                EngineOptions {
+                    threads: 1,
+                    tolerance,
+                    ..EngineOptions::default()
+                },
+            )
+            .unwrap();
+            let mut totals = [(0.0f64, 0usize, 0usize, 0.0f64); 3];
+            let digits: u32 = text("simple", "24").parse().unwrap();
+            for i in 0..kinematics.len() {
+                let k = kinematics.get(i);
+                for mv in [parameters.mw(), parameters.mz()] {
+                    for slot in 0..3 {
+                        let point = match slot {
+                            0 => EwPoint::from_invariants(k.s, k.t, k.u, k.mh2, mv * mv, 0.0),
+                            1 => EwPoint::from_invariants(k.s, k.t, k.u, k.mh2, mv * mv, 1e-6),
+                            _ => {
+                                // The exact ratio replaced by the simplest rational within
+                                // 10^-digits relative.
+                                let r = |x: f64| Rational::try_from(x).unwrap();
+                                let mv2 = r(mv * mv);
+                                let b = &r(k.mh2) / &mv2;
+                                let mut width = b.clone();
+                                for _ in 0..digits {
+                                    width = &width / &Rational::from(10);
+                                }
+                                let simple = b.round(&width);
+                                let t_over = &r(k.t) / &mv2;
+                                let u_over = &r(k.u) / &mv2;
+                                let s_over = &(&simple - &t_over) - &u_over;
+                                EwPoint::from_rationals(
+                                    &s_over * &mv2,
+                                    &t_over * &mv2,
+                                    &simple * &mv2,
+                                    mv2,
+                                    0.0,
+                                )
+                            }
+                        }
+                        .unwrap();
+                        let watch = pp_hj::ew::timing::thread_cpu_time().unwrap_or_default();
+                        let estimate = engine
+                            .evaluate(std::slice::from_ref(&point), &[tolerance])
+                            .unwrap()
+                            .pop()
+                            .unwrap()
+                            .unwrap();
+                        let spent =
+                            pp_hj::ew::timing::thread_cpu_time().unwrap_or_default() - watch;
+                        totals[slot].0 += spent.as_secs_f64();
+                        totals[slot].1 +=
+                            estimate.transports.iter().map(|t| t.steps).sum::<usize>();
+                        totals[slot].2 += estimate
+                            .transports
+                            .iter()
+                            .map(|t| t.rejected_steps)
+                            .sum::<usize>();
+                        totals[slot].3 += estimate.projection_time.cpu_seconds();
+                    }
+                }
+            }
+            let n = kinematics.len() as f64;
+            for (name, (cpu, steps, rejected, projection)) in
+                ["exact", "KeepTU", "simplest b"].iter().zip(totals)
+            {
+                println!(
+                    "{name}: {:.4} CPU-s per W+Z point (projection {:.4}), {:.2} accepted and {:.2} rejected charts per point",
+                    cpu / n,
+                    projection / n,
+                    steps as f64 / n,
+                    rejected as f64 / n
+                );
+            }
+            println!(
+                "exact / KeepTU CPU: {:.3}; simplest b (10^-{digits}) / KeepTU: {:.3}",
+                totals[0].0 / totals[1].0,
+                totals[2].0 / totals[1].0
+            );
         }
         "cost" => {
             // For each target, transport from its best few sources and print the metric
