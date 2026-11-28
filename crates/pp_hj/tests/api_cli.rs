@@ -1,0 +1,453 @@
+//! The `pp_hj` command-line tool, run as a process: the old MadGraph check layout and
+//! numbers, batch evaluation from JSON and CSV, form factors in the old scripts' layout,
+//! parameter cards and error exits.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use serde_json::Value;
+
+const BINARY: &str = env!("CARGO_BIN_EXE_pp_hj");
+
+fn run(arguments: &[&str]) -> Output {
+    Command::new(BINARY)
+        .args(arguments)
+        .output()
+        .expect("the pp_hj binary runs")
+}
+
+fn stdout(output: &Output) -> String {
+    assert!(
+        output.status.success(),
+        "pp_hj failed ({:?}):\n{}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout.clone()).unwrap()
+}
+
+fn scratch(name: &str) -> PathBuf {
+    let directory =
+        std::env::temp_dir().join(format!("pp_hj_api_cli_{}_{name}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    directory
+}
+
+/// The value at the end of a ` n) Matrix element for (...) = value` line with `label`.
+fn matrix_element(text: &str, label: &str) -> f64 {
+    let line = text
+        .lines()
+        .find(|line| line.contains(&format!("({label}) =")))
+        .unwrap_or_else(|| panic!("no line for {label} in\n{text}"));
+    line.rsplit('=')
+        .next()
+        .unwrap()
+        .trim()
+        .replace("E", "e")
+        .parse()
+        .unwrap()
+}
+
+fn relative(value: f64, reference: f64) -> f64 {
+    (value / reference - 1.0).abs()
+}
+
+#[test]
+fn check_reproduces_the_old_standalone_output() {
+    let text = stdout(&run(&["check", "--legacy-card"]));
+    println!("{text}");
+    // The momentum table of the old output, digit for digit.
+    for line in [
+        " -----------------------------",
+        " n   E   px   py   pz   m ",
+        " 1   0.5000000E+03  0.0000000E+00  0.0000000E+00  0.5000000E+03  0.0000000E+00",
+        " 2   0.5000000E+03  0.0000000E+00  0.0000000E+00 -0.5000000E+03  0.0000000E+00",
+        " 3   0.5078238E+03  0.1091886E+03  0.4378703E+03 -0.1964304E+03  0.1250900E+03",
+        " 4   0.4921762E+03 -0.1091886E+03 -0.4378703E+03  0.1964304E+03  0.1078959E-04",
+        " Selected squared coupling orders combination for the sum below:",
+    ] {
+        assert!(text.lines().any(|l| l == line), "missing line '{line}'");
+    }
+    // The three entries and the total, to 1e-12 of the old numbers, and the old prefix
+    // of every line up to the first 15 significant digits.
+    let entries = [
+        (
+            "QCD=6 GGGHEW=2 GGGHEFT=0",
+            5.8687340870758073e-8,
+            " 1) Matrix element for (QCD=6 GGGHEW=2 GGGHEFT=0) =    5.86873408707580",
+        ),
+        (
+            "QCD=6 GGGHEW=1 GGGHEFT=1",
+            2.1698252286841051e-5,
+            " 2) Matrix element for (QCD=6 GGGHEW=1 GGGHEFT=1) =    2.16982522868410",
+        ),
+        (
+            "QCD=6 GGGHEW=0 GGGHEFT=2",
+            2.1754014903880943e-3,
+            " 3) Matrix element for (QCD=6 GGGHEW=0 GGGHEFT=2) =    2.17540149038809",
+        ),
+    ];
+    for (label, reference, prefix) in entries {
+        assert!(
+            relative(matrix_element(&text, label), reference) < 1e-12,
+            "{label}"
+        );
+        assert!(text.lines().any(|l| l.starts_with(prefix)), "{prefix}");
+    }
+    let total = text
+        .lines()
+        .find(|l| l.starts_with(" Total Matrix element = "))
+        .unwrap();
+    assert!(total.ends_with("  GeV^           0"), "{total}");
+    let value: f64 = total
+        .trim_start_matches(" Total Matrix element = ")
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .replace('E', "e")
+        .parse()
+        .unwrap();
+    assert!(relative(value, 2.1698252286841051e-5) < 1e-12);
+}
+
+#[test]
+fn check_of_the_top_loop_and_per_helicity() {
+    let text = stdout(&run(&[
+        "check",
+        "--legacy-card",
+        "--process",
+        "generate g g > H g GGGHQCD^2==2",
+    ]));
+    assert!(relative(matrix_element(&text, "GGGHQCD=2"), 1.1756452683972119e-3) < 1e-12);
+    assert!(text.contains(" 1) Matrix element for (GGGHQCD=2) =    1.17564526839721"));
+    // Eight configurations and their sum.
+    let all = stdout(&run(&[
+        "check",
+        "--legacy-card",
+        "--process",
+        "GGGHQCD^2==2",
+        "--helicity",
+        "all",
+    ]));
+    assert_eq!(all.matches("Helicity configuration").count(), 8);
+    let sum_line = all
+        .lines()
+        .skip_while(|l| !l.contains("Sum over the eight"))
+        .nth(1)
+        .unwrap();
+    let sum: f64 = sum_line
+        .rsplit('=')
+        .next()
+        .unwrap()
+        .trim()
+        .replace('E', "e")
+        .parse()
+        .unwrap();
+    assert!(relative(sum, 1.1756452683972119e-3) < 1e-12);
+    let one = stdout(&run(&[
+        "check",
+        "--legacy-card",
+        "--process",
+        "GGGHQCD^2==2",
+        "--helicity",
+        "+-+",
+    ]));
+    assert!(one.contains("Helicity configuration +-+ (index 5"));
+}
+
+#[test]
+fn check_of_the_gg_to_h_processes() {
+    let cases = [
+        (
+            "g g > H GGHEFT^2==2 QCD^2==4",
+            "QCD=4 GGHEFT=2",
+            9.8921556514387915e-3,
+        ),
+        (
+            "g g > H GGHEFT^2==2 QCD^2==6",
+            "QCD=6 GGHEFT=2",
+            7.5442032032723176e-3,
+        ),
+        (
+            "g g > H GGHEFT^2==1 GGHEW^2==1 QCD^2==4",
+            "QCD=4 GGHEW=1 GGHEFT=1",
+            5.1508192663885107e-4,
+        ),
+        (
+            "g g > H GGHEFT^2==1 GGHEW^2==1 QCD^2==6",
+            "QCD=6 GGHEW=1 GGHEFT=1",
+            3.6824078313995917e-4,
+        ),
+    ];
+    for (process, label, reference) in cases {
+        let text = stdout(&run(&["check", "--legacy-card", "--process", process]));
+        assert!(
+            relative(matrix_element(&text, label), reference) < 1e-12,
+            "{process}"
+        );
+        assert!(text.contains("GeV^           2"));
+        assert!(text.contains(
+            " 3   0.1250900E+03  0.0000000E+00  0.0000000E+00  0.0000000E+00  0.1250900E+03"
+        ));
+    }
+}
+
+fn write(path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+}
+
+#[test]
+fn eval_reads_json_and_csv_and_writes_both() {
+    let directory = scratch("eval");
+    // JSON momenta (the check point, once as 16 numbers and once as four-vectors), with
+    // per-point alpha_s and mu_r.
+    // MadGraph's check point (RAMBO reproduced exactly by the library).
+    let p = pp_hj::calculator::madgraph::check_point(125.09)
+        .momenta
+        .concat();
+    let vectors: Vec<Vec<f64>> = p.chunks(4).map(<[f64]>::to_vec).collect();
+    let input = serde_json::json!({
+        "momenta": [p.to_vec(), vectors],
+        "alpha_s": [0.118, 0.236],
+        "mu_r": [125.09, 62.5],
+    });
+    let json_in = directory.join("points.json");
+    write(&json_in, &input.to_string());
+    let json_out = directory.join("values.json");
+    stdout(&run(&[
+        "eval",
+        json_in.to_str().unwrap(),
+        "--term",
+        "heft2",
+        "--term",
+        "GGGHQCD^2==2",
+        "--term",
+        "2Re(top HEFT*)",
+        "--output",
+        json_out.to_str().unwrap(),
+        "--legacy-card",
+    ]));
+    let document: Value =
+        serde_json::from_str(&std::fs::read_to_string(&json_out).unwrap()).unwrap();
+    assert_eq!(document["points"], 2);
+    let terms = document["terms"].as_array().unwrap();
+    assert_eq!(terms[1]["name"], "|top|^2");
+    assert_eq!(terms[1]["key"], "top2");
+    assert_eq!(terms[1]["orders"], "GGGHQCD^2==2");
+    for term in terms {
+        let values = term["values"].as_array().unwrap();
+        // The three terms scale as aS^3: doubling aS multiplies by 8.
+        let ratio = values[1].as_f64().unwrap() / values[0].as_f64().unwrap();
+        assert!((ratio / 8.0 - 1.0).abs() < 1e-12, "{term}");
+        assert!(term["met"].as_array().unwrap().iter().all(|m| m == true));
+        assert!(term["errors"][0].as_f64().unwrap() >= 0.0);
+    }
+    assert_eq!(document["mu_r"][1], 62.5);
+    let heft = terms[0]["values"][0].as_f64().unwrap();
+    assert!(relative(heft, 2.1754014903880943e-3) < 1e-12);
+    let top = terms[1]["values"][0].as_f64().unwrap();
+    assert!(relative(top, 1.1756452683972119e-3) < 1e-12);
+
+    // CSV invariants with explicit u, written as CSV.
+    let mh2 = 125.09_f64 * 125.09;
+    let csv_in = directory.join("points.csv");
+    let u0 = mh2 - 1.0e6 + 2.957_458_221_065_934_05e5;
+    write(
+        &csv_in,
+        &format!(
+            "s,t,u\n1.0e6,-2.95745822106593405e5,{u0:e}\n4.0e5,-1.0e5,{:e}\n",
+            mh2 - 3.0e5
+        ),
+    );
+    let csv_out = directory.join("values.csv");
+    stdout(&run(&[
+        "eval",
+        csv_in.to_str().unwrap(),
+        "--legacy-card",
+        "--term",
+        "heft2",
+        "--term",
+        "top2",
+        "--output",
+        csv_out.to_str().unwrap(),
+    ]));
+    let text = std::fs::read_to_string(&csv_out).unwrap();
+    let mut lines = text.lines();
+    let header: Vec<&str> = lines.next().unwrap().split(',').collect();
+    assert_eq!(
+        header,
+        [
+            "index",
+            "heft2",
+            "heft2_error",
+            "heft2_met",
+            "top2",
+            "top2_error",
+            "top2_met",
+            "met",
+            "failure"
+        ]
+    );
+    let first: Vec<&str> = lines.next().unwrap().split(',').collect();
+    assert!(relative(first[1].parse().unwrap(), 2.1754014903880943e-3) < 1e-12);
+    assert!(relative(first[4].parse().unwrap(), 1.1756452683972119e-3) < 1e-12);
+    assert_eq!(first[7], "true");
+    assert_eq!(lines.count(), 1);
+
+    // Standard input and CSV output on standard output, one helicity configuration.
+    let mut child = Command::new(BINARY)
+        .args([
+            "eval",
+            "-",
+            "--input-format",
+            "csv",
+            "--format",
+            "csv",
+            "--term",
+            "heft2",
+            "--helicity",
+            "7",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"s,t\n1.0e6,-2.95745822106593405e5\n")
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    let text = stdout(&output);
+    assert!(text.starts_with("index,heft2,heft2_error,heft2_met,met,failure"));
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn form_factors_in_the_old_script_layout() {
+    let output = stdout(&run(&[
+        "form-factors",
+        "--legacy-card",
+        "--s",
+        "1.00000000000000000e+06",
+        "--t",
+        "-2.95745822106593405e+05",
+        "--contribution",
+        "w",
+        "--old-layout",
+        "--tolerance",
+        "1e-13",
+    ]));
+    let lines: Vec<&str> = output.lines().collect();
+    assert_eq!(lines.first(), Some(&"START_OUTPUT_STREAM"));
+    assert_eq!(lines.last(), Some(&"END_OUTPUT_STREAM"));
+    let values: Vec<f64> = lines[1..9].iter().map(|l| l.parse().unwrap()).collect();
+    let old: [f64; 8] = [
+        1.4975814776786e-14,
+        8.165537650467662e-15,
+        -2.0295037707602994e-14,
+        2.337502335716104e-14,
+        -6.85770425950888e-14,
+        -1.6960500322174485e-14,
+        1.1779994961757748e-14,
+        -7.28554176367769e-14,
+    ];
+    let scale = old.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    for (value, reference) in values.iter().zip(old) {
+        assert!(
+            (value - reference).abs() < 1e-12 * scale,
+            "{value} vs {reference}"
+        );
+    }
+    // JSON with every contribution.
+    let json = stdout(&run(&[
+        "form-factors",
+        "--s",
+        "4e5",
+        "--t",
+        "-1e5",
+        "--contribution",
+        "top",
+        "--json",
+    ]));
+    let document: Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(document["form_factors"][0]["contribution"], "TopLoop");
+    assert_eq!(
+        document["form_factors"][0]["re"].as_array().unwrap().len(),
+        4
+    );
+}
+
+#[test]
+fn a_param_card_sets_the_inputs() {
+    let directory = scratch("card");
+    let card = directory.join("param_card.dat");
+    write(
+        &card,
+        "Block SMINPUTS\n    1 1.322319e+02 # aEWM1\n    2 1.166390e-05 # Gf\n    3 1.180000e-01 # aS\nBlock MASS\n    6 1.730000e+02 # MT\n   23 9.118760e+01 # MZ\n   25 1.250900e+02 # MH\nBlock YUKAWA\n    6 1.730000e+02 # ymt\n",
+    );
+    let text = stdout(&run(&[
+        "check",
+        "--param-card",
+        card.to_str().unwrap(),
+        "--process",
+        "GGGHQCD^2==2",
+        "--precision",
+        "1e-12",
+    ]));
+    assert!(relative(matrix_element(&text, "GGGHQCD=2"), 1.1756452683972119e-3) < 1e-12);
+    // Changing the top mass on the command line changes the result.
+    let heavier = stdout(&run(&[
+        "check",
+        "--param-card",
+        card.to_str().unwrap(),
+        "--MT",
+        "180",
+        "--process",
+        "GGGHQCD^2==2",
+    ]));
+    assert!(relative(matrix_element(&heavier, "GGGHQCD=2"), 1.1756452683972119e-3) > 1e-3);
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn listing_commands_and_error_exits() {
+    let terms = stdout(&run(&["terms"]));
+    assert!(terms.contains("2Re(EW HEFT*)        ew_heft        GGGHEW^2==1 GGGHEFT^2==1"));
+    let licence = stdout(&run(&["licence"]));
+    assert!(licence.starts_with("licensed: "));
+    let failures = [
+        vec!["eval", "/nonexistent/points.json", "--term", "heft2"],
+        vec!["check", "--process", "g g > H g g GGGHEW^2==2"],
+        vec!["check", "--process", "GGGHFOO^2==2"],
+        vec!["check", "--process", "GGGHQCD^2==2", "--helicity", "++"],
+        vec![
+            "form-factors",
+            "--s",
+            "1e6",
+            "--t",
+            "1e5",
+            "--contribution",
+            "heft",
+        ],
+    ];
+    for arguments in failures {
+        let output = run(&arguments);
+        assert_eq!(output.status.code(), Some(1), "{arguments:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("pp_hj: error:"), "{arguments:?}: {stderr}");
+    }
+    let directory = scratch("errors");
+    let bad = directory.join("bad.json");
+    write(&bad, "{\"s\": [1e6], \"t\": [-1e5], \"mu_r\": [125.0]}");
+    let output = run(&["eval", bad.to_str().unwrap(), "--term", "heft2"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("alpha_s"));
+    let unknown = run(&["eval", bad.to_str().unwrap(), "--term", "|bottom|^2"]);
+    assert_eq!(unknown.status.code(), Some(1));
+    std::fs::remove_dir_all(&directory).unwrap();
+}
