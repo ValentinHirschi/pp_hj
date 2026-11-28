@@ -28,25 +28,75 @@ production in gluon fusion. The real-emission process `g g > H g` needs the two-
 mixed QCD-electroweak amplitude, which the plugin decomposed on four tensor structures
 whose form factors are combinations of canonical two-loop master integrals; these were
 evaluated by transporting stored boundary values with their differential equations in
-Mathematica (44 to 53 core-seconds per phase-space point for W and Z in our
+Mathematica (44 to 53 core-seconds per phase-space point for W and Z together in our
 measurements). `pp_hj` reproduces the plugin's numbers (same tensor structures,
 normalisations and coupling orders) and evaluates the masters with RustFlow's canonical
-series kernel in Rust, with 150 to 340 times fewer core-seconds depending on the point
-bank (see *Performance and validation*).
+series kernel in Rust, with about 130 to 270 times fewer core-seconds per phase-space
+point: 130 with the shipped point bank only, against the old code with a persistent
+Mathematica kernel, up to 270 with the full legacy bank, against the old code started
+once per call (provisional numbers, see
+[Performance and validation](#performance-and-validation)).
 
 ## Contents
 
-- [Installation](#installation)
 - [The Symbolica licence](#the-symbolica-licence)
+- [Installation](#installation)
 - [Quick start: Rust, Python, command line](#quick-start)
 - [Quantities and the old coupling orders](#quantities-and-the-old-coupling-orders)
 - [Conventions](#conventions)
+- [Parameters, mass-ratio snapping and the legacy mode](#parameters-mass-ratio-snapping-and-the-legacy-mode)
 - [Precision target and error estimates](#precision-target-and-error-estimates)
 - [Threads](#threads)
-- [The point bank](#the-point-bank)
+- [Caches: point banks and the compiled projection](#caches-point-banks-and-the-compiled-projection)
 - [Performance and validation](#performance-and-validation)
 - [Dependencies](#dependencies)
 - [Licence, acknowledgements and citation](#licence-acknowledgements-and-citation)
+
+## The Symbolica licence
+
+> **`pp_hj` uses [Symbolica](https://symbolica.io) (exact algebra, multi-precision
+> arithmetic, and the symbolic kernels of the electroweak engine). Symbolica has its own
+> licence terms.**
+>
+> - **Request a licence on the Symbolica website, <https://symbolica.io>.** A licence is
+>   **free for one core** (one Symbolica thread).
+> - For **multicore use** (several threads, or several `pp_hj` processes at a time, as
+>   in parallel Monte Carlo jobs) **request a trial licence** on the same website; its
+>   terms can be renewed.
+> - Set the licence key in the environment of every process that uses `pp_hj` (shell,
+>   batch job script, notebook server), before `pp_hj` starts:
+>
+>   ```sh
+>   export SYMBOLICA_LICENSE=<your licence key>
+>   ```
+>
+> - Check what `pp_hj` sees with `pp_hj licence`, `pp_hj.licence_status()` (Python) or
+>   `pp_hj::calculator::licence_status()` (Rust).
+
+**Without a licence key** Symbolica runs restricted: at the time of writing its notice
+says *non-commercial use only, limited to one Symbolica thread per user*. Symbolica
+enforces this with a per-user lock file (in Symbolica's per-user lock directory, or in
+`$SYMBOLICA_LOCK_DIR` if set), and it aborts any second thread or process of the same
+user that tries to use it. `pp_hj` applies the same rule itself, so that you get an
+error instead of a crash:
+
+- The first thread of a process that uses Symbolica (deriving the parameters, building a
+  calculator, building or using the electroweak engine) becomes the owner. Any other
+  thread that tries gets `Error::Unsupported` (in Python the exception
+  `pp_hj.LicenceError`, a subclass of `RuntimeError`), naming `SYMBOLICA_LICENSE` and
+  the one-thread rule, before Symbolica is touched. When the owner thread exits, the next
+  thread can become the owner.
+- HEFT and top-loop evaluations use no Symbolica per point: a calculator built on the
+  owner thread evaluates them from any thread, with all its `threads`.
+- Electroweak evaluations run on the owner thread, on one thread whatever `threads`
+  asks for; the calculator records a warning.
+- The rule holds **per user across processes**: while one unlicensed process of yours
+  uses Symbolica, a second one cannot. `pp_hj` checks Symbolica's lock before its first
+  use and returns the same error instead of letting Symbolica abort. **Parallel Monte
+  Carlo jobs, process pools and several notebooks or scripts at a time therefore need a
+  licence.**
+- The command-line tool prints a notice on standard error (instead of Symbolica's notice
+  on standard output, which would corrupt JSON and CSV output).
 
 ## Installation
 
@@ -59,13 +109,13 @@ under [Dependencies](#dependencies). A first build takes about ten minutes.
 In a checkout of the repository:
 
 ```sh
-cargo build --release -p pp_hj --bin pp_hj
+cargo build --release -p pp_hj --bins                # pp_hj and pp_hj_cache
 cargo run --release -p pp_hj --example quickstart
-cargo test --release -p pp_hj -j 16
 ```
 
-The binary is `target/release/pp_hj` (or `$CARGO_TARGET_DIR/release/pp_hj`); the
-examples below assume that directory is on your `PATH`.
+The binaries are `target/release/pp_hj` and `target/release/pp_hj_cache` (or under
+`$CARGO_TARGET_DIR/release`); the examples below assume that directory is on your
+`PATH`.
 
 To use the crate from another project, depend on it by git:
 
@@ -86,57 +136,52 @@ The default features are `native` (GMP/MPFR and the threaded RustFlow engine) an
 `embedded-bank` (the shipped point bank, 14.9 MB, compiled into the library so that no
 data files are needed at run time).
 
+### Running the tests
+
+```sh
+export SYMBOLICA_LICENSE=<your licence key>     # see "The Symbolica licence"
+cargo test --release -p pp_hj
+```
+
+runs the default suite (about ten minutes on 16 cores; the long validations against
+the old code's tables are `#[ignore]`d and documented in the test files). Without a
+licence, run the tests one at a time, and make sure no other process of yours uses
+Symbolica meanwhile:
+
+```sh
+cargo test --release -p pp_hj -- --test-threads 1
+```
+
+Tests that need several Symbolica threads then skip themselves or check that the
+licence error is returned.
+
 ### Python module
 
 The Python module `pp_hj` is built with [maturin](https://www.maturin.rs) from
-`crates/pp_hj_py` (pyo3 0.28 and numpy 0.28, stable ABI: one wheel for every
-CPython >= 3.10):
+`crates/pp_hj_py` (pyo3 0.28 and numpy 0.28, stable ABI: one module for every
+CPython >= 3.10). In a checkout of the repository, with bash or zsh:
 
 ```sh
 python3 -m venv .venv
-.venv/bin/pip install maturin
+source .venv/bin/activate                     # fish: source .venv/bin/activate.fish
+pip install maturin numpy pytest
 cd crates/pp_hj_py
-../../.venv/bin/maturin build --release --out dist
-../../.venv/bin/pip install dist/pp_hj-0.1.0-cp310-abi3-*.whl
+maturin develop --release                     # builds pp_hj and installs it into .venv
+python -m pytest tests -v                     # with SYMBOLICA_LICENSE set, see above
+```
+
+`maturin develop` compiles the Rust code (about ten minutes the first time) and
+installs the module into the active virtual environment. Without a licence the tests
+that need several Symbolica threads or processes are skipped. To build a wheel to
+install elsewhere instead:
+
+```sh
+maturin build --release --out dist            # in crates/pp_hj_py
+pip install dist/pp_hj-*.whl
 ```
 
 The wheel (about 39 MB, of which 15 MB are the embedded point bank) depends only on
-numpy. Its tests run with `pytest` from `crates/pp_hj_py`
-(`../../.venv/bin/pip install pytest`, then `../../.venv/bin/python -m pytest tests -v`).
-
-## The Symbolica licence
-
-> **`pp_hj` uses [Symbolica](https://symbolica.io) for exact algebra, multi-precision
-> arithmetic and, in the electroweak engine, symbolic kernels. Symbolica has its own
-> licence terms: without a licence key it runs in single-core mode.**
->
-> - **Request a licence on the Symbolica website, <https://symbolica.io>.** A licence is
->   **free for one core**: without one, Symbolica runs in single-core mode.
-> - For **multicore use**, request a **trial licence**; its terms can be renewed.
-> - Set the licence key in the environment of every process that uses `pp_hj`:
->
->   ```sh
->   export SYMBOLICA_LICENSE=<your licence key>
->   ```
->
-> - Check what `pp_hj` sees with `pp_hj licence` or, in Python,
->   `pp_hj.licence_status()`.
-
-What happens without a licence:
-
-- Symbolica prints a notice with the terms of unlicensed use (at the time of writing:
-  non-commercial use only, one Symbolica thread per user). The command-line tool prints
-  its own notice on standard error instead, so that its output stays clean.
-- The electroweak engine runs on **one thread**, whatever `threads` you ask for; the
-  calculator records a warning and does not abort. HEFT and top-loop evaluations, which
-  use no symbolic kernel, still use all requested threads.
-- Symbolica allows **one process per user** at a time: a second `pp_hj` process of the
-  same user started while the first one runs aborts with the notice *Cannot start another
-  restricted Symbolica thread*. Monte Carlo runs with several processes per machine
-  therefore need a licence.
-- Use a calculator from the thread that created it and its parameters (in Python: the
-  thread that called `pp_hj.Calculator(...)`); evaluations release the GIL but stay on
-  that thread.
+numpy.
 
 ## Quick start
 
@@ -170,13 +215,15 @@ fn main() -> pp_hj::Result<()> {
 }
 ```
 
+This is `crates/pp_hj/examples/readme_api.rs`;
 `crates/pp_hj/examples/quickstart.rs` (run with
 `cargo run --release -p pp_hj --example quickstart`) also shows momenta, a strong
 coupling per point, one helicity configuration and the complex amplitudes. The facade is
 `pp_hj::calculator::Calculator` (builder: parameters, precision target, threads, banks,
-electroweak engine options); the lower layers (`matrix_element::MatrixElement`, the
-providers in `heft`, `top_loop`, `ew`, and `ggh` for `g g > H`) are public as well.
-`cargo doc -p pp_hj --no-deps` documents every item (`target/doc/pp_hj/index.html`).
+snapping convention, electroweak engine options); the lower layers
+(`matrix_element::MatrixElement`, the providers in `heft`, `top_loop`, `ew`, and `ggh`
+for `g g > H`) are public as well. `cargo doc -p pp_hj --no-deps` documents every item
+(`target/doc/pp_hj/index.html`).
 
 ### Python
 
@@ -201,9 +248,11 @@ print(calc.ggh("ew_heft_virtual"))                            # g g > H, GeV^2
 point; `helicity` is None (summed), an index 0..7, a tuple `(l1, l2, l4)` or a pattern
 such as `"+-+"`. It returns `{term: array}`, or with `detailed=True` the values,
 absolute and relative error estimates, target flags and per-point failures. Type stubs
-(`pp_hj/_pp_hj.pyi`) document every function. Errors raise `ValueError`,
-`pp_hj.KinematicsError` (a subclass of `ValueError`, naming the point),
-`pp_hj.CacheError`, `pp_hj.AccuracyError` or `pp_hj.UnsupportedError`.
+(`pp_hj/_pp_hj.pyi`) document every function. Errors raise `ValueError` (invalid
+input), `pp_hj.KinematicsError` (a subclass of `ValueError`, naming the point),
+`pp_hj.CacheError`, `pp_hj.AccuracyError`, `pp_hj.UnsupportedError`,
+`pp_hj.LicenceError` (a subclass of `RuntimeError`: Symbolica is not licensed and
+another thread or process holds its allowance) or `OSError` (files).
 
 ### Command line
 
@@ -243,7 +292,8 @@ where the old program printed `5.8687340870758073E-008`, `2.1698252286841051E-00
 `2.1754014903880943E-003` and the same momenta: the momenta agree digit for digit (the
 RAMBO generator and RANMAR seeds of `check_sa.f` are reproduced exactly), the matrix
 elements to 1e-15. The old program's parameter printout and its calls of the
-Mathematica scripts are not reproduced.
+Mathematica scripts are not reproduced. `--point` takes another point (16
+comma-separated numbers, MadGraph order), which is validated in both modes.
 
 Batches go through `pp_hj eval`, with JSON or CSV input and output (format from the file
 extensions, or `--input-format` and `--format`):
@@ -259,14 +309,15 @@ pp_hj eval points.csv --term heft2 --term top2 --helicity +-+ --output values.cs
 
 The JSON input holds `"momenta"` (a list of points of 16 numbers, or of four
 four-vectors, MadGraph order) or `"s"`, `"t"` and optionally `"u"`, plus optional
-`"alpha_s"` and `"mu_r"` arrays; the CSV input has a header row with columns `s`, `t`
-(and `u`) or 16 momentum columns, plus optional `alpha_s` and `mu_r`. `mu_r` is passed
-through to the output (the strong coupling is not run: give `alpha_s(mu_r)` with it).
-The output has, for every quantity, the values, the estimated absolute errors, the
-relative errors (JSON) and the target flags, plus a flag and a failure message per
-point. Points that fail are reported, not fatal; `pp_hj eval --grow-bank DIR` lets the
-electroweak engine add its results to the bank and appends them to
-`DIR/grown_{planar,nonplanar}.pphj`.
+`"alpha_s"` and `"mu_r"` arrays with one value per point. The CSV input has a header row
+with columns `s`, `t` (and `u`; other columns are then ignored with a notice) or exactly
+16 momentum columns (MadGraph order), plus optional `alpha_s`, `mu_r`, `index` and `id`,
+and at least one data row. `mu_r` is passed through to the output (the strong coupling
+is not run: give `alpha_s(mu_r)` with it). Malformed input (an `alpha_s` or `mu_r`
+column of the wrong length, a header that is not a list of column names, no points) is
+an error before anything is evaluated. The output has, for every quantity, the values,
+the estimated absolute errors, the relative errors (JSON) and the target flags, plus a
+flag and a failure message per point. Points that fail are reported, not fatal.
 
 Form factors, optionally in the layout of the old Mathematica scripts (`expew.wls`,
 `exphj1l.wls`: four real parts, then four imaginary parts):
@@ -279,9 +330,10 @@ pp_hj form-factors --s 4e5 --t -1e5 --contribution top --json
 Global options (before or after the command): `--param-card PATH` (a MadGraph
 `param_card.dat`: `Block SMINPUTS` 1-3, `MASS` 6, 23, 25, `YUKAWA` 6),
 `--legacy-card`, single inputs `--aEWM1 --Gf --MZ --MH --MT --ymt --alpha-s`,
-`--precision TARGET`, `--threads N`, `--bank PATH` (repeatable), `--no-default-banks`,
-`--momentum-tolerance`. `pp_hj terms` lists the named quantities, `pp_hj licence` the
-licence state, `pp_hj bank` the point bank; `pp_hj help <command>` documents the rest.
+`--precision TARGET`, `--snap-convention exact|keep-st|keep-tu`, `--threads N`,
+`--bank PATH` (repeatable), `--no-default-banks`, `--momentum-tolerance`. `pp_hj terms`
+lists the named quantities, `pp_hj licence` the licence state, `pp_hj bank` the point
+bank; `pp_hj help <command>` documents the rest.
 
 ## Quantities and the old coupling orders
 
@@ -343,23 +395,71 @@ elsewhere they return an `Unsupported` error.
   by 4, i.e. averaged over colours only). No symmetry factor or flux is included.
 - **Units**: GeV. `g g > H g` matrix elements are dimensionless (`GeV^0`), `g g > H` ones
   are in `GeV^2`.
-- **Parameters**: the `(aEWM1, Gf, MZ)` scheme of the Standard Model UFO with `MH`, `MT`,
-  `ymt` and `aS`; every derived quantity (`MW`, `sw2`, `vev`, couplings) is taken
-  symbolically from FeynKIT's model. The pp_hj defaults are `aEWM1 = 132.2319487142026`
-  (so that `MW = 80.385` exactly), `Gf = 1.16639e-5`, `MZ = 91.1876`, `MH = 125.09`,
-  `MT = ymt = 173`, `aS = 0.118`. **The old reference numbers were produced with the old
-  plugin's `param_card.dat`, which truncates `aEWM1` to `132.2319`
-  (`MW = 80.38499404477372`)**: use `--legacy-card`, `legacy_param_card()` or
-  `Calculator(legacy=True)` to reproduce them; it also selects the old code's convention
-  for snapping `mH^2/mW^2` to the stored mass ratio (keep `s` and `t`). The electroweak
-  values move by about 3e-7 between the two cards; HEFT and top do not move.
 - **Strong coupling**: every amplitude is proportional to `aS^(3/2)`; give `aS` per point
   (`AlphaS::PerPoint`, the `alpha_s` argument or column) or use the reference value.
 
+## Parameters, mass-ratio snapping and the legacy mode
+
+**Parameters.** The inputs are those of the `(aEWM1, Gf, MZ)` scheme of the Standard
+Model UFO with `MH`, `MT`, `ymt` and `aS`; every derived quantity (`MW`, `sw2`, `vev`,
+couplings) is taken symbolically from FeynKIT's model. The pp_hj defaults are
+`aEWM1 = 132.2319487142026`, chosen so that **`MW = 80.385`** (to better than 1e-15),
+`Gf = 1.16639e-5`, `MZ = 91.1876`, `MH = 125.09`, `MT = ymt = 173` and `aS = 0.118`
+(`Calculator::new()`, `pp_hj.Calculator()`, the command line without `--legacy-card`).
+
+**Exact mass ratios (default).** The electroweak master integrals depend on `s`, `t`,
+`u` and the ratio `b = mH^2/mV^2` (`V = W, Z`). The point bank stores boundary values at
+a few fixed ratios (those of the old code's grid). By default
+(`SnapConvention::Exact`) the electroweak engine evaluates at the exact ratio of your
+parameters: when the nearest stored ratio differs, the transport also moves in `b`.
+This costs about 10% more CPU per point with the full legacy bank and nothing
+measurable (within 1%) with the shipped bank, and the error estimate refers to the point
+you asked for.
+
+**Snapping (explicit choice).** The old code instead *snapped* `b` to the stored ratio
+and kept `s` and `t` (`u` absorbs the shift). `pp_hj` offers this, and the variant that
+keeps `t` and `u`, as explicit conventions:
+
+| convention | Rust (`CalculatorBuilder::snap_convention`) | command line | Python (`Calculator(snap_convention=...)`) |
+|---|---|---|---|
+| exact ratio (default) | `SnapConvention::Exact` | `--snap-convention exact` | `"exact"` |
+| snap, keep `s` and `t` (old code) | `SnapConvention::KeepST` | `--snap-convention keep-st` | `"keep_st"` |
+| snap, keep `t` and `u` | `SnapConvention::KeepTU` | `--snap-convention keep-tu` | `"keep_tu"` |
+
+Choosing `KeepST` or `KeepTU` means that **the snapped point is the point you want
+evaluated**: the error estimates and the target flags refer to it. The distance to the
+point your parameters describe (the *snapping shift*, `EwEstimate::displacement`) is
+still computed and reported as information, not added to the error. With the legacy
+card, `KeepST` moves `u` by `2.3e-3 GeV^2`, which changes `2Re(EW HEFT*)` by more than
+1e-5 at 240 of the 29,175 points of the old Monte Carlo table (all with `|t|` or `|u|`
+below 100 GeV^2, up to 4.6e-2); at 60 of them we compared with unsnapped 22-digit
+references, and there the old code's numbers are the ones that are off (Section 3.4 of
+[docs/benchmark.pdf](docs/benchmark.pdf) has the details). With the default card the
+snapping shifts are about 1e-9.
+
+**Legacy mode.** `--legacy-card` (command line), `legacy_param_card()` (Rust) and
+`Calculator(legacy=True)` (Python) select the old plugin's `param_card.dat`, which
+truncates `aEWM1` to `132.2319` (`MW = 80.38499404477372`), together with the old code's
+convention `KeepST`. **This reproduces the old numbers**: at the check point to 1e-15,
+and on every point of the old Monte Carlo table to better than 1e-5. Since the snapped
+point is the target, the legacy mode meets tight precision targets (`pp_hj check
+--legacy-card` uses `1e-12`). The electroweak values move by about 3e-7 between the two
+cards; HEFT and top do not move. An explicit `snap_convention` overrides the legacy
+mode's `KeepST`.
+
 ## Precision target and error estimates
 
-Every evaluated quantity aims at a relative precision `target` (default `1e-5`,
-`precision_target`, `--precision`) at every point:
+Every evaluated quantity aims at a relative precision `target`, **default `1e-5`**, at
+every point. Set it with:
+
+- Rust: `Calculator::builder().precision_target(1e-7)`, or
+  `calculator.set_precision_target(1e-7)?` on an existing calculator;
+- command line: `--precision 1e-7` (a global option, before or after the command:
+  `pp_hj --precision 1e-7 eval points.json --term ew_heft`);
+- Python: `pp_hj.Calculator(precision_target=1e-7)` or
+  `calc.set_precision_target(1e-7)`.
+
+The target applies as
 
 ```text
 error <= target * scale,   scale = |value|                                for |A_L|^2,
@@ -376,9 +476,25 @@ that miss the target are re-requested from the dominant provider at a tighter to
 (at most four rounds). Points that still miss it keep their best value and are flagged
 (`met`, `point_met`, `*_met` columns); a point at which a provider cannot produce a
 value at all is reported as a failure naming the contribution and the point (the plain
-values API raises it instead). Per-helicity values of the configurations
-`l1 = l2 = -l4` are limited by binary64 rounding at very high energies (about 1e-7
-relative at 13 TeV for the top loop) and are flagged where that matters.
+values API raises it instead).
+
+**The error estimates are estimates, not proofs.** They combine rounding analysis with
+bounds calibrated on measurements, and they were checked against independent
+high-precision references: electroweak estimates on 1,200 evaluations against
+24-digit references (no true error above its estimate; the ratio true/estimate at most
+0.25), top-loop estimates on 6,006 points against 512-bit references. They are not
+rigorous bounds, and points can exist where they are too small. Known limits, all
+flagged:
+
+- Per-helicity values of the configurations `l1 = l2 = -l4` are limited by binary64
+  rounding at very high energies (about 1e-7 relative at 13 TeV for the top loop), and
+  per-helicity values of strongly suppressed configurations near collinear limits can
+  miss the target, because the form factors are controlled on the helicity sum.
+- The electroweak engine rejects points outside its supported region
+  (`(s - mH^2)/s < 1e-6` or `min(|t|,|u|)/s < 5e-11`) at once, as failures. Close to
+  that region's edges a point can use its whole escalation budget (wall time, 120 s per
+  point by default, `EngineOptions::escalation_budget`) and still miss a tight target;
+  since the budget is wall time, such points depend on the load of the machine.
 
 ## Threads
 
@@ -386,26 +502,37 @@ relative at 13 TeV for the top loop) and are flagged where that matters.
 HEFT and top-loop evaluation and gives the electroweak engine `n` threads of its own;
 the default is one thread and the global rayon pool is never touched. Results do not
 depend on the number of threads (tested bit for bit). Without a Symbolica licence the
-electroweak engine uses one thread (see [above](#the-symbolica-licence)). The primary
-cost measure is core-seconds per phase-space point: threads shorten the wall time of a
-batch, not its cost.
+electroweak engine uses one thread, and only the owner thread may build calculators and
+evaluate electroweak amplitudes (see [The Symbolica licence](#the-symbolica-licence)).
+The primary cost measure is core-seconds per phase-space point: threads shorten the wall
+time of a batch, not its cost.
 
-## The point bank
+## Caches: point banks and the compiled projection
+
+### The point bank
 
 The electroweak engine starts every transport from a stored boundary value of the master
 integrals: the *point bank*, files `*.pphj` in a portable binary format (exact rationals,
 independent of the build; specified in [docs/cache-format.md](docs/cache-format.md)).
-Every computation uses `pp_hj::cache::default_banks`, which merges, in this order: the
-banks you give explicitly (`banks=[...]`, `--bank`), every `*.pphj` file of the
-directory `$PP_HJ_CACHE_DIR`, and the shipped bank embedded in the library
-(`data/cache/planar.pphj` and `nonplanar.pphj`, 1,177 records per family, 14.9 MB). At
-points present in several sources the more accurate record wins. `pp_hj bank` shows what
-is loaded.
+Every computation uses `pp_hj::cache::default_banks`, which merges, in this order:
 
-The shipped bank serves the whole physical region; the full legacy cache (the complete
-boundary grid of the old implementation, about 65,000 records) makes transports
-shorter, in particular near the soft and collinear limits. Download it into
-`$PP_HJ_CACHE_DIR`:
+1. the banks you give explicitly (`CalculatorBuilder::bank`, `banks=[...]`, `--bank`;
+   files or directories of `*.pphj` files);
+2. every `*.pphj` file of the directory `$PP_HJ_CACHE_DIR`, if set;
+3. the **shipped bank, embedded in the library** (`data/cache/planar.pphj` and
+   `nonplanar.pphj`, 1,177 records per family, 14.9 MB; cargo feature `embedded-bank`),
+   so that no data files are needed at run time.
+
+At points present in several sources the more accurate record wins. `--no-default-banks`
+(`default_banks(false)`, `default_banks=False`) keeps only the explicit banks.
+`pp_hj bank` shows what a calculator loads, `pp_hj_cache defaults` what the lookup
+finds.
+
+**The full legacy banks.** The shipped bank serves the whole physical region; the full
+legacy banks (the complete boundary grid of the old implementation, 65,376 records)
+make transports shorter, in particular near the soft and collinear limits, and about
+halve the cost per point. They are hosted as gzip files with a checksum list. Download
+them into `$PP_HJ_CACHE_DIR`:
 
 ```sh
 # Full legacy cache: the complete boundary grid of the old implementation,
@@ -424,70 +551,96 @@ pp_hj_cache verify --manifest <pp_hj checkout>/data/cache/LEGACY_MANIFEST.json \
     legacy_planar.pphj legacy_nonplanar.pphj
 ```
 
-(`<HOSTING_URL>` is a placeholder until the files are hosted.)
+(`<HOSTING_URL>` is a placeholder until the files are hosted.) Instead of `gunzip`,
+`pp_hj_cache unpack --manifest <pp_hj checkout>/data/cache/LEGACY_MANIFEST.json
+--output-dir "$PP_HJ_CACHE_DIR" legacy_planar.pphj.gz legacy_nonplanar.pphj.gz` checks
+each download, decompresses it and checks the result before putting it in place. With
+the variable set, `pp_hj bank` lists the two banks next to the embedded one.
 
-**Growing banks in Monte Carlo jobs.** With `grow_bank` (`Calculator(grow_bank=True)`,
+**Extending banks in Monte Carlo jobs.** With `grow_bank` (`Calculator(grow_bank=True)`,
 `CalculatorBuilder::grow_bank(true)`, `pp_hj eval --grow-bank DIR`) the engine inserts
 its verified transport results into the bank, so that later points of the run start
 nearer. Persist them with `save_grown(directory, stem)` (one file per job, written
 atomically) or `append_grown(directory, stem)` (one shared file appended to under a
-file lock, safe for concurrent processes where the file system supports locks), and
-merge job files afterwards:
+file lock, safe for concurrent processes where the file system supports locks);
+`pp_hj eval --grow-bank DIR` appends to `DIR/grown_planar.pphj` and
+`DIR/grown_nonplanar.pphj`. Merge the job files afterwards and put the result where
+every later run finds it:
 
 ```sh
-pp_hj_cache merge jobs/ --output-dir merged --prefix grown_
+export PP_HJ_CACHE_DIR="${PP_HJ_CACHE_DIR:-$HOME/.cache/pp_hj}" && mkdir -p "$PP_HJ_CACHE_DIR"
+# Each job grows the bank and appends its records to its own directory (from Rust or
+# Python, save_grown("jobs", "job_1") writes jobs/job_1_planar.pphj and so on instead).
+pp_hj eval points_1.json --term ew_heft --grow-bank jobs/job_1
+pp_hj eval points_2.json --term ew_heft --grow-bank jobs/job_2
+# Afterwards: merge (files or directories of *.pphj files), check, install.
+pp_hj_cache merge jobs/job_1 jobs/job_2 --output-dir merged --prefix grown_
 pp_hj_cache verify merged/grown_planar.pphj merged/grown_nonplanar.pphj
+mv merged/grown_*.pphj "$PP_HJ_CACHE_DIR"/
 ```
 
-(`pp_hj.merge_banks(...)` and `pp_hj.verify_bank(...)` do the same from Python.) Put the
-merged files into `$PP_HJ_CACHE_DIR` and every later run uses them.
-**Serialisation** goes both ways: `pp_hj_cache export-json` and `import-json` convert
-between banks and the JSON seed format of `data/seeds` (every number as an exact
-`[numerator, denominator, bits]` triple; section 10 of the format document). `pp_hj_cache` (`cargo build --release -p pp_hj
---bin pp_hj_cache`) also converts the old grid, thins, compacts, recovers and inspects
-banks; see [docs/cache-format.md](docs/cache-format.md) for the format, the locking
-rules and the measurements.
+or fold job files into an existing shared file without rewriting it with
+`pp_hj_cache append --to "$PP_HJ_CACHE_DIR/grown_planar.pphj" jobs/job_*/grown_planar.pphj`
+(`pp_hj_cache compact` later removes superseded records, `pp_hj_cache clean` the
+temporary files of killed jobs). `pp_hj.merge_banks(...)` and `pp_hj.verify_bank(...)`
+do the same from Python. `pp_hj_cache export-json` and `import-json` convert between
+banks and the JSON seed format of `data/seeds` (every number as an exact
+`[numerator, denominator, bits]` triple). `pp_hj_cache help` lists the other commands
+(conversion of the old grid, thinning, recovery, inspection), and
+[docs/cache-format.md](docs/cache-format.md) is the reference for the format, the
+merge and locking rules, the hosting bundle and the measurements.
+
+### The compiled projection
+
+The electroweak engine projects the master integrals onto the form factors with a
+compiled Symbolica evaluator. Building it takes about 7 s; `pp_hj` therefore stores it
+on disk on first use (about 4 MB per Symbolica and `pp_hj` version) and later processes
+load it in about 0.1 s (engine start-up then about 1 s). The directory is
+`$PP_HJ_EVALUATOR_CACHE` if set (`off`, `0` or an empty value disable the cache), else
+`$XDG_CACHE_HOME/pp_hj`, else `~/.cache/pp_hj`. A file is used only if its digest
+matches and it reproduces recorded values bit for bit; otherwise the evaluator is
+rebuilt and stored again, so deleting the directory is always safe.
 
 ## Performance and validation
 
-*Preliminary numbers from the development reports; the benchmark document
-[docs/benchmark.pdf](docs/benchmark.pdf) will supersede them.* Host: AMD EPYC 9754,
-shared and loaded (load average 100-300 on 384 threads); cost in core-seconds per
-phase-space point.
+*Provisional numbers from [`docs/benchmark.pdf`](docs/benchmark.pdf) (data in
+`docs/benchmark/data/numbers.json`), which explains the methods and caveats; the final
+benchmark campaign will replace them.* Host: 2 x AMD EPYC 9754 (256 cores, 384 logical
+CPUs), shared and loaded (load average 80-260); cost in CPU core-seconds per
+phase-space point, averaged over the 29,175 points of the old Monte Carlo table (old
+code: table-weighted mean of 200 stratified points, with its standard error).
 
-| quantity | old plugin (Mathematica) | pp_hj |
-|---|---|---|
-| EW (W + Z form factors), random points of the old Monte Carlo sample | 44 core-s (persistent kernels; 53 per system call) | 0.13 core-s with the full legacy bank; 0.22 over the whole 29,175-point sample including its soft corner; 0.26-0.34 with the shipped bank only |
-| top loop | 49 core-s | 21-23 core-us for HEFT + top together (binary64 for 99.9% of the points) |
-| HEFT | - | 0.2-0.4 core-us |
-| one-off cost per process | kernel start-up 1.3-7 s | 7 s to build the EW projection (on first EW use); parameters 30 ms |
-| peak memory | 0.3-4 GB per kernel | 42-54 MB (HEFT + top batch of 10,000 points), 0.4 GB (200-point EW batch, 8 threads), up to 3 GB with the full legacy bank on 14 threads |
+| quantity | old plugin (Mathematica) | pp_hj | ratio |
+|---|---|---|---|
+| EW two-loop W + Z, core-s per point, full legacy bank | 44.0 +- 3.2 (persistent kernel); 53.0 +- 2.9 (new process per call) | 0.199 (all 29,175 points, 12 threads) | 222 (persistent); 267 (new process) |
+| same, shipped bank only | as above | 0.340 (6,000 random points, 14 threads) | 130; 156 |
+| top loop, core-s per point | 49.1 +- 1.6 (persistent); 56.1 +- 1.7 (new process) | 2.3e-5 (HEFT + top together, 1 thread) | 2.1e6 |
+| HEFT, core-s per point | not measured | 1.9e-7 | |
+| EW wall clock per point on one core | 44.9 +- 3.2 s | about 0.21 s (estimate) | |
+| peak memory, EW | 340 MB per process (median); 3.4 GB per persistent kernel after 50 points | 311 MiB (1 thread, 400 points) to 2.0 GiB (12 threads, full table) | |
 
-Python measurements of this module (`crates/pp_hj_py/tests/test_performance.py`, two
-runs at load averages of 150 and 290): a 10,000-point HEFT + top batch takes 21-23
-core-us per point on one thread and 3.3-5.2 us of wall time per point on 8 threads
-(peak memory 42-54 MB); a 200-point EW batch (`|EW|^2` and `2Re(EW HEFT*)`, shipped
-bank, default target, points between 200 GeV and 2 TeV) takes 0.26-0.31 core-s per point
-and 6.8-8.2 s of wall time on 8 threads (peak memory 0.39-0.44 GB), after a set-up of
-7.5-9.3 s.
+The EW numbers were measured before the exact mass ratio became the default, with
+snapping (the full table with the old code's `KeepST`); the exact default costs about
+10% more with the legacy bank and nothing measurable with the shipped bank, and the
+memory has since been reduced (16 threads: about 0.6-0.7 GB). Python measurements of this module (`crates/pp_hj_py/tests/test_performance.py`)
+agree: a 10,000-point HEFT + top batch takes 21-23 core-us per point on one thread; a
+200-point EW batch with the shipped bank takes 0.26-0.31 core-s per point.
 
 Validation against the old code (all tests are in the repository):
 
 - Check point: `|HEFT|^2`, `|top|^2`, `|EW|^2`, `2Re(EW HEFT*)` and the `g g > H` pieces
   agree with the old printed numbers to 2.2e-15 or better; the W, Z and top form factors
   to 2e-16 of the largest one.
-- The full Monte Carlo sample of the old code (29,175 points, `2Re(EW HEFT*)`, full
-  legacy bank, amplitude tolerance 1e-6): every point within 1e-5 of the old value,
-  median deviation 1.7e-15. The largest deviation, 5.6e-6, is at a point 0.035 GeV^2
-  above threshold whose error estimate reports that the tolerance was not reached; the
-  next ones were traced to the requested tolerance or to the old code's own accuracy
-  against 24-digit references. `|HEFT|^2` on the same sample: largest deviation 8.3e-9,
-  the old code's rounding.
+- The full Monte Carlo sample of the old code (29,175 points, `2Re(EW HEFT*)`, legacy
+  mode, full legacy bank, amplitude tolerance 1e-6): every point within 1e-5 of the old
+  value, median deviation 1.7e-15. The largest deviation, 5.6e-6, is at a point 0.046
+  GeV^2 above threshold whose error estimate reports that the tolerance was not reached.
+  `|HEFT|^2` on the same sample: largest deviation 8.3e-9, the old code's rounding.
 - Top-loop form factors against the old script at 44 points (soft, collinear,
   thresholds, high energy): Gram-norm distance at most 1.1e-12; error estimates honest
   on 6,006 random points against 512-bit references.
-- Electroweak error estimates against 24-digit references on 600 evaluations: every true
-  error below its estimate.
+- Electroweak error estimates against 24-digit references on 1,200 evaluations: every
+  true error below its estimate.
 
 ## Dependencies
 
@@ -497,7 +650,7 @@ All from public git repositories (versions pinned in `Cargo.lock`):
   Standard Model, the effective vertices, tensor algebra and polarisation vectors.
 - [Symbolica](https://github.com/symbolica-dev/symbolica) (branch `community`): exact
   algebra, multi-precision arithmetic, compiled evaluators. **Needs a licence for more
-  than one core**, see above.
+  than one core**, see [The Symbolica licence](#the-symbolica-licence).
 - [RustFlow](https://github.com/alphal00p/RustFlow) (`symbolica-amflow`): the canonical
   differential equations of the two-loop master integrals and their series transport.
 - [OneLoopMaster](https://github.com/alphal00p/oneloopmaster): scalar one-loop integrals
@@ -512,7 +665,7 @@ RustFlow changes are merged upstream.
 ## Licence, acknowledgements and citation
 
 `pp_hj` is released under the [BSD Zero Clause License](LICENSE) (0BSD). Symbolica, a
-dependency, has its own licence terms (see above).
+dependency, has its own licence terms (see [above](#the-symbolica-licence)).
 
 `pp_hj` re-implements the MadGraph plugin `higgsew` (the tensor structures and coupling
 orders of its UFO model `UFO_model_gggH`, its form-factor normalisations and its
@@ -527,8 +680,10 @@ which the plugin was written,
 
 and, for the `g g > H` electroweak constants,
 
+- M. Bonetti, K. Melnikov and L. Tancredi, *Three-loop mixed QCD-electroweak corrections
+  to Higgs boson gluon fusion*, Phys. Rev. D 97 (2018) 034004, arXiv:1711.11113,
 - M. Bonetti, K. Melnikov and L. Tancredi, *Higher order corrections to mixed QCD-EW
   contributions to Higgs boson production in gluon fusion*, Phys. Rev. D 97 (2018)
-  056017, arXiv:1711.11113,
+  056017, arXiv:1801.10403,
 
 together with Symbolica, RustFlow, HEPKit and OneLoopMaster.
