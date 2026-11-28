@@ -25,20 +25,35 @@
 //!   and `w_ci` the helicity-class weights of [`crate::tensor::helicity_weights`];
 //! * **coefficients**: the rounding of the compiled evaluation. In double-double it is
 //!   estimated from a binary64 evaluation of the same program: rounding errors scale with
-//!   the unit roundoff, so `|c_64 - c_dd| 2^-53` (times a safety factor 8) estimates the
-//!   double-double error. When the binary64 value is meaningless (relative difference
-//!   above 1e-2, i.e. a condition number beyond 1e14), the coefficient is flagged
-//!   ill-conditioned and its error is taken as its own size, which forces an MPFR
-//!   projection when it matters. In MPFR at `p` bits the evaluation at `p / 2` bits
-//!   (double-double below 213 bits) plays the role of the binary64 one;
+//!   the unit roundoff, so `|c_64 - c_dd| 2^-53` (times a safety factor
+//!   [`ROUNDING_SAFETY`]) estimates the double-double error. When the binary64 value is
+//!   meaningless (relative difference above 1e-2, i.e. a condition number beyond 1e14),
+//!   the coefficient is flagged ill-conditioned and its error is taken as its own size,
+//!   which forces an MPFR projection when it matters. In MPFR at `p` bits the evaluation
+//!   at `p / 2` bits (double-double below 213 bits) plays the role of the binary64 one;
 //! * **accumulation**: `(n + 2) u sum_w |c_w m_w|` for the sums.
 //!
 //! The amplitude error in the helicity-summed Gram norm is
 //! `sqrt(sum_class dH_c^2) / sqrt(sum_class |H_c|^2)` with `H_c = sum_i w_ci F_i`
 //! (`||A||^2 = (s t u / 4) sum_c |H_c|^2`), which is what
 //! [`crate::matrix_element::FormFactorProvider::form_factors_estimated`] reports.
+//!
+//! # Cached evaluator
+//!
+//! Parsing and optimising the coefficients takes about 7 s. [`Projection::shared`]
+//! therefore stores the optimised evaluator (Symbolica's serde encoding, through
+//! bincode) in a cache directory ([`evaluator_cache_dir`]: `$PP_HJ_EVALUATOR_CACHE`, or
+//! `$XDG_CACHE_HOME/pp_hj`, or `~/.cache/pp_hj`) under a key made of the digest of the
+//! form-factor document, the Symbolica and pp_hj versions and the Horner iterations, and
+//! loads it in later processes. A loaded evaluator is accepted only if the file's digest
+//! matches and it reproduces, bit for bit, the binary64 values of all coefficients at a
+//! fixed test point recorded when it was built; otherwise (or when the directory cannot
+//! be read or written) the evaluator is rebuilt. `PP_HJ_EVALUATOR_CACHE=off` disables
+//! the cache.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -74,8 +89,13 @@ const DOUBLE_DOUBLE_UNIT: f64 = 1.232595164407831e-32; // 2^-106
 const BINARY64_UNIT: f64 = f64::EPSILON / 2.0;
 /// MPFR evaluators kept for reuse (each holds tens of MB; a new one costs tens of ms).
 const MULTIPLE_POOL: usize = 4;
-/// Safety factor on rounding estimates obtained from comparing two precisions.
-const ROUNDING_SAFETY: f64 = 8.0;
+/// Safety factor on rounding estimates obtained from comparing two precisions. The
+/// difference of the two evaluations estimates the rounding of the lower one; scaled by
+/// the ratio of the unit roundoffs it estimates that of the higher one only up to the
+/// different accumulation of the two runs. Calibrated against MPFR references (true
+/// over estimated rounding at most 0.51 with a factor 8 on 600 points of the old table,
+/// all of them rounding-dominated), it keeps a margin of 8 above the largest ratio seen.
+pub const ROUNDING_SAFETY: f64 = 32.0;
 
 #[derive(Deserialize)]
 struct Document {
@@ -175,21 +195,198 @@ pub struct Projected {
     pub bits: u32,
 }
 
+/// Where the compiled evaluator of a [`Projection`] came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EvaluatorOrigin {
+    /// Parsed and optimised in this process; stored in the cache file if one is named.
+    Built {
+        /// The cache file written, if any.
+        stored: Option<PathBuf>,
+        /// Why the cache was not used or not written, if it was not.
+        note: Option<String>,
+    },
+    /// Loaded from this cache file.
+    Loaded(PathBuf),
+}
+
 /// The compiled projection. Construction parses and compiles the 2,470 coefficients
-/// (seconds); evaluation is numerical only and safe from any number of threads.
+/// (seconds) or loads them from the cache; evaluation is numerical only and safe from
+/// any number of threads.
 pub struct Projection {
     weights: Vec<Weight>,
     masters: Vec<MasterUse>,
     roots: Vec<CoefficientRoot>,
     template: ExpressionEvaluator<Complex<Rational>>,
-    binary64: Mutex<Vec<ExpressionEvaluator<Complex<f64>>>>,
-    double: Mutex<Vec<ExpressionEvaluator<Complex<DoubleFloat>>>>,
+    binary64: Pool<ExpressionEvaluator<Complex<f64>>>,
+    double: Pool<ExpressionEvaluator<Complex<DoubleFloat>>>,
+    evaluator_limit: AtomicUsize,
     multiple: Mutex<Vec<(u32, ExpressionEvaluator<Complex<Float>>)>>,
     build_time: Duration,
     operations: usize,
+    origin: EvaluatorOrigin,
 }
 
 static SHARED: OnceLock<std::result::Result<Arc<Projection>, String>> = OnceLock::new();
+
+/// Environment variable naming the directory of the evaluator cache (`off`, `0` or an
+/// empty value disables it).
+pub const EVALUATOR_CACHE_VARIABLE: &str = "PP_HJ_EVALUATOR_CACHE";
+
+/// First bytes of a cache file.
+const CACHE_MAGIC: &[u8] = b"pp_hj compiled projection v1\n";
+
+/// The directory of the evaluator cache: `$PP_HJ_EVALUATOR_CACHE` if set (`None` when it
+/// is `off`, `0` or empty), else `$XDG_CACHE_HOME/pp_hj` (absolute paths only), else
+/// `$HOME/.cache/pp_hj`; `None` when neither is available.
+pub fn evaluator_cache_dir() -> Option<PathBuf> {
+    if let Some(value) = std::env::var_os(EVALUATOR_CACHE_VARIABLE) {
+        if value.is_empty() || value == "off" || value == "0" {
+            return None;
+        }
+        return Some(PathBuf::from(value));
+    }
+    if let Some(xdg) = std::env::var_os("XDG_CACHE_HOME").map(PathBuf::from)
+        && xdg.is_absolute()
+    {
+        return Some(xdg.join("pp_hj"));
+    }
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join(".cache").join("pp_hj"))
+}
+
+/// The cache key of the evaluator built with `horner_iterations`.
+fn cache_key(horner_iterations: usize) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(CACHE_MAGIC);
+    hasher.update(DOCUMENT.as_bytes());
+    hasher.update(symbolica::license::LicenseManager::get_version().as_bytes());
+    hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
+    hasher.update(&(horner_iterations as u64).to_le_bytes());
+    hasher.update(std::env::consts::ARCH.as_bytes());
+    hasher.finalize().to_hex()[..32].to_owned()
+}
+
+/// The fixed parameters (s, t, b and the 14 roots) at which a cached evaluator must
+/// reproduce the binary64 values recorded when it was built.
+fn check_parameters() -> Vec<Complex<f64>> {
+    let mut params = vec![
+        Complex::new(7.0 / 3.0, 0.0),
+        Complex::new(-5.0 / 11.0, 0.0),
+        Complex::new(2.4215, 0.0),
+    ];
+    for k in 0..14 {
+        let x = 1.0 + 0.1 * k as f64;
+        params.push(if k % 3 == 0 {
+            Complex::new(0.0, x)
+        } else {
+            Complex::new(x, 0.0)
+        });
+    }
+    params
+}
+
+fn check_values(template: &ExpressionEvaluator<Complex<Rational>>, n: usize) -> Vec<Complex<f64>> {
+    let mut evaluator = template
+        .clone()
+        .map_coeff(&|c| Complex::new(c.re.to_f64(), c.im.to_f64()));
+    let mut out = vec![Complex::new(0.0, 0.0); n];
+    evaluator.evaluate(&check_parameters(), &mut out);
+    out
+}
+
+fn encode_check(values: &[Complex<f64>]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(16 * values.len());
+    for value in values {
+        bytes.extend_from_slice(&value.re.to_bits().to_le_bytes());
+        bytes.extend_from_slice(&value.im.to_bits().to_le_bytes());
+    }
+    bytes
+}
+
+/// Read and verify a cache file; `Ok(None)` when it does not exist.
+fn load_template(
+    path: &Path,
+    key: &str,
+    n: usize,
+) -> std::result::Result<Option<ExpressionEvaluator<Complex<Rational>>>, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    let body_end = bytes.len().checked_sub(32).ok_or("cache file too short")?;
+    let (body, digest) = bytes.split_at(body_end);
+    if blake3::hash(body).as_bytes() != digest {
+        return Err("cache file digest mismatch".into());
+    }
+    let mut rest = body
+        .strip_prefix(CACHE_MAGIC)
+        .ok_or("not a pp_hj evaluator cache file")?;
+    let (stored_key, tail) = rest.split_at(key.len().min(rest.len()));
+    if stored_key != key.as_bytes() {
+        return Err("cache key mismatch".into());
+    }
+    rest = tail;
+    fn take<'a>(rest: &mut &'a [u8], count: usize) -> std::result::Result<&'a [u8], String> {
+        if rest.len() < count {
+            return Err("truncated cache file".into());
+        }
+        let (head, tail) = rest.split_at(count);
+        *rest = tail;
+        Ok(head)
+    }
+    let length = u64::from_le_bytes(take(&mut rest, 8)?.try_into().expect("eight bytes")) as usize;
+    let payload = take(&mut rest, length)?;
+    let check = take(&mut rest, 16 * n)?.to_vec();
+    if !rest.is_empty() {
+        return Err("trailing bytes in the cache file".into());
+    }
+    let (template, _): (ExpressionEvaluator<Complex<Rational>>, usize) =
+        bincode::serde::decode_from_slice(payload, bincode::config::standard())
+            .map_err(|e| format!("cache payload: {e}"))?;
+    if encode_check(&check_values(&template, n)) != check {
+        return Err("the cached evaluator does not reproduce its recorded values".into());
+    }
+    Ok(Some(template))
+}
+
+/// Write a cache file atomically (temporary file, then rename).
+fn store_template(
+    directory: &Path,
+    path: &Path,
+    key: &str,
+    template: &ExpressionEvaluator<Complex<Rational>>,
+    n: usize,
+) -> std::result::Result<(), String> {
+    std::fs::create_dir_all(directory).map_err(|e| format!("{}: {e}", directory.display()))?;
+    let payload = bincode::serde::encode_to_vec(template, bincode::config::standard())
+        .map_err(|e| format!("encoding the evaluator: {e}"))?;
+    let mut body = Vec::with_capacity(payload.len() + 16 * n + 128);
+    body.extend_from_slice(CACHE_MAGIC);
+    body.extend_from_slice(key.as_bytes());
+    body.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    body.extend_from_slice(&payload);
+    body.extend_from_slice(&encode_check(&check_values(template, n)));
+    let digest = blake3::hash(&body);
+    body.extend_from_slice(digest.as_bytes());
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let temporary = directory.join(format!(
+        ".{}.{}.{stamp}.tmp",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("projection"),
+        std::process::id()
+    ));
+    std::fs::write(&temporary, &body).map_err(|e| format!("{}: {e}", temporary.display()))?;
+    std::fs::rename(&temporary, path).map_err(|e| {
+        let _ = std::fs::remove_file(&temporary);
+        format!("{}: {e}", path.display())
+    })
+}
 
 /// Check on the embedded document that no form-factor coefficient refers to the first
 /// non-planar crossing, whose masters are therefore never transported.
@@ -223,29 +420,84 @@ pub fn check_first_nonplanar_crossing_unused() -> Result<()> {
     Ok(())
 }
 
+/// Evaluators of one arithmetic, created on demand up to a limit. Each holds its own
+/// copy of the 314k instructions (about 25 MB) and its stack, so their number, not the
+/// number of threads, sets the projection's memory; a projection that finds none idle
+/// and the limit reached waits for one.
+struct Pool<E> {
+    state: Mutex<PoolState<E>>,
+    returned: Condvar,
+}
+
+struct PoolState<E> {
+    idle: Vec<E>,
+    created: usize,
+}
+
+impl<E> Pool<E> {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(PoolState {
+                idle: Vec::new(),
+                created: 0,
+            }),
+            returned: Condvar::new(),
+        }
+    }
+
+    fn created(&self) -> usize {
+        self.state.lock().map_or(0, |state| state.created)
+    }
+
+    fn take(&self, limit: usize, make: impl FnOnce() -> E) -> Pooled<'_, E> {
+        let evaluator = match self.state.lock() {
+            Ok(mut state) => loop {
+                if let Some(evaluator) = state.idle.pop() {
+                    break Some(evaluator);
+                }
+                if state.created < limit.max(1) {
+                    state.created += 1;
+                    break None;
+                }
+                state = match self.returned.wait(state) {
+                    Ok(state) => state,
+                    Err(_) => break None,
+                };
+            },
+            Err(_) => None,
+        };
+        Pooled {
+            pool: self,
+            evaluator: Some(evaluator.unwrap_or_else(make)),
+        }
+    }
+}
+
 /// A borrowed evaluator that returns to its pool when dropped.
 struct Pooled<'a, E> {
-    pool: &'a Mutex<Vec<E>>,
+    pool: &'a Pool<E>,
     evaluator: Option<E>,
+}
+
+impl<E> Pooled<'_, E> {
+    fn get(&mut self) -> &mut E {
+        self.evaluator.as_mut().expect("present until dropped")
+    }
 }
 
 impl<E> Drop for Pooled<'_, E> {
     fn drop(&mut self) {
         if let Some(evaluator) = self.evaluator.take()
-            && let Ok(mut pool) = self.pool.lock()
+            && let Ok(mut state) = self.pool.state.lock()
         {
-            pool.push(evaluator);
+            state.idle.push(evaluator);
+            self.pool.returned.notify_one();
         }
     }
 }
 
-fn take<'a, E>(pool: &'a Mutex<Vec<E>>, make: impl FnOnce() -> E) -> Pooled<'a, E> {
-    let existing = pool.lock().ok().and_then(|mut p| p.pop());
-    Pooled {
-        pool,
-        evaluator: Some(existing.unwrap_or_else(make)),
-    }
-}
+/// Default of [`Projection::set_evaluator_limit`].
+pub const DEFAULT_EVALUATOR_LIMIT: usize = 6;
 
 fn magnitude_dd(value: &Complex<DoubleFloat>) -> f64 {
     value.re.to_f64().hypot(value.im.to_f64())
@@ -256,14 +508,15 @@ fn magnitude_float(value: &Complex<Float>) -> f64 {
 }
 
 impl Projection {
-    /// The process-wide projection, built on first use by the calling thread.
+    /// The process-wide projection, built (or loaded from the evaluator cache, see the
+    /// module documentation) on first use by the calling thread.
     ///
     /// # Errors
     /// As [`Projection::new`]; a failed construction is remembered.
     pub fn shared() -> Result<Arc<Projection>> {
         SHARED
             .get_or_init(|| {
-                Projection::new(HORNER_ITERATIONS)
+                Projection::with_cache(HORNER_ITERATIONS, evaluator_cache_dir().as_deref())
                     .map(Arc::new)
                     .map_err(|e| e.to_string())
             })
@@ -271,13 +524,25 @@ impl Projection {
             .map_err(Error::Unsupported)
     }
 
-    /// Parse and compile the projection with the given number of Horner iterations.
+    /// Parse and compile the projection with the given number of Horner iterations,
+    /// without the evaluator cache.
     ///
     /// # Errors
     /// [`Error::Unsupported`] when the embedded document does not have the expected
     /// schema, coordinates, normalisation or crossings, refers to the first non-planar
     /// crossing (whose masters are not computed), or cannot be compiled.
     pub fn new(horner_iterations: usize) -> Result<Self> {
+        Self::with_cache(horner_iterations, None)
+    }
+
+    /// The projection with the evaluator loaded from `cache` (a directory) when a valid
+    /// file for this build is there, else built and stored there. Problems with the
+    /// cache never fail the construction: they are reported in
+    /// [`Projection::origin`].
+    ///
+    /// # Errors
+    /// As [`Projection::new`].
+    pub fn with_cache(horner_iterations: usize, cache: Option<&Path>) -> Result<Self> {
         let watch = Instant::now();
         let document: Document = serde_json::from_str(DOCUMENT)
             .map_err(|e| Error::Unsupported(format!("form-factor document: {e}")))?;
@@ -335,9 +600,7 @@ impl Projection {
                 negative_slope,
             });
         }
-        let imaginary = parse("imaginary_unit")?;
         let mut weights = Vec::new();
-        let mut coefficients = Vec::new();
         for (row, records) in document.rows.iter().enumerate() {
             for record in records {
                 let slot = match (record.family.as_str(), record.permutation) {
@@ -368,11 +631,6 @@ impl Projection {
                     epsilon: record.epsilon,
                     index: record.index,
                 });
-                coefficients.push(
-                    parse(&record.coefficient)?
-                        .replace(imaginary.clone())
-                        .with(Atom::i()),
-                );
             }
         }
         let mut masters: Vec<MasterUse> = Vec::new();
@@ -390,11 +648,60 @@ impl Projection {
             });
             masters[entry].weights.push(w);
         }
-        let template = Atom::evaluator_multiple(&coefficients, &params)
-            .horner_iterations(horner_iterations)
-            .cores(1)
-            .build()
-            .map_err(|e| Error::Unsupported(format!("form-factor evaluator: {e:?}")))?;
+        let n = weights.len();
+        let key = cache_key(horner_iterations);
+        let file = cache.map(|directory| directory.join(format!("projection-{key}.bin")));
+        let mut note = None;
+        let loaded = match &file {
+            Some(path) => match load_template(path, &key, n) {
+                Ok(found) => found,
+                Err(problem) => {
+                    note = Some(format!("cache file not used: {problem}"));
+                    None
+                }
+            },
+            None => None,
+        };
+        let (template, origin) = match loaded {
+            Some(template) => (
+                template,
+                EvaluatorOrigin::Loaded(file.clone().expect("loaded from a file")),
+            ),
+            None => {
+                let imaginary = parse("imaginary_unit")?;
+                let mut coefficients = Vec::with_capacity(n);
+                for record in document.rows.iter().flatten() {
+                    coefficients.push(
+                        parse(&record.coefficient)?
+                            .replace(imaginary.clone())
+                            .with(Atom::i()),
+                    );
+                }
+                let template = Atom::evaluator_multiple(&coefficients, &params)
+                    .horner_iterations(horner_iterations)
+                    .cores(1)
+                    .build()
+                    .map_err(|e| Error::Unsupported(format!("form-factor evaluator: {e:?}")))?;
+                let stored = match (&file, cache) {
+                    (Some(path), Some(directory)) => {
+                        match store_template(directory, path, &key, &template, n) {
+                            Ok(()) => Some(path.clone()),
+                            Err(problem) => {
+                                note = Some(match note {
+                                    Some(earlier) => {
+                                        format!("{earlier}; cache file not written: {problem}")
+                                    }
+                                    None => format!("cache file not written: {problem}"),
+                                });
+                                None
+                            }
+                        }
+                    }
+                    _ => None,
+                };
+                (template, EvaluatorOrigin::Built { stored, note })
+            }
+        };
         let count = template.count_operations();
         let operations = count.additions + count.multiplications + count.inversions;
         Ok(Self {
@@ -402,12 +709,37 @@ impl Projection {
             masters,
             roots,
             template,
-            binary64: Mutex::new(Vec::new()),
-            double: Mutex::new(Vec::new()),
+            binary64: Pool::new(),
+            double: Pool::new(),
+            evaluator_limit: AtomicUsize::new(DEFAULT_EVALUATOR_LIMIT),
             multiple: Mutex::new(Vec::new()),
             build_time: watch.elapsed(),
             operations,
+            origin,
         })
+    }
+
+    /// Where the compiled evaluator came from (built or loaded from the cache).
+    pub fn origin(&self) -> &EvaluatorOrigin {
+        &self.origin
+    }
+
+    /// Largest number of double-double (and, separately, binary64) evaluators the
+    /// projection creates, default [`DEFAULT_EVALUATOR_LIMIT`]. Each holds about 30 MB;
+    /// projections beyond the limit wait for an idle one. A projection takes about a
+    /// quarter of a point's time, so with 16 threads about 4 run at once on average.
+    pub fn set_evaluator_limit(&self, limit: usize) {
+        self.evaluator_limit.store(limit.max(1), Ordering::Relaxed);
+    }
+
+    /// The limit of [`Projection::set_evaluator_limit`].
+    pub fn evaluator_limit(&self) -> usize {
+        self.evaluator_limit.load(Ordering::Relaxed)
+    }
+
+    /// Evaluators created so far: `(double-double, binary64)`.
+    pub fn evaluators_created(&self) -> (usize, usize) {
+        (self.double.created(), self.binary64.created())
     }
 
     /// Number of coefficients.
@@ -420,7 +752,7 @@ impl Projection {
         self.weights.is_empty()
     }
 
-    /// Wall time of the construction.
+    /// Wall time of the construction (including loading or storing the cache file).
     pub fn build_time(&self) -> Duration {
         self.build_time
     }
@@ -509,22 +841,15 @@ impl Projection {
         let n = self.weights.len();
         let mut double = vec![Complex::new(zero_dd, zero_dd); n];
         let mut binary = vec![Complex::new(0.0, 0.0); n];
-        {
-            let mut evaluator = take(&self.double, || self.make_double());
-            evaluator
-                .evaluator
-                .as_mut()
-                .expect("present until dropped")
-                .evaluate(&params, &mut double);
-        }
-        {
-            let mut evaluator = take(&self.binary64, || self.make_binary64());
-            evaluator
-                .evaluator
-                .as_mut()
-                .expect("present until dropped")
-                .evaluate(&params64, &mut binary);
-        }
+        let limit = self.evaluator_limit.load(Ordering::Relaxed);
+        self.double
+            .take(limit, || self.make_double())
+            .get()
+            .evaluate(&params, &mut double);
+        self.binary64
+            .take(limit, || self.make_binary64())
+            .get()
+            .evaluate(&params64, &mut binary);
         (double, binary)
     }
 

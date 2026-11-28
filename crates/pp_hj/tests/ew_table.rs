@@ -18,7 +18,8 @@
 //!   `list:I,J,...` (zero-based data rows);
 //! * `PPHJ_TABLE_TOLERANCE`: amplitude tolerance (default: the engine's, 1e-6);
 //! * `PPHJ_TABLE_CONVENTION`: `st` (default, the old code's snapping convention, which the
-//!   comparison needs) or `tu` (the provider's default);
+//!   comparison needs), `tu` (snapped, keeping `t` and `u`) or `exact` (the provider's
+//!   default: the requested mass ratio, no snapping);
 //! * `PPHJ_EW_THREADS`: worker threads (default 16; needs `SYMBOLICA_LICENSE` above 1);
 //! * `PPHJ_TABLE_OUT`: a file that receives one tab-separated line per row;
 //! * `PPHJ_TABLE_MAX_DEVIATION`: the largest admitted `|ME / ME_old - 1|` (default 1e-5),
@@ -42,7 +43,9 @@ use pp_hj::ew::engine::{EngineOptions, EwEstimate, SnapConvention};
 use pp_hj::ew::provider::EwProvider;
 use pp_hj::ew::timing::{peak_resident_bytes, process_cpu_time};
 use pp_hj::kinematics::{KinematicsBatch, MomentumBatch};
-use pp_hj::matrix_element::{AlphaS, FormFactorProvider, HelicitySelection, MatrixElement, Term};
+use pp_hj::matrix_element::{
+    AlphaS, EstimatedFormFactors, FormFactorProvider, HelicitySelection, MatrixElement, Term,
+};
 use pp_hj::params::Parameters;
 use pp_hj::{Contribution, FormFactors, Result};
 
@@ -137,6 +140,31 @@ impl FormFactorProvider<f64> for Recorder {
         self.estimates.lock().unwrap().push((contribution, results));
         Ok(values)
     }
+
+    /// The engine's results at its own tolerance, one per point: a failed point fails
+    /// alone (MatrixElement reports it), and the reported error is zero so that
+    /// MatrixElement does not re-request (the comparison is at the engine's tolerance).
+    fn form_factors_estimated_per_point(
+        &self,
+        contribution: Contribution,
+        points: &KinematicsBatch<f64>,
+        _tolerance: &[f64],
+    ) -> Result<Vec<Result<EstimatedFormFactors<f64>>>> {
+        let tolerance = vec![self.inner.engine().options().tolerance; points.len()];
+        let results = self.inner.evaluate(contribution, points, &tolerance)?;
+        let values = results
+            .iter()
+            .map(|result| match result {
+                Ok(estimate) => Ok(EstimatedFormFactors {
+                    form_factors: estimate.form_factors.clone(),
+                    relative_error: 0.0,
+                }),
+                Err(error) => Err(pp_hj::Error::Cache(error.to_string())),
+            })
+            .collect();
+        self.estimates.lock().unwrap().push((contribution, results));
+        Ok(values)
+    }
 }
 
 fn quantile(sorted: &[f64], q: f64) -> f64 {
@@ -163,8 +191,11 @@ fn old_monte_carlo_table_interference() {
         snap_convention: SnapConvention::KeepST,
         ..EngineOptions::default()
     };
-    if std::env::var("PPHJ_TABLE_CONVENTION").is_ok_and(|v| v == "tu") {
-        options.snap_convention = SnapConvention::KeepTU;
+    match std::env::var("PPHJ_TABLE_CONVENTION").as_deref() {
+        Ok("tu") => options.snap_convention = SnapConvention::KeepTU,
+        Ok("exact") => options.snap_convention = SnapConvention::Exact,
+        Ok("st") | Err(_) => {}
+        Ok(other) => panic!("PPHJ_TABLE_CONVENTION={other}"),
     }
     if let Ok(tolerance) = std::env::var("PPHJ_TABLE_TOLERANCE") {
         options.tolerance = tolerance.parse().unwrap();
@@ -191,11 +222,12 @@ fn old_monte_carlo_table_interference() {
     let load_wall = started.elapsed().as_secs_f64();
     let load_cpu = (process_cpu_time().unwrap_or_default() - cpu_start).as_secs_f64();
     println!(
-        "bank {bank_kind}, {} rows, threads {} (effective {}), tolerance {:.1e}; load {load_wall:.2} s wall, {load_cpu:.2} s CPU; {:?}",
+        "bank {bank_kind}, {} rows, threads {} (effective {}), tolerance {:.1e}, convention {:?}; load {load_wall:.2} s wall, {load_cpu:.2} s CPU; {:?}",
         rows.len(),
         threads,
         provider.engine().threads(),
         options.tolerance,
+        options.snap_convention,
         provider.engine().load_times()
     );
     let recorder = Arc::new(Recorder {
@@ -214,16 +246,18 @@ fn old_monte_carlo_table_interference() {
     let alpha_s: Vec<f64> = rows.iter().map(|&row| table.alpha_s[row]).collect();
     let wall = Instant::now();
     let cpu_before = process_cpu_time().unwrap_or_default();
+    // The detailed evaluation keeps failed rows as NaN instead of failing the batch.
     let values = engine
-        .evaluate(
+        .evaluate_detailed(
             &[Term::ew_heft_interference()],
             &points,
             AlphaS::PerPoint(&alpha_s),
             HelicitySelection::Summed,
         )
         .unwrap()
-        .pop()
-        .unwrap();
+        .terms
+        .remove(0)
+        .values;
     let wall = wall.elapsed().as_secs_f64();
     let cpu = (process_cpu_time().unwrap_or_default() - cpu_before).as_secs_f64();
     let estimates = std::mem::take(&mut *recorder.estimates.lock().unwrap());
@@ -243,7 +277,7 @@ fn old_monte_carlo_table_interference() {
         writeln!(
             file,
             "row\ts\tt\tu\tpt\tme_old\tme_new\tdeviation\terr_w\terr_z\trung_w\trung_z\tcpu_w\tcpu_z\
-             \tsteps_max\tcost_max\tmet\tescalations\tprojections\tcancel_w\tcancel_z\tsame_b\tbits_max\terror"
+             \tsteps_max\tcost_max\tmet\tescalations\tprojections\tcancel_w\tcancel_z\tsame_b\tbits_max\tdisp_w\tdisp_z\terror"
         )
         .unwrap();
     }
@@ -281,6 +315,7 @@ fn old_monte_carlo_table_interference() {
                     .map(|r| r.working_bits)
                     .max()
                     .unwrap_or(0),
+                e.displacement.relative,
                 String::new(),
             ),
             Err(error) => (
@@ -295,11 +330,12 @@ fn old_monte_carlo_table_interference() {
                 f64::NAN,
                 false,
                 0,
+                f64::NAN,
                 error.to_string().replace('\t', " "),
             ),
         };
-        let (ew, rw, cw, sw, kw, mw, xw, pw, nw, bw, qw, ew_error) = describe(&w[i]);
-        let (ez, rz, cz, sz, kz, mz, xz, pz, nz, bz, qz, ez_error) = describe(&z[i]);
+        let (ew, rw, cw, sw, kw, mw, xw, pw, nw, bw, qw, dw, ew_error) = describe(&w[i]);
+        let (ez, rz, cz, sz, kz, mz, xz, pz, nz, bz, qz, dz, ez_error) = describe(&z[i]);
         for result in [&w[i], &z[i]] {
             if let Ok(estimate) = result {
                 *rungs.entry(estimate.rung).or_insert(0usize) += 1;
@@ -312,7 +348,7 @@ fn old_monte_carlo_table_interference() {
         if let Some(file) = &mut out {
             writeln!(
                 file,
-                "{row}\t{:.17e}\t{:.17e}\t{:.17e}\t{pt:.6e}\t{:.17e}\t{:.17e}\t{deviation:.3e}\t{ew:.3e}\t{ez:.3e}\t{rw}\t{rz}\t{cw:.4}\t{cz:.4}\t{}\t{:.3}\t{}\t{}\t{}\t{nw:.2}\t{nz:.2}\t{}\t{}\t{}",
+                "{row}\t{:.17e}\t{:.17e}\t{:.17e}\t{pt:.6e}\t{:.17e}\t{:.17e}\t{deviation:.3e}\t{ew:.3e}\t{ez:.3e}\t{rw}\t{rz}\t{cw:.4}\t{cz:.4}\t{}\t{:.3}\t{}\t{}\t{}\t{nw:.2}\t{nz:.2}\t{}\t{}\t{dw:.3e}\t{dz:.3e}\t{}",
                 k.s,
                 k.t,
                 k.u,
@@ -354,11 +390,12 @@ fn old_monte_carlo_table_interference() {
         quantile(&costs, 1.0)
     );
     println!(
-        "|ME/ME_old - 1|: median {:.2e}, 90% {:.2e}, 99% {:.2e}, max {:.2e}; rungs {rungs:?}; unmet {unmet}; memo {:?}",
+        "|ME/ME_old - 1|: median {:.2e}, 90% {:.2e}, 99% {:.2e}, max {:.2e}; above {maximum:.0e}: {} rows; rungs {rungs:?}; unmet {unmet}; memo {:?}",
         quantile(&deviations, 0.5),
         quantile(&deviations, 0.9),
         quantile(&deviations, 0.99),
         quantile(&deviations, 1.0),
+        failures.len(),
         recorder.inner.engine().memo_stats()
     );
     assert!(
@@ -531,4 +568,188 @@ fn worst_rows_independent_check() {
             legacy.t / k.t - 1.0
         );
     }
+}
+
+/// Rows where the old code's mass-ratio snapping (`SnapConvention::KeepST`, which moves
+/// `u` by `(b_snapped - b) mV^2`) changes `2 Re(EW HEFT^*)` by more than the precision
+/// target: for each row the snapped production value (which reproduces the old code),
+/// the exact production value (the provider's default) and a precise unsnapped
+/// reference (kernel at 22 digits, or 20, in MPFR, projected at 320 bits) at the point
+/// the input describes, all from the legacy banks with the legacy card.
+///
+/// `PPHJ_TABLE_ROWS` selects the rows (default: the rows of the round-2 check);
+/// `PPHJ_LEGACY_BANKS` is required. `PPHJ_TABLE_OUT` receives one line per row.
+#[test]
+#[ignore = "precise unsnapped references at the snapping-sensitive rows; needs PPHJ_LEGACY_BANKS"]
+fn snapping_rows_against_unsnapped_references() {
+    use pp_hj::ew::engine::{EwEngine, KernelSettings};
+    use pp_hj::ew::projection::Arithmetic;
+    use pp_hj::ew::transport::EwPoint;
+    use pp_hj::kinematics::PhaseSpacePoint;
+    use pp_hj::matrix_element::AmplitudeBatch;
+    use symbolica::domains::rational::Rational;
+    if std::env::var("PPHJ_TABLE_ROWS").is_err() {
+        // SAFETY of the test harness: only this test reads the variable here.
+        unsafe { std::env::set_var("PPHJ_TABLE_ROWS", "list:1820,2298,2776,1332") };
+    }
+    let table = load(&std::env::var("PPHJ_TABLE").unwrap_or_else(|_| DEFAULT_TABLE.into()));
+    let rows = selection(table.rows.len());
+    let directory = std::env::var("PPHJ_LEGACY_BANKS").expect("PPHJ_LEGACY_BANKS");
+    let bank = PointBank::new();
+    for file in ["legacy_planar.pphj", "legacy_nonplanar.pphj"] {
+        bank.load(format!("{directory}/{file}")).unwrap();
+    }
+    let threads: usize = std::env::var("PPHJ_EW_THREADS")
+        .ok()
+        .map_or(14, |v| v.parse().unwrap());
+    let engine = EwEngine::new(
+        Arc::new(bank),
+        EngineOptions {
+            threads,
+            strict: false,
+            ..EngineOptions::default()
+        },
+    )
+    .unwrap();
+    let parameters = Parameters::legacy_param_card();
+    let mh2 = parameters.mh2();
+    let r = |x: f64| Rational::try_from(x).unwrap();
+    let mut kinematics = Vec::new();
+    let mut snapped = Vec::new();
+    let mut exact = Vec::new();
+    for &row in &rows {
+        let momenta = PhaseSpacePoint::from_slice(&table.rows[row]).unwrap();
+        let k = momenta.mandelstam(&mh2).unwrap();
+        for mv in [parameters.mw(), parameters.mz()] {
+            snapped
+                .push(EwPoint::from_rationals(r(k.s), r(k.t), r(mh2), r(mv * mv), 1e-6).unwrap());
+            exact.push(EwPoint::from_invariants(k.s, k.t, k.u, mh2, mv * mv, 0.0).unwrap());
+        }
+        kinematics.push(k);
+    }
+    // The point the snapped input describes keeps s and t with the requested ratio.
+    let described: Vec<EwPoint> = snapped.iter().map(|p| p.described().unwrap()).collect();
+    let tolerance = vec![1e-8; snapped.len()];
+    let production_snapped = engine.evaluate(&snapped, &tolerance).unwrap();
+    let production_exact = engine.evaluate(&exact, &tolerance).unwrap();
+    // All references at once (points in parallel), the failures again at 20 digits.
+    let precise = |digits: u32, points: &[EwPoint]| {
+        engine
+            .evaluate_fixed(
+                points,
+                KernelSettings {
+                    digits,
+                    guard_digits: 16,
+                    series_order: 80,
+                    max_steps: 800,
+                },
+                Arithmetic::Multiple(320),
+            )
+            .unwrap()
+    };
+    let mut reference = precise(22, &described);
+    let missing: Vec<usize> = (0..described.len())
+        .filter(|&i| reference[i].is_err())
+        .collect();
+    if !missing.is_empty() {
+        let retry: Vec<EwPoint> = missing.iter().map(|&i| described[i].clone()).collect();
+        for (i, result) in missing.into_iter().zip(precise(20, &retry)) {
+            reference[i] = result;
+        }
+    }
+    let interference = |batch: &KinematicsBatch<f64>,
+                        w: &FormFactors<f64>,
+                        z: &FormFactors<f64>,
+                        alpha_s: f64|
+     -> f64 {
+        let heft = pp_hj::heft::form_factors(&batch.get(0));
+        AmplitudeBatch::from_form_factors(
+            &parameters,
+            batch,
+            AlphaS::Constant(alpha_s),
+            &[
+                (Contribution::EwW, std::slice::from_ref(w)),
+                (Contribution::EwZ, std::slice::from_ref(z)),
+                (Contribution::Heft, std::slice::from_ref(&heft)),
+            ],
+        )
+        .unwrap()
+        .evaluate(&Term::ew_heft_interference(), HelicitySelection::Summed)
+        .unwrap()[0]
+    };
+    fn get(v: &[pp_hj::Result<EwEstimate>], i: usize) -> Option<FormFactors<f64>> {
+        v[i].as_ref().ok().map(|e| e.form_factors.clone())
+    }
+    let mut out = std::env::var("PPHJ_TABLE_OUT")
+        .ok()
+        .map(|path| std::fs::File::create(path).unwrap());
+    use std::io::Write;
+    if let Some(file) = &mut out {
+        writeln!(
+            file,
+            "row\ts\tt\tu\tme_old\tme_snapped\tme_exact\tme_reference\tsnapped_vs_old\texact_vs_reference\
+             \told_vs_reference\tdisp_w\tdisp_z\testimate_exact_w\testimate_exact_z"
+        )
+        .unwrap();
+    }
+    println!(
+        "row    |snapped/old-1| |exact/ref-1| |old/ref-1|  displacement(W,Z)    estimate exact(W,Z)"
+    );
+    let mut attributed = 0;
+    for (n, &row) in rows.iter().enumerate() {
+        let alpha_s = table.alpha_s[row];
+        let k = &kinematics[n];
+        let batch = KinematicsBatch::from_s_t_u(vec![k.s], vec![k.t], vec![k.u], mh2).unwrap();
+        let value = |v: &[pp_hj::Result<EwEstimate>]| match (get(v, 2 * n), get(v, 2 * n + 1)) {
+            (Some(w), Some(z)) => interference(&batch, &w, &z, alpha_s),
+            _ => f64::NAN,
+        };
+        let me_snapped = value(&production_snapped);
+        let me_exact = value(&production_exact);
+        let me_reference = value(&reference);
+        let old = table.old[row];
+        let snapped_vs_old = (me_snapped / old - 1.0).abs();
+        let exact_vs_reference = (me_exact / me_reference - 1.0).abs();
+        let old_vs_reference = (old / me_reference - 1.0).abs();
+        let displacement = |i: usize| {
+            production_snapped[i]
+                .as_ref()
+                .map_or(f64::NAN, |e| e.displacement.relative)
+        };
+        let estimate = |i: usize| {
+            production_exact[i]
+                .as_ref()
+                .map_or(f64::NAN, |e| e.relative_error())
+        };
+        if old_vs_reference > 1e-5 && snapped_vs_old <= 1e-5 && exact_vs_reference <= 1e-6 {
+            attributed += 1;
+        }
+        println!(
+            "{row:<6} {snapped_vs_old:.2e}        {exact_vs_reference:.2e}      {old_vs_reference:.2e}     {:.1e}, {:.1e}     {:.1e}, {:.1e}",
+            displacement(2 * n),
+            displacement(2 * n + 1),
+            estimate(2 * n),
+            estimate(2 * n + 1)
+        );
+        if let Some(file) = &mut out {
+            writeln!(
+                file,
+                "{row}\t{:.17e}\t{:.17e}\t{:.17e}\t{old:.17e}\t{me_snapped:.17e}\t{me_exact:.17e}\t{me_reference:.17e}\
+                 \t{snapped_vs_old:.3e}\t{exact_vs_reference:.3e}\t{old_vs_reference:.3e}\t{:.3e}\t{:.3e}\t{:.3e}\t{:.3e}",
+                k.s,
+                k.t,
+                k.u,
+                displacement(2 * n),
+                displacement(2 * n + 1),
+                estimate(2 * n),
+                estimate(2 * n + 1)
+            )
+            .unwrap();
+        }
+    }
+    println!(
+        "{attributed} of {} rows: the old value is off the unsnapped reference by more than 1e-5, \
+         reproduced by the snapped evaluation, and the exact evaluation agrees with the reference",
+        rows.len()
+    );
 }

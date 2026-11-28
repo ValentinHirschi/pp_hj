@@ -11,11 +11,16 @@
 //!   breakdown, the share of escalated points and the cost of each rung, and the peak
 //!   memory; `cost` transports targets from several sources each and prints the
 //!   kernel's cost against the source-selection metric (one line per transport, for a
-//!   fit).
+//!   fit); `compare` evaluates every point at the exact mass ratio, snapped (KeepTU) and
+//!   at the simplest rational within `10^-simple` \[24\] of the exact ratio, alternating
+//!   point by point on one thread, and prints the CPU of each.
 //! * `bank` \[`legacy`\] (directory `banks` \[SCRATCHPAD/work/cache\]) or `shipped`.
 //! * `rows` \[`random:500:3`\]: `random:N:SEED`, `first:N`, `list:I,J,..`.
 //! * `threads` \[16\] (comma-separated list: one measurement per entry), `tolerance`
-//!   \[1e-6\], `convention` \[`tu`\] or `st`, `memo` \[1024\] (boundary memo capacity).
+//!   \[1e-6\], `convention` \[`exact`\], `tu` or `st` (see `SnapConvention`), `card`
+//!   \[`legacy`\] or `default` (the W mass of the legacy card, `80.38499404477372`, or of
+//!   the default one, `80.385`), `memo` \[1024\] (boundary memo capacity), `evaluators`
+//!   \[6\] (largest number of projection evaluators of each arithmetic).
 //! * `json`: file that receives one JSON document per measurement.
 
 use std::io::Write;
@@ -136,7 +141,11 @@ fn main() {
         "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/cache",
     );
     let tolerance: f64 = text("tolerance", "1e-6").parse().unwrap();
-    let parameters = Parameters::legacy_param_card();
+    let parameters = match text("card", "legacy").as_str() {
+        "legacy" => Parameters::legacy_param_card(),
+        "default" => Parameters::default(),
+        other => panic!("card={other}"),
+    };
     let mut json = arguments
         .get("json")
         .map(|p| std::fs::File::create(p).unwrap());
@@ -147,7 +156,7 @@ fn main() {
         .unwrap()
         .mandelstam(&parameters.mh2(), &1e-9)
         .unwrap();
-    let convention = text("convention", "tu");
+    let convention = text("convention", "exact");
     let mut points = Vec::new();
     for i in 0..kinematics.len() {
         let k = kinematics.get(i);
@@ -157,16 +166,28 @@ fn main() {
                     let r = |x: f64| Rational::try_from(x).unwrap();
                     EwPoint::from_rationals(r(k.s), r(k.t), r(k.mh2), r(mv * mv), 1e-6).unwrap()
                 }
-                _ => EwPoint::from_invariants(k.s, k.t, k.u, k.mh2, mv * mv, 1e-6).unwrap(),
+                "tu" => EwPoint::from_invariants(k.s, k.t, k.u, k.mh2, mv * mv, 1e-6).unwrap(),
+                "exact" => EwPoint::from_invariants(k.s, k.t, k.u, k.mh2, mv * mv, 0.0).unwrap(),
+                other => panic!("convention={other}"),
             });
         }
     }
+    println!(
+        "card W mass {}, convention {convention}, start-up resident memory {:.0} MB",
+        parameters.mw(),
+        current_rss_mb()
+    );
     match mode.as_str() {
         "table" => {
             for threads in text("threads", "16").split(',') {
                 let threads: usize = threads.parse().unwrap();
                 let started = Instant::now();
                 let cpu0 = process_cpu_time().unwrap_or_default();
+                if let Some(limit) = arguments.get("evaluators") {
+                    pp_hj::ew::projection::Projection::shared()
+                        .unwrap()
+                        .set_evaluator_limit(limit.parse().unwrap());
+                }
                 let engine = EwEngine::new(
                     bank(&bank_kind, &directory),
                     EngineOptions {
@@ -180,6 +201,11 @@ fn main() {
                 let load_wall = started.elapsed().as_secs_f64();
                 let load_cpu = (process_cpu_time().unwrap_or_default() - cpu0).as_secs_f64();
                 let rss_before = current_rss_mb();
+                println!(
+                    "  engine built: {load_wall:.2} s wall, projection {:?} in {:.3} s, resident {rss_before:.0} MB",
+                    engine.projection().origin(),
+                    engine.projection().build_time().as_secs_f64()
+                );
                 for pass in 1..text("repeat", "1").parse::<usize>().unwrap() {
                     let again = engine
                         .evaluate(&points, &vec![tolerance; points.len()])
@@ -233,6 +259,8 @@ fn main() {
                 }
                 // Per point (W+Z) CPU and stages.
                 let mut per_point = Vec::new();
+                let mut discarded = 0.0f64;
+                let mut displaced = 0usize;
                 let mut stages = [StageTime::default(); 4];
                 let mut escalated = 0usize;
                 let mut rung_cpu = std::collections::BTreeMap::<Rung, (usize, f64)>::new();
@@ -241,6 +269,14 @@ fn main() {
                     let mut sum = 0.0;
                     for e in pair {
                         sum += e.cpu_seconds();
+                        discarded += e.discarded.cpu_seconds()
+                            + e.transports
+                                .iter()
+                                .map(|t| t.discarded.cpu_seconds())
+                                .sum::<f64>();
+                        if e.displacement.evaluated {
+                            displaced += 1;
+                        }
                         if !e.escalations.is_empty() {
                             escalated += 1;
                         }
@@ -296,6 +332,12 @@ fn main() {
                     100.0 * escalated as f64 / ok.len() as f64
                 );
                 println!(
+                    "  discarded work {:.5} CPU-s per point; displacement evaluated for {displaced} estimates; projection evaluators (double-double, binary64) {:?} of at most {}",
+                    discarded / n,
+                    engine.projection().evaluators_created(),
+                    engine.projection().evaluator_limit()
+                );
+                println!(
                     "  estimated relative error: median {:.2e}, 99% {:.2e}, max {:.2e}; memo {:?}; peak memory {:.0} MB",
                     quantile(&errors, 0.5),
                     quantile(&errors, 0.99),
@@ -306,8 +348,11 @@ fn main() {
                 drop(ok);
                 drop(results);
                 println!(
-                    "  resident memory: {rss_before:.0} MB before the batch, {rss_after:.0} MB after it, {:.0} MB after dropping the results",
-                    current_rss_mb()
+                    "  resident memory: {rss_before:.0} MB before the batch, {rss_after:.0} MB after it, {:.0} MB after dropping the results; peak above the built engine {:.0} MB ({:.0} MB per thread)",
+                    current_rss_mb(),
+                    peak_resident_bytes().unwrap_or(0) as f64 / 1048576.0 - rss_before,
+                    (peak_resident_bytes().unwrap_or(0) as f64 / 1048576.0 - rss_before)
+                        / engine.threads() as f64
                 );
                 if let Some(file) = &mut json {
                     writeln!(
@@ -323,12 +368,99 @@ fn main() {
                             "selection": stages[0].cpu_seconds() / n, "conversion": stages[1].cpu_seconds() / n,
                             "transport": stages[2].cpu_seconds() / n, "projection": stages[3].cpu_seconds() / n,
                             "assembly": assembly, "escalated": escalated,
+                            "convention": convention, "card_mw": parameters.mw(),
+                            "discarded": discarded / n, "displaced": displaced,
+                            "rss_engine_mb": rss_before, "rss_after_mb": rss_after,
                             "peak_mb": peak_resident_bytes().unwrap_or(0) as f64 / 1e6,
                         })
                     )
                     .unwrap();
                 }
             }
+        }
+        "compare" => {
+            // The exact mass ratio against KeepTU snapping on the same points, alternating
+            // point by point on one thread so that the host's load affects both alike.
+            let engine = EwEngine::new(
+                bank(&bank_kind, &directory),
+                EngineOptions {
+                    threads: 1,
+                    tolerance,
+                    ..EngineOptions::default()
+                },
+            )
+            .unwrap();
+            let mut totals = [(0.0f64, 0usize, 0usize, 0.0f64); 3];
+            let digits: u32 = text("simple", "24").parse().unwrap();
+            for i in 0..kinematics.len() {
+                let k = kinematics.get(i);
+                for mv in [parameters.mw(), parameters.mz()] {
+                    for slot in 0..3 {
+                        let point = match slot {
+                            0 => EwPoint::from_invariants(k.s, k.t, k.u, k.mh2, mv * mv, 0.0),
+                            1 => EwPoint::from_invariants(k.s, k.t, k.u, k.mh2, mv * mv, 1e-6),
+                            _ => {
+                                // The exact ratio replaced by the simplest rational within
+                                // 10^-digits relative.
+                                let r = |x: f64| Rational::try_from(x).unwrap();
+                                let mv2 = r(mv * mv);
+                                let b = &r(k.mh2) / &mv2;
+                                let mut width = b.clone();
+                                for _ in 0..digits {
+                                    width = &width / &Rational::from(10);
+                                }
+                                let simple = b.round(&width);
+                                let t_over = &r(k.t) / &mv2;
+                                let u_over = &r(k.u) / &mv2;
+                                let s_over = &(&simple - &t_over) - &u_over;
+                                EwPoint::from_rationals(
+                                    &s_over * &mv2,
+                                    &t_over * &mv2,
+                                    &simple * &mv2,
+                                    mv2,
+                                    0.0,
+                                )
+                            }
+                        }
+                        .unwrap();
+                        let watch = pp_hj::ew::timing::thread_cpu_time().unwrap_or_default();
+                        let estimate = engine
+                            .evaluate(std::slice::from_ref(&point), &[tolerance])
+                            .unwrap()
+                            .pop()
+                            .unwrap()
+                            .unwrap();
+                        let spent =
+                            pp_hj::ew::timing::thread_cpu_time().unwrap_or_default() - watch;
+                        totals[slot].0 += spent.as_secs_f64();
+                        totals[slot].1 +=
+                            estimate.transports.iter().map(|t| t.steps).sum::<usize>();
+                        totals[slot].2 += estimate
+                            .transports
+                            .iter()
+                            .map(|t| t.rejected_steps)
+                            .sum::<usize>();
+                        totals[slot].3 += estimate.projection_time.cpu_seconds();
+                    }
+                }
+            }
+            let n = kinematics.len() as f64;
+            for (name, (cpu, steps, rejected, projection)) in
+                ["exact", "KeepTU", "simplest b"].iter().zip(totals)
+            {
+                println!(
+                    "{name}: {:.4} CPU-s per W+Z point (projection {:.4}), {:.2} accepted and {:.2} rejected charts per point",
+                    cpu / n,
+                    projection / n,
+                    steps as f64 / n,
+                    rejected as f64 / n
+                );
+            }
+            println!(
+                "exact / KeepTU CPU: {:.3}; simplest b (10^-{digits}) / KeepTU: {:.3}",
+                totals[0].0 / totals[1].0,
+                totals[2].0 / totals[1].0
+            );
         }
         "cost" => {
             // For each target, transport from its best few sources and print the metric

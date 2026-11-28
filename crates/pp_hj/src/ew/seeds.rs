@@ -625,6 +625,125 @@ mod tests {
         assert!(parse_bundle(&manifest, SEED_BUNDLE, good).is_err());
     }
 
+    /// Re-pack the shipped bundle with `change` applied to its JSON and the manifest's
+    /// checksum recomputed, so that only the record checks can reject it.
+    fn repacked(
+        change: impl FnOnce(&mut serde_json::Value, &mut serde_json::Value),
+    ) -> (String, Vec<u8>) {
+        use std::io::Write;
+        let mut text = String::new();
+        flate2::read::GzDecoder::new(SEED_BUNDLE)
+            .read_to_string(&mut text)
+            .unwrap();
+        let mut bundle: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let mut manifest: serde_json::Value = serde_json::from_str(SEED_MANIFEST).unwrap();
+        change(&mut bundle, &mut manifest);
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder
+            .write_all(serde_json::to_string(&bundle).unwrap().as_bytes())
+            .unwrap();
+        let packed = encoder.finish().unwrap();
+        let digest: String = Sha256::digest(&packed)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        manifest["sha256"] = serde_json::Value::String(digest);
+        (serde_json::to_string(&manifest).unwrap(), packed)
+    }
+
+    /// The record checks of `parse_bundle` (mass label, permutation signs, regular
+    /// point, root sheets, digit cap), each on an otherwise authentic bundle.
+    #[test]
+    fn parse_bundle_checks_every_record() {
+        let (planar, nonplanar) = systems();
+        let fingerprints = [
+            planar.mathematical_fingerprint(),
+            nonplanar.mathematical_fingerprint(),
+        ];
+        let good = [fingerprints[0].as_str(), fingerprints[1].as_str()];
+        // The re-packing itself keeps the bundle valid.
+        let (manifest, packed) = repacked(|_, _| {});
+        assert_eq!(parse_bundle(&manifest, &packed, good).unwrap().len(), 16);
+        let first = |bundle: &mut serde_json::Value| -> serde_json::Value {
+            bundle["boundaries"][0].clone()
+        };
+        let original = {
+            let mut bundle = serde_json::Value::Null;
+            repacked(|b, _| bundle = first(b));
+            bundle
+        };
+        assert_eq!(original["mass"], "W");
+        let permutation = original["permutation"].as_u64().unwrap();
+        type Change = Box<dyn FnOnce(&mut serde_json::Value)>;
+        let cases: Vec<(&str, Change)> = vec![
+            (
+                "the mass ratio differs from the mass label",
+                Box::new(|r| r["mass"] = "Z".into()),
+            ),
+            ("unknown mass label", Box::new(|r| r["mass"] = "H".into())),
+            (
+                "the signs of s, t, u differ from the permutation",
+                Box::new(move |r| {
+                    r["permutation"] =
+                        serde_json::Value::from(if permutation == 3 { 4 } else { 3 });
+                }),
+            ),
+            (
+                "unknown permutation",
+                Box::new(|r| r["permutation"] = 7.into()),
+            ),
+            (
+                "the point is not a regular point",
+                Box::new(|r| r["coordinates"][1] = "0".into()),
+            ),
+            (
+                "missing or invalid root sheet",
+                Box::new(|r| r["root_sheets"]["root1"] = 5.into()),
+            ),
+            (
+                "expected three coordinates",
+                Box::new(|r| {
+                    r["coordinates"].as_array_mut().unwrap().pop();
+                }),
+            ),
+        ];
+        for (expected, change) in cases {
+            let (manifest, packed) = repacked(|bundle, _| change(&mut bundle["boundaries"][0]));
+            let error = parse_bundle(&manifest, &packed, good).unwrap_err();
+            assert!(
+                matches!(&error, Error::Cache(m) if m.contains(expected)),
+                "{expected}: {error}"
+            );
+        }
+        // A claim beyond what the stored precision carries is capped, not trusted.
+        let (manifest, packed) = repacked(|bundle, _| {
+            bundle["boundaries"][0]["verified_digits"] = 400.into();
+            bundle["boundaries"][0]["input_verified_digits"] = 400.into();
+        });
+        let records = parse_bundle(&manifest, &packed, good).unwrap();
+        let bits = original["working_bits"].as_u64().unwrap() as u32;
+        let capped = records[0].verified_digits;
+        assert!(capped > 40 && capped < 400, "{capped}");
+        assert!(symbolica_amflow::Precision::decimal(capped).unwrap().bits <= bits);
+        assert!(
+            symbolica_amflow::Precision::decimal(capped + 1)
+                .unwrap()
+                .bits
+                > bits
+        );
+        // The capped claim must still reach the manifest's.
+        let (manifest, packed) = repacked(|bundle, manifest| {
+            bundle["boundaries"][0]["verified_digits"] = 400.into();
+            bundle["boundaries"][0]["input_verified_digits"] = 400.into();
+            manifest["verified_digits"] = (capped + 1).into();
+        });
+        let error = parse_bundle(&manifest, &packed, good).unwrap_err();
+        assert!(
+            matches!(&error, Error::Cache(m) if m.contains("accuracy or working precision")),
+            "{error}"
+        );
+    }
+
     #[test]
     fn number_decoding_is_exact() {
         let three_quarters = ("3".to_owned(), "4".to_owned(), 8);
