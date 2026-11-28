@@ -49,17 +49,19 @@
 //! and the source selection use no Symbolica state.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, Weak};
+use std::thread::ThreadId;
+use std::time::Instant;
 
 use rayon::prelude::*;
 use symbolica::atom::{Atom, Symbol};
-use symbolica::domains::float::RealLike;
+use symbolica::domains::float::{Complex, RealLike};
 use symbolica::domains::rational::Rational;
 use symbolica::license::LicenseManager;
 use symbolica_amflow::gg_hg::HiggsJetIntegralSystem;
 use symbolica_amflow::transport_cache::{CachedBoundary, EpsilonRange, RootGerm};
-use symbolica_amflow::{FlowOptions, RunContext};
+use symbolica_amflow::{CancellationToken, FlowOptions, RunContext};
 
 use super::cell::{Cell, SingularSet, transport_cost_bounded};
 use super::germ::{physical_root_sheets, plugin_kind, root_germ};
@@ -72,6 +74,8 @@ use super::transport::{
 };
 use super::{BoundarySource, Family};
 use crate::cache::{PointBank, RecordInfo};
+use crate::kinematics::Mandelstam;
+use crate::tensor::helicity_weights;
 use crate::types::FormFactors;
 use crate::{Error, Result};
 
@@ -79,6 +83,89 @@ pub use super::cell::transport_cost;
 
 /// Decimal digits plus guard digits that select RustFlow's double-double kernel.
 const DOUBLE_DOUBLE_DIGITS: u32 = 27;
+
+/// Decimal digits by which [`EngineOptions::trust_stored_errors`] may lift a stored
+/// record above its own claim. The converted legacy records claim 24 digits while their
+/// stored errors (the old code's estimates) support 25 to 28; the native seeds claim 40
+/// and their errors support about 50. The lift is capped at the claim plus this margin.
+pub const STORED_ERROR_LIFT_MARGIN: u32 = 4;
+
+/// Bound on the relative change of the amplitude per unit of [`transport_cost`] between
+/// the evaluated point and the point the input describes, used for small displacements
+/// (mass-ratio snapping, an `s + t + u` closure absorbed into `s`). Measured ratios of
+/// the actual change to the cost are at most about 1.3 (legacy and default cards,
+/// KeepTU and KeepST, see `tests/ew_engine.rs`); the factor keeps a margin of 4 above
+/// that. Larger displacements are evaluated instead of bounded.
+pub const DISPLACEMENT_SENSITIVITY: f64 = 5.0;
+
+/// A displacement whose bound exceeds this share of the tolerance is evaluated (the
+/// point the input describes is computed as well and the actual difference reported)
+/// instead of bounded.
+const DISPLACEMENT_BOUND_SHARE: f64 = 0.1;
+
+/// Relative `s + t + u - mH^2` inconsistency, in units of
+/// `|s| + |t| + |u| + mH^2`, that is taken as the rounding of binary64 input and absorbed
+/// silently (64 units of roundoff). Larger inconsistencies, up to `1e-6 s`, are absorbed
+/// into `s` as well but their effect is added to the estimate.
+pub const CLOSURE_ROUNDING: f64 = 64.0 * f64::EPSILON / 2.0;
+
+/// The region of phase space the engine accepts, in `x = (s - mH^2) / s` (softness) and
+/// `z = min(|t|, |u|) / s` (collinearity). Points outside fail at once with
+/// [`Error::Kinematics`] instead of attempting transports that the banks cannot serve
+/// within any reasonable time.
+///
+/// The defaults cover every row of the old Monte Carlo table (its smallest `x` is
+/// `1.0018e-6`, its smallest `z` `8.06e-11`) and exclude the points that the shipped and
+/// the legacy banks were measured not to serve (`(s - mH^2) / mH^2 = 1e-7`; `t = -1e-6`
+/// GeV^2 at `s = 1e6` GeV^2, `z = 1e-12`; `u = -1e-4` GeV^2 at `s = 4e6` GeV^2,
+/// `z = 2.5e-11`). Inside the region a point can still fail when the bank has no source
+/// near it (for example within `1e-12` of the non-planar branch surface `4 - b + s = 0`
+/// of a crossing), but then within [`EngineOptions::escalation_budget`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SupportedRegion {
+    /// Smallest admitted `(s - mH^2) / s`.
+    pub min_softness: f64,
+    /// Smallest admitted `min(|t|, |u|) / s`.
+    pub min_collinearity: f64,
+}
+
+impl Default for SupportedRegion {
+    fn default() -> Self {
+        Self {
+            min_softness: 1e-6,
+            min_collinearity: 5e-11,
+        }
+    }
+}
+
+impl SupportedRegion {
+    /// Check `point` (invariants in units of `mV^2`).
+    ///
+    /// # Errors
+    /// [`Error::Kinematics`] naming the violated bound.
+    pub fn check(&self, point: &EwPoint) -> Result<()> {
+        let [s, t, b] = point.point();
+        let u = point.u();
+        let s64 = s.to_f64();
+        let softness = (s - b).to_f64() / s64;
+        let collinearity = t.to_f64().abs().min(u.to_f64().abs()) / s64;
+        if !(softness >= self.min_softness) {
+            return Err(Error::Kinematics(format!(
+                "(s - mH^2) / s = {softness:.3e} is below the supported {:.1e} (soft limit beyond \
+                 the coverage of the banks; see SupportedRegion)",
+                self.min_softness
+            )));
+        }
+        if !(collinearity >= self.min_collinearity) {
+            return Err(Error::Kinematics(format!(
+                "min(|t|, |u|) / s = {collinearity:.3e} is below the supported {:.1e} (collinear \
+                 limit beyond the coverage of the banks; see SupportedRegion)",
+                self.min_collinearity
+            )));
+        }
+        Ok(())
+    }
+}
 
 /// Settings of one kernel rung (RustFlow's `FlowOptions` for `transport_from`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,19 +197,33 @@ impl KernelSettings {
     }
 }
 
-/// Which two invariants a point keeps exactly when its mass ratio is snapped to a stored
-/// one (the third follows from `s + t + u = b mV^2` with the snapped `b`).
+/// How the provider turns the requested masses into the evaluated point.
+///
+/// The stored boundaries sit at two mass ratios `b = mH^2 / mV^2` (those of
+/// [`super::transport::MassRatio`]). By default the point is evaluated exactly at the
+/// requested ratio: the kernel transports in `b` as well, from sources at the nearest
+/// stored ratio (preferred, [`EngineOptions::prefer_same_mass_ratio`]), which costs the
+/// same as a transport at fixed `b` (the default card's ratios lie `1e-9` from the stored
+/// ones). Snapping `b` to the stored ratio changes the physics; the two snapping
+/// conventions exist to reproduce numbers computed that way, and their effect is
+/// included in the reported error ([`EwEstimate::displacement`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum SnapConvention {
-    /// Keep `t` and `u`; `s` absorbs the shift (relative `1e-11` for the default
-    /// masses). The small invariants of soft and collinear points stay as given.
+    /// No snapping: `b` is the requested ratio exactly, `t` and `u` are the batch's and
+    /// `s = mH^2 - t - u`.
     #[default]
+    Exact,
+    /// Snap `b` to a stored ratio within [`EngineOptions::mass_ratio_tolerance`]; keep `t`
+    /// and `u`, `s` absorbs the shift `(b_snapped - b) mV^2`. The amplitude changes by
+    /// about the relative shift of `b`: `1.6e-7` with the legacy parameter card, `8e-10`
+    /// (W) and `2.7e-9` (Z) with the default card.
     KeepTU,
-    /// Keep `s` and `t`; `u` absorbs the shift `(b_snapped - b) mV^2`, the old code's
-    /// convention. With the legacy parameter card, whose `mH^2 / mW^2` lies `1.5e-7`
-    /// (relative) from the stored ratio, that is `2.3e-3` GeV^2, i.e. a relative change
-    /// of `1e-6` of the form factors near threshold where `|u|` is a few hundred GeV^2.
-    /// Use it to reproduce old numbers.
+    /// Snap `b` within [`EngineOptions::mass_ratio_tolerance`] and keep `s` and `t`; `u`
+    /// absorbs the shift `(b_snapped - b) mV^2`: the old code's convention, for
+    /// reproducing its numbers. With the legacy card the shift is `2.3e-3` GeV^2, which
+    /// changes the amplitude by up to `1.4e-1` at `|u| ~ 1e-2` GeV^2 (about 0.9% of the
+    /// old Monte Carlo table deviates from the unsnapped amplitude by more than `1e-5`);
+    /// with the default card it is `1e-5` GeV^2.
     KeepST,
 }
 
@@ -135,6 +236,12 @@ pub struct WriteBack {
     /// [`transport_cost`] (bounds the growth: about one record per `e^separation`
     /// factor in each singular polynomial).
     pub min_separation: f64,
+    /// Largest number of records this engine inserts; further results are used but not
+    /// stored ([`KernelReport::write_back_error`] says why).
+    pub max_records: usize,
+    /// Largest number of bytes (estimated from the values' precision) this engine
+    /// inserts.
+    pub max_bytes: usize,
 }
 
 impl Default for WriteBack {
@@ -142,6 +249,8 @@ impl Default for WriteBack {
         Self {
             min_verified_digits: 18,
             min_separation: 0.05,
+            max_records: 50_000,
+            max_bytes: 512 << 20,
         }
     }
 }
@@ -157,7 +266,8 @@ pub struct EngineOptions {
     /// amplitudes (above 0.9 on the old Monte Carlo sample).
     pub tolerance: f64,
     /// Worker threads (1: everything on the calling thread). Clamped to 1 without a
-    /// Symbolica licence.
+    /// Symbolica licence, and then the engine can only be used from the thread that
+    /// built it (see the module documentation).
     pub threads: usize,
     /// The production rung: double-double kernel. Its `digits` is a minimum: the digits
     /// requested for a target are `max(digits, ceil(-log10 tolerance) + kernel_margin)`
@@ -175,7 +285,11 @@ pub struct EngineOptions {
     /// most that is requested; fewer are requested when they suffice, and never more
     /// than the source holds.
     pub escalation: KernelSettings,
-    /// Stored boundaries tried per target and rung before giving up on that rung.
+    /// Stored boundaries tried per target and rung before giving up on that rung: up to
+    /// this many at the target's mass ratio and, with
+    /// [`EngineOptions::prefer_same_mass_ratio`], up to this many more at the other
+    /// stored ratio, so at most twice this many transports per rung. After a transport
+    /// exhausts its step budget the candidates that are not nearer are skipped.
     pub candidates: usize,
     /// Largest [`transport_cost`] of a source that is tried at all.
     pub max_cost: f64,
@@ -184,34 +298,47 @@ pub struct EngineOptions {
     /// Converted boundaries kept in memory.
     pub memo_capacity: usize,
     /// Take the verified digits of a stored record as what its own per-coefficient error
-    /// estimates support (`floor(-log10(largest error))`, capped by its precision) when
-    /// that exceeds its claim. The converted legacy records claim 24 digits (a cap of
-    /// the conversion) while their stored errors, the old code's estimates, support 25
-    /// to 28; the kernel otherwise propagates a floor of `10^-24` from every source.
+    /// estimates support (`floor(-log10(largest error))`, capped by its precision and by
+    /// its claim plus [`STORED_ERROR_LIFT_MARGIN`]) when that exceeds its claim. The
+    /// converted legacy records claim 24 digits (a cap of the conversion) while their
+    /// stored errors, the old code's estimates, support 25 to 28; the kernel otherwise
+    /// propagates a floor of `10^-24` from every source. Tolerances beyond about `1e-10`
+    /// in the soft corner (`(s - mH^2) / s < 1e-4`) depend on this trust in the old
+    /// code's error estimates.
     pub trust_stored_errors: bool,
     /// MPFR bits of an escalated projection (doubled, up to four times this, while the
     /// projection's rounding still dominates).
     pub projection_bits: u32,
-    /// Use RustFlow's checked transport as the last rung.
+    /// Use RustFlow's checked transport as the last rung. It is tried only when it can do
+    /// better than the kernel: some stored source lies within [`EngineOptions::max_cost`]
+    /// of the target, the kernel's failures were not all step-budget exhaustions, and a
+    /// source holds the digits it needs.
     pub checked_fallback: bool,
-    /// Wall time after which a point stops escalating and returns its best value with
-    /// its estimate (`met = false` if that misses the tolerance), so that a hard point
-    /// at a tight tolerance cannot hold a batch for many minutes.
+    /// Wall time a point may take. Every transport of the point runs with a deadline at
+    /// the end of this budget (RustFlow checks it between charts) and the budget is
+    /// checked between candidates and rungs, so a point returns within the budget plus
+    /// one kernel chart: with its best value and estimate (`met = false` if that misses
+    /// the tolerance) when every vector was obtained, otherwise with [`Error::Cache`].
     pub escalation_budget: std::time::Duration,
     /// Options of the checked transport (its `threads` is ignored: it runs inside the
     /// engine's task).
     pub checked: EwOptions,
     /// Insert transported vectors into the bank (off by default).
     pub write_back: Option<WriteBack>,
-    /// A requested `mH^2 / mV^2` within this absolute distance of a stored ratio is
-    /// replaced by the nearest one (see [`super::transport::snap_mass_ratio`]).
+    /// Stored records whose mass ratio lies within this absolute distance of the target's
+    /// count as being at the target's ratio for [`EngineOptions::prefer_same_mass_ratio`];
+    /// with a snapping [`SnapConvention`] a requested ratio within this distance of a
+    /// stored one is also replaced by it (see [`super::transport::snap_mass_ratio`]).
     pub mass_ratio_tolerance: f64,
-    /// Which invariants a snapped point keeps (used by the provider when it builds
-    /// points from a batch).
+    /// How the provider builds points from a batch: exactly at the requested mass ratio
+    /// (the default) or snapped to a stored one.
     pub snap_convention: SnapConvention,
     /// [`crate::matrix_element::FormFactorProvider::form_factors`] fails when a point
     /// misses the tolerance (`true`) or returns the best value (`false`).
     pub strict: bool,
+    /// Points outside this region fail at once ([`SupportedRegion`]); `None` accepts
+    /// every physical point.
+    pub supported_region: Option<SupportedRegion>,
 }
 
 impl Default for EngineOptions {
@@ -248,8 +375,9 @@ impl Default for EngineOptions {
             },
             write_back: None,
             mass_ratio_tolerance: 1e-6,
-            snap_convention: SnapConvention::KeepTU,
+            snap_convention: SnapConvention::Exact,
             strict: true,
+            supported_region: Some(SupportedRegion::default()),
         }
     }
 }
@@ -308,8 +436,11 @@ pub struct KernelReport {
     pub selection: StageTime,
     /// Record-to-boundary conversion (zero on a memo hit).
     pub conversion: StageTime,
-    /// Transport, including failed candidates.
+    /// Transport, including failed candidates of the rung that produced the result.
     pub transport: StageTime,
+    /// Selection, conversion and transport of the rungs that failed before the one that
+    /// produced the result.
+    pub discarded: StageTime,
     /// Whether the result was inserted into the bank.
     pub inserted: bool,
     /// Why the insertion failed, if it did (the result is used regardless).
@@ -317,10 +448,38 @@ pub struct KernelReport {
 }
 
 impl KernelReport {
-    /// CPU seconds of selection, conversion and transport.
+    /// CPU seconds of selection, conversion and transport, including the failed rungs
+    /// for this vector.
     pub fn cpu_seconds(&self) -> f64 {
-        self.selection.cpu_seconds() + self.conversion.cpu_seconds() + self.transport.cpu_seconds()
+        self.selection.cpu_seconds()
+            + self.conversion.cpu_seconds()
+            + self.transport.cpu_seconds()
+            + self.discarded.cpu_seconds()
     }
+
+    fn spent(&self) -> StageTime {
+        self.selection
+            .plus(self.conversion)
+            .plus(self.transport)
+            .plus(self.discarded)
+    }
+}
+
+/// The difference between the evaluated point and the point the input describes: a
+/// snapped mass ratio ([`SnapConvention::KeepTU`], [`SnapConvention::KeepST`]) or an
+/// `s + t + u - mH^2` inconsistency beyond rounding that was absorbed into `s`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Displacement {
+    /// Largest [`transport_cost`] between the evaluated and the described point over the
+    /// seven crossed targets (0 when they coincide).
+    pub cost: f64,
+    /// Relative change of the amplitude in the helicity-summed Gram norm between the two
+    /// points: [`DISPLACEMENT_SENSITIVITY`] times `cost`, or, when that exceeds a tenth
+    /// of the tolerance, the evaluated difference plus the described point's own error
+    /// estimate.
+    pub relative: f64,
+    /// Whether `relative` was evaluated rather than bounded.
+    pub evaluated: bool,
 }
 
 /// The form factors of one boson at one point with their error estimate.
@@ -334,7 +493,7 @@ pub struct EwEstimate {
     pub projection: Projected,
     /// The tolerance that was requested.
     pub tolerance: f64,
-    /// Whether the estimate meets the tolerance.
+    /// Whether the estimate ([`EwEstimate::relative_error`]) meets the tolerance.
     pub met: bool,
     /// The highest rung any of the seven vectors needed.
     pub rung: Rung,
@@ -346,22 +505,71 @@ pub struct EwEstimate {
     pub projection_time: StageTime,
     /// Number of projections (1 without escalation).
     pub projections: usize,
+    /// Work not reflected in `transports`: escalated vectors that were not better,
+    /// vectors replaced by better ones, failed escalations and the evaluation of the
+    /// described point for [`EwEstimate::displacement`].
+    pub discarded: StageTime,
+    /// The effect of evaluating at a point other than the one the input describes.
+    pub displacement: Displacement,
 }
 
 impl EwEstimate {
-    /// Estimated relative error of the amplitude in the helicity-summed Gram norm.
+    /// Estimated relative error of the amplitude in the helicity-summed Gram norm: that
+    /// of the evaluation ([`Projected::relative_error`]) plus that of the displacement
+    /// ([`Displacement::relative`]).
     pub fn relative_error(&self) -> f64 {
-        self.projection.relative_error
+        self.projection.relative_error + self.displacement.relative
     }
 
-    /// CPU seconds spent on this point (vectors shared with other points of the batch
-    /// are counted for each).
+    /// CPU seconds spent on this point, including failed and discarded attempts
+    /// (vectors shared with other points of the batch are counted for each).
     pub fn cpu_seconds(&self) -> f64 {
+        self.spent().cpu_seconds()
+    }
+
+    /// All stage times of this point summed.
+    fn spent(&self) -> StageTime {
         self.transports
             .iter()
-            .map(KernelReport::cpu_seconds)
-            .sum::<f64>()
-            + self.projection_time.cpu_seconds()
+            .fold(StageTime::default(), |sum, report| sum.plus(report.spent()))
+            .plus(self.projection_time)
+            .plus(self.discarded)
+    }
+}
+
+/// `||A_a - A_b|| / ||A_b||` in the helicity-summed Gram norm at `point = (s, t, b)`
+/// (units of `mV^2`) for two sets of form factors of the same boson.
+fn gram_relative_difference(
+    a: &[Complex<symbolica::domains::float::Float>; 4],
+    b: &[Complex<symbolica::domains::float::Float>; 4],
+    point: &[Rational; 3],
+) -> f64 {
+    let [s, t, mass_ratio] = point;
+    let u = &(mass_ratio - s) - t;
+    let classes = helicity_weights(&Mandelstam {
+        s: s.to_f64(),
+        t: t.to_f64(),
+        u: u.to_f64(),
+        mh2: mass_ratio.to_f64(),
+    });
+    let (mut difference, mut norm) = (0.0f64, 0.0f64);
+    for class in classes {
+        let (mut dre, mut dim, mut re, mut im) = (0.0, 0.0, 0.0, 0.0);
+        for row in 0..4 {
+            let delta_re = (a[row].re.clone() - &b[row].re).to_f64();
+            let delta_im = (a[row].im.clone() - &b[row].im).to_f64();
+            dre += class[row] * delta_re;
+            dim += class[row] * delta_im;
+            re += class[row] * b[row].re.to_f64();
+            im += class[row] * b[row].im.to_f64();
+        }
+        difference += dre * dre + dim * dim;
+        norm += re * re + im * im;
+    }
+    if norm > 0.0 {
+        (difference / norm).sqrt()
+    } else {
+        f64::INFINITY
     }
 }
 
@@ -413,6 +621,110 @@ enum Mode {
 struct Transported {
     boundary: Arc<CachedBoundary>,
     report: KernelReport,
+}
+
+/// Why a kernel rung produced nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct RungFailure {
+    /// No admissible source within the cost cap.
+    no_candidates: bool,
+    /// Every attempted transport exhausted its step budget.
+    only_limits: bool,
+    /// The point's budget ran out.
+    expired: bool,
+    /// At least one transport missed the requested accuracy.
+    accuracy: bool,
+}
+
+/// The deadline of one point and the cancellation that enforces it inside RustFlow.
+#[derive(Clone, Default)]
+struct Budget {
+    deadline: Option<Instant>,
+    context: RunContext,
+    /// Keeps the watchdog's registration alive (the watchdog holds a weak reference).
+    _flag: Option<Arc<AtomicBool>>,
+}
+
+impl Budget {
+    fn expired(&self) -> bool {
+        self.context.cancellation.is_cancelled()
+            || self.deadline.is_some_and(|d| Instant::now() >= d)
+    }
+}
+
+/// One thread per engine that cancels the transports of points whose deadline passed
+/// (RustFlow checks its cancellation token between charts). It uses no Symbolica state.
+struct Watchdog {
+    shared: Arc<(Mutex<WatchState>, Condvar)>,
+}
+
+#[derive(Default)]
+struct WatchState {
+    entries: Vec<(Instant, Weak<AtomicBool>)>,
+    shutdown: bool,
+}
+
+impl Watchdog {
+    fn start() -> std::io::Result<Self> {
+        let shared: Arc<(Mutex<WatchState>, Condvar)> = Arc::default();
+        let worker = shared.clone();
+        std::thread::Builder::new()
+            .name("pp_hj-ew-deadlines".into())
+            .spawn(move || {
+                let (lock, signal) = &*worker;
+                let Ok(mut state) = lock.lock() else {
+                    return;
+                };
+                loop {
+                    if state.shutdown {
+                        return;
+                    }
+                    let now = Instant::now();
+                    state
+                        .entries
+                        .retain(|(deadline, flag)| match flag.upgrade() {
+                            Some(flag) if *deadline <= now => {
+                                flag.store(true, Ordering::Relaxed);
+                                false
+                            }
+                            Some(_) => true,
+                            None => false,
+                        });
+                    let next = state.entries.iter().map(|(d, _)| *d).min();
+                    state = match next {
+                        Some(deadline) => match signal
+                            .wait_timeout(state, deadline.saturating_duration_since(now))
+                        {
+                            Ok((guard, _)) => guard,
+                            Err(_) => return,
+                        },
+                        None => match signal.wait(state) {
+                            Ok(guard) => guard,
+                            Err(_) => return,
+                        },
+                    };
+                }
+            })?;
+        Ok(Self { shared })
+    }
+
+    fn register(&self, deadline: Instant, flag: &Arc<AtomicBool>) {
+        let (lock, signal) = &*self.shared;
+        if let Ok(mut state) = lock.lock() {
+            state.entries.push((deadline, Arc::downgrade(flag)));
+            signal.notify_one();
+        }
+    }
+}
+
+impl Drop for Watchdog {
+    fn drop(&mut self) {
+        let (lock, signal) = &*self.shared;
+        if let Ok(mut state) = lock.lock() {
+            state.shutdown = true;
+            signal.notify_one();
+        }
+    }
 }
 
 /// What is known about one target before transporting.
@@ -621,16 +933,40 @@ pub struct EwEngine {
     checked: OnceLock<std::result::Result<EwEvaluator, String>>,
     warnings: Vec<String>,
     load: EngineLoadTimes,
+    /// Without a Symbolica licence: the thread that built the engine, which holds the
+    /// process's restricted-Symbolica permit and is the only one allowed to evaluate.
+    owner: Option<ThreadId>,
+    watchdog: OnceLock<Option<Watchdog>>,
+    written_records: AtomicUsize,
+    written_bytes: AtomicUsize,
 }
 
 impl std::fmt::Debug for EwEngine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EwEngine")
             .field("threads", &self.threads)
+            .field("owner", &self.owner)
             .field("options", &self.options)
             .field("warnings", &self.warnings)
             .finish()
     }
+}
+
+/// The thread on which pp_hj's electroweak module first used restricted (unlicensed)
+/// Symbolica in this process. Symbolica grants one such thread per user and aborts the
+/// process when another one touches its symbolic kernel.
+static RESTRICTED_OWNER: OnceLock<ThreadId> = OnceLock::new();
+
+fn unlicensed_message(owner: ThreadId, what: &str) -> String {
+    format!(
+        "Symbolica is not licensed (SYMBOLICA_LICENSE is not set): an unlicensed Symbolica \
+         allows its symbolic kernel on one thread per user and aborts the process when a \
+         second thread uses it. The electroweak engine uses it for every transport, so {what} \
+         must run on the thread that first used it ({owner:?}), not on {:?}. Call it from that \
+         thread (MatrixElement must call this provider on the calling thread), or set \
+         SYMBOLICA_LICENSE to use several threads",
+        std::thread::current().id()
+    )
 }
 
 fn family_slot(family: Family) -> usize {
@@ -675,9 +1011,15 @@ impl EwEngine {
     /// Load the systems, build the kernels, the projection and the source index of
     /// `bank`.
     ///
+    /// Without a Symbolica licence the engine runs on one thread, and only the thread
+    /// that builds it (which then holds Symbolica's restricted-thread permit) may use
+    /// it; see [`EwEngine::owner_thread`].
+    ///
     /// # Errors
     /// [`Error::InvalidInput`] for inconsistent options, [`Error::RustFlow`] or
-    /// [`Error::Unsupported`] when a system, a kernel or the projection cannot be built.
+    /// [`Error::Unsupported`] when a system, a kernel or the projection cannot be built,
+    /// or when Symbolica is not licensed and another thread of this process already
+    /// built an engine (it holds the restricted-thread permit).
     pub fn new(bank: Arc<PointBank>, options: EngineOptions) -> Result<Self> {
         if !(options.tolerance > 0.0)
             || options.candidates == 0
@@ -691,6 +1033,34 @@ impl EwEngine {
                     .into(),
             ));
         }
+        if let Some(region) = options.supported_region
+            && !(region.min_softness >= 0.0 && region.min_collinearity >= 0.0)
+        {
+            return Err(Error::InvalidInput(
+                "the supported region's bounds must be non-negative".into(),
+            ));
+        }
+        if let Some(policy) = options.write_back
+            && !(policy.min_separation >= 0.0)
+        {
+            return Err(Error::InvalidInput(
+                "the write-back separation must be non-negative".into(),
+            ));
+        }
+        let licensed = LicenseManager::is_licensed();
+        let owner = if licensed {
+            None
+        } else {
+            let current = std::thread::current().id();
+            let owner = *RESTRICTED_OWNER.get_or_init(|| current);
+            if owner != current {
+                return Err(Error::Unsupported(unlicensed_message(
+                    owner,
+                    "building another electroweak engine",
+                )));
+            }
+            Some(owner)
+        };
         if options.kernel.digits + options.kernel.guard_digits > 27 {
             return Err(Error::InvalidInput(
                 "the production kernel rung must fit double-double arithmetic \
@@ -720,11 +1090,11 @@ impl EwEngine {
         load.projection = watch.stop();
         let mut warnings = Vec::new();
         let mut threads = options.threads;
-        if threads > 1 && !LicenseManager::is_licensed() {
+        if threads > 1 && !licensed {
             let warning = format!(
                 "Symbolica is not licensed: the electroweak engine runs on one thread instead \
-                 of {threads} (an unlicensed Symbolica aborts the process when a second thread \
-                 uses it)"
+                 of {threads}, and only on the thread that built it (an unlicensed Symbolica \
+                 aborts the process when a second thread uses it)"
             );
             eprintln!("pp_hj: {warning}");
             warnings.push(warning);
@@ -754,6 +1124,10 @@ impl EwEngine {
             checked: OnceLock::new(),
             warnings,
             load,
+            owner,
+            watchdog: OnceLock::new(),
+            written_records: AtomicUsize::new(0),
+            written_bytes: AtomicUsize::new(0),
         };
         let watch = Stopwatch::start();
         engine.rebuild_index()?;
@@ -831,6 +1205,56 @@ impl EwEngine {
         self.threads
     }
 
+    /// Without a Symbolica licence, the only thread from which the engine can be used
+    /// (the one that built it); `None` when Symbolica is licensed and any thread may
+    /// call it. [`EwEngine::evaluate`], [`EwEngine::evaluate_fixed`] and
+    /// [`EwEngine::cost_study`] return [`Error::Unsupported`] on any other thread instead
+    /// of letting Symbolica abort the process.
+    pub fn owner_thread(&self) -> Option<ThreadId> {
+        self.owner
+    }
+
+    /// Whether the calling thread may use the engine (see [`EwEngine::owner_thread`]).
+    pub fn usable_here(&self) -> bool {
+        self.owner
+            .is_none_or(|owner| owner == std::thread::current().id())
+    }
+
+    fn check_thread(&self, what: &str) -> Result<()> {
+        match self.owner {
+            Some(owner) if owner != std::thread::current().id() => {
+                Err(Error::Unsupported(unlicensed_message(owner, what)))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// A budget for one point starting now, enforced inside RustFlow by the watchdog.
+    fn budget(&self) -> Budget {
+        let budget = self.options.escalation_budget;
+        let Some(deadline) = Instant::now().checked_add(budget) else {
+            return Budget::default();
+        };
+        let watchdog = self
+            .watchdog
+            .get_or_init(|| Watchdog::start().ok())
+            .as_ref();
+        let flag = Arc::new(AtomicBool::new(false));
+        match watchdog {
+            Some(watchdog) => watchdog.register(deadline, &flag),
+            // Without a watchdog thread the budget is still checked between transports.
+            None => {}
+        }
+        Budget {
+            deadline: Some(deadline),
+            context: RunContext {
+                cancellation: CancellationToken::from_flag(flag.clone()),
+                progress: None,
+            },
+            _flag: Some(flag),
+        }
+    }
+
     /// Warnings raised at construction (e.g. the thread clamp without a licence).
     pub fn warnings(&self) -> &[String] {
         &self.warnings
@@ -905,6 +1329,16 @@ impl EwEngine {
         let stride = family.stride;
         let b = &target.point[2];
         let b64 = b.to_f64();
+        let window = self.options.mass_ratio_tolerance;
+        // Records within the mass-ratio tolerance count as being at the target's ratio
+        // (the stored ratios lie 0.56 apart, so at most one of them does).
+        let same_ratio = |stored: &Rational| {
+            if window > 0.0 {
+                (stored.to_f64() - b64).abs() <= window
+            } else {
+                stored == b
+            }
+        };
         let mut best = Best {
             same: Vec::new(),
             other: Vec::new(),
@@ -921,7 +1355,7 @@ impl EwEngine {
             if self.effective_digits(info) < digits || info.root_sheets != target.sheets {
                 return;
             }
-            let same_b = info.point[2].to_f64() == b64 && info.point[2] == *b;
+            let same_b = same_ratio(&info.point[2]);
             let z = &group.z[id * stride..(id + 1) * stride];
             let bound = best.bound(same_b);
             let cost = transport_cost_bounded(&target.z, z, bound);
@@ -955,7 +1389,7 @@ impl EwEngine {
             .into_iter()
             .chain(best.other)
             .map(|(cost, id)| Candidate {
-                same_b: group.infos[id].point[2] == *b,
+                same_b: same_ratio(&group.infos[id].point[2]),
                 info: group.infos[id].clone(),
                 cost,
             })
@@ -977,12 +1411,15 @@ impl EwEngine {
 
     /// Verified digits of a stored record as the engine uses them: its claim, or with
     /// [`EngineOptions::trust_stored_errors`] what its largest stored error supports on
-    /// RustFlow's scale `max(1, |value|)` when that is more, capped by its precision.
+    /// RustFlow's scale `max(1, |value|)` when that is more, capped by its precision and
+    /// by its claim plus [`STORED_ERROR_LIFT_MARGIN`].
     pub fn effective_digits(&self, info: &RecordInfo) -> u32 {
         if !self.options.trust_stored_errors {
             return info.verified_digits;
         }
-        let cap = ((f64::from(info.bits) * std::f64::consts::LOG10_2) as u32).saturating_sub(4);
+        let cap = ((f64::from(info.bits) * std::f64::consts::LOG10_2) as u32)
+            .saturating_sub(4)
+            .min(info.verified_digits + STORED_ERROR_LIFT_MARGIN);
         let supported = if info.max_error > 0.0 {
             (-info.max_error.log10()).floor().clamp(0.0, 1e6) as u32
         } else {
@@ -1041,21 +1478,28 @@ impl EwEngine {
             selection: StageTime::default(),
             conversion: StageTime::default(),
             transport: StageTime::default(),
+            discarded: StageTime::default(),
             inserted: false,
             write_back_error: None,
         }
     }
 
     /// Transport `target` with the kernel at `settings`, trying the best candidates
-    /// with at least `source_digits` verified digits.
+    /// with at least `source_digits` verified digits, within `budget`. On failure the
+    /// time spent is added to `spent` and the reason to `failure`.
+    #[allow(clippy::too_many_arguments)]
     fn kernel_transport(
         &self,
         target: &Target,
         rung: Rung,
         settings: &KernelSettings,
         source_digits: u32,
+        budget: &Budget,
         history: &mut Vec<String>,
+        spent: &mut StageTime,
+        failure: &mut RungFailure,
     ) -> Result<Transported> {
+        *failure = RungFailure::default();
         let mut report = self.empty_report(target, rung);
         let watch = Stopwatch::start();
         let (candidates, hit, admissible) =
@@ -1079,6 +1523,8 @@ impl EwEngine {
             }
         }
         if candidates.is_empty() {
+            *spent = spent.plus(report.selection);
+            failure.no_candidates = true;
             let reason = format!(
                 "{rung:?}: no stored boundary of cell {} with {} or more verified digits within \
                  cost {} of the target ({admissible} admissible record(s) in the cell)",
@@ -1094,12 +1540,32 @@ impl EwEngine {
         }
         let flow = settings.flow_options();
         let range = EpsilonRange::new(0, EPSILON_ORDERS as i32 - 1)?;
-        let context = RunContext::default();
         let system = self.system(target.family);
         let mut transport_time = StageTime::default();
         let mut conversion_time = StageTime::default();
+        let mut attempted = 0usize;
+        let mut limits = 0usize;
+        // After a transport exhausts its step budget, sources that are not nearer would
+        // need even more steps: they are skipped.
+        let mut limit_cost = f64::INFINITY;
         for candidate in &candidates {
             let label = approximate(&candidate.info.point);
+            if budget.expired() {
+                failure.expired = true;
+                history.push(format!(
+                    "{rung:?}: the point's budget of {:?} is exhausted",
+                    self.options.escalation_budget
+                ));
+                break;
+            }
+            if candidate.cost >= limit_cost {
+                history.push(format!(
+                    "{rung:?} source {label} (cost {:.3}) skipped after a step-budget failure \
+                     from a nearer source",
+                    candidate.cost
+                ));
+                continue;
+            }
             let (source, memo_hit, conversion) = match self.convert(&candidate.info) {
                 Ok(converted) => converted,
                 Err(error) => {
@@ -1115,9 +1581,10 @@ impl EwEngine {
                 Some(&target.germ),
                 range,
                 &flow,
-                &context,
+                &budget.context,
             );
             transport_time = transport_time.plus(watch.stop());
+            attempted += 1;
             match outcome {
                 Ok(result) => {
                     let boundary = Arc::new(result.boundary);
@@ -1144,6 +1611,15 @@ impl EwEngine {
                 }
                 Err(error) => {
                     use symbolica_amflow::Error as Flow;
+                    if matches!(error, Flow::Cancelled) {
+                        failure.expired = true;
+                        history.push(format!(
+                            "{rung:?} source {label} (cost {:.3}): stopped at the end of the \
+                             point's budget of {:?}",
+                            candidate.cost, self.options.escalation_budget
+                        ));
+                        break;
+                    }
                     let recoverable = matches!(
                         error,
                         Flow::Unsupported(_)
@@ -1153,18 +1629,39 @@ impl EwEngine {
                             | Flow::InsufficientPrecision { .. }
                             | Flow::InvalidInput(_)
                     );
+                    if matches!(error, Flow::Limit(_)) {
+                        limits += 1;
+                        limit_cost = limit_cost.min(candidate.cost);
+                    }
+                    if matches!(error, Flow::Accuracy(_)) {
+                        failure.accuracy = true;
+                    }
                     history.push(format!(
                         "{rung:?} source {label} (cost {:.3}): {error}",
                         candidate.cost
                     ));
                     if !recoverable {
+                        *spent = spent
+                            .plus(report.selection)
+                            .plus(conversion_time)
+                            .plus(transport_time);
                         return Err(error.into());
                     }
                 }
             }
         }
+        *spent = spent
+            .plus(report.selection)
+            .plus(conversion_time)
+            .plus(transport_time);
+        failure.only_limits = attempted > 0 && limits == attempted;
+        let what = if failure.expired {
+            "the point's budget ran out before a stored boundary could be transported to"
+        } else {
+            "no stored boundary could be transported to"
+        };
         Err(Error::Cache(format!(
-            "no stored boundary could be transported to (s, t, b) = {} of the {:?} family: {}",
+            "{what} (s, t, b) = {} of the {:?} family: {}",
             approximate(&target.point),
             target.family,
             history.join("; ")
@@ -1190,19 +1687,58 @@ impl EwEngine {
             .map_err(|message| Error::Unsupported(format!("checked transport: {message}")))
     }
 
+    /// Whether RustFlow's checked transport at `digits` could do better than the kernel
+    /// rungs whose failure is `failure`: it draws from the same bank, so it needs a
+    /// source within reach that holds the digits it requires, a kernel failure other than
+    /// step-budget exhaustion (its steps are dearer), and time left.
+    fn checked_can_help(
+        &self,
+        target: &Target,
+        digits: u32,
+        failure: &RungFailure,
+        budget: &Budget,
+    ) -> std::result::Result<(), String> {
+        if !self.options.checked_fallback {
+            return Err("the checked rung is disabled".into());
+        }
+        if budget.expired() {
+            return Err("the point's budget is exhausted".into());
+        }
+        if failure.no_candidates {
+            return Err(format!(
+                "no stored source lies within cost {} of the target",
+                self.options.max_cost
+            ));
+        }
+        if failure.only_limits {
+            return Err("every kernel transport exhausted its step budget".into());
+        }
+        let needed = digits + self.options.checked.source_margin_digits;
+        match self.candidates(target, needed, 1) {
+            Ok((found, hit, _)) if !found.is_empty() || hit.is_some() => Ok(()),
+            _ => Err(format!(
+                "no source within reach holds the {needed} digits the checked transport needs"
+            )),
+        }
+    }
+
     /// RustFlow's checked transport at `digits`.
     fn checked_transport(
         &self,
         target: &Target,
         digits: u32,
+        budget: &Budget,
         history: &mut Vec<String>,
+        spent: &mut StageTime,
     ) -> Result<Transported> {
         let evaluator = self.checked_evaluator()?;
         let mut report = self.empty_report(target, Rung::Checked);
         let watch = Stopwatch::start();
-        let outcome = evaluator.masters_at(target.family, &target.point, digits);
+        let outcome =
+            evaluator.masters_with_context(target.family, &target.point, digits, &budget.context);
         report.transport = watch.stop();
         let masters = outcome.inspect_err(|error| {
+            *spent = spent.plus(report.transport);
             history.push(format!("Checked at {digits} digits: {error}"));
         })?;
         let watch = Stopwatch::start();
@@ -1236,6 +1772,28 @@ impl EwEngine {
         if transported.report.rung == Rung::Hit
             || transported.boundary.accuracy.verified_digits() < policy.min_verified_digits
         {
+            return;
+        }
+        // Size of the record, estimated from its values' precision (values and errors).
+        let bytes: usize = transported
+            .boundary
+            .coefficients
+            .iter()
+            .flatten()
+            .map(|value| 2 * (value.re.prec() as usize / 8 + 16))
+            .sum::<usize>()
+            * 3
+            / 2;
+        if self.written_records.load(Ordering::Relaxed) >= policy.max_records
+            || self.written_bytes.load(Ordering::Relaxed) + bytes > policy.max_bytes
+        {
+            transported.report.write_back_error = Some(format!(
+                "write-back limit reached ({} records, {} bytes of at most {} and {})",
+                self.written_records.load(Ordering::Relaxed),
+                self.written_bytes.load(Ordering::Relaxed),
+                policy.max_records,
+                policy.max_bytes
+            ));
             return;
         }
         // Separation from the stored records (all digits, same mass ratio).
@@ -1272,6 +1830,8 @@ impl EwEngine {
             Ok(crate::cache::InsertOutcome::Kept) => {}
             Ok(_) => {
                 transported.report.inserted = true;
+                self.written_records.fetch_add(1, Ordering::Relaxed);
+                self.written_bytes.fetch_add(bytes, Ordering::Relaxed);
                 let info = self
                     .bank
                     .nearest_info(
@@ -1313,29 +1873,89 @@ impl EwEngine {
 
     /// The vector for `target` at the production rung (digits from the tightest
     /// tolerance of the points that need it), falling back to the higher rungs when it
-    /// fails.
-    fn obtain(&self, target: &Target, tolerance: f64) -> Result<Transported> {
+    /// fails, and finally, for a tolerance tighter than the base digits can serve, to
+    /// the kernel at its base digits (the point then reports the larger estimate).
+    fn obtain(&self, target: &Target, tolerance: f64, budget: &Budget) -> Result<Transported> {
         let mut history = Vec::new();
+        let mut spent = StageTime::default();
+        let mut failure = RungFailure::default();
         let kernel = KernelSettings {
             digits: self.production_digits(tolerance),
             ..self.options.kernel
         };
-        match self.kernel_transport(target, Rung::Kernel, &kernel, kernel.digits, &mut history) {
-            Ok(result) => Ok(result),
-            Err(error) => self
-                .escalate(target, kernel.digits + 2, &mut history)
-                .map_err(|_| error_with_history(error, &history)),
+        let first = match self.kernel_transport(
+            target,
+            Rung::Kernel,
+            &kernel,
+            kernel.digits,
+            budget,
+            &mut history,
+            &mut spent,
+            &mut failure,
+        ) {
+            Ok(result) => return Ok(result),
+            Err(error) => error,
+        };
+        let mut outcome = Err(first);
+        if !failure.expired && !failure.no_candidates {
+            outcome = self.escalate(
+                target,
+                kernel.digits + 2,
+                failure,
+                budget,
+                &mut history,
+                &mut spent,
+            );
+        } else if failure.no_candidates {
+            // The higher rungs need sources with more digits within the same reach: there
+            // are none.
+            history.push(
+                "KernelEscalated and Checked skipped: no source within reach at the \
+                 production digits"
+                    .into(),
+            );
+        }
+        if outcome.is_err()
+            && kernel.digits > self.options.kernel.digits
+            && (failure.accuracy || failure.no_candidates)
+            && !budget.expired()
+        {
+            // The tolerance asks for more digits than the sources and the kernel can
+            // give: return what the base rung gives, with its honest estimate.
+            let base = self.options.kernel;
+            let mut retry = RungFailure::default();
+            outcome = self.kernel_transport(
+                target,
+                Rung::Kernel,
+                &base,
+                base.digits,
+                budget,
+                &mut history,
+                &mut spent,
+                &mut retry,
+            );
+        }
+        match outcome {
+            Ok(mut result) => {
+                result.report.discarded = result.report.discarded.plus(spent);
+                Ok(result)
+            }
+            Err(error) => Err(error_with_history(error, &history)),
         }
     }
 
     /// The vector for `target` at a rung above the production one, with `digits` digits
     /// requested: the kernel at those digits (double-double while they fit, MPFR
-    /// beyond), then the checked transport.
+    /// beyond), then the checked transport when it can do better
+    /// ([`EwEngine::checked_can_help`]). `failure` is the failure of the rung below.
     fn escalate(
         &self,
         target: &Target,
         digits: u32,
+        below: RungFailure,
+        budget: &Budget,
         history: &mut Vec<String>,
+        spent: &mut StageTime,
     ) -> Result<Transported> {
         let digits = digits
             .min(self.options.escalation.digits)
@@ -1354,20 +1974,33 @@ impl EwEngine {
             }
         };
         // Sources need one digit more than requested (their own floor is propagated).
-        match self.kernel_transport(
+        let mut failure = RungFailure::default();
+        let error = match self.kernel_transport(
             target,
             Rung::KernelEscalated,
             &settings,
             digits + 1,
+            budget,
             history,
+            spent,
+            &mut failure,
         ) {
-            Ok(result) => Ok(result),
-            Err(error) => {
-                if self.options.checked_fallback {
-                    self.checked_transport(target, digits.max(16), history)
-                } else {
-                    Err(error)
-                }
+            Ok(result) => return Ok(result),
+            Err(error) => error,
+        };
+        // The checked rung reuses the bank: judge it by both kernel rungs' failures.
+        let combined = RungFailure {
+            no_candidates: below.no_candidates && failure.no_candidates,
+            only_limits: below.only_limits && (failure.only_limits || failure.no_candidates),
+            expired: below.expired || failure.expired,
+            accuracy: below.accuracy || failure.accuracy,
+        };
+        let checked_digits = digits.max(16);
+        match self.checked_can_help(target, checked_digits, &combined, budget) {
+            Ok(()) => self.checked_transport(target, checked_digits, budget, history, spent),
+            Err(reason) => {
+                history.push(format!("Checked skipped: {reason}"));
+                Err(error)
             }
         }
     }
@@ -1380,6 +2013,7 @@ impl EwEngine {
     /// # Errors
     /// As [`EwEngine::evaluate`] for the targets.
     pub fn cost_study(&self, point: &EwPoint, kernel: KernelSettings) -> Result<Vec<CostSample>> {
+        self.check_thread("EwEngine::cost_study")?;
         let flow = kernel.flow_options();
         let range = EpsilonRange::new(0, EPSILON_ORDERS as i32 - 1)?;
         let context = RunContext::default();
@@ -1436,9 +2070,12 @@ impl EwEngine {
     ///
     /// # Errors
     /// Per point: [`Error::InvalidInput`] for a tolerance that is not positive,
-    /// [`Error::Kinematics`] for a point on a singular surface, [`Error::Cache`] when no
-    /// stored boundary can serve one of its vectors at any rung. The outer result fails
-    /// only when the number of tolerances differs from the number of points.
+    /// [`Error::Kinematics`] for a point on a singular surface or outside
+    /// [`EngineOptions::supported_region`], [`Error::Cache`] when no stored boundary can
+    /// serve one of its vectors at any rung within the point's budget. The outer result
+    /// fails when the number of tolerances differs from the number of points, and with
+    /// [`Error::Unsupported`] when Symbolica is not licensed and the calling thread is not
+    /// the one that built the engine ([`EwEngine::owner_thread`]).
     pub fn evaluate(
         &self,
         points: &[EwPoint],
@@ -1451,6 +2088,7 @@ impl EwEngine {
                 points.len()
             )));
         }
+        self.check_thread("EwEngine::evaluate")?;
         let jobs: Vec<usize> = (0..points.len()).collect();
         let results = self.run(&jobs, |&p| {
             self.evaluate_point(&points[p], tolerances[p], Mode::Production)
@@ -1465,9 +2103,13 @@ impl EwEngine {
     /// escalation; for reference evaluations and calibration. The estimates' tolerance
     /// is infinite.
     ///
+    /// No time budget and no [`EngineOptions::supported_region`] apply, and snapped
+    /// points carry no [`EwEstimate::displacement`].
+    ///
     /// # Errors
-    /// [`Error::InvalidInput`] for invalid settings; per point as
-    /// [`EwEngine::evaluate`], without the higher rungs.
+    /// [`Error::InvalidInput`] for invalid settings, [`Error::Unsupported`] on the wrong
+    /// thread as for [`EwEngine::evaluate`]; per point as [`EwEngine::evaluate`], without
+    /// the higher rungs.
     pub fn evaluate_fixed(
         &self,
         points: &[EwPoint],
@@ -1475,6 +2117,7 @@ impl EwEngine {
         arithmetic: Arithmetic,
     ) -> Result<Vec<Result<EwEstimate>>> {
         kernel.flow_options().validate()?;
+        self.check_thread("EwEngine::evaluate_fixed")?;
         let jobs: Vec<usize> = (0..points.len()).collect();
         let results = self.run(&jobs, |&p| {
             self.evaluate_point(&points[p], f64::INFINITY, Mode::Fixed(kernel, arithmetic))
@@ -1489,6 +2132,93 @@ impl EwEngine {
                 "the tolerance must be positive, got {tolerance}"
             )));
         }
+        let Mode::Production = mode else {
+            return self.evaluate_at(point, tolerance, mode, &Budget::default());
+        };
+        if let Some(region) = &self.options.supported_region {
+            region.check(point)?;
+        }
+        let budget = self.budget();
+        let Some(described) = point.described() else {
+            return self.evaluate_at(point, tolerance, mode, &budget);
+        };
+        // The point evaluated differs from the one the input describes (snapped mass
+        // ratio, or an s + t + u inconsistency absorbed into s).
+        let cost = self.displacement_cost(point, &described);
+        let bound = DISPLACEMENT_SENSITIVITY * cost;
+        if bound <= DISPLACEMENT_BOUND_SHARE * tolerance {
+            let mut estimate = self.evaluate_at(point, tolerance - bound, mode, &budget)?;
+            estimate.tolerance = tolerance;
+            estimate.displacement = Displacement {
+                cost,
+                relative: bound,
+                evaluated: false,
+            };
+            estimate.met = estimate.relative_error() <= tolerance;
+            return Ok(estimate);
+        }
+        let reference = described
+            .check_physical_region()
+            .and_then(|()| self.evaluate_at(&described, tolerance, mode, &budget));
+        let mut estimate = self.evaluate_at(point, tolerance, mode, &budget)?;
+        estimate.displacement = match reference {
+            Ok(reference) => {
+                estimate.discarded = estimate.discarded.plus(reference.spent());
+                Displacement {
+                    cost,
+                    relative: gram_relative_difference(
+                        &estimate.projection.values,
+                        &reference.projection.values,
+                        described.point(),
+                    ) + reference.relative_error(),
+                    evaluated: true,
+                }
+            }
+            Err(error) => {
+                estimate.escalations.push(format!(
+                    "the described point could not be evaluated ({}): displacement taken as 100%",
+                    short(&error.to_string(), 200)
+                ));
+                Displacement {
+                    cost,
+                    relative: 1.0,
+                    evaluated: false,
+                }
+            }
+        };
+        estimate.met = estimate.relative_error() <= tolerance;
+        Ok(estimate)
+    }
+
+    /// Largest [`transport_cost`] between the crossed targets of `point` and of
+    /// `described`; infinite when some target lies in another cell.
+    fn displacement_cost(&self, point: &EwPoint, described: &EwPoint) -> f64 {
+        let (a, b) = (point.crossings(), described.crossings());
+        let mut cost = 0.0f64;
+        for (family, crossing) in NEEDED {
+            let set = self.singular(family);
+            match (set.cell(&a[crossing]), set.cell(&b[crossing])) {
+                (Ok(x), Ok(y)) if x == y => {
+                    cost = cost.max(transport_cost(
+                        &set.log_coordinates(&a[crossing]),
+                        &set.log_coordinates(&b[crossing]),
+                    ));
+                }
+                _ => return f64::INFINITY,
+            }
+        }
+        cost
+    }
+
+    /// The vectors and the projection of `point`, escalated to `tolerance` in
+    /// production mode, within `budget`.
+    fn evaluate_at(
+        &self,
+        point: &EwPoint,
+        tolerance: f64,
+        mode: Mode,
+        budget: &Budget,
+    ) -> Result<EwEstimate> {
         let crossed = point.crossings();
         let targets = NEEDED
             .iter()
@@ -1499,15 +2229,20 @@ impl EwEngine {
         let computed = self.run(&order, |&slot| {
             let target = &targets[slot];
             match mode {
-                Mode::Production => self.obtain(target, tolerance.min(1.0)),
+                Mode::Production => self.obtain(target, tolerance.min(1.0), budget),
                 Mode::Fixed(kernel, _) => {
                     let mut history = Vec::new();
+                    let mut spent = StageTime::default();
+                    let mut failure = RungFailure::default();
                     self.kernel_transport(
                         target,
                         Rung::Kernel,
                         &kernel,
                         kernel.digits,
+                        budget,
                         &mut history,
+                        &mut spent,
+                        &mut failure,
                     )
                 }
             }
@@ -1522,7 +2257,7 @@ impl EwEngine {
             .collect();
         let targets: Vec<&Target> = targets.iter().collect();
         match mode {
-            Mode::Production => self.finish(point, tolerance, &targets, slots),
+            Mode::Production => self.finish(point, tolerance, &targets, slots, budget),
             Mode::Fixed(_, arithmetic) => {
                 let watch = Stopwatch::start();
                 let projected = self.project(point, &slots, arithmetic)?;
@@ -1534,6 +2269,7 @@ impl EwEngine {
                     Vec::new(),
                     watch.stop(),
                     1,
+                    StageTime::default(),
                 ))
             }
         }
@@ -1553,20 +2289,22 @@ impl EwEngine {
             .evaluate(point.point(), point.mv2(), &masters, arithmetic)
     }
 
-    /// Project and escalate until the tolerance is met or the ladder ends.
+    /// Project and escalate until the tolerance is met, the ladder ends or the point's
+    /// budget runs out.
     fn finish(
         &self,
         point: &EwPoint,
         tolerance: f64,
         targets: &[&Target],
         mut slots: Vec<Transported>,
+        budget: &Budget,
     ) -> Result<EwEstimate> {
         let mut escalations = Vec::new();
         let mut arithmetic = Arithmetic::Double;
         let mut projection_time = StageTime::default();
         let mut projections = 0usize;
         let mut exhausted = [false; SLOTS];
-        let started = std::time::Instant::now();
+        let mut discarded = StageTime::default();
         let projected = loop {
             let watch = Stopwatch::start();
             let projected = self.project(point, &slots, arithmetic)?;
@@ -1595,7 +2333,7 @@ impl EwEngine {
             if projected.master_relative_error <= tolerance / 2.0 {
                 break projected;
             }
-            if started.elapsed() > self.options.escalation_budget {
+            if budget.expired() {
                 escalations.push(format!(
                     "escalation budget of {:?} exhausted",
                     self.options.escalation_budget
@@ -1619,13 +2357,37 @@ impl EwEngine {
                     self.options.escalation.digits,
                 );
             let mut history = Vec::new();
+            let mut spent = StageTime::default();
             let outcome = match current.rung {
-                Rung::Hit | Rung::Kernel => self.escalate(targets[slot], digits, &mut history),
-                Rung::KernelEscalated if self.options.checked_fallback => {
-                    self.checked_transport(targets[slot], digits.max(16), &mut history)
+                Rung::Hit | Rung::Kernel => self.escalate(
+                    targets[slot],
+                    digits,
+                    RungFailure::default(),
+                    budget,
+                    &mut history,
+                    &mut spent,
+                ),
+                Rung::KernelEscalated => {
+                    let checked_digits = digits.max(16);
+                    match self.checked_can_help(
+                        targets[slot],
+                        checked_digits,
+                        &RungFailure::default(),
+                        budget,
+                    ) {
+                        Ok(()) => self.checked_transport(
+                            targets[slot],
+                            checked_digits,
+                            budget,
+                            &mut history,
+                            &mut spent,
+                        ),
+                        Err(reason) => Err(Error::Cache(format!("Checked skipped: {reason}"))),
+                    }
                 }
                 _ => Err(Error::Cache("no further rung".into())),
             };
+            discarded = discarded.plus(spent);
             match outcome {
                 Ok(better) => {
                     escalations.push(format!(
@@ -1637,10 +2399,13 @@ impl EwEngine {
                         better.report.rung,
                         better.report.verified_digits
                     ));
-                    // Keep the more accurate of the two.
+                    // Keep the more accurate of the two; the other one's work is
+                    // discarded.
                     if better.report.largest_error < slots[slot].report.largest_error {
+                        discarded = discarded.plus(slots[slot].report.spent());
                         slots[slot] = better;
                     } else {
+                        discarded = discarded.plus(better.report.spent());
                         exhausted[slot] = true;
                     }
                 }
@@ -1661,6 +2426,7 @@ impl EwEngine {
             escalations,
             projection_time,
             projections,
+            discarded,
         ))
     }
 
@@ -1674,6 +2440,7 @@ impl EwEngine {
         escalations: Vec<String>,
         projection_time: StageTime,
         projections: usize,
+        discarded: StageTime,
     ) -> EwEstimate {
         let rung = slots
             .iter()
@@ -1699,13 +2466,24 @@ impl EwEngine {
             projection_time,
             projections,
             projection: projected,
+            discarded,
+            displacement: Displacement::default(),
         }
     }
 }
 
 fn error_with_history(error: Error, history: &[String]) -> Error {
     match error {
-        Error::Cache(_) => Error::Cache(history.join("; ")),
+        Error::Cache(message) => {
+            let joined = history.join("; ");
+            if joined.is_empty() {
+                Error::Cache(message)
+            } else if message.contains("budget") && !joined.contains("budget") {
+                Error::Cache(format!("{message}; {joined}"))
+            } else {
+                Error::Cache(joined)
+            }
+        }
         other => other,
     }
 }
@@ -1763,7 +2541,9 @@ mod tests {
                             {
                                 continue;
                             }
-                            if info.point[2] == target.point[2] {
+                            if (info.point[2].to_f64() - target.point[2].to_f64()).abs()
+                                <= engine.options.mass_ratio_tolerance
+                            {
                                 same.push((cost, id));
                             } else {
                                 other.push((cost, id));

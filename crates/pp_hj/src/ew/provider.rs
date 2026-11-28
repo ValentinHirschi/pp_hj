@@ -22,22 +22,32 @@
 //! The provider owns an [`EwEngine`] and the boson masses of the [`Parameters`] it was
 //! built with; the Higgs mass is the batch's `mh2` (which [`MatrixElement`] takes from the
 //! same parameters). For each point of a [`KinematicsBatch`] it builds the exact point
-//! with [`EwPoint::from_invariants`] (the batch's `t` and `u` are kept, so soft and
-//! collinear points are not degraded by `u = mH^2 - s - t`), snapping `mH^2 / mV^2` to the
-//! nearest stored ratio within [`EngineOptions::mass_ratio_tolerance`] and transporting in
-//! `b` otherwise. [`SnapConvention::KeepST`] instead keeps `s` and `t` as the old code
-//! did ([`EwPoint::from_rationals`]).
+//! with [`EwPoint::from_invariants`]: the batch's `t` and `u` are kept, so soft and
+//! collinear points are not degraded by `u = mH^2 - s - t`, and by default
+//! ([`SnapConvention::Exact`]) the mass ratio is the requested one exactly, the kernel
+//! transporting in `b` from sources at the nearest stored ratio. The snapping conventions
+//! [`SnapConvention::KeepTU`] and [`SnapConvention::KeepST`] (the old code's, through
+//! [`EwPoint::from_rationals`]) reproduce numbers computed at the stored ratio; the
+//! engine then adds the effect of the snapping to its estimate.
+//!
+//! # Threads
+//!
+//! Without a Symbolica licence the provider can only be called from the thread that
+//! built its engine ([`EwProvider::thread_affinity`]); on any other thread every method
+//! that evaluates returns [`Error::Unsupported`] instead of letting Symbolica abort the
+//! process.
 //!
 //! [`MatrixElement`]: crate::matrix_element::MatrixElement
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::thread::ThreadId;
 
 use symbolica::domains::rational::Rational;
 
 use super::engine::{EngineOptions, EwEngine, EwEstimate, SnapConvention};
 use super::transport::EwPoint;
-use crate::cache::{PointBank, default_bank_dir};
+use crate::cache::{LoadReport, PointBank, default_banks};
 use crate::kinematics::KinematicsBatch;
 use crate::matrix_element::{EstimatedFormFactors, FormFactorProvider};
 use crate::params::Parameters;
@@ -49,22 +59,29 @@ pub struct EwProvider {
     engine: Arc<EwEngine>,
     mw2: f64,
     mz2: f64,
+    sources: Arc<Vec<LoadReport>>,
 }
 
 impl EwProvider {
-    /// A provider on the bank shipped with the repository ([`default_bank_dir`]: the
-    /// `PP_HJ_CACHE_DIR` variable or `data/cache` of the source tree; every `*.pphj`
-    /// file there is loaded, so the full legacy banks can simply be added to it).
+    /// A provider on the banks every computation should use
+    /// ([`crate::cache::default_banks`]): every `*.pphj` file of the directory named by
+    /// `PP_HJ_CACHE_DIR` (where downloaded banks such as the converted grid of the old
+    /// code, and banks grown by earlier runs, belong) merged with the shipped bank
+    /// embedded in the library. What was loaded is listed by [`EwProvider::sources`].
     ///
     /// # Errors
-    /// [`Error::Cache`] or [`Error::Io`] when the bank cannot be loaded, and as
-    /// [`EwEngine::new`].
+    /// [`Error::Cache`], [`Error::InvalidInput`] or [`Error::Io`] when a bank cannot be
+    /// loaded, and as [`EwEngine::new`].
     pub fn new(parameters: &Parameters, options: EngineOptions) -> Result<Self> {
-        Self::from_bank_files(parameters, &[default_bank_dir()], options)
+        let banks = default_banks(&[])?;
+        let mut provider = Self::from_bank(parameters, Arc::new(banks.bank), options)?;
+        provider.sources = Arc::new(banks.sources);
+        Ok(provider)
     }
 
     /// A provider on the bank files or directories given (directories contribute every
-    /// `*.pphj` file they hold), loaded lazily into one [`PointBank`].
+    /// `*.pphj` file they hold), loaded lazily into one [`PointBank`]. Neither
+    /// `PP_HJ_CACHE_DIR` nor the embedded bank is added.
     ///
     /// # Errors
     /// As [`EwProvider::new`]; [`Error::InvalidInput`] for an empty list.
@@ -79,15 +96,34 @@ impl EwProvider {
             ));
         }
         let bank = PointBank::new();
+        let mut sources = Vec::new();
         for path in paths {
             let path = path.as_ref();
             if path.is_dir() {
-                bank.load_dir(path)?;
+                sources.extend(bank.load_dir(path)?);
             } else {
-                bank.load(path)?;
+                sources.push(bank.load(path)?);
             }
         }
-        Self::from_bank(parameters, Arc::new(bank), options)
+        let mut provider = Self::from_bank(parameters, Arc::new(bank), options)?;
+        provider.sources = Arc::new(sources);
+        Ok(provider)
+    }
+
+    /// A provider on [`crate::cache::default_banks`] with `explicit` bank files or
+    /// directories loaded first.
+    ///
+    /// # Errors
+    /// As [`EwProvider::new`].
+    pub fn with_default_banks(
+        parameters: &Parameters,
+        explicit: &[PathBuf],
+        options: EngineOptions,
+    ) -> Result<Self> {
+        let banks = default_banks(explicit)?;
+        let mut provider = Self::from_bank(parameters, Arc::new(banks.bank), options)?;
+        provider.sources = Arc::new(banks.sources);
+        Ok(provider)
     }
 
     /// A provider on an existing bank (shared, e.g. with other providers or a writer).
@@ -111,12 +147,26 @@ impl EwProvider {
             engine,
             mw2: parameters.mw() * parameters.mw(),
             mz2: parameters.mz() * parameters.mz(),
+            sources: Arc::new(Vec::new()),
         }
     }
 
     /// The engine.
     pub fn engine(&self) -> &Arc<EwEngine> {
         &self.engine
+    }
+
+    /// The bank files and buffers this provider's constructor loaded (empty for
+    /// [`EwProvider::from_bank`] and [`EwProvider::with_engine`]).
+    pub fn sources(&self) -> &[LoadReport] {
+        &self.sources
+    }
+
+    /// Without a Symbolica licence, the only thread that may call this provider (the one
+    /// that built its engine); `None` when any thread may. A caller that runs providers
+    /// on a pool of threads must call this one on that thread instead.
+    pub fn thread_affinity(&self) -> Option<ThreadId> {
+        self.engine.owner_thread()
     }
 
     /// `mV^2` in GeV^2 of the boson of `contribution`.
@@ -152,6 +202,9 @@ impl EwProvider {
         let convention = self.engine.options().snap_convention;
         Ok((0..batch.len())
             .map(|i| match convention {
+                SnapConvention::Exact => EwPoint::from_invariants(
+                    batch.s[i], batch.t[i], batch.u[i], batch.mh2, mv2, 0.0,
+                ),
                 SnapConvention::KeepTU => EwPoint::from_invariants(
                     batch.s[i], batch.t[i], batch.u[i], batch.mh2, mv2, tolerance,
                 ),
@@ -178,7 +231,8 @@ impl EwProvider {
     /// individually.
     ///
     /// # Errors
-    /// As [`EwProvider::points`] and [`EwEngine::evaluate`].
+    /// As [`EwProvider::points`] and [`EwEngine::evaluate`] (including
+    /// [`Error::Unsupported`] on a thread other than [`EwProvider::thread_affinity`]).
     pub fn evaluate(
         &self,
         contribution: Contribution,
@@ -267,23 +321,42 @@ impl FormFactorProvider<f64> for EwProvider {
     /// The form factors with the engine's estimate of the amplitude's relative error in
     /// the helicity-summed Gram norm, escalating per point until `tolerance` is met or
     /// the ladder ends (then the best value with its larger estimate). A point for which
-    /// no value can be produced fails the batch with an error naming it.
+    /// no value can be produced fails the batch with an error naming it; use
+    /// [`FormFactorProvider::form_factors_estimated_per_point`] to keep the others.
     fn form_factors_estimated(
         &self,
         contribution: Contribution,
         points: &KinematicsBatch<f64>,
         tolerance: &[f64],
     ) -> Result<Vec<EstimatedFormFactors<f64>>> {
-        self.evaluate(contribution, points, tolerance)?
+        self.form_factors_estimated_per_point(contribution, points, tolerance)?
             .into_iter()
             .enumerate()
-            .map(|(index, result)| {
-                let estimate = result.map_err(|e| at_point(index, e))?;
-                Ok(EstimatedFormFactors {
+            .map(|(index, result)| result.map_err(|e| at_point(index, e)))
+            .collect()
+    }
+
+    /// One result per point from a single evaluation of the batch: a point for which no
+    /// value can be produced (invalid kinematics, outside the supported region, beyond
+    /// the bank's reach) fails alone. The outer `Err` is returned only for a tolerance
+    /// list of the wrong length, a contribution other than `EwW` and `EwZ`, mismatched
+    /// batch columns, or a call from a thread other than [`EwProvider::thread_affinity`]
+    /// without a Symbolica licence.
+    fn form_factors_estimated_per_point(
+        &self,
+        contribution: Contribution,
+        points: &KinematicsBatch<f64>,
+        tolerance: &[f64],
+    ) -> Result<Vec<Result<EstimatedFormFactors<f64>>>> {
+        Ok(self
+            .evaluate(contribution, points, tolerance)?
+            .into_iter()
+            .map(|result| {
+                result.map(|estimate| EstimatedFormFactors {
                     relative_error: estimate.relative_error(),
                     form_factors: estimate.form_factors,
                 })
             })
-            .collect()
+            .collect())
     }
 }

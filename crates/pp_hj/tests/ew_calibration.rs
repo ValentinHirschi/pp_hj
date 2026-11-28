@@ -16,7 +16,6 @@
 use std::sync::Arc;
 
 use symbolica::domains::float::{Complex, Float, RealLike};
-use symbolica::domains::rational::Rational;
 
 use pp_hj::cache::PointBank;
 use pp_hj::ew::engine::{EngineOptions, EwEngine, KernelSettings};
@@ -125,9 +124,8 @@ fn error_estimates_bound_the_true_error() {
             .unwrap()
             .get(0);
         for (boson, mv) in [("W", parameters.mw()), ("Z", parameters.mz())] {
-            let r = |x: f64| Rational::try_from(x).unwrap();
-            points
-                .push(EwPoint::from_rationals(r(k.s), r(k.t), r(k.mh2), r(mv * mv), 1e-6).unwrap());
+            // The production convention: the exact mass ratio, t and u as given.
+            points.push(EwPoint::from_invariants(k.s, k.t, k.u, k.mh2, mv * mv, 0.0).unwrap());
             labels.push((row, boson, k.s, k.t, k.u));
         }
     }

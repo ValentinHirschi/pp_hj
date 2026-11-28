@@ -135,13 +135,20 @@ fn check_sa_from_the_shipped_bank() {
         let estimate = evaluate(&engine, &check_sa(mv), 1e-13);
         let deviation = worst(&estimate, reference);
         println!(
-            "check_sa mV = {mv}: deviation {deviation:.2e}, estimate {:.2e}, rung {:?}, {:.3} CPU-s",
-            estimate.relative_error(),
+            "check_sa mV = {mv}: deviation {deviation:.2e}, estimate {:.2e} (evaluation) + {:.2e} \
+             (mass-ratio snapping, cost {:.2e}), rung {:?}, {:.3} CPU-s",
+            estimate.projection.relative_error,
+            estimate.displacement.relative,
+            estimate.displacement.cost,
             estimate.rung,
             estimate.cpu_seconds()
         );
         assert!(deviation < 1e-12, "{deviation}");
-        assert!(estimate.met && estimate.relative_error() <= 1e-13);
+        // The old code's point is snapped: the evaluation meets the tolerance, and the
+        // snapping shift relative to the requested masses is reported on top.
+        assert!(estimate.projection.relative_error <= 1e-13);
+        assert!(estimate.displacement.evaluated && estimate.displacement.relative > 1e-10);
+        assert!(!estimate.met);
         assert!(estimate.rung <= Rung::KernelEscalated);
     }
 }
@@ -179,7 +186,7 @@ fn check_sa_from_the_native_seeds_only() {
                 .collect::<Vec<_>>()
         );
         assert!(deviation < 1e-12, "{deviation}");
-        assert!(estimate.met);
+        assert!(estimate.projection.relative_error <= 1e-13);
         // Every vector came from a 40-digit native seed.
         assert!(
             estimate
@@ -423,7 +430,7 @@ fn bose_mirror_relations_hold() {
     ];
     for (s, t, mv) in cases {
         let u = MH * MH - s - t;
-        let point = EwPoint::from_invariants(s, t, u, MH * MH, mv * mv, 1e-6).unwrap();
+        let point = EwPoint::from_invariants(s, t, u, MH * MH, mv * mv, 0.0).unwrap();
         let mirror = point.mirrored();
         let results = engine
             .evaluate(&[point.clone(), mirror], &[1e-12, 1e-12])
@@ -469,7 +476,7 @@ fn licensed_threads_give_identical_numbers() {
         .iter()
         .flat_map(|&(s, t)| {
             [MW_LEGACY, MZ].map(|mv| {
-                EwPoint::from_invariants(s, t, MH * MH - s - t, MH * MH, mv * mv, 1e-6).unwrap()
+                EwPoint::from_invariants(s, t, MH * MH - s - t, MH * MH, mv * mv, 0.0).unwrap()
             })
         })
         .collect();
@@ -508,15 +515,16 @@ fn licensed_threads_give_identical_numbers() {
 }
 
 /// Runs in a child process without `SYMBOLICA_LICENSE` (see
-/// `unlicensed_symbolica_is_clamped_to_one_thread`); skipped otherwise.
+/// `unlicensed_symbolica_runs_on_one_thread`); skipped otherwise.
 #[test]
-#[ignore = "child of unlicensed_symbolica_is_clamped_to_one_thread"]
+#[ignore = "child of unlicensed_symbolica_runs_on_one_thread"]
 fn unlicensed_child() {
     if std::env::var("PPHJ_UNLICENSED_CHILD").is_err() {
         return;
     }
     assert!(!LicenseManager::is_licensed());
-    // More threads than the restricted instance allows: clamped, with a warning.
+    // More threads than the restricted instance allows: clamped, with a warning, and
+    // the calling thread owns the engine.
     let engine = EwEngine::new(
         Arc::new(shipped_bank()),
         EngineOptions {
@@ -527,31 +535,115 @@ fn unlicensed_child() {
     .unwrap();
     assert_eq!(engine.threads(), 1);
     assert_eq!(engine.warnings().len(), 1);
+    assert_eq!(engine.owner_thread(), Some(std::thread::current().id()));
+    assert!(engine.usable_here());
     let points = [check_sa(MW_LEGACY), check_sa(MZ)];
     let results = engine.evaluate(&points, &[1e-13, 1e-13]).unwrap();
     for (result, reference) in results.iter().zip([&CHECK_SA_W, &CHECK_SA_Z]) {
         assert!(worst(result.as_ref().unwrap(), reference) < 1e-12);
     }
-    // One thread as requested.
-    let single = EwEngine::new(
-        Arc::new(shipped_bank()),
-        EngineOptions {
-            threads: 1,
-            ..EngineOptions::default()
-        },
-    )
-    .unwrap();
+    // One thread as requested: no warning.
+    let single = Arc::new(
+        EwEngine::new(
+            Arc::new(shipped_bank()),
+            EngineOptions {
+                threads: 1,
+                ..EngineOptions::default()
+            },
+        )
+        .unwrap(),
+    );
     assert!(single.warnings().is_empty());
     let again = single.evaluate(&points[..1], &[1e-13]).unwrap();
     assert!(worst(again[0].as_ref().unwrap(), &CHECK_SA_W) < 1e-12);
     println!("unlicensed child: clamped to one thread and reproduced check_sa");
+
+    // Another thread: every evaluating entry point returns Error::Unsupported instead
+    // of touching Symbolica (which would abort the process), and so does building a
+    // second engine there.
+    let shared = single.clone();
+    let point = check_sa(MZ);
+    // Parameters are derived symbolically: build them on this thread.
+    let provider = EwProvider::with_engine(&Parameters::legacy_param_card(), single.clone());
+    let refused = std::thread::spawn(move || {
+        assert!(!shared.usable_here());
+        let evaluate = shared.evaluate(std::slice::from_ref(&point), &[1e-6]);
+        let fixed = shared.evaluate_fixed(
+            std::slice::from_ref(&point),
+            shared.options().kernel,
+            Arithmetic::Double,
+        );
+        let study = shared.cost_study(&point, shared.options().kernel);
+        let another = EwEngine::new(Arc::new(PointBank::new()), EngineOptions::default());
+        assert_eq!(provider.thread_affinity(), shared.owner_thread());
+        let points =
+            KinematicsBatch::from_s_t(vec![CHECK_SA_S], vec![CHECK_SA_T], MH * MH).unwrap();
+        let per_point =
+            provider.form_factors_estimated_per_point(Contribution::EwW, &points, &[1e-6]);
+        let messages: Vec<String> = [
+            evaluate.map(|_| ()),
+            fixed.map(|_| ()),
+            study.map(|_| ()),
+            another.map(|_| ()),
+            per_point.map(|_| ()),
+        ]
+        .into_iter()
+        .map(|result| match result {
+            Err(Error::Unsupported(message)) => message,
+            other => panic!("expected Error::Unsupported, got {other:?}"),
+        })
+        .collect();
+        messages
+    })
+    .join()
+    .expect("the other thread returns errors instead of aborting");
+    for message in &refused {
+        assert!(
+            message.contains("SYMBOLICA_LICENSE") && message.contains("one thread"),
+            "{message}"
+        );
+    }
+    println!(
+        "unlicensed child: another thread got {} errors",
+        refused.len()
+    );
+
+    // MatrixElement with a private pool calls the providers inside the pool for large
+    // batches: the batch fails with an error, the process does not abort.
+    let parameters = Parameters::legacy_param_card();
+    let provider = Arc::new(EwProvider::with_engine(&parameters, single.clone()));
+    let matrix = MatrixElement::new(parameters)
+        .with_provider(Contribution::EwW, provider.clone())
+        .with_provider(Contribution::EwZ, provider)
+        .with_threads(2)
+        .unwrap();
+    let n = 64;
+    let s: Vec<f64> = (0..n).map(|i| 4.0e5 + 1.0e3 * i as f64).collect();
+    let t: Vec<f64> = s.iter().map(|s| -0.3 * s).collect();
+    let batch = KinematicsBatch::from_s_t(s, t, MH * MH).unwrap();
+    let outcome = matrix.evaluate(
+        &[Term::ew_squared()],
+        &batch,
+        AlphaS::Reference,
+        HelicitySelection::Summed,
+    );
+    match outcome {
+        Err(error) => println!("unlicensed child: MatrixElement with 2 threads: {error}"),
+        Ok(_) => println!("unlicensed child: MatrixElement with 2 threads evaluated"),
+    }
+    println!("unlicensed child: no abort");
 }
 
-/// Without a Symbolica licence the engine must neither abort the process (an
-/// unlicensed Symbolica aborts when a second thread uses it) nor fail: it clamps to
-/// one thread. Tested in a child process of this test binary.
+/// Without a Symbolica licence the engine must never abort the process (an unlicensed
+/// Symbolica aborts when a second thread uses it): it clamps to one thread, evaluates on
+/// the thread that built it, and returns `Error::Unsupported` on any other thread.
+/// Tested in a child process of this test binary with a private Symbolica lock
+/// directory, so that unlicensed processes of other users of the account do not
+/// interfere.
 #[test]
-fn unlicensed_symbolica_is_clamped_to_one_thread() {
+fn unlicensed_symbolica_runs_on_one_thread() {
+    let locks = std::env::temp_dir().join(format!("pp_hj_ew_locks_{}", std::process::id()));
+    std::fs::create_dir_all(&locks).unwrap();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -564,12 +656,18 @@ fn unlicensed_symbolica_is_clamped_to_one_thread() {
         .env_remove("SYMBOLICA_LICENSE")
         .env("PPHJ_UNLICENSED_CHILD", "1")
         .env("SYMBOLICA_HIDE_BANNER", "1")
+        .env("SYMBOLICA_LOCK_DIR", &locks)
         .output()
         .unwrap();
+    let _ = std::fs::remove_dir_all(&locks);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
+    println!("{stdout}");
     assert!(
-        output.status.success() && stdout.contains("unlicensed child: clamped to one thread"),
+        output.status.success()
+            && stdout.contains("unlicensed child: clamped to one thread")
+            && stdout.contains("another thread got 5 errors")
+            && stdout.contains("unlicensed child: no abort"),
         "child failed ({:?}):\n{stdout}\n{stderr}",
         output.status
     );
@@ -595,7 +693,7 @@ fn grown_bank_serves_later_evaluations() {
     .unwrap();
     let (s, t) = (3.3e5, -1.1e5);
     let first =
-        EwPoint::from_invariants(s, t, MH * MH - s - t, MH * MH, MW_LEGACY * MW_LEGACY, 1e-6)
+        EwPoint::from_invariants(s, t, MH * MH - s - t, MH * MH, MW_LEGACY * MW_LEGACY, 0.0)
             .unwrap();
     let written = evaluate(&writer, &first, 1e-8);
     let inserted = written.transports.iter().filter(|t| t.inserted).count();
@@ -637,7 +735,7 @@ fn grown_bank_serves_later_evaluations() {
         MH * MH - s2 - t2,
         MH * MH,
         MW_LEGACY * MW_LEGACY,
-        1e-6,
+        0.0,
     )
     .unwrap();
     let grown = evaluate(&reader, &neighbour, 1e-8);
@@ -1042,15 +1140,18 @@ fn compare_with_old_code_in_the_root6_chamber(decide: bool) {
                 "s={:e} t={:e} {boson}: max |value/old - 1| = {worst:.2e}; estimate {:.1e}; {:.3} CPU-s; rung {:?}",
                 point.s,
                 point.t,
-                estimate.relative_error(),
+                estimate.projection.relative_error,
                 estimate.cpu_seconds(),
                 estimate.rung
             );
+            // The comparison is at the old code's snapped point, so the error of the
+            // evaluation there is what counts (not the snapping shift to the requested
+            // masses, which the estimate adds on top).
             // Where the old code differs by more than ten times the estimate (and beyond the
             // digits it prints), decide with a much more precise evaluation of pp_hj
             // (MPFR kernel at 24 digits, or 22/20 where the sources do not allow 24,
             // 320-bit projection): pp_hj must agree with it within its estimate.
-            if decide && worst > (10.0 * estimate.relative_error()).max(1e-14) {
+            if decide && worst > (10.0 * estimate.projection.relative_error).max(1e-14) {
                 let mut reference = None;
                 for digits in [24, 22, 20] {
                     let attempt = engine
@@ -1107,7 +1208,7 @@ fn compare_with_old_code_in_the_root6_chamber(decide: bool) {
                      largest component {ours:.2e}; old code vs precise: largest component {old_vs_reference:.2e}",
                     reference.relative_error()
                 );
-                assert!(gram <= estimate.relative_error() + reference.relative_error());
+                assert!(gram <= estimate.projection.relative_error + reference.relative_error());
                 // Per form factor, the absolute bounds hold as well.
                 for i in 0..4 {
                     let value = &estimate.projection.values[i];
@@ -1131,4 +1232,478 @@ fn compare_with_old_code_in_the_root6_chamber(decide: bool) {
     }
     assert!(root6 >= 16, "{root6} evaluations in the root-6 chamber");
     assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// W mass of the default parameter card.
+const MW_DEFAULT: f64 = 80.385;
+
+/// The verifier's hard points: outside the supported region they fail at once; with the
+/// region check off, and at an absurd tolerance, a point returns within its budget plus
+/// one kernel chart; next to the root-6 branch surface, where no source lies within
+/// reach, the higher rungs are skipped instead of burning minutes.
+#[test]
+fn hard_points_return_within_the_budget() {
+    use std::time::{Duration, Instant};
+    let mh2 = MH * MH;
+    let mw2 = MW_DEFAULT * MW_DEFAULT;
+    let budget = Duration::from_secs(10);
+    // Slack for the last kernel chart (MPFR charts take up to a few seconds) and the
+    // final projection on a loaded host.
+    let slack = Duration::from_secs(20);
+    let unchecked = EwEngine::new(
+        Arc::new(shipped_bank()),
+        EngineOptions {
+            threads: threads(),
+            escalation_budget: budget,
+            supported_region: None,
+            ..EngineOptions::default()
+        },
+    )
+    .unwrap();
+    // Collinear u = -1e-4 GeV^2 at s = 4e6 GeV^2 (556-662 s in round 2).
+    let (s, u) = (4.0e6, -1.0e-4);
+    let collinear = EwPoint::from_invariants(s, mh2 - s - u, u, mh2, mw2, 0.0).unwrap();
+    let started = Instant::now();
+    let refused = shipped_engine()
+        .evaluate(std::slice::from_ref(&collinear), &[1e-6])
+        .unwrap()
+        .pop()
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert!(
+        matches!(&refused, Err(Error::Kinematics(m)) if m.contains("collinear")),
+        "{refused:?}"
+    );
+    assert!(elapsed < Duration::from_millis(200), "{elapsed:?}");
+    let started = Instant::now();
+    let outcome = unchecked
+        .evaluate(std::slice::from_ref(&collinear), &[1e-6])
+        .unwrap()
+        .pop()
+        .unwrap();
+    let elapsed = started.elapsed();
+    println!(
+        "collinear u = -1e-4 at s = 4e6 without the region check: {:.1} s wall, {}",
+        elapsed.as_secs_f64(),
+        match &outcome {
+            Ok(e) => format!(
+                "value with estimate {:.2e}, met {}, {:.1} CPU-s including {:.1} discarded",
+                e.relative_error(),
+                e.met,
+                e.cpu_seconds(),
+                e.discarded.cpu_seconds()
+            ),
+            Err(error) => format!(
+                "error: {}",
+                &error.to_string()[..200.min(error.to_string().len())]
+            ),
+        }
+    );
+    assert!(elapsed <= budget + slack, "{elapsed:?}");
+    if let Err(error) = &outcome {
+        assert!(
+            matches!(error, Error::Cache(m) if m.contains("budget")),
+            "{error}"
+        );
+    }
+    // Within 1e-12 of the root-6 branch surface |t| = (4 - b) mV^2 at s = 1e6 GeV^2
+    // (72-79 s to an error in round 2, all of it in the checked rung).
+    let b = mh2 / mw2;
+    for side in [1.0 + 1e-12, 1.0 - 1e-12] {
+        let s = 1.0e6;
+        let t = -(4.0 - b) * mw2 * side;
+        let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mw2, 0.0).unwrap();
+        let started = Instant::now();
+        let outcome = shipped_engine()
+            .evaluate(std::slice::from_ref(&point), &[1e-6])
+            .unwrap()
+            .pop()
+            .unwrap();
+        let elapsed = started.elapsed();
+        println!(
+            "root-6 surface (1 {:+.0e}): {:.2} s wall, {}",
+            side - 1.0,
+            elapsed.as_secs_f64(),
+            match &outcome {
+                Ok(e) => format!("value with estimate {:.2e}", e.relative_error()),
+                Err(error) => format!(
+                    "error: {}",
+                    &error.to_string()[..160.min(error.to_string().len())]
+                ),
+            }
+        );
+        assert!(elapsed < Duration::from_secs(15), "{elapsed:?}");
+        if let Err(error) = &outcome {
+            let message = error.to_string();
+            assert!(
+                message.contains("Checked skipped") || message.contains("skipped"),
+                "{message}"
+            );
+        }
+    }
+    // An absurd tolerance at check_sa (131 s in round 2): the best value, not an error.
+    let tight = EwEngine::new(
+        Arc::new(shipped_bank()),
+        EngineOptions {
+            threads: threads(),
+            escalation_budget: budget,
+            ..EngineOptions::default()
+        },
+    )
+    .unwrap();
+    let point = EwPoint::from_invariants(
+        CHECK_SA_S,
+        CHECK_SA_T,
+        mh2 - CHECK_SA_S - CHECK_SA_T,
+        mh2,
+        mw2,
+        0.0,
+    )
+    .unwrap();
+    for tolerance in [1e-300, 1e-40] {
+        let started = Instant::now();
+        let estimate = evaluate(&tight, &point, tolerance);
+        let elapsed = started.elapsed();
+        println!(
+            "check_sa at tolerance {tolerance:e}: {:.1} s wall, estimate {:.2e}, met {}, {} escalations, \
+             {:.1} CPU-s ({:.1} discarded)",
+            elapsed.as_secs_f64(),
+            estimate.relative_error(),
+            estimate.met,
+            estimate.escalations.len(),
+            estimate.cpu_seconds(),
+            estimate.discarded.cpu_seconds()
+        );
+        assert!(!estimate.met);
+        assert!(estimate.relative_error() < 1e-12);
+        assert!(elapsed <= budget + slack, "{elapsed:?}");
+    }
+}
+
+/// One unservable point in a batch fails alone: the per-point method evaluates the
+/// batch once and returns one result per point.
+#[test]
+fn per_point_results_keep_the_servable_points() {
+    let mh2 = MH * MH;
+    let provider = EwProvider::with_engine(&Parameters::default(), shipped_engine());
+    let s = vec![4.0e5, 1.0e6, 4.0e6, 9.0e5];
+    let mut t = vec![-1.0e5, -3.0e5, 0.0, -4.0e5];
+    t[2] = mh2 - s[2] + 1.0e-4; // u = -1e-4: outside the supported region
+    let u: Vec<f64> = s.iter().zip(&t).map(|(s, t)| mh2 - s - t).collect();
+    let batch = KinematicsBatch::from_s_t_u(s, t, u, mh2).unwrap();
+    let tolerance = vec![1e-6; 4];
+    let started = std::time::Instant::now();
+    let results = provider
+        .form_factors_estimated_per_point(Contribution::EwW, &batch, &tolerance)
+        .unwrap();
+    println!(
+        "per-point batch of 4 with one unservable point: {:.2} s",
+        started.elapsed().as_secs_f64()
+    );
+    assert_eq!(results.len(), 4);
+    for (index, result) in results.iter().enumerate() {
+        match (index, result) {
+            (2, Err(Error::Kinematics(message))) => assert!(message.contains("collinear")),
+            (2, other) => panic!("point 2 should fail: {other:?}"),
+            (_, Ok(estimate)) => assert!(estimate.relative_error <= 1e-6),
+            (_, Err(error)) => panic!("point {index}: {error}"),
+        }
+    }
+    // The whole-batch method fails naming the point.
+    let error = provider
+        .form_factors_estimated(Contribution::EwW, &batch, &tolerance)
+        .unwrap_err();
+    assert!(error.to_string().contains("point 2"), "{error}");
+    // Outer errors only for the whole call.
+    assert!(matches!(
+        provider.form_factors_estimated_per_point(Contribution::EwW, &batch, &tolerance[..3]),
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(matches!(
+        provider.form_factors_estimated_per_point(Contribution::Heft, &batch, &tolerance),
+        Err(Error::Unsupported(_))
+    ));
+}
+
+/// Snapping the mass ratio is reported: the snapped values differ from those at the
+/// point the input describes by no more than the displacement estimate (evaluated, or
+/// the cost bound when that is far below the tolerance), plus the two evaluations' own
+/// estimates. The exact default draws from sources at the stored ratio.
+#[test]
+fn snapping_shift_is_part_of_the_estimate() {
+    let mh2 = MH * MH;
+    let engine = shipped_engine();
+    let mut largest_ratio: f64 = 0.0;
+    for (card, mv) in [
+        ("legacy W", MW_LEGACY),
+        ("default W", MW_DEFAULT),
+        ("Z", MZ),
+    ] {
+        for (s, t) in [(1.0e6, -2.0e5), (2.0e4, -1.0e2), (1.6e4, -0.5)] {
+            let u = mh2 - s - t;
+            let mv2 = mv * mv;
+            let exact = EwPoint::from_invariants(s, t, u, mh2, mv2, 0.0).unwrap();
+            let keep_tu = EwPoint::from_invariants(s, t, u, mh2, mv2, 1e-6).unwrap();
+            let keep_st = EwPoint::from_rationals(
+                rational(s),
+                rational(t),
+                rational(mh2),
+                rational(mv2),
+                1e-6,
+            )
+            .unwrap();
+            let exact_estimate = evaluate(&engine, &exact, 1e-8);
+            assert_eq!(exact_estimate.displacement, Default::default());
+            assert!(exact_estimate.met);
+            // Sources at the stored ratio serve the exact point.
+            assert!(
+                exact_estimate.transports.iter().all(|r| r.same_mass_ratio),
+                "{card} ({s}, {t})"
+            );
+            for (name, point) in [("KeepTU", &keep_tu), ("KeepST", &keep_st)] {
+                let described = point.described().unwrap();
+                let truth = evaluate(&engine, &described, 1e-12);
+                for tolerance in [1e-8, 1e-6] {
+                    let snapped = evaluate(&engine, point, tolerance);
+                    let difference = gram_difference(
+                        &snapped.projection.values,
+                        &truth.projection.values,
+                        described.point(),
+                    );
+                    let ratio = difference / snapped.displacement.cost;
+                    largest_ratio = largest_ratio.max(ratio);
+                    println!(
+                        "{card} ({s:.1e}, {t:.1e}) {name} at {tolerance:.0e}: |snapped - described| \
+                         {difference:.2e}, displacement {:.2e} ({}), cost {:.2e}, ratio to cost {ratio:.2}",
+                        snapped.displacement.relative,
+                        if snapped.displacement.evaluated {
+                            "evaluated"
+                        } else {
+                            "bound"
+                        },
+                        snapped.displacement.cost,
+                    );
+                    assert!(
+                        difference
+                            <= snapped.displacement.relative
+                                + snapped.projection.relative_error
+                                + truth.relative_error(),
+                        "{card} {name} {tolerance}"
+                    );
+                    assert!(snapped.relative_error() >= snapped.displacement.relative);
+                }
+            }
+        }
+    }
+    println!("largest |snapped - described| / cost: {largest_ratio:.2}");
+    assert!(largest_ratio * 2.0 <= pp_hj::ew::engine::DISPLACEMENT_SENSITIVITY);
+}
+
+/// Points outside the supported region fail in milliseconds with a clear error; points
+/// just inside are evaluated.
+#[test]
+fn points_outside_the_supported_region_fail_at_once() {
+    let mh2 = MH * MH;
+    let mw2 = MW_DEFAULT * MW_DEFAULT;
+    let engine = shipped_engine();
+    let soft_s = mh2 * (1.0 + 1e-7);
+    let outside = [
+        (soft_s, -(soft_s - mh2) / 2.0, "soft"),
+        (1.0e6, -1.0e-6, "collinear"),
+        (4.0e6, -1.0e-4, "collinear"),
+    ];
+    let points: Vec<EwPoint> = outside
+        .iter()
+        .map(|&(s, t, _)| EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mw2, 0.0).unwrap())
+        .collect();
+    let started = std::time::Instant::now();
+    let results = engine.evaluate(&points, &vec![1e-6; points.len()]).unwrap();
+    let elapsed = started.elapsed();
+    for (result, (s, t, kind)) in results.iter().zip(outside) {
+        assert!(
+            matches!(result, Err(Error::Kinematics(m)) if m.contains(kind) && m.contains("SupportedRegion")),
+            "({s}, {t}): {result:?}"
+        );
+    }
+    assert!(elapsed.as_secs_f64() < 0.2, "{elapsed:?}");
+    // Just inside: collinear t = -1e-2 at s = 1e6 (min(|t|,|u|)/s = 1e-8).
+    let inside =
+        EwPoint::from_invariants(1.0e6, -1.0e-2, mh2 - 1.0e6 + 1.0e-2, mh2, mw2, 0.0).unwrap();
+    let estimate = evaluate(&engine, &inside, 1e-6);
+    assert!(estimate.met, "{:?}", estimate.relative_error());
+}
+
+/// An `s + t + u` closure off by more than rounding is absorbed into `s` and its effect
+/// is reported; a consistent point carries no displacement.
+#[test]
+fn inconsistent_closure_is_reported() {
+    let mh2 = MH * MH;
+    let mw2 = MW_DEFAULT * MW_DEFAULT;
+    let engine = shipped_engine();
+    let (s, t) = (6.0e5, -2.0e5);
+    let u = mh2 - s - t;
+    let consistent = EwPoint::from_invariants(s, t, u, mh2, mw2, 0.0).unwrap();
+    let off = EwPoint::from_invariants(s * (1.0 + 1e-8), t, u, mh2, mw2, 0.0).unwrap();
+    let results = engine.evaluate(&[consistent, off], &[1e-6, 1e-6]).unwrap();
+    let (a, b) = (results[0].as_ref().unwrap(), results[1].as_ref().unwrap());
+    assert_eq!(a.displacement, Default::default());
+    assert!(b.displacement.cost > 0.0 && b.displacement.relative > 0.0);
+    assert_eq!(a.form_factors, b.form_factors);
+    println!(
+        "closure off by 1e-8 s: displacement {:.2e} ({}), cost {:.2e}",
+        b.displacement.relative,
+        if b.displacement.evaluated {
+            "evaluated"
+        } else {
+            "bound"
+        },
+        b.displacement.cost
+    );
+}
+
+/// The compiled evaluator is stored in the cache directory, loaded by later
+/// constructions with bit-identical results, and rebuilt when the file is damaged.
+#[test]
+fn compiled_projection_is_cached_on_disk() {
+    use pp_hj::ew::projection::{EvaluatorOrigin, HORNER_ITERATIONS};
+    let directory = std::env::temp_dir().join(format!("pp_hj_ew_cache_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    let built = Projection::with_cache(HORNER_ITERATIONS, Some(&directory)).unwrap();
+    let EvaluatorOrigin::Built {
+        stored: Some(file), ..
+    } = built.origin().clone()
+    else {
+        panic!("expected a stored build, got {:?}", built.origin());
+    };
+    let loaded = Projection::with_cache(HORNER_ITERATIONS, Some(&directory)).unwrap();
+    assert_eq!(loaded.origin(), &EvaluatorOrigin::Loaded(file.clone()));
+    println!(
+        "projection: built in {:.2} s, loaded in {:.3} s ({} bytes)",
+        built.build_time().as_secs_f64(),
+        loaded.build_time().as_secs_f64(),
+        std::fs::metadata(&file).unwrap().len()
+    );
+    assert_eq!(loaded.operations(), built.operations());
+    // Same numbers from both, in double-double and MPFR.
+    pp_hj::data::install();
+    let systems = [
+        HiggsJetIntegralSystem::load(plugin_kind(Family::Planar), NAMESPACE).unwrap(),
+        HiggsJetIntegralSystem::load(plugin_kind(Family::Nonplanar), NAMESPACE).unwrap(),
+    ];
+    let point = check_sa(MW_LEGACY);
+    let crossed = crossings(point.point());
+    let mut values = Values(17);
+    let planar: Vec<CachedBoundary> = crossed
+        .iter()
+        .map(|c| synthetic(&systems[0], Family::Planar, c, &mut values, 320))
+        .collect();
+    let nonplanar: Vec<CachedBoundary> = crossed
+        .iter()
+        .map(|c| synthetic(&systems[1], Family::Nonplanar, c, &mut values, 320))
+        .collect();
+    let masters: [MasterValues<'_>; 7] = std::array::from_fn(|slot| {
+        let boundary = if slot < 4 {
+            &planar[slot]
+        } else {
+            &nonplanar[slot - 3]
+        };
+        MasterValues {
+            coefficients: &boundary.coefficients,
+            errors: boundary.accuracy.comparison_errors(),
+        }
+    });
+    for arithmetic in [Arithmetic::Double, Arithmetic::Multiple(256)] {
+        let a = built
+            .evaluate(point.point(), point.mv2(), &masters, arithmetic)
+            .unwrap();
+        let b = loaded
+            .evaluate(point.point(), point.mv2(), &masters, arithmetic)
+            .unwrap();
+        for (x, y) in a.values.iter().zip(&b.values) {
+            assert_eq!(x.re, y.re);
+            assert_eq!(x.im, y.im);
+        }
+        assert_eq!(a.relative_error, b.relative_error);
+    }
+    // A damaged file is detected and replaced.
+    let mut bytes = std::fs::read(&file).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0x10;
+    std::fs::write(&file, &bytes).unwrap();
+    let rebuilt = Projection::with_cache(HORNER_ITERATIONS, Some(&directory)).unwrap();
+    match rebuilt.origin() {
+        EvaluatorOrigin::Built {
+            stored: Some(_),
+            note: Some(note),
+        } => assert!(note.contains("digest"), "{note}"),
+        other => panic!("expected a rebuild, got {other:?}"),
+    }
+    assert!(matches!(
+        Projection::with_cache(HORNER_ITERATIONS, Some(&directory))
+            .unwrap()
+            .origin(),
+        EvaluatorOrigin::Loaded(_)
+    ));
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// Write-back stops at its record limit and says so; stored records are trusted at most
+/// four digits beyond their claim.
+#[test]
+fn write_back_limits_and_trust_cap() {
+    let bank = Arc::new(shipped_bank());
+    let before = bank.total_len();
+    let engine = EwEngine::new(
+        bank.clone(),
+        EngineOptions {
+            threads: threads(),
+            write_back: Some(WriteBack {
+                max_records: 3,
+                ..WriteBack::default()
+            }),
+            ..EngineOptions::default()
+        },
+    )
+    .unwrap();
+    let mh2 = MH * MH;
+    let (s, t) = (5.1e5, -1.7e5);
+    let point =
+        EwPoint::from_invariants(s, t, mh2 - s - t, mh2, MW_DEFAULT * MW_DEFAULT, 0.0).unwrap();
+    let estimate = evaluate(&engine, &point, 1e-8);
+    let inserted = estimate.transports.iter().filter(|r| r.inserted).count();
+    assert_eq!(inserted, 3);
+    assert_eq!(bank.total_len(), before + 3);
+    assert!(
+        estimate.transports.iter().filter(|r| !r.inserted).all(|r| r
+            .write_back_error
+            .as_deref()
+            .is_some_and(|m| m.contains("limit"))),
+        "{:?}",
+        estimate
+            .transports
+            .iter()
+            .map(|r| &r.write_back_error)
+            .collect::<Vec<_>>()
+    );
+    // The native seeds claim 40 digits; their stored errors support more, but the lift
+    // is capped at the claim plus STORED_ERROR_LIFT_MARGIN.
+    pp_hj::data::install();
+    let planar = HiggsJetIntegralSystem::load(plugin_kind(Family::Planar), NAMESPACE).unwrap();
+    let nonplanar =
+        HiggsJetIntegralSystem::load(plugin_kind(Family::Nonplanar), NAMESPACE).unwrap();
+    let seeds = PointBank::new();
+    for record in load_seeds(&planar, &nonplanar).unwrap() {
+        seeds.insert_record(&record).unwrap();
+    }
+    let seeded = EwEngine::new(Arc::new(seeds), EngineOptions::default()).unwrap();
+    for family in [Family::Planar, Family::Nonplanar] {
+        for info in seeded.bank().infos(family) {
+            let digits = seeded.effective_digits(&info);
+            assert!(
+                digits <= info.verified_digits + pp_hj::ew::engine::STORED_ERROR_LIFT_MARGIN,
+                "{digits}"
+            );
+            assert!(digits >= info.verified_digits);
+        }
+    }
 }
