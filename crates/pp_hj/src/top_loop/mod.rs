@@ -59,9 +59,10 @@
 //! no allowed precision brings below the tolerance is an [`Error::Accuracy`], never a
 //! silently inaccurate number. The returned [`Evaluation`] names the arithmetic used.
 //!
-//! The binary64 and double-double bounds are empirical: they hold with a margin of at least
-//! two on 60000 random points and on the 29175 real-emission points of the old plugin's NLO
-//! runs, but they are not theorems. Outside a ratio of 1e8 (binary64) or 1e16
+//! The binary64 and double-double bounds are empirical, not theorems: on 120000 random
+//! points and on the 29175 real-emission points of the old plugin's NLO runs the largest
+//! error of a scalar function is 0.56 of its bound, and the largest error of the amplitude
+//! on the latter is 0.05 of its estimate. Outside a ratio of 1e8 (binary64) or 1e16
 //! (double-double) between the largest and the smallest scale the fixed-precision kernels
 //! are not used at all.
 //!

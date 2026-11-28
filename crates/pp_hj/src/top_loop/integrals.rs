@@ -10,11 +10,13 @@
 //! digits cancel, and OneLoopMaster evaluates through such numbers. Binary64 and
 //! double-double values do not, so their bounds are models of the form
 //! `unit roundoff * amplification(kinematics)`, with amplifications that follow the known
-//! cancellations of the closed forms and constants fitted to 120000 random points with
+//! cancellations of the closed forms and constants fitted to random points with
 //! `mH^2/mt^2` between 1e-6 and 1e10 and `|t|/mt^2`, `|u|/mt^2` between 1e-12 and 1e10
-//! (`tests::scan_scalar_functions`). The fit holds up to a ratio of 1e8 (binary64) or 1e16
-//! (double-double) between the largest and the smallest of the invariants and the mass;
-//! beyond that the kernels are not used and the caller moves to the next arithmetic.
+//! (`tests::scan_scalar_functions`; on 120000 such points the largest error is 0.56 of its
+//! bound). The fit holds up to a ratio of 1e8 (binary64) or 1e16 (double-double) between
+//! the largest and the smallest of the invariants and the mass; beyond that the kernels are
+//! not used and the caller moves to the next arithmetic. The 16 binary digits by which the
+//! precision tracked by MPFR values is distrusted leave a factor of 20 on the same points.
 
 use oneloop::{NativeEvaluator, NativeFloat, ScalarIntegral};
 use symbolica::domains::float::{Complex, DoubleFloat, Float, RealLike};
