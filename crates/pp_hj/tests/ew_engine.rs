@@ -986,6 +986,20 @@ const ORACLE_ROOT6: [OldCode; 9] = [
 /// when `PPHJ_LEGACY_BANKS` is set; points are built as the old code built them.
 #[test]
 fn old_code_in_the_root6_chamber() {
+    compare_with_old_code_in_the_root6_chamber(false);
+}
+
+/// [`old_code_in_the_root6_chamber`], and where the old code differs from pp_hj by more
+/// than ten times pp_hj's estimate (soft and collinear points), a much more precise
+/// pp_hj evaluation decides: pp_hj must agree with it within its estimate in the Gram
+/// norm and within its absolute bound per form factor.
+#[test]
+#[ignore = "precise references at the soft and collinear points: about 20 CPU-minutes"]
+fn old_code_root6_disagreements_are_decided() {
+    compare_with_old_code_in_the_root6_chamber(true);
+}
+
+fn compare_with_old_code_in_the_root6_chamber(decide: bool) {
     let engine = match std::env::var("PPHJ_LEGACY_BANKS") {
         Ok(directory) => {
             let bank = PointBank::new();
@@ -1036,7 +1050,7 @@ fn old_code_in_the_root6_chamber() {
             // digits it prints), decide with a much more precise evaluation of pp_hj
             // (MPFR kernel at 24 digits, or 22/20 where the sources do not allow 24,
             // 320-bit projection): pp_hj must agree with it within its estimate.
-            if worst > (10.0 * estimate.relative_error()).max(1e-14) {
+            if decide && worst > (10.0 * estimate.relative_error()).max(1e-14) {
                 let mut reference = None;
                 for digits in [24, 22, 20] {
                     let attempt = engine
