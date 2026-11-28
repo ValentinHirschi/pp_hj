@@ -541,7 +541,7 @@ them into `$PP_HJ_CACHE_DIR`:
 export PP_HJ_CACHE_DIR="$HOME/.cache/pp_hj"      # or "$PWD/data/cache" in a checkout
 mkdir -p "$PP_HJ_CACHE_DIR" && cd "$PP_HJ_CACHE_DIR"
 for f in legacy_planar.pphj.gz legacy_nonplanar.pphj.gz SHA256SUMS; do
-    curl -fL --retry 3 -O "<HOSTING_URL>/$f"
+    curl -fL --retry 3 -O "https://github.com/ValentinHirschi/pp_hj/releases/download/legacy-banks-v1/$f"
 done
 sha256sum -c --ignore-missing SHA256SUMS         # the downloads (macOS: shasum -a 256 -c ...)
 gunzip legacy_planar.pphj.gz legacy_nonplanar.pphj.gz
@@ -551,7 +551,7 @@ pp_hj_cache verify --manifest <pp_hj checkout>/data/cache/LEGACY_MANIFEST.json \
     legacy_planar.pphj legacy_nonplanar.pphj
 ```
 
-(`<HOSTING_URL>` is a placeholder until the files are hosted.) Instead of `gunzip`,
+The files are assets of the release [`legacy-banks-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/legacy-banks-v1). Instead of `gunzip`,
 `pp_hj_cache unpack --manifest <pp_hj checkout>/data/cache/LEGACY_MANIFEST.json
 --output-dir "$PP_HJ_CACHE_DIR" legacy_planar.pphj.gz legacy_nonplanar.pphj.gz` checks
 each download, decompresses it and checks the result before putting it in place. With

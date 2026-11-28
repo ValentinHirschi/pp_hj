@@ -714,7 +714,7 @@ Hosted files: `legacy_planar.pphj.gz`, `legacy_nonplanar.pphj.gz`, `SHA256SUMS` 
 checksums of the two compressed and the two uncompressed files) and a copy of
 `LEGACY_MANIFEST.json`.
 
-README snippet (`<HOSTING_URL>` is the directory that holds the hosted files):
+README snippet (the files are assets of the GitHub release `legacy-banks-v1` of this repository):
 
 ```sh
 # Full legacy cache: the complete boundary grid of the old implementation,
@@ -723,7 +723,7 @@ README snippet (`<HOSTING_URL>` is the directory that holds the hosted files):
 export PP_HJ_CACHE_DIR="$HOME/.cache/pp_hj"      # or "$PWD/data/cache" in a checkout
 mkdir -p "$PP_HJ_CACHE_DIR" && cd "$PP_HJ_CACHE_DIR"
 for f in legacy_planar.pphj.gz legacy_nonplanar.pphj.gz SHA256SUMS; do
-    curl -fL --retry 3 -O "<HOSTING_URL>/$f"
+    curl -fL --retry 3 -O "https://github.com/ValentinHirschi/pp_hj/releases/download/legacy-banks-v1/$f"
 done
 sha256sum -c --ignore-missing SHA256SUMS         # the downloads (macOS: shasum -a 256 -c ...)
 gunzip legacy_planar.pphj.gz legacy_nonplanar.pphj.gz
