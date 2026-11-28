@@ -143,10 +143,10 @@ export SYMBOLICA_LICENSE=<your licence key>     # see "The Symbolica licence"
 cargo test --release -p pp_hj
 ```
 
-runs the default suite (about ten minutes on 16 cores; the long validations against
-the old code's tables are `#[ignore]`d and documented in the test files). Without a
-licence, run the tests one at a time, and make sure no other process of yours uses
-Symbolica meanwhile:
+builds and runs the default suite (once built, about five minutes and 17 CPU-minutes;
+the long validations against the old code's tables are `#[ignore]`d and documented in
+the test files). Without a licence, run the tests one at a time, and make sure no other
+process of yours uses Symbolica meanwhile:
 
 ```sh
 cargo test --release -p pp_hj -- --test-threads 1
