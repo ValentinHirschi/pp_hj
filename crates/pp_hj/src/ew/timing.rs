@@ -104,6 +104,30 @@ pub fn process_cpu_time() -> Option<Duration> {
     Some(Duration::from_millis((user + system) * 10))
 }
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+unsafe extern "C" {
+    fn malloc_trim(pad: usize) -> i32;
+}
+
+/// Return the allocator's free memory to the operating system (glibc `malloc_trim`); a
+/// no-op elsewhere. The kernel's MPFR restarts on near-singular targets allocate and free
+/// hundreds of MB per thread, which glibc otherwise keeps in its per-thread arenas.
+pub fn release_free_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: malloc_trim only walks the allocator's own free lists.
+    unsafe {
+        malloc_trim(0);
+    }
+}
+
+/// Current resident memory of the process in bytes (`VmRSS`), Linux only.
+pub fn resident_bytes() -> Option<u64> {
+    let text = std::fs::read_to_string("/proc/self/status").ok()?;
+    let line = text.lines().find(|line| line.starts_with("VmRSS:"))?;
+    let kilobytes: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
+    Some(kilobytes * 1024)
+}
+
 /// Peak resident memory of the process in bytes (`VmHWM`), Linux only.
 pub fn peak_resident_bytes() -> Option<u64> {
     let text = std::fs::read_to_string("/proc/self/status").ok()?;

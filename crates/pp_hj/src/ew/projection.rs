@@ -29,8 +29,8 @@
 //!   double-double error. When the binary64 value is meaningless (relative difference
 //!   above 1e-2, i.e. a condition number beyond 1e14), the coefficient is flagged
 //!   ill-conditioned and its error is taken as its own size, which forces an MPFR
-//!   projection when it matters. In MPFR the double-double value plays the role of the
-//!   binary64 one;
+//!   projection when it matters. In MPFR at `p` bits the evaluation at `p / 2` bits
+//!   (double-double below 213 bits) plays the role of the binary64 one;
 //! * **accumulation**: `(n + 2) u sum_w |c_w m_w|` for the sums.
 //!
 //! The amplitude error in the helicity-summed Gram norm is
@@ -72,6 +72,8 @@ pub const SLOTS: usize = 7;
 const DOUBLE_DOUBLE_UNIT: f64 = 1.232595164407831e-32; // 2^-106
 /// Unit roundoff of binary64.
 const BINARY64_UNIT: f64 = f64::EPSILON / 2.0;
+/// MPFR evaluators kept for reuse (each holds tens of MB; a new one costs tens of ms).
+const MULTIPLE_POOL: usize = 4;
 /// Safety factor on rounding estimates obtained from comparing two precisions.
 const ROUNDING_SAFETY: f64 = 8.0;
 
@@ -560,7 +562,11 @@ impl Projection {
         });
         let mut evaluator = existing.unwrap_or_else(|| self.make_multiple(bits));
         evaluator.evaluate(&params, &mut out);
-        if let Ok(mut pool) = self.multiple.lock() {
+        // MPFR evaluators are cheap to rebuild (tens of milliseconds) but hold tens of
+        // MB each; keep only a few.
+        if let Ok(mut pool) = self.multiple.lock()
+            && pool.len() < MULTIPLE_POOL
+        {
             pool.push((bits, evaluator));
         }
         out
@@ -645,12 +651,28 @@ impl Projection {
                 }
                 let values = self.coefficients_multiple(point, &radicands, bits);
                 let unit = 2f64.powi(-(bits as i32));
-                let ratio = unit / DOUBLE_DOUBLE_UNIT;
+                // The rounding is estimated against half the precision (double-double
+                // below 213 bits): near threshold the double-double coefficients can be
+                // meaningless while 128 bits are not.
+                let half = bits / 2;
+                let reference: Option<Vec<Complex<Float>>> =
+                    (half > 106).then(|| self.coefficients_multiple(point, &radicands, half));
+                let reference_unit = if half > 106 {
+                    2f64.powi(-(half as i32))
+                } else {
+                    DOUBLE_DOUBLE_UNIT
+                };
+                let ratio = unit / reference_unit;
                 for w in 0..n {
                     let size = magnitude_float(&values[w]);
-                    let difference = (Float::from(double[w].re) - &values[w].re)
-                        .to_f64()
-                        .hypot((Float::from(double[w].im) - &values[w].im).to_f64());
+                    let difference = match &reference {
+                        Some(lower) => (lower[w].re.clone() - &values[w].re)
+                            .to_f64()
+                            .hypot((lower[w].im.clone() - &values[w].im).to_f64()),
+                        None => (Float::from(double[w].re) - &values[w].re)
+                            .to_f64()
+                            .hypot((Float::from(double[w].im) - &values[w].im).to_f64()),
+                    };
                     magnitudes[w] = size;
                     rounding[w] = if !difference.is_finite() || difference > 1e-2 * size {
                         ill_conditioned = true;

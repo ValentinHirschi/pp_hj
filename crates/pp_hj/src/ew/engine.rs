@@ -228,7 +228,7 @@ impl Default for EngineOptions {
                 max_steps: 400,
             },
             candidates: 3,
-            max_cost: 8.0,
+            max_cost: 14.0,
             prefer_same_mass_ratio: true,
             memo_capacity: 1024,
             trust_stored_errors: true,
@@ -359,6 +359,27 @@ impl EwEstimate {
     }
 }
 
+/// One transport of [`EwEngine::cost_study`].
+#[derive(Clone, Debug)]
+pub struct CostSample {
+    /// Family of the target.
+    pub family: Family,
+    /// Crossing index of the target (0 to 3).
+    pub crossing: usize,
+    /// [`transport_cost`] between source and target.
+    pub cost: f64,
+    /// Whether the transport succeeded.
+    pub succeeded: bool,
+    /// Accepted charts.
+    pub steps: usize,
+    /// Largest Taylor order.
+    pub series_order: usize,
+    /// Working precision in bits.
+    pub working_bits: u32,
+    /// CPU seconds of the transport.
+    pub seconds: f64,
+}
+
 /// One-time costs of [`EwEngine::new`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EngineLoadTimes {
@@ -370,6 +391,15 @@ pub struct EngineLoadTimes {
     pub projection: StageTime,
     /// Building the source index from the bank.
     pub index: StageTime,
+}
+
+/// How [`EwEngine::evaluate_chunk`] obtains and projects the vectors.
+#[derive(Clone, Copy)]
+enum Mode {
+    /// Production rung, projection in double-double, escalation to the tolerance.
+    Production,
+    /// Fixed kernel settings and projection arithmetic, no escalation.
+    Fixed(KernelSettings, Arithmetic),
 }
 
 /// A transported (or stored) master vector with its report.
@@ -1208,6 +1238,51 @@ impl EwEngine {
         }
     }
 
+    /// Transport each of the seven targets of `point` from each of its
+    /// [`EngineOptions::candidates`] best sources (not only until the first success) at
+    /// `kernel`, on the calling thread, to relate the selection metric to the kernel's
+    /// actual cost. Nothing is stored.
+    ///
+    /// # Errors
+    /// As [`EwEngine::evaluate`] for the targets.
+    pub fn cost_study(&self, point: &EwPoint, kernel: KernelSettings) -> Result<Vec<CostSample>> {
+        let flow = kernel.flow_options();
+        let range = EpsilonRange::new(0, EPSILON_ORDERS as i32 - 1)?;
+        let context = RunContext::default();
+        let crossed = point.crossings();
+        let mut samples = Vec::new();
+        for (family, crossing) in NEEDED {
+            let target = self.target(family, &crossed[crossing])?;
+            let (candidates, _, _) =
+                self.candidates(&target, kernel.digits, self.options.candidates)?;
+            for candidate in candidates {
+                let (source, _, _) = self.convert(&candidate.info)?;
+                let watch = Stopwatch::start();
+                let outcome = self.system(family).transport().transport_from(
+                    &source,
+                    &target.destination,
+                    Some(&target.germ),
+                    range,
+                    &flow,
+                    &context,
+                );
+                let seconds = watch.stop().cpu_seconds();
+                let diagnostics = outcome.as_ref().ok().and_then(|r| r.diagnostics.clone());
+                samples.push(CostSample {
+                    family,
+                    crossing,
+                    cost: candidate.cost,
+                    succeeded: outcome.is_ok(),
+                    steps: diagnostics.as_ref().map_or(0, |d| d.steps),
+                    series_order: diagnostics.as_ref().map_or(0, |d| d.series_order),
+                    working_bits: diagnostics.as_ref().map_or(0, |d| d.working_bits),
+                    seconds,
+                });
+            }
+        }
+        Ok(samples)
+    }
+
     fn run<T: Sync, R: Send>(&self, items: &[T], task: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
         match &self.pool {
             Some(pool) if items.len() > 1 => {
@@ -1244,12 +1319,47 @@ impl EwEngine {
         let chunk = (CHUNK_PER_THREAD * self.threads).max(MIN_CHUNK);
         let mut results = Vec::with_capacity(points.len());
         for (points, tolerances) in points.chunks(chunk).zip(tolerances.chunks(chunk)) {
-            results.extend(self.evaluate_chunk(points, tolerances));
+            results.extend(self.evaluate_chunk(points, tolerances, Mode::Production));
+            super::timing::release_free_memory();
         }
         Ok(results)
     }
 
-    fn evaluate_chunk(&self, points: &[EwPoint], tolerances: &[f64]) -> Vec<Result<EwEstimate>> {
+    /// The form factors with every vector transported at the given kernel settings
+    /// (double-double when `digits + guard_digits <= 27`, MPFR beyond; sources need
+    /// `kernel.digits` verified digits) and one projection in `arithmetic`, without
+    /// escalation; for reference evaluations and calibration. The estimates' tolerance
+    /// is infinite.
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] for invalid settings; per point as
+    /// [`EwEngine::evaluate`], without the higher rungs.
+    pub fn evaluate_fixed(
+        &self,
+        points: &[EwPoint],
+        kernel: KernelSettings,
+        arithmetic: Arithmetic,
+    ) -> Result<Vec<Result<EwEstimate>>> {
+        kernel.flow_options().validate()?;
+        let tolerances = vec![f64::INFINITY; points.len()];
+        let chunk = (CHUNK_PER_THREAD * self.threads).max(MIN_CHUNK);
+        let mut results = Vec::with_capacity(points.len());
+        for (points, tolerances) in points.chunks(chunk).zip(tolerances.chunks(chunk)) {
+            results.extend(self.evaluate_chunk(
+                points,
+                tolerances,
+                Mode::Fixed(kernel, arithmetic),
+            ));
+        }
+        Ok(results)
+    }
+
+    fn evaluate_chunk(
+        &self,
+        points: &[EwPoint],
+        tolerances: &[f64],
+        mode: Mode,
+    ) -> Vec<Result<EwEstimate>> {
         // Unique targets.
         let mut keys: HashMap<(Family, [Rational; 3]), usize> = HashMap::new();
         let mut unique: Vec<(Family, [Rational; 3])> = Vec::new();
@@ -1280,9 +1390,13 @@ impl EwEngine {
         // Production rung for every target, non-planar first (longer).
         let mut order: Vec<usize> = (0..unique.len()).filter(|&t| targets[t].is_ok()).collect();
         order.sort_by_key(|&t| (unique[t].0 == Family::Planar, t));
-        let computed = self.run(&order, |&t| match &targets[t] {
-            Ok(target) => self.obtain(target, target_tolerance[t].min(1.0)),
-            Err(error) => Err(duplicate(error)),
+        let computed = self.run(&order, |&t| match (&targets[t], mode) {
+            (Ok(target), Mode::Production) => self.obtain(target, target_tolerance[t].min(1.0)),
+            (Ok(target), Mode::Fixed(kernel, _)) => {
+                let mut history = Vec::new();
+                self.kernel_transport(target, Rung::Kernel, &kernel, kernel.digits, &mut history)
+            }
+            (Err(error), _) => Err(duplicate(error)),
         });
         let mut first: Vec<Option<Result<Transported>>> = (0..unique.len()).map(|_| None).collect();
         for (t, result) in order.into_iter().zip(computed) {
@@ -1313,7 +1427,22 @@ impl EwEngine {
                 .iter()
                 .map(|&t| targets[t].as_ref().expect("checked above"))
                 .collect();
-            self.finish(&points[p], tolerances[p], &targets, slots)
+            match mode {
+                Mode::Production => self.finish(&points[p], tolerances[p], &targets, slots),
+                Mode::Fixed(_, arithmetic) => {
+                    let watch = Stopwatch::start();
+                    let projected = self.project(&points[p], &slots, arithmetic)?;
+                    Ok(self.estimate(
+                        &points[p],
+                        f64::INFINITY,
+                        slots,
+                        projected,
+                        Vec::new(),
+                        watch.stop(),
+                        1,
+                    ))
+                }
+            }
         })
     }
 
@@ -1418,6 +1547,28 @@ impl EwEngine {
                 }
             }
         };
+        Ok(self.estimate(
+            point,
+            tolerance,
+            slots,
+            projected,
+            escalations,
+            projection_time,
+            projections,
+        ))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn estimate(
+        &self,
+        point: &EwPoint,
+        tolerance: f64,
+        slots: Vec<Transported>,
+        projected: Projected,
+        escalations: Vec<String>,
+        projection_time: StageTime,
+        projections: usize,
+    ) -> EwEstimate {
         let rung = slots
             .iter()
             .map(|s| s.report.rung)
@@ -1431,7 +1582,7 @@ impl EwEngine {
                 )
             }),
         };
-        Ok(EwEstimate {
+        EwEstimate {
             point: point.clone(),
             form_factors,
             met: projected.relative_error <= tolerance,
@@ -1442,7 +1593,7 @@ impl EwEngine {
             projection_time,
             projections,
             projection: projected,
-        })
+        }
     }
 }
 
