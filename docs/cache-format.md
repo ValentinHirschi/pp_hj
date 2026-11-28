@@ -267,7 +267,7 @@ with the new file.
 
 | operation | lock of the file | sees | without `flock` support |
 |---|---|---|---|
-| `load`, `load_family`, `load_eager`, `load_dir`, `default_banks` | shared, while the index (and, eager, the payloads) is read | a sealed state, or the complete frames of an unsealed file | reads unlocked, repeats a torn read once, reports it |
+| `load`, `load_family`, `load_eager`, `load_dir`, `default_banks` | shared, while the index (and, eager, the payloads) is read | a sealed state, or the complete frames of an unsealed file | reads unlocked, repeats a torn read, reports it |
 | `verify_file`, `recover` | shared, for the whole check | a sealed state (`verify_file` refuses an unsealed file) | as `load` |
 | `append` | exclusive, for the whole operation; follows renames | — | refused (`Error::Unsupported`), nothing written |
 | `save` | exclusive on the file it replaces, for the rename | — | skips that lock |
@@ -287,9 +287,11 @@ the file without a lock and say so (`LoadReport::unlocked`, `VerifyReport::unloc
 `pp_hj_cache` prints a warning). A read that overlaps an append can then see a
 half-written state, but never accept one: the trailer must be present, the footer must
 match its BLAKE3 digest, and every frame its check, so a torn read is a cache error or
-looks unsealed. Such a read is repeated once after 100 ms, and the second result is
-final (at worst it reads the complete frames of a file that an append is still
-writing). Records are never misread, because appends never rewrite existing frames and
+looks unsealed. Such a read is repeated after 100 ms, and again after further pauses
+for as long as the length of the file changed during the previous read and pause (a
+writer at work), for up to 10 s; the last result is final. A file left unsealed by a
+killed append does not change and is read twice; a load then reads its complete frames,
+and `verify_file` refuses it, as with locks. Records are never misread, because appends never rewrite existing frames and
 saves and compactions replace the file by a rename, which leaves an open file intact.
 `save` skips the lock of the file it replaces (nobody can append on such a file system).
 `append` and `compact_file` need the lock and fail with an `Error::Unsupported` that

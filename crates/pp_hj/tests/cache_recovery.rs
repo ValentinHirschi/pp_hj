@@ -1016,7 +1016,27 @@ fn reads_work_where_the_file_system_has_no_locks() {
     assert!(!fresh.exists());
     assert_eq!(names_containing(&directory, ".tmp-"), Vec::<String>::new());
 
-    // Readers without locks while processes with locks append: every read succeeds.
+    // A file left unsealed by a killed append does not change: an unlocked load reads its
+    // complete frames, an unlocked verification refuses it, both without waiting long.
+    let unsealed_file = scratch.file("unsealed.pphj");
+    let bytes = std::fs::read(&path).unwrap();
+    std::fs::write(&unsealed_file, &bytes[..bytes.len() - 10]).unwrap();
+    let started = std::time::Instant::now();
+    let info = unlocked(&[&"info", &"--json", &unsealed_file])
+        .output()
+        .unwrap();
+    assert_success(&info, "unlocked info of an unsealed file");
+    assert!(text(&info.stdout).contains("\"sealed\": false"));
+    let verify = unlocked(&[&"verify", &unsealed_file]).output().unwrap();
+    assert_failure(&verify, "unlocked verify of an unsealed file", "footer");
+    let waited = started.elapsed();
+    assert!(
+        waited < std::time::Duration::from_secs(5),
+        "unlocked reads of a file that does not change took {waited:?}"
+    );
+
+    // Readers without locks while processes with locks append: every read succeeds, also
+    // the strict verifications, which wait while the file keeps changing.
     let shared = scratch.file("shared.pphj");
     assert_success(&run(&[&"append", &"--to", &shared, &job]), "first append");
     let sources: Vec<PathBuf> = (0..6u64)
@@ -1044,7 +1064,7 @@ fn reads_work_where_the_file_system_has_no_locks() {
                 scope.spawn(move || {
                     (0..16)
                         .map(|round| {
-                            if (round + reader) % 3 == 2 {
+                            if (round + reader) % 3 != 2 {
                                 unlocked(&[&"verify", &"--shallow", shared])
                                     .output()
                                     .unwrap()
@@ -1079,7 +1099,8 @@ fn reads_work_where_the_file_system_has_no_locks() {
         ));
     }
     eprintln!(
-        "{reads} unlocked reads during 6 appends all succeeded ({unsealed} saw an append in \
-         progress and read its complete frames)"
+        "{reads} unlocked reads (two thirds strict verifications) during 6 appends all \
+         succeeded ({unsealed} loads saw an append in progress and read its complete frames); \
+         unlocked info and verify of an unsealed, unchanging file took {waited:?}"
     );
 }

@@ -952,12 +952,18 @@ pub(crate) fn lock_temporary(file: &File) -> Result<()> {
 /// Pause before an unlocked read that looked torn or unsealed is repeated.
 const UNLOCKED_RETRY_PAUSE: Duration = Duration::from_millis(100);
 
+/// Longest time an unlocked read keeps being repeated while the file changes.
+const UNLOCKED_PATIENCE: Duration = Duration::from_secs(10);
+
 /// Run `read` on `file` under the file's shared lock. Where the file system does not
 /// support locks, run it without one instead: a read that overlaps a concurrent append
 /// can then see a half-written state, which the trailer check, the footer digest and the
 /// frame checksums detect (a cache error, or a file that looks unsealed). A result for
-/// which `repeat` returns `true` is therefore read once more after a short pause, and the
-/// second result is final. Returns the result and, for an unlocked read, the note for
+/// which `repeat` returns `true` is therefore read once more after a short pause, and
+/// again after further pauses for as long as the length of the file changed during the
+/// previous read and pause (a writer at work), up to [`UNLOCKED_PATIENCE`]. A file whose
+/// length stays the same, such as one left unsealed by a killed append, is read twice.
+/// The last result is final. Returns the result and, for an unlocked read, the note for
 /// the report.
 fn read_shared<T>(
     file: &File,
@@ -975,11 +981,22 @@ fn read_shared<T>(
         Err(error) if lock_unsupported(&error) => {
             let note = format!(
                 "read without a lock: the file system does not support file locks ({error}); \
-                 a concurrent append is detected by the checksums and the read is repeated once"
+                 a concurrent append is detected by the checksums and the read is repeated"
             );
+            let length = || file.metadata().map(|metadata| metadata.len()).ok();
+            let started = std::time::Instant::now();
+            let mut before = length();
             let mut result = read();
-            if repeat(&result) {
+            let mut repeats = 0;
+            while repeat(&result) && started.elapsed() < UNLOCKED_PATIENCE {
                 std::thread::sleep(UNLOCKED_RETRY_PAUSE);
+                // After the first repeat, only a file that changed during the last read
+                // and pause is being written; anything else is final.
+                if repeats > 0 && length() == before {
+                    break;
+                }
+                repeats += 1;
+                before = length();
                 result = read();
             }
             result.map(|value| (value, Some(note)))
@@ -1396,8 +1413,8 @@ impl PointBank {
     /// sees the intermediate state of a concurrent [`PointBank::append`]. Where the file
     /// system does not support locks, the file is read without one
     /// ([`LoadReport::unlocked`]): a read that overlaps an append is then detected by the
-    /// trailer check, the footer digest or the frame checksums and repeated once after a
-    /// short pause.
+    /// trailer check, the footer digest or the frame checksums and repeated after a short
+    /// pause (once, and further while the file keeps changing, for up to 10 s).
     ///
     /// A file that was not sealed because an append was interrupted is read by scanning
     /// its frames: every complete frame is loaded and [`LoadReport::damage`] says what
@@ -1690,7 +1707,7 @@ impl PointBank {
     /// ([`validate_record`](super::validate_record)). Any failure, including a file that
     /// is not sealed or is empty, is an [`Error::Cache`]. The file is read under a shared
     /// lock; where the file system does not support locks, without one, and a failed
-    /// check is then repeated once after a short pause ([`VerifyReport::unlocked`]).
+    /// check is then repeated as for [`PointBank::load`] ([`VerifyReport::unlocked`]).
     pub fn verify_file(path: impl AsRef<Path>, deep: bool) -> Result<VerifyReport> {
         let path = path.as_ref();
         let file = File::open(path)?;
