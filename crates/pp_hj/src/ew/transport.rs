@@ -47,9 +47,11 @@
 //! dimensionless ratios from the exact binary values of the `f64` arguments and then,
 //! depending on [`Rationalization`], keeps them ([`Rationalization::Dyadic`]) or replaces
 //! each by the simplest rational within a relative tolerance
-//! ([`Rationalization::Simplest`], the analogue of the old code's `Rationalize[.., 10^-16]`
-//! on the same ratios). The choice does not change a result beyond the rounding of the
-//! `f64` input itself; its effect on the run time is reported by `examples/ew_bench.rs`.
+//! ([`Rationalization::Simplest`]; the old code used `Rationalize[.., 10^-16]`, an
+//! absolute tolerance, on the same ratios). Away from `u = 0` the choice does not change
+//! a result beyond the rounding of the `f64` input itself; near `u = 0` a relative
+//! rounding of `s / mV^2` moves `u / mV^2` by up to `|s| / mV^2 1e-16`.
+//! [`EwPoint::from_invariants`] avoids the issue by keeping the given `u`.
 //!
 //! # Mass-ratio policy
 //!
@@ -133,7 +135,10 @@ pub enum Rationalization {
     /// denominator of up to 53 bits each).
     Dyadic,
     /// Replace the exact ratio by the simplest rational within this relative tolerance
-    /// (continued-fraction rounding, the analogue of the old code's `Rationalize`).
+    /// (continued-fraction rounding). The old code used an absolute tolerance instead
+    /// (`Rationalize[s / mV^2, 10^-16]`); the two differ by up to `|s| / mV^2 1e-16` in
+    /// each coordinate, which matters only near `u = 0` (relative `1e-11` in `u` at
+    /// `s = 4e6` GeV^2, `u = -50` GeV^2).
     Simplest {
         /// Relative width of the admitted interval, `0 < tolerance < 1`.
         relative_tolerance: f64,

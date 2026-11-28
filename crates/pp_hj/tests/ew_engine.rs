@@ -703,6 +703,30 @@ fn unservable_points_fail_fast_with_clear_errors() {
     ));
 }
 
+/// The point exactly as the old `expew.wls` built it: decimal `s`, `t` and `mV` as given
+/// on its command line (here the shortest decimals of the `f64` values), `mH` the `f64`
+/// 125.09, `s / mV^2` and `t / mV^2` rationalised within an absolute `1e-16`
+/// (`Rationalize[x, 10^-16]`), the mass ratio snapped. Near `u = 0` the choice of these
+/// roundings moves `u / mV^2` by up to `|s| / mV^2 1e-16`.
+fn old_code_point(s: f64, t: f64, boson: &str) -> EwPoint {
+    use pp_hj::params::{decimal, decimal_from_f64};
+    let mv = decimal(if boson == "W" {
+        "80.38499404477372"
+    } else {
+        "91.1876"
+    })
+    .unwrap();
+    let mv2 = &mv * &mv;
+    let rationalize = |x: Rational| {
+        let tolerance = &Rational::from((1, 10_000_000_000_000_000i64)) / &x.abs();
+        x.round(&tolerance)
+    };
+    let s_over = rationalize(&decimal_from_f64(s).unwrap() / &mv2);
+    let t_over = rationalize(&decimal_from_f64(t).unwrap() / &mv2);
+    let mh = Rational::try_from(MH).unwrap();
+    EwPoint::from_rationals(&s_over * &mv2, &t_over * &mv2, &mh * &mh, mv2, 1e-6).unwrap()
+}
+
 fn reference_of<'a>(
     w: &'a [&'static str; 8],
     z: &'a [&'static str; 8],
@@ -981,12 +1005,11 @@ fn old_code_in_the_root6_chamber() {
         }
         Err(_) => shipped_engine(),
     };
-    let policy = pp_hj::ew::transport::KinematicsPolicy::default();
     let mut failures = Vec::new();
     let mut root6 = 0;
     for point in &ORACLE_ROOT6 {
         for (boson, mv, reference) in [("W", MW_LEGACY, &point.w), ("Z", MZ, &point.z)] {
-            let exact = EwPoint::from_f64(point.s, point.t, MH * MH, mv * mv, &policy).unwrap();
+            let exact = old_code_point(point.s, point.t, boson);
             let u = MH * MH - point.s - point.t;
             let limit = (4.0 - MH * MH / (mv * mv)) * mv * mv;
             if point.t.abs() < limit || u.abs() < limit {

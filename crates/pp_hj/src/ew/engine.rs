@@ -13,24 +13,30 @@
 //!    ratio are preferred ([`EngineOptions::prefer_same_mass_ratio`]), then the smallest
 //!    [`transport_cost`]; records beyond [`EngineOptions::max_cost`] are never tried, so a
 //!    target the bank cannot serve fails at once with [`Error::Cache`].
-//! 2. **Conversion.** A selected record becomes a validated RustFlow `CachedBoundary`
-//!    once and is memoised in a bounded, thread-safe map keyed by the record's content
-//!    hash ([`EngineOptions::memo_capacity`]).
-//! 3. **Transport.** `RustFlow::transport_from` with the double-double kernel
-//!    ([`EngineOptions::kernel`]); on a rejected path, a missed accuracy or an exhausted
-//!    step budget the next candidate is tried.
+//! 2. **Conversion.** A selected record becomes a RustFlow `CachedBoundary` (accuracy
+//!    claim checked; the exact domain test is left to the kernel, which tests both ends
+//!    of every segment) and is memoised in a bounded, thread-safe map keyed by the
+//!    record's content hash ([`EngineOptions::memo_capacity`]).
+//! 3. **Transport.** `RustFlow::transport_from` with the double-double kernel at digits
+//!    that follow the tolerance ([`EngineOptions::kernel`],
+//!    [`EngineOptions::kernel_margin`]); on a rejected path, a missed accuracy or an
+//!    exhausted step budget the next candidate is tried.
 //! 4. **Projection** in double-double with the compiled [`Projection`], which bounds the
 //!    amplitude's relative error in the helicity-summed Gram norm.
 //! 5. **Escalation** while that estimate exceeds the requested tolerance: an MPFR
 //!    projection when the projection's own rounding dominates; for the master vectors
-//!    whose errors dominate, the MPFR kernel at more digits from the most accurate
-//!    sources ([`EngineOptions::escalation`]), then RustFlow's checked transport
+//!    whose errors dominate, the kernel at more digits (double-double while they fit,
+//!    MPFR beyond) from sources with enough digits ([`EngineOptions::escalation`]),
+//!    then RustFlow's checked transport
 //!    ([`EngineOptions::checked_fallback`], the round-1 [`EwEvaluator`]). When the ladder
 //!    ends the best value is returned with its honest estimate and
 //!    [`EwEstimate::met`] `= false`.
 //!
 //! Optionally ([`EngineOptions::write_back`]) transported vectors are inserted into the
 //! bank, so that later points start nearer; see [`WriteBack`].
+//!
+//! Points of a batch are independent tasks and the seven vectors of a point nested
+//! tasks of one rayon pool ([`EwEngine::evaluate`]).
 //!
 //! # Threads and the Symbolica licence
 //!
@@ -62,7 +68,7 @@ use super::seeds::EPSILON_ORDERS;
 use super::timing::{StageTime, Stopwatch};
 use super::transport::{
     EwEvaluator, EwOptions, EwPoint, NAMESPACE, NEEDED, boundary_record, cached_boundary,
-    cached_boundary_unchecked, coordinates, duplicate,
+    cached_boundary_unchecked, coordinates,
 };
 use super::{BoundarySource, Family};
 use crate::cache::{PointBank, RecordInfo};
@@ -73,11 +79,6 @@ pub use super::cell::transport_cost;
 
 /// Decimal digits plus guard digits that select RustFlow's double-double kernel.
 const DOUBLE_DOUBLE_DIGITS: u32 = 27;
-
-/// Points per worker thread in one chunk of a batch.
-const CHUNK_PER_THREAD: usize = 8;
-/// Smallest chunk of a batch.
-const MIN_CHUNK: usize = 16;
 
 /// Settings of one kernel rung (RustFlow's `FlowOptions` for `transport_from`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -393,7 +394,7 @@ pub struct EngineLoadTimes {
     pub index: StageTime,
 }
 
-/// How [`EwEngine::evaluate_chunk`] obtains and projects the vectors.
+/// How [`EwEngine::evaluate_point`] obtains and projects the vectors.
 #[derive(Clone, Copy)]
 enum Mode {
     /// Production rung, projection in double-double, escalation to the tolerance.
@@ -1411,18 +1412,22 @@ impl EwEngine {
         Ok(samples)
     }
 
+    /// Run `task` over `items` on the worker pool (inside it: nested calls share the
+    /// pool through rayon's work stealing), or on the calling thread without a pool.
     fn run<T: Sync, R: Send>(&self, items: &[T], task: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
         match &self.pool {
-            Some(pool) if items.len() > 1 => {
-                pool.install(|| items.par_iter().with_max_len(1).map(&task).collect())
-            }
-            _ => items.iter().map(task).collect(),
+            Some(pool) => pool.install(|| items.par_iter().with_max_len(1).map(&task).collect()),
+            None => items.iter().map(task).collect(),
         }
     }
 
     /// The form factors at many points, one result per point, each meeting its
-    /// tolerance when the escalation ladder allows. Identical master vectors of
-    /// different points are transported once.
+    /// tolerance when the escalation ladder allows.
+    ///
+    /// Points are independent tasks of the worker pool, and the seven vectors of a point
+    /// are nested tasks, so one expensive point does not hold up the others (rayon's
+    /// work stealing) and a single point still uses up to seven threads. Only the points
+    /// in flight hold transported vectors (about 50 kB each).
     ///
     /// # Errors
     /// Per point: [`Error::InvalidInput`] for a tolerance that is not positive,
@@ -1441,15 +1446,11 @@ impl EwEngine {
                 points.len()
             )));
         }
-        // Transported vectors are held until their points are projected (about 50 kB
-        // each, 7 per point): work through the batch in chunks that keep every thread
-        // busy without holding the whole batch.
-        let chunk = (CHUNK_PER_THREAD * self.threads).max(MIN_CHUNK);
-        let mut results = Vec::with_capacity(points.len());
-        for (points, tolerances) in points.chunks(chunk).zip(tolerances.chunks(chunk)) {
-            results.extend(self.evaluate_chunk(points, tolerances, Mode::Production));
-            super::timing::release_free_memory();
-        }
+        let jobs: Vec<usize> = (0..points.len()).collect();
+        let results = self.run(&jobs, |&p| {
+            self.evaluate_point(&points[p], tolerances[p], Mode::Production)
+        });
+        super::timing::release_free_memory();
         Ok(results)
     }
 
@@ -1469,109 +1470,68 @@ impl EwEngine {
         arithmetic: Arithmetic,
     ) -> Result<Vec<Result<EwEstimate>>> {
         kernel.flow_options().validate()?;
-        let tolerances = vec![f64::INFINITY; points.len()];
-        let chunk = (CHUNK_PER_THREAD * self.threads).max(MIN_CHUNK);
-        let mut results = Vec::with_capacity(points.len());
-        for (points, tolerances) in points.chunks(chunk).zip(tolerances.chunks(chunk)) {
-            results.extend(self.evaluate_chunk(
-                points,
-                tolerances,
-                Mode::Fixed(kernel, arithmetic),
-            ));
-        }
+        let jobs: Vec<usize> = (0..points.len()).collect();
+        let results = self.run(&jobs, |&p| {
+            self.evaluate_point(&points[p], f64::INFINITY, Mode::Fixed(kernel, arithmetic))
+        });
+        super::timing::release_free_memory();
         Ok(results)
     }
 
-    fn evaluate_chunk(
-        &self,
-        points: &[EwPoint],
-        tolerances: &[f64],
-        mode: Mode,
-    ) -> Vec<Result<EwEstimate>> {
-        // Unique targets.
-        let mut keys: HashMap<(Family, [Rational; 3]), usize> = HashMap::new();
-        let mut unique: Vec<(Family, [Rational; 3])> = Vec::new();
-        let mut wiring: Vec<[usize; SLOTS]> = Vec::with_capacity(points.len());
-        for point in points {
-            let crossed = point.crossings();
-            wiring.push(NEEDED.map(|(family, crossing)| {
-                let key = (family, crossed[crossing].clone());
-                *keys.entry(key.clone()).or_insert_with(|| {
-                    unique.push(key);
-                    unique.len() - 1
-                })
-            }));
+    fn evaluate_point(&self, point: &EwPoint, tolerance: f64, mode: Mode) -> Result<EwEstimate> {
+        if !(tolerance > 0.0) {
+            return Err(Error::InvalidInput(format!(
+                "the tolerance must be positive, got {tolerance}"
+            )));
         }
-        let targets: Vec<Result<Target>> = unique
+        let crossed = point.crossings();
+        let targets = NEEDED
             .iter()
-            .map(|(family, point)| self.target(*family, point))
-            .collect();
-        // The tightest tolerance of the points that share a target.
-        let mut target_tolerance = vec![f64::INFINITY; unique.len()];
-        for (wires, &tolerance) in wiring.iter().zip(tolerances) {
-            for &t in wires {
-                if tolerance > 0.0 {
-                    target_tolerance[t] = target_tolerance[t].min(tolerance);
-                }
-            }
-        }
-        // Production rung for every target, non-planar first (longer).
-        let mut order: Vec<usize> = (0..unique.len()).filter(|&t| targets[t].is_ok()).collect();
-        order.sort_by_key(|&t| (unique[t].0 == Family::Planar, t));
-        let computed = self.run(&order, |&t| match (&targets[t], mode) {
-            (Ok(target), Mode::Production) => self.obtain(target, target_tolerance[t].min(1.0)),
-            (Ok(target), Mode::Fixed(kernel, _)) => {
-                let mut history = Vec::new();
-                self.kernel_transport(target, Rung::Kernel, &kernel, kernel.digits, &mut history)
-            }
-            (Err(error), _) => Err(duplicate(error)),
-        });
-        let mut first: Vec<Option<Result<Transported>>> = (0..unique.len()).map(|_| None).collect();
-        for (t, result) in order.into_iter().zip(computed) {
-            first[t] = Some(result);
-        }
-        let jobs: Vec<usize> = (0..points.len()).collect();
-        self.run(&jobs, |&p| {
-            if !(tolerances[p] > 0.0) {
-                return Err(Error::InvalidInput(format!(
-                    "the tolerance must be positive, got {}",
-                    tolerances[p]
-                )));
-            }
-            let mut slots = Vec::with_capacity(SLOTS);
-            for &t in &wiring[p] {
-                match (&targets[t], &first[t]) {
-                    (Err(error), _) => return Err(duplicate(error)),
-                    (Ok(_), Some(Ok(transported))) => slots.push(transported.clone()),
-                    (Ok(_), Some(Err(error))) => return Err(duplicate(error)),
-                    (Ok(_), None) => {
-                        return Err(Error::InvalidInput(
-                            "a planned transport was not run".into(),
-                        ));
-                    }
-                }
-            }
-            let targets: Vec<&Target> = wiring[p]
-                .iter()
-                .map(|&t| targets[t].as_ref().expect("checked above"))
-                .collect();
+            .map(|&(family, crossing)| self.target(family, &crossed[crossing]))
+            .collect::<Result<Vec<Target>>>()?;
+        // Non-planar vectors first: they are the longer tasks.
+        let order = [4usize, 5, 6, 0, 1, 2, 3];
+        let computed = self.run(&order, |&slot| {
+            let target = &targets[slot];
             match mode {
-                Mode::Production => self.finish(&points[p], tolerances[p], &targets, slots),
-                Mode::Fixed(_, arithmetic) => {
-                    let watch = Stopwatch::start();
-                    let projected = self.project(&points[p], &slots, arithmetic)?;
-                    Ok(self.estimate(
-                        &points[p],
-                        f64::INFINITY,
-                        slots,
-                        projected,
-                        Vec::new(),
-                        watch.stop(),
-                        1,
-                    ))
+                Mode::Production => self.obtain(target, tolerance.min(1.0)),
+                Mode::Fixed(kernel, _) => {
+                    let mut history = Vec::new();
+                    self.kernel_transport(
+                        target,
+                        Rung::Kernel,
+                        &kernel,
+                        kernel.digits,
+                        &mut history,
+                    )
                 }
             }
-        })
+        });
+        let mut slots: Vec<Option<Transported>> = (0..SLOTS).map(|_| None).collect();
+        for (&slot, result) in order.iter().zip(computed) {
+            slots[slot] = Some(result?);
+        }
+        let slots: Vec<Transported> = slots
+            .into_iter()
+            .map(|s| s.expect("every slot ran"))
+            .collect();
+        let targets: Vec<&Target> = targets.iter().collect();
+        match mode {
+            Mode::Production => self.finish(point, tolerance, &targets, slots),
+            Mode::Fixed(_, arithmetic) => {
+                let watch = Stopwatch::start();
+                let projected = self.project(point, &slots, arithmetic)?;
+                Ok(self.estimate(
+                    point,
+                    f64::INFINITY,
+                    slots,
+                    projected,
+                    Vec::new(),
+                    watch.stop(),
+                    1,
+                ))
+            }
+        }
     }
 
     fn project(
