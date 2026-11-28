@@ -185,11 +185,14 @@ fn check_sa_from_the_shipped_bank() {
             estimate.cpu_seconds()
         );
         assert!(deviation < 1e-12, "{deviation}");
-        // The old code's point is snapped: the evaluation meets the tolerance, and the
-        // snapping shift relative to the requested masses is reported on top.
+        // The old code's point is snapped on purpose: it is the target, so the estimate
+        // and `met` exclude the shift to the requested masses, which is reported apart
+        // (the cost bound, not evaluated).
         assert!(estimate.projection.relative_error <= 1e-13);
-        assert!(estimate.displacement.evaluated && estimate.displacement.relative > 1e-10);
-        assert!(!estimate.met);
+        assert!(!estimate.displacement.counted && !estimate.displacement.evaluated);
+        assert!(estimate.displacement.relative > 1e-10);
+        assert_eq!(estimate.relative_error(), estimate.projection.relative_error);
+        assert!(estimate.met);
         assert!(estimate.rung <= Rung::KernelEscalated);
     }
 }
@@ -1707,10 +1710,10 @@ fn per_point_results_keep_the_servable_points() {
     ));
 }
 
-/// Snapping the mass ratio is reported: the snapped values differ from those at the
-/// point the input describes by no more than the displacement estimate (evaluated, or
-/// the cost bound when that is far below the tolerance), plus the two evaluations' own
-/// estimates. The exact default draws from sources at the stored ratio.
+/// Snapping the mass ratio on purpose makes the snapped point the target: its estimate
+/// excludes the shift, which is reported as the cost bound; the snapped values differ
+/// from those at the point the input describes by no more than that bound plus the two
+/// evaluations' own estimates. The exact default draws from sources at the stored ratio.
 #[test]
 fn snapping_shift_is_part_of_the_estimate() {
     let _threads = take_threads(threads());
@@ -1773,7 +1776,8 @@ fn snapping_shift_is_part_of_the_estimate() {
                                 + truth.relative_error(),
                         "{card} {name} {tolerance}"
                     );
-                    assert!(snapped.relative_error() >= snapped.displacement.relative);
+                    assert!(!snapped.displacement.counted && !snapped.displacement.evaluated);
+                    assert_eq!(snapped.relative_error(), snapped.projection.relative_error);
                 }
             }
         }
