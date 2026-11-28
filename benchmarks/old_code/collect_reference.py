@@ -11,13 +11,16 @@ Usage:
   collect_reference.py --points benchmarks/points/mc200.json --runs RUN [RUN ...] [--out FILE]
 where each RUN is a directory written by run_benchmark.py (it holds results.jsonl). When a channel and mode
 occurs in several runs, the first run listed provides the reference entry and the others are used as
-repetitions for the determinism check.
+repetitions for the determinism check. The timing statistics use every evaluation of the reference run
+(the reference entry and its repetitions within that run, e.g. from --repeat); repetitions from other runs
+(other configurations or other times) enter only the determinism check.
 """
 
 import argparse
 import hashlib
 import json
 import pathlib
+import random
 import statistics
 
 import old_me
@@ -25,6 +28,19 @@ import old_me
 SCHEMA = "pp_hj.old_code_reference.v1"
 CHANNELS = ("W", "Z", "top")
 MODES = ("syscall", "persistent")
+# The old grid filler gave one W + Z matrix element 700 s (the benchmark runs allow 700 s per boson).
+OLD_LIMIT_PER_MATRIX_ELEMENT_S = 700.0
+# Stratified bootstrap of the table-weighted means: fixed seed, so that the collection is reproducible.
+BOOTSTRAP_REPLICATES = 10000
+BOOTSTRAP_SEED = 20261128
+# Thresholds for counting points in the comparison with the old Monte Carlo table.
+TABLE_THRESHOLDS = (1e-12, 1e-10)
+# Measurements kept with a repetition (enough to use it in the timing statistics of its run).
+REPETITION_KEYS = {
+    "syscall": ("wall_s", "user_s", "sys_s", "max_rss_kb", "kernel_boot_s", "script_wall_s", "cpu"),
+    "persistent": ("wall_s", "user_s", "sys_s", "max_rss_kb", "peak_bytes_during", "index_in_kernel",
+                   "kernel_generation", "cpu"),
+}
 EVAL_KEYS = {
     "syscall": ("status", "failure_reason", "values", "wall_s", "user_s", "sys_s", "max_rss_kb", "exit_code",
                 "kernel_boot_s", "script_wall_s", "script_cpu_s", "kernel_max_memory_bytes",
@@ -92,6 +108,81 @@ def stats(values):
             "p10": percentile(values, 0.10), "p90": percentile(values, 0.90), "min": min(values), "max": max(values)}
 
 
+def cpu_of(entry):
+    return entry["user_s"] + entry["sys_s"] if entry.get("user_s") is not None else None
+
+
+def reference_run_evaluations(channel_block, mode):
+    """The reference entry of a channel and mode followed by its repetitions within the same run (--repeat):
+    every evaluation made under the reference configuration, in the order of the run's result file.
+    Repetitions from other runs (other configurations or other times) only enter the determinism check."""
+    reference = channel_block[mode]
+    return [reference] + [rep for rep in channel_block.get("repetitions", [])
+                          if rep["mode"] == mode and rep["run"] == reference["run"]]
+
+
+def first_request_one_off(groups):
+    """Paired estimate of the one-off cost (first-use autoloading) of the first request of a channel in a
+    persistent kernel.
+
+    `groups` holds, per point, the evaluations of one channel in the reference run. A kernel is identified
+    by (run, cpu, kernel_generation). Wherever the first request of the channel in a kernel was repeated
+    later in the same kernel (same point), the estimate is the first request's time minus the median time
+    of the repeats. A plain comparison of first and later requests over different points would instead
+    measure the kinematics of whichever points came first."""
+    def kernel(entry):
+        return entry["run"], entry.get("cpu"), entry.get("kernel_generation")
+
+    first_index = {}
+    for entry in (e for group in groups for e in group if e.get("index_in_kernel") is not None):
+        key = kernel(entry)
+        first_index[key] = min(first_index.get(key, entry["index_in_kernel"]), entry["index_in_kernel"])
+    wall, cpu = [], []
+    for group in groups:
+        by_kernel = {}
+        for entry in group:
+            if entry.get("index_in_kernel") is not None:
+                by_kernel.setdefault(kernel(entry), []).append(entry)
+        for key, entries in by_kernel.items():
+            entries.sort(key=lambda e: e["index_in_kernel"])
+            first, later = entries[0], [e for e in entries[1:] if e["status"] == "ok"]
+            if first["index_in_kernel"] != first_index[key] or first["status"] != "ok" or not later:
+                continue
+            wall.append(first["wall_s"] - statistics.median(e["wall_s"] for e in later))
+            cpu.append(cpu_of(first) - statistics.median(cpu_of(e) for e in later))
+    return {"n_kernels": len(first_index), "n_pairs": len(wall), "wall_s": stats(wall), "cpu_s": stats(cpu)}
+
+
+def bootstrap_interval(values):
+    ordered = sorted(values)
+    return {"se": statistics.stdev(values), "ci68": [percentile(ordered, 0.16), percentile(ordered, 0.84)],
+            "ci95": [percentile(ordered, 0.025), percentile(ordered, 0.975)]}
+
+
+def stratified_bootstrap(samples, replicates=BOOTSTRAP_REPLICATES, seed=BOOTSTRAP_SEED):
+    """Sampling uncertainty of a table-weighted mean.
+
+    `samples` lists (share, [(wall, cpu), ...]) per stratum, in a fixed order. Each replicate draws as many
+    points as the stratum has, with replacement, within every stratum and recomputes the weighted means of
+    wall and CPU time from the same draw. Returns the standard deviation of the replicates (`se`) and the
+    central 68 % and 95 % intervals."""
+    rng = random.Random(seed)
+    walls, cpus = [], []
+    for _ in range(replicates):
+        wall = cpu = 0.0
+        for share, points in samples:
+            draw = rng.choices(points, k=len(points))
+            wall += share * sum(p[0] for p in draw) / len(draw)
+            cpu += share * sum(p[1] for p in draw) / len(draw)
+        walls.append(wall)
+        cpus.append(cpu)
+    return {"method": "stratified bootstrap: the points of each stratum are resampled with replacement, the "
+                      "strata's shares of the table are kept fixed; sampling uncertainty of the sampled points "
+                      "only (not the run-to-run spread from the host load)",
+            "replicates": replicates, "seed": seed, "wall_s": bootstrap_interval(walls),
+            "cpu_s": bootstrap_interval(cpus)}
+
+
 def reason_class(entry):
     """A short, stable label for a failure."""
     if entry["status"] == "timeout":
@@ -111,13 +202,14 @@ def by_stratum(results, strata, channels):
     of the old table.
 
     The sample over-represents the expensive regions on purpose; the weighted mean estimates what an average
-    point of the old Monte Carlo table costs. A point counts when all of `channels` succeeded in the mode;
+    point of the old Monte Carlo table costs, with its sampling uncertainty from a stratified bootstrap. A
+    point counts when all of `channels` succeeded in the mode (its reference evaluations);
     `max_rss_mb` is the largest peak resident memory among its evaluations.
     """
     total = sum(stratum["n_in_table"] for stratum in strata)
     out = {"channels": list(channels), "strata": {}, "population_weighted_mean": {}}
     for mode in MODES:
-        weighted_wall, weighted_cpu, complete = 0.0, 0.0, True
+        weighted_wall, weighted_cpu, complete, samples = 0.0, 0.0, True, []
         for stratum in strata:
             walls, cpus, rss, failed = [], [], [], 0
             for r in results:
@@ -141,32 +233,62 @@ def by_stratum(results, strata, channels):
                 "max_rss_mb": stats(rss)}
             weighted_wall += share * statistics.fmean(walls)
             weighted_cpu += share * statistics.fmean(cpus)
+            samples.append((share, list(zip(walls, cpus))))
         if complete:
-            out["population_weighted_mean"][mode] = {"wall_s": weighted_wall, "cpu_s": weighted_cpu}
+            out["population_weighted_mean"][mode] = {"wall_s": weighted_wall, "cpu_s": weighted_cpu,
+                                                     "bootstrap": stratified_bootstrap(samples)}
     return out
 
 
+def table_comparison(results, strata):
+    """|2 Re(EW HEFT^*) / table - 1|: the squared matrix element assembled from the reference form factors
+    against the value the old production stored in its Monte Carlo table, overall and per stratum."""
+    rows = [(r, abs(r["matrix_elements"]["ew_heft_over_table_minus_1"])) for r in results
+            if r["matrix_elements"].get("ew_heft_over_table_minus_1") is not None]
+    if not rows:
+        return None
+
+    def block(values):
+        out = stats(values)
+        for threshold in TABLE_THRESHOLDS:
+            out[f"n_above_{threshold:.0e}"] = sum(1 for v in values if v > threshold)
+        return out
+
+    worst = max(rows, key=lambda row: row[1])
+    return {
+        "quantity": "|2 Re(EW HEFT^*) from the reference form factors / value in the old table - 1|",
+        "all": block([v for _, v in rows]),
+        "by_stratum": {name: block([v for r, v in rows if r.get("stratum") == name]) for name in strata
+                       if any(r.get("stratum") == name for r, _ in rows)},
+        "worst": {"id": worst[0]["id"], "stratum": worst[0].get("stratum"), "value": worst[1]},
+    }
+
+
 def summarise(results):
-    summary = {"timing": {}, "failures": {}, "agreement": {}, "transports": {}}
+    summary = {"timing": {}, "failures": {}, "agreement": {}, "transports": {}, "old_time_limit": {}}
+    limit = OLD_LIMIT_PER_MATRIX_ELEMENT_S
     for mode in MODES:
         for channel in CHANNELS:
-            entries = [r[channel][mode] for r in results if r.get(channel) and mode in r[channel]]
-            if not entries:
+            groups = [reference_run_evaluations(r[channel], mode) for r in results if r.get(channel) and mode in r[channel]]
+            if not groups:
                 continue
+            entries = [entry for group in groups for entry in group]
             ok = [e for e in entries if e["status"] == "ok"]
             block = {
-                "n_evaluations": len(entries), "n_ok": len(ok),
+                "n_points": len(groups), "n_evaluations": len(entries), "n_ok": len(ok),
                 "wall_s": stats([e["wall_s"] for e in ok]),
-                "cpu_s": stats([e["user_s"] + e["sys_s"] for e in ok if e["user_s"] is not None]),
+                "cpu_s": stats([cpu_of(e) for e in ok]),
                 "max_rss_mb": stats([e["max_rss_kb"] / 1024.0 for e in ok if e["max_rss_kb"]]),
                 "wall_s_all_including_failures": stats([e["wall_s"] for e in entries]),
             }
+            if len(entries) > len(groups):
+                block["first_evaluation_wall_s"] = stats([g[0]["wall_s"] for g in groups if g[0]["status"] == "ok"])
+                block["first_evaluation_cpu_s"] = stats([cpu_of(g[0]) for g in groups if g[0]["status"] == "ok"])
             if mode == "syscall":
                 block["kernel_boot_s"] = stats([e.get("kernel_boot_s") for e in ok])
                 block["script_wall_s"] = stats([e.get("script_wall_s") for e in ok])
             else:
-                steady = [e for e in ok if e.get("index_in_kernel") != 1]
-                block["wall_s_excluding_first_request_of_each_kernel"] = stats([e["wall_s"] for e in steady])
+                block["first_request_one_off"] = first_request_one_off(groups)
                 block["peak_bytes_during_request_mb"] = stats(
                     [e["peak_bytes_during"] / 1048576.0 for e in ok if e.get("peak_bytes_during")])
             summary["timing"].setdefault(mode, {})[channel] = block
@@ -178,18 +300,46 @@ def summarise(results):
             summary["failures"].setdefault(mode, {})[channel] = {
                 "n_evaluations": len(entries), "n_failed": len(entries) - len(ok),
                 "failure_rate": (len(entries) - len(ok)) / len(entries), "by_reason": failures}
+            walls = [e["wall_s"] for e in entries if e["wall_s"] is not None]
+            summary["old_time_limit"].setdefault(mode, {}).setdefault("per_evaluation", {})[channel] = {
+                "n_evaluations": len(walls), "n_above": sum(1 for w in walls if w > limit),
+                "max_wall_s": max(walls) if walls else None}
         # W + Z per point: what one phase-space point costs for the EW amplitude; W + Z + top: all form
-        # factors of the old plugin at one point.
+        # factors of the old plugin at one point. Evaluations repeated within the reference run are paired
+        # in their order (the k-th W with the k-th Z).
         for label, group_channels in (("W+Z", ("W", "Z")), ("W+Z+top", ("W", "Z", "top"))):
-            combined_wall, combined_cpu = [], []
+            combined_wall, combined_cpu, points, above = [], [], 0, []
             for r in results:
-                group = [r[c][mode] for c in group_channels if r.get(c) and mode in r[c]]
-                if len(group) == len(group_channels) and all(e["status"] == "ok" for e in group):
-                    combined_wall.append(sum(e["wall_s"] for e in group))
-                    combined_cpu.append(sum(e["user_s"] + e["sys_s"] for e in group))
+                lists = [reference_run_evaluations(r[c], mode) for c in group_channels if r.get(c) and mode in r[c]]
+                if len(lists) != len(group_channels):
+                    continue
+                counted = False
+                for k in range(min(len(entries) for entries in lists)):
+                    group = [entries[k] for entries in lists]
+                    if all(e["status"] == "ok" for e in group):
+                        combined_wall.append(sum(e["wall_s"] for e in group))
+                        combined_cpu.append(sum(cpu_of(e) for e in group))
+                        counted = True
+                        if label == "W+Z" and combined_wall[-1] > limit:
+                            above.append({"id": r["id"], "stratum": r.get("stratum"),
+                                          "wall_s": combined_wall[-1], "cpu_s": combined_cpu[-1]})
+                points += counted
             if combined_wall:
                 summary["timing"].setdefault(mode, {})[label] = {
-                    "n_points": len(combined_wall), "wall_s": stats(combined_wall), "cpu_s": stats(combined_cpu)}
+                    "n_points": points, "n_evaluations": len(combined_wall),
+                    "wall_s": stats(combined_wall), "cpu_s": stats(combined_cpu)}
+            if label == "W+Z" and combined_wall:
+                summary["old_time_limit"].setdefault(mode, {})["per_w_plus_z_matrix_element"] = {
+                    "n_points": points, "n_evaluations": len(combined_wall), "n_above": len(above),
+                    "above": sorted(above, key=lambda a: -a["wall_s"])}
+    if summary["old_time_limit"]:
+        summary["old_time_limit"] = {
+            "limit_s": limit,
+            "note": "the old grid filler allowed 700 s per W + Z matrix element (three attempts); the benchmark "
+                    "runs allow 700 s per evaluation, i.e. per boson (one attempt). Counts of evaluations "
+                    "(per_evaluation) and of W + Z sums (per_w_plus_z_matrix_element, successful evaluations "
+                    "only) whose wall time exceeds the limit",
+            **summary["old_time_limit"]}
     for channel in CHANNELS:
         both = [r[channel] for r in results if r.get(channel) and all(m in r[channel] for m in MODES)]
         if not both:
@@ -270,10 +420,11 @@ def main():
                 slot[mode] = entry
             else:
                 reference = slot[mode]
-                slot.setdefault("repetitions", []).append({
-                    "run": header["name"], "mode": mode, "status": entry["status"], "values": entry["values"],
-                    "wall_s": entry["wall_s"],
-                    "identical_to_reference": entry["status"] == reference["status"] and entry["values"] == reference["values"]})
+                repetition = {"run": header["name"], "mode": mode, "status": entry["status"], "values": entry["values"]}
+                repetition.update({key: entry.get(key) for key in REPETITION_KEYS[mode]})
+                repetition["identical_to_reference"] = (entry["status"] == reference["status"]
+                                                        and entry["values"] == reference["values"])
+                slot.setdefault("repetitions", []).append(repetition)
 
     results = []
     for point in points_doc["points"]:
@@ -321,6 +472,9 @@ def main():
                           "at the end of the request (cumulative over the kernel's life)",
             "matrix_elements": "helicity- and colour-summed, averaged squared matrix elements assembled with "
                                "old_me.py from the old form factors and the point's alpha_s",
+            "summary_timing": "statistics over every evaluation of the reference run of a channel and mode (the "
+                              "reference entry and its repetitions within that run); repetitions from other runs "
+                              "enter only the determinism check",
         },
         "runs": runs,
         "summary": summarise(results),
@@ -329,6 +483,9 @@ def main():
     if points_doc.get("strata"):
         document["summary"]["w_plus_z_by_stratum"] = by_stratum(results, points_doc["strata"], ("W", "Z"))
         document["summary"]["top_by_stratum"] = by_stratum(results, points_doc["strata"], ("top",))
+    comparison = table_comparison(results, [stratum["name"] for stratum in points_doc.get("strata") or []])
+    if comparison:
+        document["summary"]["table_comparison"] = comparison
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(document, indent=None, separators=(",", ":")) + "\n")
     print(f"wrote {out} ({out.stat().st_size / 1e6:.2f} MB, {len(results)} points)")

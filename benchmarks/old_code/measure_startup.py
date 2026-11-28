@@ -14,12 +14,17 @@ call of a script can take effect. The configurations (all by default; choose wit
                           (MATHEMATICA_USERBASE, WOLFRAM_USERBASE), i.e. the first start of a fresh installation
   fresh_userbase_quiet    the same with the quiet environment of quiet_unpinned
   fresh_userbase_default_pinned  fresh_userbase_default pinned to one logical CPU
-                          (the fresh_userbase_* configurations: empty script only; not in the default list)
+                          (the fresh_userbase_* configurations are not in the default list)
 
 For each, an empty script is run --repeat times and, with --call, the check_sa W point is evaluated once
-through run_syscall.wl. Wall time, user and system CPU time, peak resident memory and the number of threads
-are written to a JSON document (--merge adds the measured configurations to an existing document). Only the
-Python standard library is used.
+through run_syscall.wl (in a fresh configuration with a new, empty user base directory of its own).
+--call-only skips the empty script and only evaluates the point. Wall time, user and system CPU time, peak
+resident memory and the number of threads are written to a JSON document (--merge adds the measured
+configurations to an existing document; with --call-only it adds the call to the configuration's existing
+entry and keeps its empty-script measurements). Only the Python standard library is used.
+
+Do not run the unpinned fresh configurations on a shared host without need: every start spins one OpenMP
+worker thread per logical CPU for several seconds.
 """
 
 import argparse
@@ -84,10 +89,27 @@ def median_of(records, key):
     return statistics.median(values) if values else None
 
 
+def merge_configurations(previous, document, call_only):
+    """Add the configurations measured in `document` to `previous`. A configuration measured with
+    --call-only only gains (or replaces) its check_sa_W_call; everything else replaces the entry."""
+    for name, block in document["configurations"].items():
+        if call_only and name in previous["configurations"]:
+            previous["configurations"][name]["check_sa_W_call"] = block["check_sa_W_call"]
+        else:
+            previous["configurations"][name] = block
+    previous.setdefault("additional_measurements", []).append(
+        {key: document[key] for key in ("host", "pinned_cpu", "started_utc")}
+        | {"configurations": sorted(document["configurations"]),
+           "measured": "check_sa_W_call only" if call_only else "empty script" + (
+               " and check_sa_W_call" if any("check_sa_W_call" in b for b in document["configurations"].values()) else "")})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--repeat", type=int, default=5)
     parser.add_argument("--call", action="store_true", help="also evaluate the check_sa W point once per configuration")
+    parser.add_argument("--call-only", action="store_true",
+                        help="evaluate only the check_sa W point (no empty-script runs)")
     parser.add_argument("--configurations", default="default_unpinned,quiet_unpinned,quiet_pinned",
                         help="comma list out of " + ", ".join(CONFIGURATIONS))
     parser.add_argument("--merge", action="store_true",
@@ -120,14 +142,17 @@ def main():
             for name in args.configurations.split(","):
                 quiet, pinned, fresh = CONFIGURATIONS[name]
                 prefix = ["taskset", "-c", str(cpu)] if pinned else []
+
+                def userbase_env(label):
+                    if not fresh:
+                        return {}
+                    userbase = scratch / f"{name}_userbase_{label}"
+                    userbase.mkdir()
+                    return {"MATHEMATICA_USERBASE": str(userbase), "WOLFRAM_USERBASE": str(userbase)}
+
                 empty = []
-                for index in range(args.repeat):
-                    extra = {}
-                    if fresh:
-                        userbase = scratch / f"{name}_userbase_{index}"
-                        userbase.mkdir()
-                        extra = {"MATHEMATICA_USERBASE": str(userbase), "WOLFRAM_USERBASE": str(userbase)}
-                    record = measure(prefix + base + [str(probe)], environment(quiet, extra),
+                for index in range(0 if args.call_only else args.repeat):
+                    record = measure(prefix + base + [str(probe)], environment(quiet, userbase_env(index)),
                                      scratch / f"{name}_{index}.log")
                     record["loadavg"] = list(os.getloadavg())
                     empty.append(record)
@@ -139,27 +164,29 @@ def main():
                                     "OMP_THREAD_LIMIT": "1" if quiet else None, "KMP_BLOCKTIME": "0" if quiet else None},
                     "pinned": pinned,
                     "fresh_user_base_directory": fresh,
-                    "empty_script": {
+                }
+                if empty:
+                    block["empty_script"] = {
                         "runs": empty,
                         "median": {key: median_of(empty, key) for key in
                                    ("wall_s", "user_s", "sys_s", "max_rss_kb", "threads", "kernel_boot_s",
                                     "involuntary_context_switches")},
-                    },
-                }
-                if args.call and not fresh:
+                    }
+                if args.call or args.call_only:
                     out_file = scratch / f"{name}.tmp"
                     extra = {
                         "PPHJ_OLD_SCRIPT": str(args.runtree / "ew" / "expew.wls"),
                         "PPHJ_OLD_ARGS": json.dumps(CHECK_SA_W + [str(out_file)]),
                         "PPHJ_OLD_META": str(scratch / f"{name}.meta"),
                         "PPHJ_OLD_HASH_VERSION": manifest["hash_version"],
-                    }
+                    } | userbase_env("call")
                     time.sleep(1)
+                    started_call = run_benchmark.utc_now()
                     record = measure(prefix + base + [str(HERE / "run_syscall.wl")], environment(quiet, extra),
                                      scratch / f"{name}_call.log")
                     status, values = run_benchmark.classify(run_benchmark.parse_stream(run_benchmark.read_text(out_file)))
                     record.update(status=status, values=values, reproduces_email=(values == EMAIL_W),
-                                  loadavg=list(os.getloadavg()))
+                                  loadavg=list(os.getloadavg()), started_utc=started_call)
                     record.update({key: value for key, value in run_benchmark.parse_meta(scratch / f"{name}.meta").items()
                                    if key in ("boot_s", "script_wall_s", "script_cpu_s")})
                     block["check_sa_W_call"] = record
@@ -171,9 +198,7 @@ def main():
             lock.unlink(missing_ok=True)
     if args.merge and args.out.exists():
         previous = json.loads(args.out.read_text())
-        previous["configurations"].update(document["configurations"])
-        previous.setdefault("additional_measurements", []).append(
-            {key: document[key] for key in ("host", "pinned_cpu", "started_utc")} | {"configurations": sorted(document["configurations"])})
+        merge_configurations(previous, document, args.call_only)
         document = previous
     args.out.write_text(json.dumps(document, indent=1) + "\n")
     print(f"wrote {args.out}")

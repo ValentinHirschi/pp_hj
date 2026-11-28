@@ -661,6 +661,37 @@
      "kernel_boot_s": 5.584063,
      "involuntary_context_switches": 40768
     }
+   },
+   "check_sa_W_call": {
+    "wall_s": 41.98224474210292,
+    "user_s": 34.534804,
+    "sys_s": 4.053385,
+    "max_rss_kb": 398596,
+    "voluntary_context_switches": 177818,
+    "involuntary_context_switches": 195514,
+    "exit_code": 0,
+    "timed_out": false,
+    "status": "ok",
+    "values": [
+     "1.4975814776786e-14",
+     "8.165537650467662e-15",
+     "-2.0295037707602994e-14",
+     "2.337502335716104e-14",
+     "-6.85770425950888e-14",
+     "-1.6960500322174485e-14",
+     "1.1779994961757748e-14",
+     "-7.28554176367769e-14"
+    ],
+    "reproduces_email": true,
+    "loadavg": [
+     176.126953125,
+     162.0615234375,
+     139.228515625
+    ],
+    "started_utc": "2026-11-28T04:15:42Z",
+    "boot_s": 6.976652,
+    "script_wall_s": 34.306174,
+    "script_cpu_s": 33.089583000000005
    }
   }
  },
@@ -713,6 +744,31 @@
     "fresh_userbase_default_pinned",
     "fresh_userbase_quiet"
    ]
+  },
+  {
+   "host": {
+    "hostname": "itphlies",
+    "kernel_release": "6.18.45",
+    "logical_cpus": 384,
+    "cpu_model": "AMD EPYC 9754 128-Core Processor",
+    "loadavg": [
+     197.90478515625,
+     163.4404296875,
+     138.64892578125
+    ]
+   },
+   "pinned_cpu": {
+    "cpu": 238,
+    "idle_fraction_at_start": 0.99,
+    "hyperthread_siblings": [
+     238
+    ]
+   },
+   "started_utc": "2026-11-28T04:15:41Z",
+   "configurations": [
+    "fresh_userbase_default_pinned"
+   ],
+   "measured": "check_sa_W_call only"
   }
  ]
 }
