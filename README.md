@@ -1,11 +1,7 @@
 # pp_hj
 
-> **Status: work in progress (2026-11-28).** This first push builds only on the
-> development machine: the workspace `Cargo.toml` still patches RustFlow to a local
-> checkout of its canonical-kernel branch, which is under review upstream
-> ([alphal00p/RustFlow#33](https://github.com/alphal00p/RustFlow/pull/33), #34, #35).
-> The patch will be replaced by a pinned GitHub revision shortly. The numbers in
-> [`docs/benchmark.pdf`](docs/benchmark.pdf) are provisional until the final benchmark campaign.
+> **Status:** the numbers in [`docs/benchmark.pdf`](docs/benchmark.pdf) are provisional
+> until the final benchmark campaign.
 
 `pp_hj` computes, for Monte Carlo use, the squared matrix elements of `g g > H g` and
 `g g > H` that the old MadGraph plugin `higgsew` exposed:
@@ -724,9 +720,9 @@ All from public git repositories (versions pinned in `Cargo.lock`):
 - rayon, serde, serde_json, clap, flate2, blake3, sha2, bincode, thiserror; pyo3 and
   numpy for the Python module.
 
-During development the workspace `Cargo.toml` patches RustFlow to a local checkout
-(`[patch."https://github.com/alphal00p/RustFlow"]`); that table is removed when the
-RustFlow changes are merged upstream.
+The workspace `Cargo.toml` pins RustFlow to a GitHub revision: until
+[alphal00p/RustFlow#33](https://github.com/alphal00p/RustFlow/pull/33)–#35 are merged,
+the head of that pull-request stack.
 
 ## Licence, acknowledgements and citation
 

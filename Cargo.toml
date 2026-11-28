@@ -15,7 +15,8 @@ description = "Two-loop mixed QCD-EW, finite-top one-loop and HEFT amplitudes fo
 # One Symbolica kernel for the whole graph: see [patch.crates-io] below.
 symbolica = { version = "3.0.2", default-features = false }
 # RustFlow: series transport of the canonical master integrals, boundary cache, Higgs+jet systems.
-symbolica-amflow = { git = "https://github.com/alphal00p/RustFlow", rev = "8a084e10cb662b9bb42c8eb37dc70a132c3a3ac9", default-features = false }
+# Until alphal00p/RustFlow#33-#35 are merged, the rev is the head of that pull-request stack.
+symbolica-amflow = { git = "https://github.com/alphal00p/RustFlow", rev = "9876c573fdc6de319aa2e91f2e22e8f6843d14e2", default-features = false }
 # HEPKit / FeynKIT. These must use the same source identity as RustFlow's own declarations
 # (branch, not rev); the exact commit is pinned by Cargo.lock.
 feynkit-model = { git = "https://github.com/alphal00p/gammaloop", branch = "feynkit", default-features = false }
@@ -46,12 +47,6 @@ symbolica = { git = "https://github.com/symbolica-dev/symbolica", branch = "comm
 numerica = { git = "https://github.com/symbolica-dev/symbolica", branch = "community" }
 graphica = { git = "https://github.com/symbolica-dev/symbolica", branch = "community" }
 symbolica-typst-plugin = { git = "https://github.com/symbolica-dev/symbolica-typst-plugin", rev = "57b7455b37c30f4f87353c0073e49f5225e937ab" }
-
-# TEMPORARY (local development only): RustFlow with the canonical numerical kernel, branch
-# pp-hj/fast-transport of the RustFlow clone, until it is merged upstream. Before release this
-# table is removed and the rev above moves to the upstream commit.
-[patch."https://github.com/alphal00p/RustFlow"]
-symbolica-amflow = { path = "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/wt/rustflow-perf" }
 
 # Dependencies carry the numerics; keep them optimised in debug and test builds too.
 [profile.dev.package."*"]
