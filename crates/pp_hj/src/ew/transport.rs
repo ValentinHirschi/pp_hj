@@ -1183,12 +1183,33 @@ impl EwEvaluator {
         digits: u32,
         context: &RunContext,
     ) -> Result<Masters> {
+        self.masters_limited(family, target, digits, self.flow.max_steps, context)
+    }
+
+    /// [`EwEvaluator::masters_with_context`] with at most `max_steps` step proposals per
+    /// continuation instead of [`EwOptions::max_steps`] (the engine passes what remains of
+    /// a point's work budget).
+    ///
+    /// # Errors
+    /// As [`EwEvaluator::masters_with_context`]; [`Error::InvalidInput`] for zero steps.
+    pub fn masters_limited(
+        &self,
+        family: Family,
+        target: &[Rational; 3],
+        digits: u32,
+        max_steps: usize,
+        context: &RunContext,
+    ) -> Result<Masters> {
         if digits == 0 {
             return Err(Error::InvalidInput("zero digits requested".into()));
+        }
+        if max_steps == 0 {
+            return Err(Error::InvalidInput("zero steps allowed".into()));
         }
         let plan = self.plan_with(family, target, digits)?;
         let flow = FlowOptions {
             digits,
+            max_steps,
             ..self.flow.clone()
         };
         self.transport_with(family, target, &plan, &flow, context)

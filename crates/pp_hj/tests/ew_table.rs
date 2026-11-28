@@ -6,14 +6,18 @@
 //!
 //! The rows are evaluated through [`MatrixElement`] with the HEFT form factors built in
 //! and [`EwProvider`] for `EwW` and `EwZ` (wrapped in a recorder that keeps the engine's
-//! per-point reports), and compared with the `ME` column.
+//! per-point reports, including the time of failed points), and compared with the `ME`
+//! column.
 //!
-//! Environment (all optional except where noted):
+//! Environment (all optional):
 //!
+//! * `PP_HJ_WORKSPACE`: the directory that holds this checkout next to the `SCRATCHPAD`
+//!   work area (default: the parent directory of the checkout);
 //! * `PPHJ_TABLE`: the table (default: the unpacked old plugin under
-//!   `SCRATCHPAD/old_impl`, read-only);
-//! * `PPHJ_EW_BANK`: `legacy` (requires `PPHJ_LEGACY_BANKS`, the directory holding
-//!   `legacy_planar.pphj` and `legacy_nonplanar.pphj`) or `shipped` (default `legacy`);
+//!   `SCRATCHPAD/old_impl` in the workspace, read-only);
+//! * `PPHJ_EW_BANK`: `legacy` (the directory `PPHJ_LEGACY_BANKS`, default
+//!   `SCRATCHPAD/work/cache` in the workspace, holding `legacy_planar.pphj` and
+//!   `legacy_nonplanar.pphj`) or `shipped` (default `legacy`);
 //! * `PPHJ_TABLE_ROWS`: `all` (default), `first:N`, `random:N:SEED`, `range:A:B` or
 //!   `list:I,J,...` (zero-based data rows);
 //! * `PPHJ_TABLE_TOLERANCE`: amplitude tolerance (default: the engine's, 1e-6);
@@ -21,25 +25,30 @@
 //!   comparison needs), `tu` (snapped, keeping `t` and `u`) or `exact` (the provider's
 //!   default: the requested mass ratio, no snapping);
 //! * `PPHJ_EW_THREADS`: worker threads (default 16; needs `SYMBOLICA_LICENSE` above 1);
+//! * `PPHJ_EW_WORK` and `PPHJ_EW_CAP`: the work budget per point
+//!   (`EngineOptions::work_budget`) and the wall-time cap in seconds
+//!   (`EngineOptions::escalation_budget`), default the engine's;
 //! * `PPHJ_TABLE_OUT`: a file that receives one tab-separated line per row;
 //! * `PPHJ_TABLE_MAX_DEVIATION`: the largest admitted `|ME / ME_old - 1|` (default 1e-5),
-//!   asserted for every row that is not listed in [`OLD_CODE_OUTLIERS`].
+//!   asserted for every row that is not listed in [`OLD_CODE_OUTLIERS`] or
+//!   [`OUTSIDE_SUPPORTED_REGION`] (rows the engine refuses: asserted to be refused).
 //!
-//! Run, e.g.:
+//! Run, e.g. (from a checkout next to `SCRATCHPAD`):
 //!
 //! ```text
-//! source SCRATCHPAD/ops/env.sh
-//! PPHJ_LEGACY_BANKS=SCRATCHPAD/work/cache PPHJ_TABLE_OUT=/tmp/table.tsv \
+//! source ../SCRATCHPAD/ops/env.sh
+//! PPHJ_TABLE_OUT=table.tsv \
 //!   cargo test --release -p pp_hj --test ew_table -- --ignored --nocapture
 //! ```
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use symbolica::domains::float::Complex;
 
 use pp_hj::cache::PointBank;
-use pp_hj::ew::engine::{EngineOptions, EwEstimate, SnapConvention};
+use pp_hj::ew::engine::{EngineOptions, EwEstimate, PointOutcome, SnapConvention};
 use pp_hj::ew::provider::EwProvider;
 use pp_hj::ew::timing::{peak_resident_bytes, process_cpu_time};
 use pp_hj::kinematics::{KinematicsBatch, MomentumBatch};
@@ -53,9 +62,50 @@ use pp_hj::{Contribution, FormFactors, Result};
 /// zero-based. Empty until such a row is established with an independent check.
 const OLD_CODE_OUTLIERS: &[usize] = &[];
 
-const DEFAULT_TABLE: &str = "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/old_impl/higgsew_zip/\
-aschweitzer-higgsew-b117233073e7/Results/cross_sections/MadFKS/sampling_points/\
-processed_v3_fm_grid_30k.dat";
+/// Rows outside the engine's default `SupportedRegion`, zero-based, which it refuses at
+/// once. Row 6634 (`(s - mH^2) / s = 2.95e-6`, `min(|t|, |u|) / (s - mH^2) = 2.7e-5`,
+/// `s - mH^2 = 0.046` GeV^2) cannot be served: with an unlimited work budget its
+/// escalation ladder ends after 555 (W) and 121 (Z) CPU-s with estimates 88 and 173.
+const OUTSIDE_SUPPORTED_REGION: &[usize] = &[6634];
+
+/// The old Monte Carlo table relative to the workspace.
+const OLD_TABLE: &str = "SCRATCHPAD/old_impl/higgsew_zip/aschweitzer-higgsew-b117233073e7/\
+Results/cross_sections/MadFKS/sampling_points/processed_v3_fm_grid_30k.dat";
+
+/// The directory that holds this checkout next to the `SCRATCHPAD` work area:
+/// `$PP_HJ_WORKSPACE`, or the parent directory of the checkout.
+fn workspace() -> PathBuf {
+    std::env::var_os("PP_HJ_WORKSPACE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+}
+
+/// `$PPHJ_TABLE`, or the old plugin's table under the workspace.
+fn table_path() -> PathBuf {
+    std::env::var_os("PPHJ_TABLE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace().join(OLD_TABLE))
+}
+
+/// The legacy banks from `$PPHJ_LEGACY_BANKS`, or from `SCRATCHPAD/work/cache` under the
+/// workspace.
+fn legacy_bank() -> PointBank {
+    let directory = std::env::var_os("PPHJ_LEGACY_BANKS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace().join("SCRATCHPAD/work/cache"));
+    let bank = PointBank::new();
+    for file in ["legacy_planar.pphj", "legacy_nonplanar.pphj"] {
+        let path = directory.join(file);
+        bank.load(&path).unwrap_or_else(|error| {
+            panic!(
+                "{}: {error}; set PPHJ_LEGACY_BANKS to the directory of the legacy banks (or \
+                 PP_HJ_WORKSPACE to the directory that holds SCRATCHPAD)",
+                path.display()
+            )
+        });
+    }
+    bank
+}
 
 struct Table {
     rows: Vec<[f64; 16]>,
@@ -63,8 +113,14 @@ struct Table {
     old: Vec<f64>,
 }
 
-fn load(path: &str) -> Table {
-    let text = std::fs::read_to_string(path).unwrap_or_else(|e| panic!("{path}: {e}"));
+fn load(path: &Path) -> Table {
+    let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
+        panic!(
+            "{}: {e}; set PPHJ_TABLE to the old plugin's processed_v3_fm_grid_30k.dat, or \
+             PP_HJ_WORKSPACE to the directory that holds SCRATCHPAD",
+            path.display()
+        )
+    });
     let mut lines = text.lines();
     let count: usize = lines.next().unwrap().trim().parse().unwrap();
     let mut table = Table {
@@ -114,11 +170,48 @@ fn selection(count: usize) -> Vec<usize> {
     }
 }
 
-/// A provider that records the engine's per-point reports and turns failed points into
-/// NaN form factors, so that one failing row does not hide the others.
+/// A provider that records the engine's per-point outcomes (with the time of failed
+/// points) and turns failed points into NaN form factors, so that one failing row does
+/// not hide the others.
 struct Recorder {
     inner: EwProvider,
-    estimates: Mutex<Vec<(Contribution, Vec<Result<EwEstimate>>)>>,
+    estimates: Mutex<Vec<(Contribution, Vec<PointOutcome>)>>,
+}
+
+impl Recorder {
+    /// The engine's outcomes at its own tolerance, one per point of `batch`.
+    fn outcomes(
+        &self,
+        contribution: Contribution,
+        batch: &KinematicsBatch<f64>,
+    ) -> Result<Vec<PointOutcome>> {
+        let engine = self.inner.engine();
+        let mut valid = Vec::new();
+        let mut slots = Vec::new();
+        for point in self.inner.points(contribution, batch)? {
+            slots.push(point.map(|point| {
+                valid.push(point);
+                valid.len() - 1
+            }));
+        }
+        let tolerance = vec![engine.options().tolerance; valid.len()];
+        let mut evaluated: Vec<Option<PointOutcome>> = engine
+            .evaluate_outcomes(&valid, &tolerance)?
+            .into_iter()
+            .map(Some)
+            .collect();
+        Ok(slots
+            .into_iter()
+            .map(|slot| match slot {
+                Ok(index) => evaluated[index].take().expect("one outcome per point"),
+                Err(error) => PointOutcome {
+                    result: Err(error),
+                    spent: Default::default(),
+                    work: 0,
+                },
+            })
+            .collect())
+    }
 }
 
 impl FormFactorProvider<f64> for Recorder {
@@ -127,17 +220,19 @@ impl FormFactorProvider<f64> for Recorder {
         contribution: Contribution,
         points: &KinematicsBatch<f64>,
     ) -> Result<Vec<FormFactors<f64>>> {
-        let tolerance = vec![self.inner.engine().options().tolerance; points.len()];
-        let results = self.inner.evaluate(contribution, points, &tolerance)?;
+        let outcomes = self.outcomes(contribution, points)?;
         let nan = Complex::new(f64::NAN, f64::NAN);
-        let values = results
+        let values = outcomes
             .iter()
-            .map(|result| match result {
+            .map(|outcome| match &outcome.result {
                 Ok(estimate) => estimate.form_factors.clone(),
                 Err(_) => FormFactors { values: [nan; 4] },
             })
             .collect();
-        self.estimates.lock().unwrap().push((contribution, results));
+        self.estimates
+            .lock()
+            .unwrap()
+            .push((contribution, outcomes));
         Ok(values)
     }
 
@@ -150,11 +245,10 @@ impl FormFactorProvider<f64> for Recorder {
         points: &KinematicsBatch<f64>,
         _tolerance: &[f64],
     ) -> Result<Vec<Result<EstimatedFormFactors<f64>>>> {
-        let tolerance = vec![self.inner.engine().options().tolerance; points.len()];
-        let results = self.inner.evaluate(contribution, points, &tolerance)?;
-        let values = results
+        let outcomes = self.outcomes(contribution, points)?;
+        let values = outcomes
             .iter()
-            .map(|result| match result {
+            .map(|outcome| match &outcome.result {
                 Ok(estimate) => Ok(EstimatedFormFactors {
                     form_factors: estimate.form_factors.clone(),
                     relative_error: 0.0,
@@ -162,7 +256,10 @@ impl FormFactorProvider<f64> for Recorder {
                 Err(error) => Err(pp_hj::Error::Cache(error.to_string())),
             })
             .collect();
-        self.estimates.lock().unwrap().push((contribution, results));
+        self.estimates
+            .lock()
+            .unwrap()
+            .push((contribution, outcomes));
         Ok(values)
     }
 }
@@ -176,10 +273,10 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
 
 #[test]
 #[ignore = "old Monte Carlo table: about 0.2 CPU-s per row; needs the old plugin's table, \
-            PPHJ_LEGACY_BANKS for the legacy banks and SYMBOLICA_LICENSE for threads"]
+            the legacy banks (PPHJ_TABLE, PPHJ_LEGACY_BANKS or PP_HJ_WORKSPACE) and \
+            SYMBOLICA_LICENSE for threads"]
 fn old_monte_carlo_table_interference() {
-    let table_path = std::env::var("PPHJ_TABLE").unwrap_or_else(|_| DEFAULT_TABLE.into());
-    let table = load(&table_path);
+    let table = load(&table_path());
     let rows = selection(table.rows.len());
     let threads: usize = std::env::var("PPHJ_EW_THREADS")
         .ok()
@@ -200,24 +297,25 @@ fn old_monte_carlo_table_interference() {
     if let Ok(tolerance) = std::env::var("PPHJ_TABLE_TOLERANCE") {
         options.tolerance = tolerance.parse().unwrap();
     }
+    if let Ok(work) = std::env::var("PPHJ_EW_WORK") {
+        options.work_budget = work.parse().unwrap();
+    }
+    if let Ok(cap) = std::env::var("PPHJ_EW_CAP") {
+        options.escalation_budget = std::time::Duration::from_secs_f64(cap.parse().unwrap());
+    }
     let parameters = Parameters::legacy_param_card();
     let bank_kind = std::env::var("PPHJ_EW_BANK").unwrap_or_else(|_| "legacy".into());
     let started = Instant::now();
     let cpu_start = process_cpu_time().unwrap_or_default();
-    let bank = PointBank::new();
-    match bank_kind.as_str() {
-        "legacy" => {
-            let directory = std::env::var("PPHJ_LEGACY_BANKS")
-                .expect("PPHJ_LEGACY_BANKS must name the directory of the legacy banks");
-            for file in ["legacy_planar.pphj", "legacy_nonplanar.pphj"] {
-                bank.load(format!("{directory}/{file}")).unwrap();
-            }
-        }
+    let bank = match bank_kind.as_str() {
+        "legacy" => legacy_bank(),
         "shipped" => {
+            let bank = PointBank::new();
             bank.load_dir(pp_hj::cache::default_bank_dir()).unwrap();
+            bank
         }
         other => panic!("PPHJ_EW_BANK={other}"),
-    }
+    };
     let provider = EwProvider::from_bank(&parameters, Arc::new(bank), options.clone()).unwrap();
     let load_wall = started.elapsed().as_secs_f64();
     let load_cpu = (process_cpu_time().unwrap_or_default() - cpu_start).as_secs_f64();
@@ -277,7 +375,8 @@ fn old_monte_carlo_table_interference() {
         writeln!(
             file,
             "row\ts\tt\tu\tpt\tme_old\tme_new\tdeviation\terr_w\terr_z\trung_w\trung_z\tcpu_w\tcpu_z\
-             \tsteps_max\tcost_max\tmet\tescalations\tprojections\tcancel_w\tcancel_z\tsame_b\tbits_max\tdisp_w\tdisp_z\terror"
+             \tsteps_max\tcost_max\tmet\tescalations\tprojections\tcancel_w\tcancel_z\tsame_b\tbits_max\tdisp_w\tdisp_z\
+             \twork_w\twork_z\terror"
         )
         .unwrap();
     }
@@ -287,6 +386,8 @@ fn old_monte_carlo_table_interference() {
     let mut deviations = Vec::new();
     let mut failures = Vec::new();
     let mut costs = Vec::new();
+    let mut works: Vec<u64> = Vec::new();
+    let mut outside = Vec::new();
     let mut unmet = 0usize;
     let mut rungs = std::collections::BTreeMap::new();
     for (i, &row) in rows.iter().enumerate() {
@@ -294,7 +395,7 @@ fn old_monte_carlo_table_interference() {
         let k = points.get(i);
         let gluon = &table.rows[row][12..16];
         let pt = gluon[1].hypot(gluon[2]);
-        let describe = |result: &Result<EwEstimate>| match result {
+        let describe = |outcome: &PointOutcome| match &outcome.result {
             Ok(e) => (
                 e.relative_error(),
                 format!("{:?}", e.rung),
@@ -321,7 +422,7 @@ fn old_monte_carlo_table_interference() {
             Err(error) => (
                 f64::NAN,
                 "failed".into(),
-                0.0,
+                outcome.cpu_seconds(),
                 0,
                 0.0,
                 false,
@@ -336,8 +437,10 @@ fn old_monte_carlo_table_interference() {
         };
         let (ew, rw, cw, sw, kw, mw, xw, pw, nw, bw, qw, dw, ew_error) = describe(&w[i]);
         let (ez, rz, cz, sz, kz, mz, xz, pz, nz, bz, qz, dz, ez_error) = describe(&z[i]);
-        for result in [&w[i], &z[i]] {
-            if let Ok(estimate) = result {
+        let (work_w, work_z) = (w[i].work, z[i].work);
+        works.push(work_w + work_z);
+        for outcome in [&w[i], &z[i]] {
+            if let Ok(estimate) = &outcome.result {
                 *rungs.entry(estimate.rung).or_insert(0usize) += 1;
                 if !estimate.met {
                     unmet += 1;
@@ -348,7 +451,7 @@ fn old_monte_carlo_table_interference() {
         if let Some(file) = &mut out {
             writeln!(
                 file,
-                "{row}\t{:.17e}\t{:.17e}\t{:.17e}\t{pt:.6e}\t{:.17e}\t{:.17e}\t{deviation:.3e}\t{ew:.3e}\t{ez:.3e}\t{rw}\t{rz}\t{cw:.4}\t{cz:.4}\t{}\t{:.3}\t{}\t{}\t{}\t{nw:.2}\t{nz:.2}\t{}\t{}\t{dw:.3e}\t{dz:.3e}\t{}",
+                "{row}\t{:.17e}\t{:.17e}\t{:.17e}\t{pt:.6e}\t{:.17e}\t{:.17e}\t{deviation:.3e}\t{ew:.3e}\t{ez:.3e}\t{rw}\t{rz}\t{cw:.4}\t{cz:.4}\t{}\t{:.3}\t{}\t{}\t{}\t{nw:.2}\t{nz:.2}\t{}\t{}\t{dw:.3e}\t{dz:.3e}\t{work_w}\t{work_z}\t{}",
                 k.s,
                 k.t,
                 k.u,
@@ -365,15 +468,25 @@ fn old_monte_carlo_table_interference() {
             )
             .unwrap();
         }
+        let refused = [&w[i], &z[i]].iter().any(|outcome| {
+            matches!(&outcome.result, Err(pp_hj::Error::Kinematics(m)) if m.contains("SupportedRegion"))
+        });
+        if refused {
+            outside.push(row);
+        }
         if deviation.is_finite() {
             deviations.push(deviation);
         }
-        if !(deviation <= maximum) && !OLD_CODE_OUTLIERS.contains(&row) {
+        let expected_outside = OUTSIDE_SUPPORTED_REGION.contains(&row);
+        if refused != expected_outside
+            || (!refused && !(deviation <= maximum) && !OLD_CODE_OUTLIERS.contains(&row))
+        {
             failures.push((row, deviation));
         }
     }
     deviations.sort_by(f64::total_cmp);
     costs.sort_by(f64::total_cmp);
+    works.sort_unstable();
     let mean_cost = costs.iter().sum::<f64>() / costs.len().max(1) as f64;
     println!(
         "evaluated {} rows in {wall:.1} s wall, {cpu:.1} s process CPU ({:.4} CPU-s and {:.4} wall-s per row); peak memory {:.0} MB",
@@ -383,11 +496,29 @@ fn old_monte_carlo_table_interference() {
         peak_resident_bytes().unwrap_or(0) as f64 / 1e6
     );
     println!(
-        "engine CPU per row (W+Z): median {:.4}, mean {mean_cost:.4}, 90% {:.4}, 99% {:.4}, max {:.4}",
+        "engine CPU per row (W+Z, failed points included): median {:.4}, mean {mean_cost:.4}, 90% {:.4}, 99% {:.4}, max {:.4}",
         quantile(&costs, 0.5),
         quantile(&costs, 0.9),
         quantile(&costs, 0.99),
         quantile(&costs, 1.0)
+    );
+    let work_quantile = |q: f64| {
+        if works.is_empty() {
+            0
+        } else {
+            works[((works.len() - 1) as f64 * q).round() as usize]
+        }
+    };
+    println!(
+        "outside the supported region (refused at once): {} rows {outside:?}",
+        outside.len()
+    );
+    println!(
+        "work units per row (W+Z): median {}, 99% {}, max {}; budget per point {}",
+        work_quantile(0.5),
+        work_quantile(0.99),
+        work_quantile(1.0),
+        recorder.inner.engine().options().work_budget
     );
     println!(
         "|ME/ME_old - 1|: median {:.2e}, 90% {:.2e}, 99% {:.2e}, max {:.2e}; above {maximum:.0e}: {} rows; rungs {rungs:?}; unmet {unmet}; memo {:?}",
@@ -414,9 +545,10 @@ fn old_monte_carlo_table_interference() {
 /// `u = mH^2 - s - t`), which is what the old code fed into both amplitudes.
 ///
 /// `PPHJ_TABLE_ROWS=list:...` selects the rows (default: the ten largest deviations of
-/// the round-2 full run); `PPHJ_LEGACY_BANKS` is required.
+/// the round-2 full run); the legacy banks are read as in
+/// [`old_monte_carlo_table_interference`].
 #[test]
-#[ignore = "independent check of the worst rows; needs PPHJ_LEGACY_BANKS"]
+#[ignore = "independent check of the worst rows; needs the legacy banks"]
 fn worst_rows_independent_check() {
     use pp_hj::ew::engine::{EwEngine, KernelSettings};
     use pp_hj::ew::projection::Arithmetic;
@@ -433,13 +565,9 @@ fn worst_rows_independent_check() {
             )
         };
     }
-    let table = load(&std::env::var("PPHJ_TABLE").unwrap_or_else(|_| DEFAULT_TABLE.into()));
+    let table = load(&table_path());
     let rows = selection(table.rows.len());
-    let directory = std::env::var("PPHJ_LEGACY_BANKS").expect("PPHJ_LEGACY_BANKS");
-    let bank = PointBank::new();
-    for file in ["legacy_planar.pphj", "legacy_nonplanar.pphj"] {
-        bank.load(format!("{directory}/{file}")).unwrap();
-    }
+    let bank = legacy_bank();
     let threads: usize = std::env::var("PPHJ_EW_THREADS")
         .ok()
         .map_or(14, |v| v.parse().unwrap());
@@ -577,10 +705,11 @@ fn worst_rows_independent_check() {
 /// reference (kernel at 22 digits, or 20, in MPFR, projected at 320 bits) at the point
 /// the input describes, all from the legacy banks with the legacy card.
 ///
-/// `PPHJ_TABLE_ROWS` selects the rows (default: the rows of the round-2 check);
-/// `PPHJ_LEGACY_BANKS` is required. `PPHJ_TABLE_OUT` receives one line per row.
+/// `PPHJ_TABLE_ROWS` selects the rows (default: the rows of the round-2 check); the
+/// legacy banks are read as in [`old_monte_carlo_table_interference`]. `PPHJ_TABLE_OUT`
+/// receives one line per row.
 #[test]
-#[ignore = "precise unsnapped references at the snapping-sensitive rows; needs PPHJ_LEGACY_BANKS"]
+#[ignore = "precise unsnapped references at the snapping-sensitive rows; needs the legacy banks"]
 fn snapping_rows_against_unsnapped_references() {
     use pp_hj::ew::engine::{EwEngine, KernelSettings};
     use pp_hj::ew::projection::Arithmetic;
@@ -592,13 +721,9 @@ fn snapping_rows_against_unsnapped_references() {
         // SAFETY of the test harness: only this test reads the variable here.
         unsafe { std::env::set_var("PPHJ_TABLE_ROWS", "list:1820,2298,2776,1332") };
     }
-    let table = load(&std::env::var("PPHJ_TABLE").unwrap_or_else(|_| DEFAULT_TABLE.into()));
+    let table = load(&table_path());
     let rows = selection(table.rows.len());
-    let directory = std::env::var("PPHJ_LEGACY_BANKS").expect("PPHJ_LEGACY_BANKS");
-    let bank = PointBank::new();
-    for file in ["legacy_planar.pphj", "legacy_nonplanar.pphj"] {
-        bank.load(format!("{directory}/{file}")).unwrap();
-    }
+    let bank = legacy_bank();
     let threads: usize = std::env::var("PPHJ_EW_THREADS")
         .ok()
         .map_or(14, |v| v.parse().unwrap());

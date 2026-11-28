@@ -9,12 +9,15 @@
 //! of the production result is the relative difference in the helicity-summed Gram norm;
 //! the estimate must bound it.
 //!
-//! Environment: `PPHJ_LEGACY_BANKS` (required: directory of the legacy banks),
-//! `PPHJ_TABLE` (default: the old plugin's table), `PPHJ_CALIBRATION_ROWS` (default
-//! `random:200:11`, same syntax as `ew_table.rs`), `PPHJ_CALIBRATION_TOLERANCES`
-//! (comma-separated, default `1e-6,1e-10`), `PPHJ_EW_THREADS` (default 16),
-//! `PPHJ_CALIBRATION_OUT` (tab-separated per-row output).
+//! Environment: `PPHJ_LEGACY_BANKS` (directory of the legacy banks, default
+//! `SCRATCHPAD/work/cache` in the workspace), `PPHJ_TABLE` (default: the old plugin's
+//! table under `SCRATCHPAD/old_impl` in the workspace), `PP_HJ_WORKSPACE` (the directory
+//! that holds this checkout next to `SCRATCHPAD`; default: the checkout's parent),
+//! `PPHJ_CALIBRATION_ROWS` (default `random:200:11`, same syntax as `ew_table.rs`),
+//! `PPHJ_CALIBRATION_TOLERANCES` (comma-separated, default `1e-6,1e-10`),
+//! `PPHJ_EW_THREADS` (default 16), `PPHJ_CALIBRATION_OUT` (tab-separated per-row output).
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use symbolica::domains::float::{Complex, Float, RealLike};
@@ -26,9 +29,52 @@ use pp_hj::ew::transport::EwPoint;
 use pp_hj::kinematics::MomentumBatch;
 use pp_hj::params::Parameters;
 
-const DEFAULT_TABLE: &str = "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/old_impl/higgsew_zip/\
-aschweitzer-higgsew-b117233073e7/Results/cross_sections/MadFKS/sampling_points/\
-processed_v3_fm_grid_30k.dat";
+/// The old Monte Carlo table relative to the workspace.
+const OLD_TABLE: &str = "SCRATCHPAD/old_impl/higgsew_zip/aschweitzer-higgsew-b117233073e7/\
+Results/cross_sections/MadFKS/sampling_points/processed_v3_fm_grid_30k.dat";
+
+/// The directory that holds this checkout next to the `SCRATCHPAD` work area:
+/// `$PP_HJ_WORKSPACE`, or the parent directory of the checkout.
+fn workspace() -> PathBuf {
+    std::env::var_os("PP_HJ_WORKSPACE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+}
+
+/// The text of the old table: `$PPHJ_TABLE`, or the old plugin's table under the
+/// workspace.
+fn table_text() -> String {
+    let path = std::env::var_os("PPHJ_TABLE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace().join(OLD_TABLE));
+    std::fs::read_to_string(&path).unwrap_or_else(|e| {
+        panic!(
+            "{}: {e}; set PPHJ_TABLE to the old plugin's processed_v3_fm_grid_30k.dat, or \
+             PP_HJ_WORKSPACE to the directory that holds SCRATCHPAD",
+            path.display()
+        )
+    })
+}
+
+/// The legacy banks from `$PPHJ_LEGACY_BANKS`, or from `SCRATCHPAD/work/cache` under the
+/// workspace.
+fn legacy_bank() -> PointBank {
+    let directory = std::env::var_os("PPHJ_LEGACY_BANKS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace().join("SCRATCHPAD/work/cache"));
+    let bank = PointBank::new();
+    for file in ["legacy_planar.pphj", "legacy_nonplanar.pphj"] {
+        let path = directory.join(file);
+        bank.load(&path).unwrap_or_else(|error| {
+            panic!(
+                "{}: {error}; set PPHJ_LEGACY_BANKS to the directory of the legacy banks (or \
+                 PP_HJ_WORKSPACE to the directory that holds SCRATCHPAD)",
+                path.display()
+            )
+        });
+    }
+    bank
+}
 
 fn rows(count: usize) -> Vec<usize> {
     let spec = std::env::var("PPHJ_CALIBRATION_ROWS").unwrap_or_else(|_| "random:200:11".into());
@@ -85,10 +131,9 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
 }
 
 #[test]
-#[ignore = "about 15 CPU-s per row for the MPFR reference; needs PPHJ_LEGACY_BANKS"]
+#[ignore = "about 15 CPU-s per row for the MPFR reference; needs the legacy banks"]
 fn error_estimates_bound_the_true_error() {
-    let path = std::env::var("PPHJ_TABLE").unwrap_or_else(|_| DEFAULT_TABLE.into());
-    let text = std::fs::read_to_string(&path).unwrap();
+    let text = table_text();
     let lines: Vec<&str> = text
         .lines()
         .skip(1)
@@ -98,11 +143,7 @@ fn error_estimates_bound_the_true_error() {
     let threads = std::env::var("PPHJ_EW_THREADS")
         .ok()
         .map_or(16, |v| v.parse().unwrap());
-    let directory = std::env::var("PPHJ_LEGACY_BANKS").expect("PPHJ_LEGACY_BANKS");
-    let bank = PointBank::new();
-    for file in ["legacy_planar.pphj", "legacy_nonplanar.pphj"] {
-        bank.load(format!("{directory}/{file}")).unwrap();
-    }
+    let bank = legacy_bank();
     let engine = EwEngine::new(
         Arc::new(bank),
         EngineOptions {
@@ -292,12 +333,11 @@ fn error_estimates_bound_the_true_error() {
 /// `PPHJ_CALIBRATION_ROWS` (default `random:300:29`); `PPHJ_CALIBRATION_OUT` receives one
 /// line per evaluation.
 #[test]
-#[ignore = "two production evaluations per case at tolerance 1e-10; needs PPHJ_LEGACY_BANKS"]
+#[ignore = "two production evaluations per case at tolerance 1e-10; needs the legacy banks"]
 fn displacement_bound_calibration() {
     use pp_hj::ew::engine::DISPLACEMENT_SENSITIVITY;
     use symbolica::domains::rational::Rational;
-    let path = std::env::var("PPHJ_TABLE").unwrap_or_else(|_| DEFAULT_TABLE.into());
-    let text = std::fs::read_to_string(&path).unwrap();
+    let text = table_text();
     let lines: Vec<&str> = text
         .lines()
         .skip(1)
@@ -311,11 +351,7 @@ fn displacement_bound_calibration() {
     let threads = std::env::var("PPHJ_EW_THREADS")
         .ok()
         .map_or(16, |v| v.parse().unwrap());
-    let directory = std::env::var("PPHJ_LEGACY_BANKS").expect("PPHJ_LEGACY_BANKS");
-    let bank = PointBank::new();
-    for file in ["legacy_planar.pphj", "legacy_nonplanar.pphj"] {
-        bank.load(format!("{directory}/{file}")).unwrap();
-    }
+    let bank = legacy_bank();
     let engine = EwEngine::new(
         Arc::new(bank),
         EngineOptions {
