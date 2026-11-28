@@ -100,6 +100,55 @@ pub trait FormFactorProvider<T: FloatLike = f64>: Send + Sync {
         contribution: Contribution,
         points: &KinematicsBatch<T>,
     ) -> Result<Vec<FormFactors<T>>>;
+
+    /// The form factors of `contribution` at every point of `points`, computed to a
+    /// requested accuracy and returned with an estimate of the accuracy reached.
+    ///
+    /// Accuracy is measured on the amplitude in the helicity-summed Gram norm: with
+    /// `A = sum_i F_i T_i` and `||A||^2 = sum_ij F_i conj(F_j) G_ij` (the Gram matrix of
+    /// [`crate::tensor::gram_matrix`]), the provider aims at
+    /// `||delta A|| <= tolerance[i] * ||A||` at point `i` and reports its own estimate of
+    /// `||delta A|| / ||A||` in [`EstimatedFormFactors::relative_error`]. A provider that
+    /// cannot reach the tolerance at a point returns its best value there with the larger
+    /// estimate (never a worse value with a smaller estimate); it returns `Err` only when
+    /// it cannot produce a value at all. `tolerance` has one entry per point.
+    ///
+    /// The default implementation suits closed-form providers whose only error is
+    /// rounding of the working type: it returns [`FormFactorProvider::form_factors`] with
+    /// `relative_error = 0.0`, which means "rounding only, no estimate".
+    fn form_factors_estimated(
+        &self,
+        contribution: Contribution,
+        points: &KinematicsBatch<T>,
+        tolerance: &[f64],
+    ) -> Result<Vec<EstimatedFormFactors<T>>> {
+        if tolerance.len() != points.len() {
+            return Err(Error::InvalidInput(format!(
+                "{} tolerances for {} points",
+                tolerance.len(),
+                points.len()
+            )));
+        }
+        Ok(self
+            .form_factors(contribution, points)?
+            .into_iter()
+            .map(|form_factors| EstimatedFormFactors {
+                form_factors,
+                relative_error: 0.0,
+            })
+            .collect())
+    }
+}
+
+/// Form factors together with the provider's estimate of their accuracy, see
+/// [`FormFactorProvider::form_factors_estimated`].
+#[derive(Clone, Debug)]
+pub struct EstimatedFormFactors<T: FloatLike = f64> {
+    /// `F1..F4`, normalisation of [`crate::types`].
+    pub form_factors: FormFactors<T>,
+    /// Estimated `||delta A|| / ||A||` in the helicity-summed Gram norm; `0.0` means that
+    /// only rounding of the working type is expected.
+    pub relative_error: f64,
 }
 
 /// Adapter that turns a closure into a [`FormFactorProvider`].
