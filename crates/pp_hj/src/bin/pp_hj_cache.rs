@@ -108,7 +108,7 @@ enum Command {
     /// accurately. Existing content is not rewritten; the file is locked, so several
     /// processes can append to it at the same time.
     Append {
-        /// The bank file to extend (created if missing).
+        /// The bank file to extend (created if missing: complete, or not at all).
         #[arg(long)]
         to: PathBuf,
         /// Family of the target file; needed only when it does not exist yet and the

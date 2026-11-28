@@ -17,7 +17,11 @@
 //!   and accepts concurrent inserts.
 //! * [`PointBank::load`], [`PointBank::save`], [`PointBank::append`] and
 //!   [`PointBank::compact_file`] read and write the on-disk format, which is specified in
-//!   `docs/cache-format.md`; advisory file locks let several processes share a file.
+//!   `docs/cache-format.md`; advisory file locks let several processes share a file
+//!   (where a file system has no locks, reads go ahead without them and say so, while
+//!   appends and compactions refuse). Files are created and replaced atomically, killed
+//!   writers never leave a file that later loads reject, and
+//!   [`PointBank::clean_temporaries`] removes their temporary files.
 //!   Loading is lazy: only the index is read, record payloads are fetched and verified
 //!   when a query returns them. Banks can also be loaded from memory
 //!   ([`PointBank::load_bytes`], [`PointBank::load_shared`], [`PointBank::load_static`]).
