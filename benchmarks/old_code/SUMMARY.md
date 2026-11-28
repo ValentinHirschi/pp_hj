@@ -47,8 +47,8 @@ Failures:
 - persistent W: 0 of 3 (0.0 %): none
 - persistent Z: 0 of 3 (0.0 %): none
 - persistent top: 0 of 3 (0.0 %): none
-- syscall, 700 s limit: evaluations above it (the benchmark's limit per evaluation): W 0 of 3 (max 40.8 s), Z 0 of 3 (max 42.7 s), top 0 of 3 (max 8.9 s); W + Z matrix elements above it (the old grid filler's limit, which would have counted them as failures): 0 of 3
-- persistent, 700 s limit: evaluations above it (the benchmark's limit per evaluation): W 0 of 3 (max 31.0 s), Z 0 of 3 (max 31.1 s), top 0 of 3 (max 4.3 s); W + Z matrix elements above it (the old grid filler's limit, which would have counted them as failures): 0 of 3
+- syscall, 700 s limit: evaluations above it (the benchmark's limit per evaluation): W 0 of 3 (max 40.8 s), Z 0 of 3 (max 42.7 s), top 0 of 3 (max 8.9 s); W + Z matrix elements above it (the old grid filler's limit; at the measured times these would have been failures, those within a few per cent of it depending on the load): 0 of 3
+- persistent, 700 s limit: evaluations above it (the benchmark's limit per evaluation): W 0 of 3 (max 31.0 s), Z 0 of 3 (max 31.1 s), top 0 of 3 (max 4.3 s); W + Z matrix elements above it (the old grid filler's limit; at the measured times these would have been failures, those within a few per cent of it depending on the load): 0 of 3
 
 Agreement between the modes and repeatability (all printed digits):
 
@@ -147,8 +147,8 @@ Failures:
 - persistent W: 0 of 200 (0.0 %): none
 - persistent Z: 0 of 200 (0.0 %): none
 - persistent top: 0 of 200 (0.0 %): none
-- syscall, 700 s limit: evaluations above it (the benchmark's limit per evaluation): W 0 of 200 (max 363.5 s), Z 0 of 200 (max 417.1 s), top 0 of 200 (max 150.4 s); W + Z matrix elements above it (the old grid filler's limit, which would have counted them as failures): 2 of 200 (mc200-07841 collinear 780.6 s, mc200-00058 threshold_deep 723.0 s)
-- persistent, 700 s limit: evaluations above it (the benchmark's limit per evaluation): W 0 of 200 (max 357.4 s), Z 0 of 200 (max 407.9 s), top 0 of 200 (max 135.7 s); W + Z matrix elements above it (the old grid filler's limit, which would have counted them as failures): 2 of 200 (mc200-07841 collinear 765.3 s, mc200-00058 threshold_deep 719.5 s)
+- syscall, 700 s limit: evaluations above it (the benchmark's limit per evaluation): W 0 of 200 (max 363.5 s), Z 0 of 200 (max 417.1 s), top 0 of 200 (max 150.4 s); W + Z matrix elements above it (the old grid filler's limit; at the measured times these would have been failures, those within a few per cent of it depending on the load): 2 of 200 (mc200-07841 collinear 780.6 s, mc200-00058 threshold_deep 723.0 s)
+- persistent, 700 s limit: evaluations above it (the benchmark's limit per evaluation): W 0 of 200 (max 357.4 s), Z 0 of 200 (max 407.9 s), top 0 of 200 (max 135.7 s); W + Z matrix elements above it (the old grid filler's limit; at the measured times these would have been failures, those within a few per cent of it depending on the load): 2 of 200 (mc200-07841 collinear 765.3 s, mc200-00058 threshold_deep 719.5 s)
 
 Agreement between the modes and repeatability (all printed digits):
 
@@ -200,7 +200,7 @@ Failures:
 - persistent W: 0 of 100 (0.0 %): none
 - persistent Z: 0 of 100 (0.0 %): none
 - persistent top: 0 of 100 (0.0 %): none
-- persistent, 700 s limit: evaluations above it (the benchmark's limit per evaluation): W 0 of 100 (max 592.9 s), Z 0 of 100 (max 615.3 s), top 0 of 100 (max 84.5 s); W + Z matrix elements above it (the old grid filler's limit, which would have counted them as failures): 7 of 100 (scan-09-09 1208.3 s, scan-08-09 986.8 s, scan-09-08 974.4 s, scan-07-09 867.1 s, scan-07-08 789.3 s, scan-09-07 707.4 s, scan-08-08 702.5 s)
+- persistent, 700 s limit: evaluations above it (the benchmark's limit per evaluation): W 0 of 100 (max 592.9 s), Z 0 of 100 (max 615.3 s), top 0 of 100 (max 84.5 s); W + Z matrix elements above it (the old grid filler's limit; at the measured times these would have been failures, those within a few per cent of it depending on the load): 7 of 100 (scan-09-09 1208.3 s, scan-08-09 986.8 s, scan-09-08 974.4 s, scan-07-09 867.1 s, scan-07-08 789.3 s, scan-09-07 707.4 s, scan-08-08 702.5 s)
 
 Agreement between the modes and repeatability (all printed digits):
 

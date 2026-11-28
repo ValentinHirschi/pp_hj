@@ -82,7 +82,8 @@ One JSON object per point set:
     `n_above`, `max_wall_s`: the benchmark's own limit, 700 s per evaluation, i.e. per boson) and
     `per_w_plus_z_matrix_element` (`n_points`, `n_evaluations`, `n_above`, and `above`: `id`, `stratum`,
     `wall_s`, `cpu_s` of every W + Z sum whose wall time exceeds 700 s, the old grid filler's limit per
-    matrix element, under which these points would have failed).
+    matrix element; at the measured times these points would have exceeded it, which for points within a few
+    per cent of the limit depends on the host load).
   - `agreement.<channel>`: `n_points_with_both_modes`, `n_ok_in_both`, `n_identical_printed_digits`,
     `n_same_status`, and with repetitions `n_repetitions`, `n_repetitions_identical`.
   - `transports.<channel>` (persistent mode): `n_transports`, `n_already_on_grid`, and statistics of

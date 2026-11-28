@@ -208,8 +208,8 @@ def section(document, one_off_reference=None):
                                             f"{fmt(b['max_wall_s'])} s)" for channel, b in per_eval.items()))
         me = block.get("per_w_plus_z_matrix_element")
         if me:
-            text += (f"; W + Z matrix elements above it (the old grid filler's limit, which would have counted them "
-                     f"as failures): {me['n_above']} of {me['n_evaluations']}"
+            text += (f"; W + Z matrix elements above it (the old grid filler's limit; at the measured times "
+                     f"these would have been failures, those within a few per cent of it depending on the load): {me['n_above']} of {me['n_evaluations']}"
                      + (" (" + ", ".join(f"{a['id']}" + (f" {a['stratum']}" if a.get("stratum") else "")
                                          + f" {fmt(a['wall_s'])} s" for a in me["above"]) + ")" if me["above"] else ""))
         lines.append(text)

@@ -73,8 +73,8 @@ Deviations from a clean protocol, for the record:
   not rebuilt afterwards (a rebuild needs Wolfram kernels for the Hash values). It is equivalent to what the
   committed `setup_runtree.py` builds: an independent rebuild into a fresh run tree (made during the
   verification on 2026-11-28) has the same 32597 links per family with the same names and targets, the same
-  six repaired index files (16300 W and 16296 Z points per family; 1 glued line repaired in Planar-Z, 2 in
-  NP-W, 1 in NP-Z), the same 93 and 91 unlisted files left out, and byte-identical scripts, derived
+  six index files (16300 W and 16296 Z points per family; glued lines repaired in three of them: 1 in
+  Planar-Z, 2 in NP-W, 1 in NP-Z), the same 93 and 91 unlisted files left out, and byte-identical scripts, derived
   persistent scripts, diffs, `FFlist`, `atilde_*` and `preCan_functions_*` files. A read-only comparison of
-  the two trees (no kernel) finds them identical except for the old code's own log files (`logcut_log.txt`,
-  `srcut_log.txt`), which the runs append to.
+  the two trees (no kernel) finds them identical except for the old code's own log files (`err_log.txt`,
+  `logcut_log.txt`, `srcut_log.txt`), which the runs (and the verifier's error-path tests) write to.

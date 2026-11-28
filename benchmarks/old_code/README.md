@@ -179,8 +179,9 @@ reference runs and for the memory comparison, never for the two-loop reference r
 ## CPU time versus wall time, and the cost of a kernel start
 
 The first measurement on this host showed 47 s wall but 111 s user CPU for one W call. Neither number
-describes the old code: most of the excess came from the start-up of a freshly installed Mathematica,
-which differs from every later start (what the measurements below account for, and what they do not, is
+describes the old code: part of the excess (about 5 of the 12.5 s of excess wall time and 40 of the 78 s
+of excess user CPU over a warm call) came from the start-up of a freshly installed Mathematica, which
+differs from every later start (what the measurements below account for, and what they do not, is
 summed up at the end of the next paragraph).
 
 **First starts of a fresh installation.** Until 22:15 UTC on the evening of the measurements every kernel
@@ -199,13 +200,14 @@ pinned to one CPU (environment as is), 6.1 s wall, 2.8 s user, 2.1 s system, 394
 (`fresh_userbase_default_pinned`, a single diagnostic call at a 1-minute load average of 176 to 198) took
 42.0 s wall and 38.6 s CPU (34.5 s user, 4.1 s system): 7.0 s kernel start-up and 34.3 s wall (33.1 s CPU)
 for the script proper, which is what the script proper costs with a warm user base (34.6 s, 33.9 s CPU
-pinned). On a fresh installation only the start-up costs more; the script proper runs no further parallel
-regions (pinned, spinning workers would have slowed it down). Adding a fresh unpinned start (7.3 s wall,
+pinned). Pinned, on a fresh installation only the start-up costs more (script proper 34.3 s against
+34.6 s warm). Whether the script proper runs parallel regions when it is not pinned was not measured:
+pinning would hide them, so they are a candidate for the unexplained remainder below. Adding a fresh unpinned start (7.3 s wall,
 41.2 s user, 7.6 s system) to the script proper of a warm unpinned call (34.5 s wall, 32.8 s user, 1.0 s
 system for the whole call, of which the start-up takes 1.9 s, 1.3 s and 0.2 s) gives about 40 s wall,
-73 s user and 81 s of CPU in total. The fresh start thus accounts for most of the first measurement's 47 s
-wall and for about two thirds of its 111 s user CPU; the remaining 7 s wall and 38 s user are not explained
-by these measurements. The unpinned fresh W call itself was not repeated, because it spins 394 threads on
+73 s user and 81 s of CPU in total. The fresh start thus accounts for about 5 of the 12.5 s of excess wall
+time (43 %) and about 40 of the 78 s of excess user CPU (51 %) of the first measurement over a warm call;
+the remaining 7 s wall and 38 s user are not explained by these measurements. The unpinned fresh W call itself was not repeated, because it spins 394 threads on
 the shared host.
 
 **Every later start.** With the paclet index in place a kernel starts with 9 threads in 1.9 s wall and
@@ -221,7 +223,8 @@ The 57 system-call evaluations of the mc200 set that had started before 22:15 we
 (run `mc200_sys2`), so that the reference timings all refer to the 1.3 s start-up; the earlier ones are
 kept as repetitions. A comparison with figures obtained on a fresh installation (or with a user base
 directory that is not writable, so that the index is rebuilt at every start) must add about 5 to 6 s of
-wall time per call (5.4 s unpinned, 5.9 s pinned), and, unpinned on a many-core host, about 45
+wall time per call (5.4 s unpinned, 5.8 s pinned; whole W call, fresh default against warm quiet
+environment), and, unpinned on a many-core host, about 45
 CPU-seconds per call.
 
 The benchmark runs every kernel with the quiet environment and pinned to its own CPU, and records wall
@@ -254,7 +257,8 @@ runs never share a CPU. The idle fraction of each chosen CPU and the load averag
     reference, by at most 4.9e-13 of the largest printed number of the point, and |M_top|^2 by at most
     1.3e-15 relative; single components that nearly cancel can differ completely (relative differences of
     order 1 on numbers 1e-13 times smaller than the largest).
-  - **Electroweak (W, Z): about 1e-9 relative at collinear and deep-threshold points, about 1e-14 elsewhere
+  - **Electroweak (W, Z): up to about 1e-9 relative at collinear points and 1e-11 at deep-threshold points,
+    about 1e-14 elsewhere
     (at most 6e-13).** The old Monte Carlo table (made by the old production, whose grid state is not known)
     agrees with the 2 Re(EW HEFT^*) assembled from the reference form factors to 5.6e-15 relative in the
     median over the 200 points. Per stratum (`SUMMARY.md`, `summary.table_comparison`): medians 8e-16 to
@@ -285,11 +289,13 @@ runs never share a CPU. The idle fraction of each chosen CPU and the load averag
   the old one.** No reference evaluation failed: 0 of 1200 on mc200 (W, Z and top, both modes), 0 of 300
   on the scan, 0 of 18 at check_sa, and none of the repetitions. The slowest evaluation took 615 s (scan,
   sqrt(s) = 4 TeV, cos(theta*) = 0.9999, Z), below the limit of 700 s per boson. Under the old grid
-  filler's limit of 700 s per W + Z matrix element, however, 2 of the 200 mc200 points would have failed
-  in both modes: `mc200-07841` (collinear, 780.6 s as system calls, 765.3 s persistent) and `mc200-00058`
+  filler's limit of 700 s per W + Z matrix element, however, the W + Z sum exceeds 700 s at the measured
+  times (this host, load 160-300) on 2 of the 200 mc200 points in both modes: `mc200-07841` (collinear, 780.6 s as system calls, 765.3 s persistent) and `mc200-00058`
   (deep threshold, 723.0 s and 719.5 s); and 7 of the 100 scan points (persistent mode, 702 to 1208 s, all
-  at sqrt(s) of 1 TeV or more with cos(theta*) of 0.99 or more, six of them collinear). Retrying would not
-  have helped, since the cost is deterministic. Both counts are in `SUMMARY.md` ("Failures") and in
+  at sqrt(s) of 1 TeV or more with cos(theta*) of 0.99 or more, six of them collinear). The work is
+  deterministic but the wall time is not (run-to-run ratio 0.84-1.14, see Conditions): `mc200-00058`
+  (719.5 s), `scan-08-08` (702.5 s) and `scan-09-07` (707.4 s) are within 3 % of the limit, so whether
+  they would have failed depends on the load; the other six exceed it clearly. Both counts are in `SUMMARY.md` ("Failures") and in
   `summary.old_time_limit`. The 8 mc200 points
   outside the range of the boundary grid (3 at sqrt(s) above 4381 GeV, 5 with pT below 0.0053 GeV) did
   not fail either; the one at 7.3 TeV starts its transports at a distance of 7.2e3 from the nearest grid
@@ -332,7 +338,8 @@ runs never share a CPU. The idle fraction of each chosen CPU and the load averag
   the rationalisation (distance 5e-18), takes 7.2 s as a system call (median of three; the first took 8.9 s)
   and 1.2 s in persistent mode (median of three). The first request of the persistent kernel took 4.3 s:
   paired with the two repeats of the same point in the same kernel, the first top request of a kernel
-  carries 3.2 s of one-off autoloading (for W and Z, measured the same way at check_sa: 2.2 s and 3.5 s).
+  carries 3.2 s of one-off autoloading (for W and Z, measured the same way at check_sa: 2.2 s and 3.5 s;
+  one pair each, about +-1 s).
   With the grid growing as in the old production (`--hj1l-grow`; 8 workers, so each worker's grid gained the
   points of about 25 earlier calls) the same 200 calls took 2.5 times less in total (median 21 s instead of
   63 s), and the results then depend on the order of the calls (see "Accuracy of the printed digits"). In a
@@ -358,7 +365,7 @@ points only, not the run-to-run spread from the host load (see "Conditions").
   bulk 39.1, threshold 41.8, TeV 70.4, multi-TeV 148.6, deep threshold 228.1, collinear 273.4; over the
   sample median 45.9, mean 112.3, 10th/90th percentile 25.9/268.8, maximum 754.9. The figure includes the
   one-off autoloading of the first W and Z request of each of the 8 kernels (2.2 s and 3.5 s, measured at
-  check_sa); these requests fell on multi-TeV points, so they add about 0.005 core-s to the table-weighted
+  check_sa, one pair each, about +-1 s); these requests fell on multi-TeV points, so they add about 0.005 core-s to the table-weighted
   mean (0.23 s to the plain sample mean). This is consistent, within one standard error, with the "about
   47 core-seconds per point" of the old production, which ran fifo listeners (these also reloaded the
   static data for every request, which costs 1 % more, and aged for up to 30 minutes). When pp_hj is timed
