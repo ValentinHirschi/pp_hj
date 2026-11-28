@@ -232,7 +232,8 @@ struct EvalArgs {
     /// one value per point. CSV: a header, then at least one row; columns s, t (and u)
     /// for invariants (other columns are ignored), otherwise exactly 16 momentum columns
     /// in MadGraph order; optional columns alpha_s and mu_r, and labels index and id
-    /// (any text, ignored)
+    /// (any text, ignored); lines starting with # before the header are comments, after
+    /// it every line is a row
     input: PathBuf,
     /// Quantities to evaluate (repeatable): names (|EW|^2, 2Re(EW HEFT*)), identifiers
     /// (ew2, ew_heft) or old coupling orders (GGGHEW^2==1 GGGHEFT^2==1)
@@ -702,12 +703,19 @@ fn read_json(text: &str, calculator: &Calculator) -> Outcome<Batch> {
 fn read_csv(text: &str, calculator: &Calculator) -> Outcome<Batch> {
     // Spreadsheet programs write "CSV UTF-8" with a byte-order mark before the header.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let mut lines = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'));
-    let Some(header) = lines.next() else {
+    // Lines starting with '#' are comments only before the header. After it every
+    // non-empty line is a data row, so a label such as "#1" in the id or index column
+    // keeps its row, and a stray comment is an error instead of a silently lost point.
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    let Some(header) = lines.by_ref().find(|line| !line.starts_with('#')) else {
         return fail("the CSV input is empty");
+    };
+    let comment_hint = |line: &str| {
+        if line.starts_with('#') {
+            " (a line starting with '#' is a comment only before the header)"
+        } else {
+            ""
+        }
     };
     let names: Vec<String> = header
         .split(',')
@@ -734,10 +742,11 @@ fn read_csv(text: &str, calculator: &Calculator) -> Outcome<Batch> {
         let fields: Vec<&str> = line.split(',').collect();
         if fields.len() != names.len() {
             return fail(format!(
-                "CSV row {} has {} fields, the header {}",
+                "CSV row {} has {} fields, the header {}{}",
                 row + 1,
                 fields.len(),
-                names.len()
+                names.len(),
+                comment_hint(line)
             ));
         }
         for ((column, field), name) in columns.iter_mut().zip(fields).zip(&names) {
@@ -748,9 +757,10 @@ fn read_csv(text: &str, calculator: &Calculator) -> Outcome<Batch> {
             }
             column.push(field.trim().parse::<f64>().map_err(|_| {
                 Failure(format!(
-                    "CSV row {}: '{}' in column '{name}' is not a number",
+                    "CSV row {}: '{}' in column '{name}' is not a number{}",
                     row + 1,
-                    field.trim()
+                    field.trim(),
+                    comment_hint(line)
                 ))
             })?);
         }

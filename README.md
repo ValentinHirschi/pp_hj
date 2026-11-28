@@ -327,7 +327,9 @@ four-vectors, MadGraph order) or `"s"`, `"t"` and optionally `"u"`, plus optiona
 with columns `s`, `t` (and `u`; other columns are then ignored with a notice) or exactly
 16 momentum columns (MadGraph order), plus optional `alpha_s` and `mu_r` and the label
 columns `index` and `id` (any text, ignored), and at least one data row; a UTF-8
-byte-order mark, as spreadsheet programs write it, is accepted. `mu_r` is passed through
+byte-order mark, as spreadsheet programs write it, is accepted. Lines starting with `#`
+are comments only before the header; after it every non-empty line is a data row, so a
+label such as `#1` keeps its row and a stray comment line is an error. `mu_r` is passed through
 to the output (the strong coupling is not run: give `alpha_s(mu_r)` with it). Malformed
 input (an `alpha_s` or `mu_r` column of the wrong length, a header that is not a list of
 column names, no points) is an error before anything is evaluated. The output has, for every quantity, the values,
