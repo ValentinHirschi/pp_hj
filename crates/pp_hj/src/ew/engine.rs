@@ -46,11 +46,18 @@
 //! thread cancels them), and the budget is checked between candidates and rungs, so a
 //! point returns within its budget plus one chart.
 //!
-//! A point evaluated at other invariants than the input describes (a snapped mass
-//! ratio, [`SnapConvention`]; an `s + t + u` closure off by more than rounding) carries
-//! the effect in its estimate ([`EwEstimate::displacement`]): a bound
-//! [`DISPLACEMENT_SENSITIVITY`] times the [`transport_cost`] between the two points when
-//! that is below a tenth of the tolerance, otherwise the evaluated difference.
+//! A point whose evaluated invariants differ from those the input describes reports the
+//! difference in [`EwEstimate::displacement`]:
+//!
+//! * an `s + t + u` closure off by more than rounding is an input defect: its effect is
+//!   part of the estimate ([`EwEstimate::relative_error`]), as a bound
+//!   [`DISPLACEMENT_SENSITIVITY`] times the [`transport_cost`] between the two points when
+//!   that is below a tenth of the tolerance, otherwise as the evaluated difference;
+//! * a mass ratio snapped on purpose ([`SnapConvention::KeepTU`],
+//!   [`SnapConvention::KeepST`], or an [`EwPoint`] built with a non-zero mass-ratio
+//!   tolerance) makes the snapped point the target: the estimate and
+//!   [`EwEstimate::met`] refer to it, and the displacement to the requested masses is
+//!   reported for information only (the cost bound, [`Displacement::counted`] false).
 //!
 //! Optionally ([`EngineOptions::write_back`]) transported vectors are inserted into the
 //! bank, so that later points start nearer; see [`WriteBack`].
@@ -64,16 +71,19 @@
 //! per user; the first use by a second thread aborts the process. Every RustFlow kernel
 //! transport uses it (about 66 restricted calls per transport, all inside RustFlow:
 //! normalising the coordinates it reads, comparing source and destination, creating
-//! symbols; see `examples/ew_unlicensed_probe.rs`). Without a licence
-//! the engine therefore clamps to one thread (with a warning, [`EwEngine::warnings`])
-//! and records the thread that built it ([`EwEngine::owner_thread`]): that thread holds
-//! the permit, and [`EwEngine::evaluate`], [`EwEngine::evaluate_fixed`] and
-//! [`EwEngine::cost_study`] called from any other thread return [`Error::Unsupported`]
-//! without touching Symbolica, as does building a second engine on another thread.
-//! Callers that run providers on a thread pool must call this one on the owning thread
-//! when it is set. With a licence, more threads use a private rayon pool. The source
-//! selection, the conversion of stored records and of results for write-back, the
-//! target preparation and the projection use no restricted Symbolica state.
+//! symbols; see `examples/ew_unlicensed_probe.rs`). Without a licence the engine
+//! therefore clamps to one thread (with a warning, [`EwEngine::warnings`]) and follows
+//! the process-wide rule of [`crate::symbolic_guard`]: [`EwEngine::new`],
+//! [`EwEngine::evaluate`], [`EwEngine::evaluate_fixed`] and [`EwEngine::cost_study`]
+//! work on the owner thread of the restricted state (the first thread that derived
+//! parameters or built or ran an engine; [`EwEngine::owner_thread`]) and return
+//! [`Error::Unsupported`] on any other thread without touching Symbolica. When the owner
+//! thread exits, the next thread that calls becomes the owner, also of the engines built
+//! before. Callers that run providers on a thread pool must keep this one on the calling
+//! thread ([`EwEngine::claim_calling_thread`]). With a licence, more threads use a
+//! private rayon pool and nothing is restricted. The source selection, the conversion of
+//! stored records and of results for write-back, the target preparation and the
+//! projection use no restricted Symbolica state.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -85,7 +95,6 @@ use rayon::prelude::*;
 use symbolica::atom::{Atom, Symbol};
 use symbolica::domains::float::{Complex, RealLike};
 use symbolica::domains::rational::Rational;
-use symbolica::license::LicenseManager;
 use symbolica_amflow::gg_hg::HiggsJetIntegralSystem;
 use symbolica_amflow::transport_cache::{CachedBoundary, EpsilonRange, RootGerm};
 use symbolica_amflow::{CancellationToken, FlowOptions, RunContext};
@@ -244,8 +253,10 @@ impl KernelSettings {
 /// transport, measured as 1% more CPU per point than [`SnapConvention::KeepTU`] with the
 /// shipped bank and 10 to 13% more with the legacy banks, whose transports take one
 /// chart. Snapping `b` to the stored ratio changes the physics; the two snapping
-/// conventions exist to reproduce numbers computed that way, and their effect is
-/// included in the reported error ([`EwEstimate::displacement`]).
+/// conventions exist to reproduce numbers computed that way (the old code's), so with
+/// them the snapped point is the target: [`EwEstimate::relative_error`] and
+/// [`EwEstimate::met`] refer to it, and the shift to the requested masses is reported
+/// for information in [`EwEstimate::displacement`] (a bound, not part of the estimate).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum SnapConvention {
     /// No snapping: `b` is the requested ratio exactly, `t` and `u` are the batch's and
@@ -515,14 +526,19 @@ pub struct Displacement {
     /// seven crossed targets (0 when they coincide).
     pub cost: f64,
     /// Relative change of the amplitude in the helicity-summed Gram norm between the two
-    /// points: [`DISPLACEMENT_SENSITIVITY`] times `cost`, or, when that exceeds a tenth
-    /// of the tolerance, the evaluated difference plus the described point's own error
-    /// estimate (the described point is evaluated after the requested one, within what
-    /// remains of the point's budget; if it cannot be evaluated the bound is used, and 1
-    /// when the two points lie in different cells).
+    /// points: [`DISPLACEMENT_SENSITIVITY`] times `cost` (1 when the two points lie in
+    /// different cells). For a counted displacement whose bound exceeds a tenth of the
+    /// tolerance, the evaluated difference plus the described point's own error estimate
+    /// instead (the described point is evaluated after the requested one, within what
+    /// remains of the point's budget; if it cannot be evaluated the bound is used).
     pub relative: f64,
     /// Whether `relative` was evaluated rather than bounded.
     pub evaluated: bool,
+    /// Whether [`EwEstimate::relative_error`] includes `relative`: true for an `s + t +
+    /// u` inconsistency of the input, false for a mass ratio snapped on purpose (the
+    /// snapped point is then the target, and `relative` bounds its shift from the
+    /// requested masses for information).
+    pub counted: bool,
 }
 
 /// The form factors of one boson at one point with their error estimate.
@@ -558,10 +574,16 @@ pub struct EwEstimate {
 
 impl EwEstimate {
     /// Estimated relative error of the amplitude in the helicity-summed Gram norm: that
-    /// of the evaluation ([`Projected::relative_error`]) plus that of the displacement
-    /// ([`Displacement::relative`]).
+    /// of the evaluation ([`Projected::relative_error`]) plus that of a counted
+    /// displacement ([`Displacement::counted`]: an `s + t + u` inconsistency of the
+    /// input). A mass ratio snapped on purpose is not counted: the snapped point is the
+    /// target.
     pub fn relative_error(&self) -> f64 {
-        self.projection.relative_error + self.displacement.relative
+        if self.displacement.counted {
+            self.projection.relative_error + self.displacement.relative
+        } else {
+            self.projection.relative_error
+        }
     }
 
     /// CPU seconds spent on this point, including failed and discarded attempts
@@ -578,6 +600,18 @@ impl EwEstimate {
             .plus(self.projection_time)
             .plus(self.discarded)
     }
+}
+
+/// Whether `point` differs from the point its input describes only by a mass ratio
+/// snapped on purpose: it is snapped, and the described point keeps its `s` and `t`
+/// ([`SnapConvention::KeepST`]) or its `t` and `u` ([`SnapConvention::KeepTU`]). An
+/// `s + t + u` inconsistency of the input (alone or together with snapping) is not.
+fn snapped_on_purpose(point: &EwPoint, described: &EwPoint) -> bool {
+    if point.snapped().is_none() {
+        return false;
+    }
+    let (p, d) = (point.point(), described.point());
+    p[1] == d[1] && (p[0] == d[0] || point.u() == described.u())
 }
 
 /// `||A_a - A_b|| / ||A_b||` in the helicity-summed Gram norm at `point = (s, t, b)`
@@ -976,9 +1010,9 @@ pub struct EwEngine {
     checked: OnceLock<std::result::Result<EwEvaluator, String>>,
     warnings: Vec<String>,
     load: EngineLoadTimes,
-    /// Without a Symbolica licence: the thread that built the engine, which holds the
-    /// process's restricted-Symbolica permit and is the only one allowed to evaluate.
-    owner: Option<ThreadId>,
+    /// Whether Symbolica was licensed when the engine was built; without a licence every
+    /// evaluation passes [`crate::symbolic_guard::enter`].
+    licensed: bool,
     watchdog: OnceLock<Option<Watchdog>>,
     written_records: AtomicUsize,
     written_bytes: AtomicUsize,
@@ -988,28 +1022,11 @@ impl std::fmt::Debug for EwEngine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EwEngine")
             .field("threads", &self.threads)
-            .field("owner", &self.owner)
+            .field("licensed", &self.licensed)
             .field("options", &self.options)
             .field("warnings", &self.warnings)
             .finish()
     }
-}
-
-/// The thread on which pp_hj's electroweak module first used restricted (unlicensed)
-/// Symbolica in this process. Symbolica grants one such thread per user and aborts the
-/// process when another one touches its symbolic kernel.
-static RESTRICTED_OWNER: OnceLock<ThreadId> = OnceLock::new();
-
-fn unlicensed_message(owner: ThreadId, what: &str) -> String {
-    format!(
-        "Symbolica is not licensed (SYMBOLICA_LICENSE is not set): an unlicensed Symbolica \
-         allows its symbolic kernel on one thread per user and aborts the process when a \
-         second thread uses it. The electroweak engine uses it for every transport, so {what} \
-         must run on the thread that first used it ({owner:?}), not on {:?}. Call it from that \
-         thread (MatrixElement must call this provider on the calling thread), or set \
-         SYMBOLICA_LICENSE to use several threads",
-        std::thread::current().id()
-    )
 }
 
 fn family_slot(family: Family) -> usize {
@@ -1054,15 +1071,17 @@ impl EwEngine {
     /// Load the systems, build the kernels, the projection and the source index of
     /// `bank`.
     ///
-    /// Without a Symbolica licence the engine runs on one thread, and only the thread
-    /// that builds it (which then holds Symbolica's restricted-thread permit) may use
-    /// it; see [`EwEngine::owner_thread`].
+    /// Without a Symbolica licence the engine runs on one thread, and only on the owner
+    /// thread of the restricted state ([`crate::symbolic_guard`],
+    /// [`EwEngine::owner_thread`]); the calling thread becomes the owner when there is
+    /// none.
     ///
     /// # Errors
     /// [`Error::InvalidInput`] for inconsistent options, [`Error::RustFlow`] or
     /// [`Error::Unsupported`] when a system, a kernel or the projection cannot be built,
-    /// or when Symbolica is not licensed and another thread of this process already
-    /// built an engine (it holds the restricted-thread permit).
+    /// or when Symbolica is not licensed and the calling thread may not use it (another
+    /// thread of this process owns the restricted state, or another process of the user
+    /// holds Symbolica's lock).
     pub fn new(bank: Arc<PointBank>, options: EngineOptions) -> Result<Self> {
         if !(options.tolerance > 0.0)
             || options.candidates == 0
@@ -1090,20 +1109,10 @@ impl EwEngine {
                 "the write-back separation must be non-negative".into(),
             ));
         }
-        let licensed = LicenseManager::is_licensed();
-        let owner = if licensed {
-            None
-        } else {
-            let current = std::thread::current().id();
-            let owner = *RESTRICTED_OWNER.get_or_init(|| current);
-            if owner != current {
-                return Err(Error::Unsupported(unlicensed_message(
-                    owner,
-                    "building another electroweak engine",
-                )));
-            }
-            Some(owner)
-        };
+        let licensed = crate::symbolic_guard::is_licensed();
+        if !licensed {
+            crate::symbolic_guard::enter("building an electroweak engine")?;
+        }
         if options.kernel.digits + options.kernel.guard_digits > 27 {
             return Err(Error::InvalidInput(
                 "the production kernel rung must fit double-double arithmetic \
@@ -1167,7 +1176,7 @@ impl EwEngine {
             checked: OnceLock::new(),
             warnings,
             load,
-            owner,
+            licensed,
             watchdog: OnceLock::new(),
             written_records: AtomicUsize::new(0),
             written_bytes: AtomicUsize::new(0),
@@ -1248,27 +1257,47 @@ impl EwEngine {
         self.threads
     }
 
-    /// Without a Symbolica licence, the only thread from which the engine can be used
-    /// (the one that built it); `None` when Symbolica is licensed and any thread may
-    /// call it. [`EwEngine::evaluate`], [`EwEngine::evaluate_fixed`] and
-    /// [`EwEngine::cost_study`] return [`Error::Unsupported`] on any other thread instead
-    /// of letting Symbolica abort the process.
+    /// Without a Symbolica licence, the thread from which the engine can be used now: the
+    /// owner of the process's restricted Symbolica state ([`crate::symbolic_guard::owner`]).
+    /// `None` with a licence (any thread may call), and also while no live thread owns
+    /// it (the next thread that calls becomes the owner). [`EwEngine::evaluate`],
+    /// [`EwEngine::evaluate_fixed`] and [`EwEngine::cost_study`] return
+    /// [`Error::Unsupported`] on any other thread instead of letting Symbolica abort the
+    /// process.
     pub fn owner_thread(&self) -> Option<ThreadId> {
-        self.owner
+        if self.licensed {
+            None
+        } else {
+            crate::symbolic_guard::owner()
+        }
     }
 
-    /// Whether the calling thread may use the engine (see [`EwEngine::owner_thread`]).
+    /// Whether the calling thread may use the engine now (see [`EwEngine::owner_thread`]).
     pub fn usable_here(&self) -> bool {
-        self.owner
-            .is_none_or(|owner| owner == std::thread::current().id())
+        self.licensed || crate::symbolic_guard::usable_here()
+    }
+
+    /// Prepare an evaluation on the calling thread: `Ok(false)` with a licence (any
+    /// thread, the engine's own pool); without one, `Ok(true)` after making sure the
+    /// calling thread may use Symbolica (it becomes the owner of the restricted state if
+    /// there is none), and the evaluation must then stay on this thread.
+    ///
+    /// # Errors
+    /// [`Error::Unsupported`] without a licence when another thread or process owns
+    /// Symbolica's restricted state ([`crate::symbolic_guard::enter`]).
+    pub fn claim_calling_thread(&self) -> Result<bool> {
+        if self.licensed {
+            return Ok(false);
+        }
+        crate::symbolic_guard::enter("an electroweak evaluation")?;
+        Ok(true)
     }
 
     fn check_thread(&self, what: &str) -> Result<()> {
-        match self.owner {
-            Some(owner) if owner != std::thread::current().id() => {
-                Err(Error::Unsupported(unlicensed_message(owner, what)))
-            }
-            _ => Ok(()),
+        if self.licensed {
+            Ok(())
+        } else {
+            crate::symbolic_guard::enter(what)
         }
     }
 
@@ -2117,8 +2146,8 @@ impl EwEngine {
     /// [`EngineOptions::supported_region`], [`Error::Cache`] when no stored boundary can
     /// serve one of its vectors at any rung within the point's budget. The outer result
     /// fails when the number of tolerances differs from the number of points, and with
-    /// [`Error::Unsupported`] when Symbolica is not licensed and the calling thread is not
-    /// the one that built the engine ([`EwEngine::owner_thread`]).
+    /// [`Error::Unsupported`] when Symbolica is not licensed and the calling thread may not
+    /// use it ([`EwEngine::owner_thread`], [`crate::symbolic_guard`]).
     pub fn evaluate(
         &self,
         points: &[EwPoint],
@@ -2189,6 +2218,20 @@ impl EwEngine {
         // ratio, or an s + t + u inconsistency absorbed into s).
         let cost = self.displacement_cost(point, &described);
         let bound = DISPLACEMENT_SENSITIVITY * cost;
+        if snapped_on_purpose(point, &described) {
+            // The snapped point is the target: the estimate refers to it, and the shift
+            // to the requested masses is reported as information (the bound only, so
+            // that snapping costs nothing extra).
+            let mut estimate = self.evaluate_at(point, tolerance, mode, &budget)?;
+            estimate.displacement = Displacement {
+                cost,
+                relative: if bound.is_finite() { bound } else { 1.0 },
+                evaluated: false,
+                counted: false,
+            };
+            estimate.met = estimate.relative_error() <= tolerance;
+            return Ok(estimate);
+        }
         if bound <= DISPLACEMENT_BOUND_SHARE * tolerance {
             let mut estimate = self.evaluate_at(point, tolerance - bound, mode, &budget)?;
             estimate.tolerance = tolerance;
@@ -2196,6 +2239,7 @@ impl EwEngine {
                 cost,
                 relative: bound,
                 evaluated: false,
+                counted: true,
             };
             estimate.met = estimate.relative_error() <= tolerance;
             return Ok(estimate);
@@ -2217,6 +2261,7 @@ impl EwEngine {
                         described.point(),
                     ) + reference.relative_error(),
                     evaluated: true,
+                    counted: true,
                 }
             }
             Err(error) => {
@@ -2232,6 +2277,7 @@ impl EwEngine {
                     cost,
                     relative,
                     evaluated: false,
+                    counted: true,
                 }
             }
         };

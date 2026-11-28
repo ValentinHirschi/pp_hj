@@ -26,15 +26,21 @@
 //! ([`SnapConvention::Exact`]) the mass ratio is the requested one exactly, the kernel
 //! transporting in `b` from sources at the nearest stored ratio. The snapping conventions
 //! [`SnapConvention::KeepTU`] and [`SnapConvention::KeepST`] (the old code's, through
-//! [`EwPoint::from_rationals`]) reproduce numbers computed at the stored ratio; the
-//! engine then adds the effect of the snapping to its estimate.
+//! [`EwPoint::from_rationals`]) reproduce numbers computed at the stored ratio: the
+//! snapped point is then the target of the estimate, and the shift to the requested
+//! masses is reported for information ([`EwEstimate::displacement`]).
 //!
 //! # Threads
 //!
-//! Without a Symbolica licence the provider can only be called from the thread that
-//! built its engine ([`EwProvider::thread_affinity`]); on any other thread every method
-//! that evaluates returns [`Error::Unsupported`] instead of letting Symbolica abort the
-//! process.
+//! Without a Symbolica licence the provider follows the rule of
+//! [`crate::symbolic_guard`]: it is built and evaluates only on the owner thread of the
+//! process's restricted Symbolica state (the first thread that derived [`Parameters`] or
+//! built or ran an engine, until it exits; [`EwProvider::thread_affinity`]). On any
+//! other thread its constructors and every method that evaluates return
+//! [`Error::Unsupported`] instead of letting Symbolica abort the process.
+//! [`MatrixElement`] keeps an evaluation that needs it on the calling thread
+//! ([`FormFactorProvider::claim_calling_thread`]). With a licence nothing is restricted
+//! and the engine uses its own pool of [`EngineOptions::threads`].
 //!
 //! [`MatrixElement`]: crate::matrix_element::MatrixElement
 
@@ -48,6 +54,8 @@ use super::engine::{EngineOptions, EwEngine, EwEstimate, SnapConvention};
 use super::transport::EwPoint;
 use crate::cache::{LoadReport, PointBank, default_banks};
 use crate::kinematics::KinematicsBatch;
+#[cfg(doc)]
+use crate::matrix_element::MatrixElement;
 use crate::matrix_element::{EstimatedFormFactors, FormFactorProvider};
 use crate::params::Parameters;
 use crate::{Contribution, Error, FormFactors, Result};
@@ -161,9 +169,11 @@ impl EwProvider {
         &self.sources
     }
 
-    /// Without a Symbolica licence, the only thread that may call this provider (the one
-    /// that built its engine); `None` when any thread may. A caller that runs providers
-    /// on a pool of threads must call this one on that thread instead.
+    /// Without a Symbolica licence, the thread that may call this provider now (the owner
+    /// of the restricted state, [`EwEngine::owner_thread`]); `None` with a licence, and
+    /// while no live thread owns it (the next caller becomes the owner). A caller that
+    /// runs providers on a pool of threads must call this one on the calling thread
+    /// ([`FormFactorProvider::claim_calling_thread`]).
     pub fn thread_affinity(&self) -> Option<ThreadId> {
         self.engine.owner_thread()
     }
@@ -231,7 +241,8 @@ impl EwProvider {
     ///
     /// # Errors
     /// As [`EwProvider::points`] and [`EwEngine::evaluate`] (including
-    /// [`Error::Unsupported`] on a thread other than [`EwProvider::thread_affinity`]).
+    /// [`Error::Unsupported`] without a licence on a thread that may not use Symbolica,
+    /// [`EwProvider::thread_affinity`]).
     pub fn evaluate(
         &self,
         contribution: Contribution,
@@ -287,6 +298,12 @@ fn at_point(index: usize, error: Error) -> Error {
 }
 
 impl FormFactorProvider<f64> for EwProvider {
+    /// With a licence `Ok(false)`; without one the evaluation stays on the calling thread,
+    /// which must be allowed to use Symbolica ([`EwEngine::claim_calling_thread`]).
+    fn claim_calling_thread(&self) -> Result<bool> {
+        self.engine.claim_calling_thread()
+    }
+
     /// The form factors at the engine's default tolerance
     /// ([`EngineOptions::tolerance`]). With [`EngineOptions::strict`] a point that misses
     /// the tolerance is an [`Error::Accuracy`]; any failing point fails the batch with
@@ -339,8 +356,8 @@ impl FormFactorProvider<f64> for EwProvider {
     /// value can be produced (invalid kinematics, outside the supported region, beyond
     /// the bank's reach) fails alone. The outer `Err` is returned only for a tolerance
     /// list of the wrong length, a contribution other than `EwW` and `EwZ`, mismatched
-    /// batch columns, or a call from a thread other than [`EwProvider::thread_affinity`]
-    /// without a Symbolica licence.
+    /// batch columns, or a call without a Symbolica licence from a thread that may not use
+    /// it ([`EwProvider::thread_affinity`]).
     fn form_factors_estimated_per_point(
         &self,
         contribution: Contribution,

@@ -14,6 +14,7 @@ pub mod heft;
 pub mod kinematics;
 pub mod matrix_element;
 pub mod params;
+pub mod symbolic_guard;
 pub mod tensor;
 pub mod top_loop;
 pub mod types;
