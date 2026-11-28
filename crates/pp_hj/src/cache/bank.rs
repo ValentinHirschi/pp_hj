@@ -6,6 +6,7 @@ use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::Duration;
 
 use symbolica::domains::rational::Rational;
 
@@ -371,7 +372,11 @@ impl Store {
         limit: usize,
         out: &mut Vec<(Rational, u32)>,
     ) {
-        if limit == 0 || groups.is_empty() {
+        // A limit beyond the number of records asks for all of them; clamping it keeps a
+        // huge limit from being preallocated.
+        let available: usize = groups.iter().map(|(_, index)| index.ids.len()).sum();
+        let limit = limit.min(available);
+        if limit == 0 {
             return;
         }
         let candidates: Vec<u32> = if approximate.iter().all(|x| x.is_finite()) {
@@ -617,9 +622,20 @@ pub struct LoadReport {
     /// Length of the file in bytes.
     pub file_bytes: u64,
     /// For a file that was not sealed (an interrupted append) and was read by scanning
-    /// its frames, or for a recovered file: what was found, and where and why the scan
-    /// stopped before the end of the file if it did. `None` for a sealed file.
+    /// its frames, for an empty file (see [`LoadReport::empty`]), or for a recovered
+    /// file: what was found, and where and why the scan stopped before the end of the
+    /// file if it did. `None` for a sealed file.
     pub damage: Option<String>,
+    /// Whether the file was empty (0 bytes), as an interrupted first append of an older
+    /// version of this crate could leave it, or as `touch` creates it. Such a file is
+    /// read as a bank without records, like [`PointBank::append`] treats it; it declares
+    /// no family, so [`LoadReport::family`] is then the family asked for
+    /// ([`PointBank::load_family`]) or [`Family::Planar`].
+    pub empty: bool,
+    /// `Some(reason)` when the file system refused the shared lock as unsupported (no
+    /// `flock` on the mount, as on some NFS and Lustre configurations) and the file was
+    /// read without a lock; see [`PointBank::load`].
+    pub unlocked: Option<String>,
 }
 
 /// Result of [`PointBank::save`].
@@ -696,6 +712,18 @@ pub struct VerifyReport {
     pub file_bytes: u64,
     /// Whether every record was fully decoded and its accuracy claim checked.
     pub deep: bool,
+    /// `Some(reason)` when the file system does not support file locks and the file was
+    /// read without its shared lock (see [`LoadReport::unlocked`]).
+    pub unlocked: Option<String>,
+}
+
+/// Result of [`PointBank::clean_temporaries`].
+#[derive(Clone, Debug, Default)]
+pub struct CleanReport {
+    /// Temporary files that were removed, with their sizes in bytes.
+    pub removed: Vec<(PathBuf, u64)>,
+    /// Temporary files that were kept, with the reason (their writer may still run).
+    pub kept: Vec<(PathBuf, String)>,
 }
 
 /// Summary of the records of one family in a bank.
@@ -832,6 +860,251 @@ fn create_temporary(path: &Path) -> Result<(PathBuf, File)> {
     }
 }
 
+/// Raw `errno` values meaning "not supported by this file system" on the platforms where
+/// they are known (`ENOSYS`, `EOPNOTSUPP`/`ENOTSUP`); elsewhere only
+/// [`std::io::ErrorKind::Unsupported`] is recognised.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const NOT_SUPPORTED_CODES: &[i32] = &[38, 95];
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+const NOT_SUPPORTED_CODES: &[i32] = &[45, 78, 102];
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+)))]
+const NOT_SUPPORTED_CODES: &[i32] = &[];
+
+/// `ENOLCK` (no lock manager, as on NFS mounted without one) and `EINVAL` (the file
+/// system does not implement the operation; the arguments of this crate's lock calls are
+/// always valid).
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const NO_LOCK_CODES: &[i32] = &[37, 22];
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+const NO_LOCK_CODES: &[i32] = &[77, 22];
+#[cfg(not(any(
+    target_os = "linux",
+    target_os = "android",
+    target_os = "macos",
+    target_os = "ios"
+)))]
+const NO_LOCK_CODES: &[i32] = &[];
+
+fn not_supported(error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::Unsupported
+        || error
+            .raw_os_error()
+            .is_some_and(|code| NOT_SUPPORTED_CODES.contains(&code))
+}
+
+/// Whether a failed `flock` means that the file system does not support file locks at
+/// all (`ENOSYS` on Lustre without the `flock` mount option and on some FUSE file
+/// systems, `ENOLCK` on NFS without a lock manager, `EOPNOTSUPP`, `EINVAL`), rather than
+/// an I/O failure.
+pub(crate) fn lock_unsupported(error: &std::io::Error) -> bool {
+    not_supported(error)
+        || error
+            .raw_os_error()
+            .is_some_and(|code| NO_LOCK_CODES.contains(&code))
+}
+
+/// Whether a failed hard link means that the file system has no hard links (`EPERM` on
+/// FAT, `EOPNOTSUPP`, `ENOSYS`).
+fn link_unsupported(error: &std::io::Error) -> bool {
+    not_supported(error) || error.kind() == std::io::ErrorKind::PermissionDenied
+}
+
+/// The error of an append or compaction on a file system without file locks.
+fn locks_required(path: &Path, error: &std::io::Error) -> Error {
+    Error::Unsupported(format!(
+        "{}: the file system does not support file locks (flock: {error}); appending to and \
+         compacting a bank file need them to coordinate processes. Write one file per job \
+         there and merge the files afterwards (pp_hj_cache merge), or keep the shared file \
+         on a file system with locks (docs/cache-format.md, sections 3 and 8)",
+        path.display()
+    ))
+}
+
+/// Lock `file` (the file `path`, or a temporary file next to it) exclusively, waiting
+/// for other holders; on a file system without locks this is the error of
+/// [`locks_required`].
+fn lock_exclusive(file: &File, path: &Path) -> Result<()> {
+    file.lock().map_err(|error| {
+        if lock_unsupported(&error) {
+            locks_required(path, &error)
+        } else {
+            Error::Io(error)
+        }
+    })
+}
+
+/// Lock the new temporary `file` exclusively where the file system supports locks, so
+/// that [`PointBank::clean_temporaries`] (in this or another process, possibly on
+/// another host) sees that its writer is alive.
+pub(crate) fn lock_temporary(file: &File) -> Result<()> {
+    match file.lock() {
+        Ok(()) => Ok(()),
+        Err(error) if lock_unsupported(&error) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Pause before an unlocked read that looked torn or unsealed is repeated.
+const UNLOCKED_RETRY_PAUSE: Duration = Duration::from_millis(100);
+
+/// Run `read` on `file` under the file's shared lock. Where the file system does not
+/// support locks, run it without one instead: a read that overlaps a concurrent append
+/// can then see a half-written state, which the trailer check, the footer digest and the
+/// frame checksums detect (a cache error, or a file that looks unsealed). A result for
+/// which `repeat` returns `true` is therefore read once more after a short pause, and the
+/// second result is final. Returns the result and, for an unlocked read, the note for
+/// the report.
+fn read_shared<T>(
+    file: &File,
+    read: impl Fn() -> Result<T>,
+    repeat: impl Fn(&Result<T>) -> bool,
+) -> Result<(T, Option<String>)> {
+    match file.lock_shared() {
+        Ok(()) => {
+            let result = read();
+            let unlocked = file.unlock();
+            let value = result?;
+            unlocked?;
+            Ok((value, None))
+        }
+        Err(error) if lock_unsupported(&error) => {
+            let note = format!(
+                "read without a lock: the file system does not support file locks ({error}); \
+                 a concurrent append is detected by the checksums and the read is repeated once"
+            );
+            let mut result = read();
+            if repeat(&result) {
+                std::thread::sleep(UNLOCKED_RETRY_PAUSE);
+                result = read();
+            }
+            result.map(|value| (value, Some(note)))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Description of an empty file in [`LoadReport::damage`].
+const EMPTY_FILE: &str = "empty file (0 bytes, no header), as an interrupted first append of an \
+     older version or `touch` leaves it: read as a bank without records; the next append \
+     writes it anew";
+
+/// The process id of the temporary file `name` (`<base>.tmp-<pid>-<n>`, or
+/// `<base>.unpack-<pid>` of [`manifest::unpack`](super::manifest::unpack)), where `<base>`
+/// is `base` if given and otherwise any name ending in `.pphj`.
+fn temporary_pid(name: &str, base: Option<&str>) -> Option<u32> {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|c| c.is_ascii_digit());
+    let (stem, pid) = if let Some(at) = name.rfind(".tmp-") {
+        let (pid, counter) = name[at + 5..].split_once('-')?;
+        if !digits(pid) || !digits(counter) {
+            return None;
+        }
+        (&name[..at], pid)
+    } else {
+        let at = name.rfind(".unpack-")?;
+        let pid = &name[at + 8..];
+        if !digits(pid) {
+            return None;
+        }
+        (&name[..at], pid)
+    };
+    let stem_matches = match base {
+        Some(base) => stem == base,
+        None => stem
+            .strip_suffix(format::FILE_EXTENSION)
+            .is_some_and(|rest| rest.len() > 1 && rest.ends_with('.')),
+    };
+    if stem_matches { pid.parse().ok() } else { None }
+}
+
+/// Whether process `pid` runs on this host; `None` where this cannot be told (no
+/// `/proc`).
+fn process_alive(pid: u32) -> Option<bool> {
+    if pid == std::process::id() {
+        return Some(true);
+    }
+    let proc = Path::new("/proc");
+    if !proc.join("self").exists() {
+        return None;
+    }
+    Some(proc.join(pid.to_string()).exists())
+}
+
+/// Remove the temporary file `path` of process `pid` if that process is gone and no
+/// process holds the file locked; otherwise say why it stays.
+fn remove_if_stale(path: &Path, pid: u32, report: &mut CleanReport) {
+    let keep = |report: &mut CleanReport, reason: String| report.kept.push((path.into(), reason));
+    match process_alive(pid) {
+        Some(true) => return keep(report, format!("process {pid} is running")),
+        None => {
+            return keep(
+                report,
+                format!("cannot tell whether process {pid} is running (no /proc)"),
+            );
+        }
+        Some(false) => {}
+    }
+    let file = match File::open(path) {
+        Ok(file) => file,
+        // Renamed into place or removed since the directory was listed.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+        Err(error) => return keep(report, format!("cannot open it: {error}")),
+    };
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            return keep(
+                report,
+                "a process holds it locked (a writer on another host?)".into(),
+            );
+        }
+        // Without locks the dead process id is the only evidence.
+        Err(std::fs::TryLockError::Error(error)) if lock_unsupported(&error) => {}
+        Err(std::fs::TryLockError::Error(error)) => {
+            return keep(report, format!("cannot lock it: {error}"));
+        }
+    }
+    // The name may have been reused for the file that was locked; remove only what was
+    // checked.
+    match names_file(&file, path) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(error) => return keep(report, format!("cannot check it: {error}")),
+    }
+    let bytes = file.metadata().map_or(0, |metadata| metadata.len());
+    match std::fs::remove_file(path) {
+        Ok(()) => report.removed.push((path.into(), bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => keep(report, format!("cannot remove it: {error}")),
+    }
+}
+
+/// Give the new file `to` the permission bits and, where allowed, the group of the file
+/// `from` that it is about to replace; nothing if there is no such file.
+fn copy_permissions(from: &Path, to: &File) -> Result<()> {
+    let Ok(old) = std::fs::metadata(from) else {
+        return Ok(());
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        if to.metadata()?.gid() != old.gid() {
+            // Allowed only to members of the group; otherwise the file keeps the
+            // writer's group. The group comes first: a change of group can clear the
+            // set-group-id bit.
+            let _ = std::os::unix::fs::fchown(to, None, Some(old.gid()));
+        }
+        to.set_permissions(std::fs::Permissions::from_mode(old.mode() & 0o7777))?;
+    }
+    #[cfg(not(unix))]
+    to.set_permissions(old.permissions())?;
+    Ok(())
+}
+
 /// Make a rename in the directory of `path` durable.
 fn sync_directory(path: &Path) -> Result<()> {
     #[cfg(unix)]
@@ -869,7 +1142,8 @@ fn names_file(file: &File, path: &Path) -> Result<bool> {
 
 /// Open `path` for reading and writing and lock it exclusively. If the file is replaced
 /// by a rename while waiting for the lock (a concurrent [`PointBank::save`] or
-/// [`PointBank::compact_file`]), the replacement is opened and locked instead.
+/// [`PointBank::compact_file`]), the replacement is opened and locked instead. On a file
+/// system without locks this is an [`Error::Unsupported`] that says so.
 fn open_exclusive(path: &Path, create: bool) -> Result<File> {
     for _ in 0..1000 {
         let file = OpenOptions::new()
@@ -878,7 +1152,7 @@ fn open_exclusive(path: &Path, create: bool) -> Result<File> {
             .create(create)
             .truncate(false)
             .open(path)?;
-        file.lock()?;
+        lock_exclusive(&file, path)?;
         if names_file(&file, path)? {
             return Ok(file);
         }
@@ -890,13 +1164,18 @@ fn open_exclusive(path: &Path, create: bool) -> Result<File> {
 }
 
 /// Lock the existing file `path` exclusively, so that a rename over it waits for the
-/// appends in progress. `None` when there is no such file or it is not writable (then
-/// nobody can append to it).
+/// appends in progress. `None` when there is no such file, when it is not writable (then
+/// nobody can append to it), or when the file system does not support locks (then
+/// nobody can append to it either, since appends need the lock).
 fn lock_existing(path: &Path) -> Result<Option<File>> {
     for _ in 0..1000 {
         match OpenOptions::new().read(true).write(true).open(path) {
             Ok(file) => {
-                file.lock()?;
+                match file.lock() {
+                    Ok(()) => {}
+                    Err(error) if lock_unsupported(&error) => return Ok(None),
+                    Err(error) => return Err(error.into()),
+                }
                 // Another writer may have replaced the file while this one waited.
                 if names_file(&file, path)? {
                     return Ok(Some(file));
@@ -919,17 +1198,19 @@ fn lock_existing(path: &Path) -> Result<Option<File>> {
     )))
 }
 
-/// Write `snapshot` as a sealed file of `family` and rename it over `path`. Unless the
-/// caller already holds the lock of the current file (`locked`), that file is locked
-/// exclusively for the rename.
-fn write_snapshot(
+/// Write `snapshot` as a sealed file of `family` to a new temporary file next to `path`
+/// (locked, so that cleaners see that it is in use). Returns the temporary file, still
+/// locked and open, its record count and its length; on an error the temporary file is
+/// removed.
+fn write_temporary(
     family: Family,
     snapshot: &[SnapshotItem],
     path: &Path,
-    locked: bool,
-) -> Result<SaveReport> {
+    temporary_lock: fn(&File, &Path) -> Result<()>,
+) -> Result<(PathBuf, File, usize, u64)> {
     let (temporary, file) = create_temporary(path)?;
-    let result = (|| -> Result<SaveReport> {
+    let result = (|| -> Result<(File, usize, u64)> {
+        temporary_lock(&file, path)?;
         let mut writer = BankWriter::create(file, family)?;
         for item in snapshot {
             writer.add_string(&item.text)?;
@@ -941,23 +1222,101 @@ fn write_snapshot(
         }
         let records = writer.record_count();
         let (file, file_bytes) = writer.finish()?;
-        drop(file);
+        Ok((file, records, file_bytes))
+    })();
+    match result {
+        Ok((file, records, file_bytes)) => Ok((temporary, file, records, file_bytes)),
+        Err(error) => {
+            // The error is what the caller needs to see; a leftover temporary file has a
+            // name that loads ignore and that clean_temporaries removes.
+            let _ = std::fs::remove_file(&temporary);
+            Err(error)
+        }
+    }
+}
+
+/// Write `snapshot` as a sealed file of `family` and rename it over `path`, with the
+/// permission bits and group of the file it replaces. Unless the caller already holds
+/// the lock of the current file (`locked`), that file is locked exclusively for the
+/// rename where the file system supports locks.
+fn write_snapshot(
+    family: Family,
+    snapshot: &[SnapshotItem],
+    path: &Path,
+    locked: bool,
+) -> Result<SaveReport> {
+    let (temporary, file, records, file_bytes) =
+        write_temporary(family, snapshot, path, |file, _| lock_temporary(file))?;
+    let result = (|| -> Result<()> {
         let lock = if locked { None } else { lock_existing(path)? };
+        copy_permissions(path, &file)?;
         std::fs::rename(&temporary, path)?;
         // The lock of the replaced file is released when `lock` is dropped; waiting
-        // appenders then notice the replacement and continue with the new file.
+        // appenders then notice the replacement and continue with the new file, whose
+        // lock (held through `file`) is released right after.
         drop(lock);
-        sync_directory(path)?;
-        Ok(SaveReport {
-            records,
-            file_bytes,
-        })
+        drop(file);
+        sync_directory(path)
     })();
-    if result.is_err() && temporary.exists() {
-        // The error of the save is what the caller needs to see; a leftover temporary
-        // file has a name that loads ignore.
+    if result.is_err() {
         let _ = std::fs::remove_file(&temporary);
     }
+    result.map(|()| SaveReport {
+        records,
+        file_bytes,
+    })
+}
+
+/// Write the first version of the bank file `path`, which did not exist, from
+/// `snapshot`: every payload is read and checked before anything is created, the file is
+/// written under a temporary name and then hard-linked into place, so that `path` is
+/// either missing or a complete sealed file at every moment, even if the process is
+/// killed. `None` when another process created `path` in the meantime (the caller then
+/// appends to that file).
+///
+/// On a file system without hard links, `path` is created empty, locked, and the
+/// temporary file is renamed over it; a process killed in between leaves an empty
+/// file, which loads as a bank without records and is replaced by the next append.
+fn create_first_version(
+    family: Family,
+    snapshot: &[SnapshotItem],
+    path: &Path,
+) -> Result<Option<AppendReport>> {
+    for item in snapshot {
+        item.blob.fetch(&item.check)?;
+    }
+    let _ = PointBank::clean_temporaries(path);
+    // Appends need locks; refusing here keeps the behaviour the same for new and
+    // existing files.
+    let (temporary, file, records, file_bytes) =
+        write_temporary(family, snapshot, path, lock_exclusive)?;
+    let result = (|| -> Result<Option<AppendReport>> {
+        match std::fs::hard_link(&temporary, path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(None),
+            Err(error) if link_unsupported(&error) => {
+                let target = open_exclusive(path, true)?;
+                if target.metadata()?.len() != 0 {
+                    return Ok(None);
+                }
+                std::fs::rename(&temporary, path)?;
+                drop(target);
+            }
+            Err(error) => return Err(error.into()),
+        }
+        sync_directory(path)?;
+        Ok(Some(AppendReport {
+            appended: records,
+            records_in_file: records,
+            file_bytes,
+            repaired: None,
+        }))
+    })();
+    // After the link the temporary name is a second name of the new bank file; after a
+    // lost race or an error it is a useless file. Either way it goes, and only then is
+    // the lock of the new file released.
+    let _ = std::fs::remove_file(&temporary);
+    drop(file);
     result
 }
 
@@ -1034,12 +1393,18 @@ impl PointBank {
     /// needed. At equal points the more accurate record is kept.
     ///
     /// The table of contents is read under a shared lock of the file, so a load never
-    /// sees the intermediate state of a concurrent [`PointBank::append`]. A file that
-    /// was not sealed because an append was interrupted is read by scanning its frames:
-    /// every complete frame is loaded and [`LoadReport::damage`] says what was found.
-    /// A file that is not a point bank, is damaged, has another schema version, or whose
-    /// mathematical fingerprint differs from this build's is rejected with
-    /// [`Error::Cache`].
+    /// sees the intermediate state of a concurrent [`PointBank::append`]. Where the file
+    /// system does not support locks, the file is read without one
+    /// ([`LoadReport::unlocked`]): a read that overlaps an append is then detected by the
+    /// trailer check, the footer digest or the frame checksums and repeated once after a
+    /// short pause.
+    ///
+    /// A file that was not sealed because an append was interrupted is read by scanning
+    /// its frames: every complete frame is loaded and [`LoadReport::damage`] says what
+    /// was found. An empty file (0 bytes) is a bank without records
+    /// ([`LoadReport::empty`]). A file that is not a point bank, is damaged, has another
+    /// schema version, or whose mathematical fingerprint differs from this build's is
+    /// rejected with [`Error::Cache`].
     pub fn load(&self, path: impl AsRef<Path>) -> Result<LoadReport> {
         self.load_file(path.as_ref(), None, false)
     }
@@ -1056,7 +1421,10 @@ impl PointBank {
         self.load_file(path.as_ref(), None, true)
     }
 
-    /// Load every `*.pphj` file of a directory, in the order of their names.
+    /// Load every `*.pphj` file of a directory, in the order of their names. Empty files
+    /// are reported as banks without records (see [`PointBank::load`]); temporary files
+    /// of writers in progress or killed (`<name>.tmp-<pid>-<n>`) are not `*.pphj` files
+    /// and are ignored.
     pub fn load_dir(&self, directory: impl AsRef<Path>) -> Result<Vec<LoadReport>> {
         let mut paths = Vec::new();
         for entry in std::fs::read_dir(directory.as_ref())? {
@@ -1078,6 +1446,9 @@ impl PointBank {
     /// payloads. `label` names the bank in reports and error messages.
     pub fn load_bytes(&self, bytes: &[u8], label: impl AsRef<str>) -> Result<LoadReport> {
         let label = PathBuf::from(label.as_ref());
+        if bytes.is_empty() {
+            return Ok(empty_report(&label, None, None));
+        }
         let contents = read_contents(&Bytes(bytes), true).map_err(|e| with_label(&label, e))?;
         let source = Arc::new(Source {
             backing: Backing::Shared(Arc::from(&[][..])),
@@ -1091,6 +1462,9 @@ impl PointBank {
     /// needed. The buffer is shared, not copied.
     pub fn load_shared(&self, bytes: Arc<[u8]>, label: impl AsRef<str>) -> Result<LoadReport> {
         let label = PathBuf::from(label.as_ref());
+        if bytes.is_empty() {
+            return Ok(empty_report(&label, None, None));
+        }
         let size = bytes.len() as u64;
         let source = Arc::new(Source {
             backing: Backing::Shared(bytes),
@@ -1103,6 +1477,9 @@ impl PointBank {
     /// Like [`PointBank::load_shared`] for a buffer that lives as long as the program,
     /// such as a bank embedded in the binary: nothing is copied.
     pub fn load_static(&self, bytes: &'static [u8], label: impl AsRef<str>) -> Result<LoadReport> {
+        if bytes.is_empty() {
+            return Ok(empty_report(Path::new(label.as_ref()), None, None));
+        }
         let source = Arc::new(Source {
             backing: Backing::Static(bytes),
             label: PathBuf::from(label.as_ref()),
@@ -1115,16 +1492,40 @@ impl PointBank {
         let file = File::open(path)?;
         // Readers share the lock; an append holds it exclusively from before it reads the
         // index until the new footer is synced.
-        file.lock_shared()?;
-        let contents = read_contents(&file, eager);
-        file.unlock()?;
-        let contents = contents.map_err(|e| with_label(path, e))?;
-        let file_bytes = file.metadata()?.len();
+        let ((contents, file_bytes), unlocked) = read_shared(
+            &file,
+            || {
+                let size = file.metadata()?.len();
+                if size == 0 {
+                    return Ok((None, 0));
+                }
+                read_contents(&file, eager).map(|contents| (Some(contents), size))
+            },
+            |result| {
+                matches!(
+                    result,
+                    Err(Error::Cache(_))
+                        | Ok((
+                            Some(Contents {
+                                damage: Some(_),
+                                ..
+                            }),
+                            _
+                        ))
+                )
+            },
+        )
+        .map_err(|e| with_label(path, e))?;
+        let Some(contents) = contents else {
+            return Ok(empty_report(path, expected, unlocked));
+        };
         let source = Arc::new(Source {
             backing: Backing::File(file),
             label: path.to_owned(),
         });
-        self.merge_contents(source, contents, file_bytes, expected)
+        let mut report = self.merge_contents(source, contents, file_bytes, expected)?;
+        report.unlocked = unlocked;
+        Ok(report)
     }
 
     /// Add the records of `contents` to this bank: payloads from memory for an eager
@@ -1172,6 +1573,8 @@ impl PointBank {
             kept: 0,
             file_bytes,
             damage,
+            empty: false,
+            unlocked: None,
         };
         let mut store = self.write(index.family);
         for (_, text) in &index.strings {
@@ -1196,14 +1599,31 @@ impl PointBank {
     /// with a correct checksum up to the first damaged one is merged into this bank,
     /// with its payload copied into memory. [`LoadReport::damage`] says where and why the
     /// scan stopped early. ([`PointBank::load`] does the same automatically for a file
-    /// that was not sealed, but keeps the payloads on disk.)
+    /// that was not sealed, but keeps the payloads on disk.) The file is read under its
+    /// shared lock where the file system supports locks, as by [`PointBank::load`]; an
+    /// empty file gives an empty report ([`LoadReport::empty`]).
     pub fn recover(&self, path: impl AsRef<Path>) -> Result<LoadReport> {
         let path = path.as_ref();
         let file = File::open(path)?;
-        file.lock_shared()?;
-        let scanned = Self::scan_all(&file);
-        file.unlock()?;
-        let (family, texts, records, end) = scanned.map_err(|e| with_label(path, e))?;
+        let (scanned, unlocked) = read_shared(
+            &file,
+            || {
+                if file.metadata()?.len() == 0 {
+                    return Ok(None);
+                }
+                Self::scan_all(&file).map(Some)
+            },
+            |result| {
+                matches!(
+                    result,
+                    Err(Error::Cache(_)) | Ok(Some((_, _, _, ScanEnd::Damaged { .. })))
+                )
+            },
+        )
+        .map_err(|e| with_label(path, e))?;
+        let Some((family, texts, records, end)) = scanned else {
+            return Ok(empty_report(path, None, unlocked));
+        };
         let file_bytes = file.metadata()?.len();
         let mut report = LoadReport {
             path: path.to_owned(),
@@ -1217,6 +1637,8 @@ impl PointBank {
                 ScanEnd::Clean => None,
                 ScanEnd::Damaged { offset, reason } => Some(format!("{reason} at offset {offset}")),
             },
+            empty: false,
+            unlocked,
         };
         let mut store = self.write(family);
         for text in &texts {
@@ -1266,13 +1688,21 @@ impl PointBank {
     /// agreement of the footer with the frames and, when `deep` is set, that every record
     /// decodes and that its accuracy claim holds
     /// ([`validate_record`](super::validate_record)). Any failure, including a file that
-    /// is not sealed, is an [`Error::Cache`]. The file is read under a shared lock.
+    /// is not sealed or is empty, is an [`Error::Cache`]. The file is read under a shared
+    /// lock; where the file system does not support locks, without one, and a failed
+    /// check is then repeated once after a short pause ([`VerifyReport::unlocked`]).
     pub fn verify_file(path: impl AsRef<Path>, deep: bool) -> Result<VerifyReport> {
         let path = path.as_ref();
         let file = File::open(path)?;
-        file.lock_shared()?;
-        let report = Self::verify_source(&file, deep);
-        file.unlock()?;
+        let report = read_shared(
+            &file,
+            || Self::verify_source(&file, deep),
+            |result| matches!(result, Err(Error::Cache(_))),
+        )
+        .map(|(mut report, unlocked)| {
+            report.unlocked = unlocked;
+            report
+        });
         report.map_err(|error| match error {
             Error::Cache(message) => Error::Cache(format!("{}: {message}", path.display())),
             Error::Accuracy(message) | Error::InvalidInput(message) => {
@@ -1363,21 +1793,30 @@ impl PointBank {
             provenance_texts: index.strings.len(),
             file_bytes: file.size()?,
             deep,
+            unlocked: None,
         })
     }
 
     /// Write all records of `family` to `path` as a new sealed file, replacing any
     /// existing file atomically: the data is written to a temporary file with a unique
-    /// name in the same directory, synced and renamed. An existing file is locked
-    /// exclusively for the rename, so an append in progress completes first (its records
-    /// are then replaced with the rest of the old file).
+    /// name in the same directory (`<name>.tmp-<pid>-<n>`), synced and renamed over
+    /// `path`. The new file gets the permission bits and, where the writer may set it,
+    /// the group of the file it replaces. An existing file is locked exclusively for the
+    /// rename, so an append in progress completes first (its records are then replaced
+    /// with the rest of the old file); on a file system without locks this lock is
+    /// skipped (no process can append there).
+    ///
+    /// Temporary files of this name that killed writers left behind are removed first
+    /// ([`PointBank::clean_temporaries`]).
     ///
     /// The output is deterministic: records are ordered by point and root sheets and
     /// provenance texts by first use, so two banks holding the same records produce
     /// byte-identical files irrespective of how they were filled.
     pub fn save(&self, family: Family, path: impl AsRef<Path>) -> Result<SaveReport> {
+        let path = path.as_ref();
         let snapshot = self.snapshot(family);
-        write_snapshot(family, &snapshot, path.as_ref(), false)
+        let _ = Self::clean_temporaries(path);
+        write_snapshot(family, &snapshot, path, false)
     }
 
     /// Append to the file `path` every record of `family` that the file lacks or holds
@@ -1391,34 +1830,75 @@ impl PointBank {
     /// If the process dies in the middle, the file is left without a footer: loads then
     /// read its complete frames by scanning, and the next append repairs it
     /// ([`AppendReport::repaired`]) before adding its own records.
+    ///
+    /// A file that does not exist yet is created complete or not at all: every payload is
+    /// read and checked first (a damaged source creates nothing), and the first version
+    /// is written under a temporary name and linked into place. An empty file (0 bytes)
+    /// is replaced by a complete first version in the same way, under its lock.
+    ///
+    /// Appending needs file locks. On a file system without them this is an
+    /// [`Error::Unsupported`] that says so, and nothing is written; write one file per
+    /// job there and merge the files afterwards.
     pub fn append(&self, family: Family, path: impl AsRef<Path>) -> Result<AppendReport> {
         let path = path.as_ref();
-        let context = |error: Error| with_label(path, error);
         let snapshot = self.snapshot(family);
-        let file = open_exclusive(path, true)?;
+        for _ in 0..1000 {
+            match open_exclusive(path, false) {
+                Ok(file) => return Self::append_locked(family, &snapshot, path, file),
+                Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+            if let Some(report) = create_first_version(family, &snapshot, path)? {
+                return Ok(report);
+            }
+            // Another process created the file in the meantime: append to it.
+        }
+        Err(Error::Cache(format!(
+            "{}: the file appeared and disappeared 1000 times while appending",
+            path.display()
+        )))
+    }
+
+    /// Append the records of `snapshot` that the file `path`, open as `file` and locked
+    /// exclusively, lacks.
+    fn append_locked(
+        family: Family,
+        snapshot: &[SnapshotItem],
+        path: &Path,
+        file: File,
+    ) -> Result<AppendReport> {
+        let context = |error: Error| with_label(path, error);
+        if file.metadata()?.len() == 0 {
+            // An empty file: write the complete first version and rename it into place
+            // while holding the lock of the empty file.
+            let saved = write_snapshot(family, snapshot, path, true)?;
+            file.unlock()?;
+            return Ok(AppendReport {
+                appended: saved.records,
+                records_in_file: saved.records,
+                file_bytes: saved.file_bytes,
+                repaired: Some(format!("{EMPTY_FILE}; replaced by a complete file")),
+            });
+        }
         let mut repaired = None;
-        let existing = if file.metadata()?.len() == 0 {
-            None
+        let (_, declared) = format::read_header(&file).map_err(context)?;
+        if declared != family {
+            return Err(context(Error::Cache(format!(
+                "file holds {} records, cannot append {} records",
+                family_name(declared),
+                family_name(family)
+            ))));
+        }
+        let existing = if format::is_sealed(&file)? {
+            format::read_index(&file).map_err(context)?
         } else {
-            let (_, declared) = format::read_header(&file).map_err(context)?;
-            if declared != family {
-                return Err(context(Error::Cache(format!(
-                    "file holds {} records, cannot append {} records",
-                    family_name(declared),
-                    family_name(family)
-                ))));
-            }
-            if format::is_sealed(&file)? {
-                Some(format::read_index(&file).map_err(context)?)
-            } else {
-                let (index, end) = format::recover_index(&file).map_err(context)?;
-                repaired = Some(describe_scan(&index, &end));
-                Some(index)
-            }
+            let (index, end) = format::recover_index(&file).map_err(context)?;
+            repaired = Some(describe_scan(&index, &end));
+            index
         };
         // The best record the file already has at each point.
         let mut present: HashMap<Vec<u8>, (RecordHead, [u8; 16])> = HashMap::new();
-        for record in existing.iter().flat_map(|index| &index.records) {
+        for record in &existing.records {
             let mut key = Vec::new();
             codec::put_identity(&mut key, family, &record.head.point, record.head.sheets);
             let replace = present.get(&key).is_none_or(|(head, check)| {
@@ -1438,14 +1918,11 @@ impl PointBank {
                 })
             })
             .collect();
-        if let Some(index) = &existing
-            && wanted.is_empty()
-            && repaired.is_none()
-        {
+        if wanted.is_empty() && repaired.is_none() {
             // Nothing to add: leave the sealed file untouched.
             let report = AppendReport {
                 appended: 0,
-                records_in_file: index.records.len(),
+                records_in_file: existing.records.len(),
                 file_bytes: file.metadata()?.len(),
                 repaired: None,
             };
@@ -1457,10 +1934,7 @@ impl PointBank {
         for item in &wanted {
             item.blob.fetch(&item.check)?;
         }
-        let mut writer = match existing {
-            None => BankWriter::create(file, family)?,
-            Some(index) => BankWriter::resume(file, index)?,
-        };
+        let mut writer = BankWriter::resume(file, existing)?;
         let before = writer.record_count();
         for item in wanted {
             writer.add_string(&item.text)?;
@@ -1481,14 +1955,26 @@ impl PointBank {
         })
     }
 
-    /// Rewrite the file `path` in place without superseded records, as
-    /// [`PointBank::save`] would write it, while holding its exclusive lock: concurrent
-    /// appends wait and then continue with the new file. A file that was not sealed is
-    /// read by scanning its frames. The bank `self` is not involved.
+    /// Rewrite the file `path` without superseded records, as [`PointBank::save`] would
+    /// write it: the new file is written under a temporary name and atomically replaces
+    /// `path` (a new file, with the permission bits and group of the old one), while the
+    /// old file's exclusive lock is held, so concurrent appends wait and then continue
+    /// with the new file. A file that was not sealed is read by scanning its frames; an
+    /// empty file is an [`Error::Cache`] (there is nothing to compact; the next append
+    /// replaces it). Stale temporary files of `path` are removed first
+    /// ([`PointBank::clean_temporaries`]). Compaction needs file locks, like
+    /// [`PointBank::append`]. The bank `self` is not involved.
     pub fn compact_file(path: impl AsRef<Path>) -> Result<CompactReport> {
         let path = path.as_ref();
+        let _ = Self::clean_temporaries(path);
         let file = open_exclusive(path, false)?;
         let bytes_before = file.metadata()?.len();
+        if bytes_before == 0 {
+            return Err(Error::Cache(format!(
+                "{}: {EMPTY_FILE}; there is nothing to compact",
+                path.display()
+            )));
+        }
         let Contents {
             index,
             payloads,
@@ -1518,6 +2004,57 @@ impl PointBank {
             bytes: (bytes_before, saved.file_bytes),
             damage,
         })
+    }
+
+    /// Remove the temporary files that killed writers left behind: a save, compaction or
+    /// first append writes its file as `<name>.tmp-<pid>-<n>` next to the bank file
+    /// `<name>`, and [`manifest::unpack`](super::manifest::unpack) writes
+    /// `<name>.unpack-<pid>`; a process killed before its rename leaves that file.
+    ///
+    /// `path` is a bank file, whose temporary files are considered, or a directory, where
+    /// those of every `*.pphj` name are. A temporary file is removed when its process
+    /// `<pid>` no longer runs on this host and no process holds the file locked (writers
+    /// lock their temporary files, which also protects a writer on another host that
+    /// shares the directory); otherwise it is kept and the reason is reported. Where the
+    /// liveness of a process cannot be told (no `/proc`), nothing is removed.
+    /// [`PointBank::save`] and [`PointBank::compact_file`] call this for their file before
+    /// they write; `pp_hj_cache clean` calls it on request.
+    pub fn clean_temporaries(path: impl AsRef<Path>) -> Result<CleanReport> {
+        let path = path.as_ref();
+        let (directory, base) = if path.is_dir() {
+            (path.to_owned(), None)
+        } else {
+            let base = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .ok_or_else(|| {
+                    Error::InvalidInput(format!("{} is not a file name", path.display()))
+                })?;
+            let directory = match path.parent() {
+                Some(parent) if !parent.as_os_str().is_empty() => parent.to_owned(),
+                _ => PathBuf::from("."),
+            };
+            (directory, Some(base))
+        };
+        let mut candidates = Vec::new();
+        for entry in std::fs::read_dir(&directory)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if let Some(pid) = temporary_pid(name, base.as_deref())
+                && entry.file_type().is_ok_and(|kind| kind.is_file())
+            {
+                candidates.push((entry.path(), pid));
+            }
+        }
+        candidates.sort();
+        let mut report = CleanReport::default();
+        for (candidate, pid) in candidates {
+            remove_if_stale(&candidate, pid, &mut report);
+        }
+        Ok(report)
     }
 
     /// The records of `family` in canonical order, with what is needed to write them.
@@ -1826,6 +2363,22 @@ impl PointBank {
             },
         );
         FRAME_OVERHEAD + info.stored_bytes as u64 + entry.len() as u64
+    }
+}
+
+/// The report of an empty file or buffer `label`: a bank without records.
+fn empty_report(label: &Path, expected: Option<Family>, unlocked: Option<String>) -> LoadReport {
+    LoadReport {
+        path: label.to_owned(),
+        family: expected.unwrap_or(Family::Planar),
+        records_in_file: 0,
+        added: 0,
+        replaced: 0,
+        kept: 0,
+        file_bytes: 0,
+        damage: Some(EMPTY_FILE.to_owned()),
+        empty: true,
+        unlocked,
     }
 }
 

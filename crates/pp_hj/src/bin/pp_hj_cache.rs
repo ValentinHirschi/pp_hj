@@ -120,11 +120,21 @@ enum Command {
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
     },
-    /// Rewrite bank files in place without superseded records (under the file lock).
+    /// Rewrite bank files without superseded records: each file is atomically replaced by
+    /// a compacted copy (same permissions and group) under the file lock.
     Compact {
         /// Bank files.
         #[arg(required = true)]
         files: Vec<PathBuf>,
+    },
+    /// Remove the temporary files that killed saves, compactions, first appends or unpacks
+    /// left behind (`<name>.tmp-<pid>-<n>`, `<name>.unpack-<pid>`), when their process no
+    /// longer runs on this host and nobody holds them locked.
+    Clean {
+        /// Bank files (their temporary files are considered) or directories (the
+        /// temporary files of all *.pphj names in them).
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
     },
     /// Select a well-spread subset of complete crossing groups (farthest-point sampling in
     /// (ln|t|, ln|u|)) and write one file per family.
@@ -359,10 +369,24 @@ fn expand_inputs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
     Ok(files)
 }
 
-/// Report a file that had to be read by scanning its frames.
+/// Report a file that had to be read by scanning its frames, was empty, or was read
+/// without a lock.
 fn warn_damage(report: &LoadReport) {
     if let Some(damage) = &report.damage {
         eprintln!("warning: {}: {damage}", report.path.display());
+    }
+    if let Some(unlocked) = &report.unlocked {
+        eprintln!("warning: {}: {unlocked}", report.path.display());
+    }
+}
+
+/// The family of a load report for printing: `empty` for an empty file, which declares
+/// none.
+fn report_family(report: &LoadReport) -> &'static str {
+    if report.empty {
+        "empty"
+    } else {
+        family_name(report.family)
     }
 }
 
@@ -577,13 +601,15 @@ fn content_digest(bank: &PointBank, family: Family) -> String {
 fn load_report_json(report: &LoadReport) -> serde_json::Value {
     serde_json::json!({
         "source": report.path.display().to_string(),
-        "family": family_name(report.family),
+        "family": (!report.empty).then(|| family_name(report.family)),
         "records_in_file": report.records_in_file,
         "added": report.added,
         "replaced": report.replaced,
         "kept": report.kept,
         "bytes": report.file_bytes,
         "damage": report.damage,
+        "empty": report.empty,
+        "unlocked": report.unlocked,
     })
 }
 
@@ -759,6 +785,24 @@ fn run(command: Command) -> Result<()> {
                 let load = bank.load(file)?;
                 let load_seconds = started.elapsed().as_secs_f64();
                 warn_damage(&load);
+                if load.empty {
+                    if json {
+                        documents.push(serde_json::json!({
+                            "file": file.display().to_string(),
+                            "empty": true,
+                            "family": null,
+                            "file_bytes": 0,
+                            "record_frames": 0,
+                            "sealed": false,
+                            "unlocked": load.unlocked,
+                            "load_seconds": load_seconds,
+                        }));
+                    } else {
+                        say!("{}", file.display());
+                        say!("  empty file (0 bytes): no records, no family");
+                    }
+                    continue;
+                }
                 let stats = bank.stats(load.family);
                 if json {
                     documents.push(serde_json::json!({
@@ -768,6 +812,8 @@ fn run(command: Command) -> Result<()> {
                         "file_bytes": load.file_bytes,
                         "record_frames": load.records_in_file,
                         "sealed": load.damage.is_none(),
+                        "empty": false,
+                        "unlocked": load.unlocked,
                         "load_seconds": load_seconds,
                         "stats": stats_json(&stats),
                     }));
@@ -893,6 +939,25 @@ fn run(command: Command) -> Result<()> {
                     report.frames_before,
                     report.bytes.0,
                     report.bytes.1
+                );
+            }
+            Ok(())
+        }
+        Command::Clean { paths } => {
+            for path in &paths {
+                let report = PointBank::clean_temporaries(path)?;
+                for (file, bytes) in &report.removed {
+                    say!("removed {} ({bytes} bytes)", file.display());
+                }
+                for (file, reason) in &report.kept {
+                    say!("kept {}: {reason}", file.display());
+                }
+                say!(
+                    "{}: {} stale temporary files removed ({} bytes), {} kept",
+                    path.display(),
+                    report.removed.len(),
+                    report.removed.iter().map(|(_, bytes)| bytes).sum::<u64>(),
+                    report.kept.len()
                 );
             }
             Ok(())
@@ -1156,6 +1221,9 @@ fn run(command: Command) -> Result<()> {
                     for file in &files {
                         let started = Instant::now();
                         let report = PointBank::verify_file(file, !shallow)?;
+                        if let Some(unlocked) = &report.unlocked {
+                            eprintln!("warning: {}: {unlocked}", file.display());
+                        }
                         say!(
                             "{}: ok ({}, {} record frames, {} distinct points, {} provenance texts, {} bytes, {} check in {:.2} s)",
                             file.display(),
@@ -1282,15 +1350,22 @@ fn run(command: Command) -> Result<()> {
                 );
                 for report in &defaults.sources {
                     say!(
-                        "  {}: {} {} record frames, {} added, {} replaced, {} not better{}",
+                        "  {}: {} {} record frames, {} added, {} replaced, {} not better{}{}",
                         report.path.display(),
                         report.records_in_file,
-                        family_name(report.family),
+                        report_family(report),
                         report.added,
                         report.replaced,
                         report.kept,
-                        if report.damage.is_some() {
+                        if report.empty {
+                            " (empty file)"
+                        } else if report.damage.is_some() {
                             " (not sealed, read by scanning)"
+                        } else {
+                            ""
+                        },
+                        if report.unlocked.is_some() {
+                            " (read without a lock)"
                         } else {
                             ""
                         }
@@ -1309,6 +1384,12 @@ fn run(command: Command) -> Result<()> {
         Command::Recover { input, output } => {
             let bank = PointBank::new();
             let report = bank.recover(&input)?;
+            if report.empty {
+                return Err(Error::InvalidInput(format!(
+                    "{} is empty (0 bytes): there is nothing to recover",
+                    input.display()
+                )));
+            }
             match &report.damage {
                 Some(damage) => say!("{}: scan stopped early: {damage}", input.display()),
                 None => say!("{}: all frames are intact", input.display()),

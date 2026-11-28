@@ -67,8 +67,8 @@ pub mod manifest;
 pub mod thin;
 
 pub use bank::{
-    AppendReport, BankStats, CompactReport, InsertOutcome, LoadReport, MergeReport, PointBank,
-    Query, Ranking, RecordInfo, SaveReport, SourceQuery, VerifyReport,
+    AppendReport, BankStats, CleanReport, CompactReport, InsertOutcome, LoadReport, MergeReport,
+    PointBank, Query, Ranking, RecordInfo, SaveReport, SourceQuery, VerifyReport,
 };
 pub use format::{FILE_EXTENSION, SCHEMA_VERSION};
 pub use lookup::{DefaultBanks, EMBEDDED_BANK, default_banks, embedded_files, load_embedded};
@@ -276,17 +276,15 @@ impl Chamber {
         Chamber::of(family, point).key()
     }
 
-    /// The chamber with the given key, or `None` if `key` is not the key of a chamber of
-    /// either family.
+    /// The chamber with the given key, or `None` if no point of either family lies in a
+    /// chamber with this key: a key beyond 12 bits, a sign code `3` in one of the first
+    /// five positions, or a sign pattern that no point has, such as `b < 0` with
+    /// `4 - b < 0`, `s, t, u > 0` with `b <= 0` (since `s + t + u = b`), or a planar key
+    /// with a sixth sign. `from_key(k)` is `Some` exactly for the keys
+    /// [`Chamber::key_of`] returns.
     pub fn from_key(key: u16) -> Option<Chamber> {
-        if key >> 12 != 0 {
-            return None;
-        }
-        let digit = |position: u16| (key >> (2 * position)) & 3;
-        if (0..5).any(|position| digit(position) == 3) {
-            return None;
-        }
-        Some(Chamber(key))
+        (usize::from(key) < CHAMBER_KEYS && realizable_keys()[usize::from(key)])
+            .then_some(Chamber(key))
     }
 
     /// Whether this is one of the three chambers reached by the crossings of a physical
@@ -297,6 +295,54 @@ impl Chamber {
         let negative = signs[..3].iter().filter(|&&x| x < 0).count();
         positive == 1 && negative == 2 && signs[3] > 0 && signs[4] > 0
     }
+}
+
+/// Number of 12-bit chamber keys.
+const CHAMBER_KEYS: usize = 1 << 12;
+
+/// Which 12-bit keys are the key of the chamber of some point of some family.
+///
+/// The six linear forms `s, t, u = b - s - t, b, 4 - b, 4 - b + s` cut `(s, t, b)` space
+/// into cells of constant sign pattern. They are enumerated exactly, one sample point per
+/// cell, by deciding `b` first, then `s`, then `t`: the sign pattern depends on `b` only
+/// through the signs of `b` and `4 - b` (five cells: `b < 0, b = 0, 0 < b < 4, b = 4,
+/// b > 4`, sampled by `-1, 0, 2, 4, 5`); for fixed `b`, it depends on `s` only through
+/// its position relative to the break points `0`, `b - 4` (the zero of `4 - b + s`) and
+/// `b` (where `b - s`, the zero of `u` in `t`, changes sign); for fixed `b` and `s`, it
+/// depends on `t` only through its position relative to `0` and `b - s`. Each set of
+/// break points is sampled at the points themselves, between neighbours and beyond both
+/// ends.
+fn realizable_keys() -> &'static [bool; CHAMBER_KEYS] {
+    static TABLE: std::sync::OnceLock<Box<[bool; CHAMBER_KEYS]>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let samples = |mut breaks: Vec<Rational>| -> Vec<Rational> {
+            breaks.sort();
+            breaks.dedup();
+            let mut out = Vec::new();
+            out.push(&breaks[0] - &Rational::one());
+            for (index, point) in breaks.iter().enumerate() {
+                out.push(point.clone());
+                if let Some(next) = breaks.get(index + 1) {
+                    out.push(&(point + next) / &Rational::from(2));
+                }
+            }
+            out.push(&breaks[breaks.len() - 1] + &Rational::one());
+            out
+        };
+        let mut table = Box::new([false; CHAMBER_KEYS]);
+        for b in [-1i64, 0, 2, 4, 5].map(Rational::from) {
+            let four = Rational::from(4);
+            for s in samples(vec![Rational::zero(), &b - &four, b.clone()]) {
+                for t in samples(vec![Rational::zero(), &b - &s]) {
+                    let point = [s.clone(), t, b.clone()];
+                    for family in FAMILIES {
+                        table[usize::from(Chamber::of(family, &point).key())] = true;
+                    }
+                }
+            }
+        }
+        table
+    })
 }
 
 impl fmt::Display for Chamber {

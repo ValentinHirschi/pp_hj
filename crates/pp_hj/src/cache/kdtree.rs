@@ -35,10 +35,12 @@ pub(crate) struct Best {
 }
 
 impl Best {
+    /// Keep the `capacity` best candidates. Memory grows with the candidates offered, so
+    /// a capacity far beyond them costs nothing.
     pub(crate) fn new(capacity: usize) -> Self {
         Best {
             capacity,
-            heap: BinaryHeap::with_capacity(capacity + 1),
+            heap: BinaryHeap::with_capacity(capacity.min(1024) + 1),
         }
     }
 

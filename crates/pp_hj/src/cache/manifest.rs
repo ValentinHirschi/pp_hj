@@ -176,9 +176,31 @@ pub fn describe(
     })
 }
 
+/// Check that `name` is a plain file name: not empty, without a path separator (`/`, or
+/// `\` on any platform), not `.` or `..`, not absolute and without a drive prefix. A
+/// manifest entry names files that [`unpack`] creates inside its output directory, so
+/// anything else could make it write elsewhere.
+pub fn check_entry_name(name: &str) -> Result<()> {
+    let mut components = Path::new(name).components();
+    let plain = !name.is_empty()
+        && !name.contains(['/', '\\', '\0'])
+        && matches!(
+            (components.next(), components.next()),
+            (Some(std::path::Component::Normal(only)), None) if only == name
+        );
+    if plain {
+        Ok(())
+    } else {
+        Err(Error::Cache(format!(
+            "manifest entry name '{name}' is not a plain file name"
+        )))
+    }
+}
+
 /// Read and check a manifest: schema, format version and compression must be the ones
-/// this build understands, and every entry's fingerprint must be this build's for its
-/// family.
+/// this build understands, every entry's fingerprint must be this build's for its
+/// family, and the names of every entry must be plain file names
+/// ([`check_entry_name`]).
 pub fn read_manifest(path: impl AsRef<Path>) -> Result<DownloadManifest> {
     let path = path.as_ref();
     let text = std::fs::read_to_string(path)?;
@@ -201,6 +223,10 @@ pub fn read_manifest(path: impl AsRef<Path>) -> Result<DownloadManifest> {
         )));
     }
     for entry in &manifest.files {
+        for name in [&entry.name, &entry.compressed_name] {
+            check_entry_name(name)
+                .map_err(|error| Error::Cache(format!("{}: {error}", path.display())))?;
+        }
         let family = FAMILIES
             .into_iter()
             .find(|&family| family_name(family) == entry.family)
@@ -381,15 +407,21 @@ pub fn verify_download(
 }
 
 /// Decompress the verified download `compressed` into `directory`, under the bank's name
-/// of its manifest entry. The compressed file is checked first, the output is written to
-/// a temporary file, checked against the manifest's size and SHA-256 and renamed into
-/// place. Returns the path of the bank.
+/// of its manifest entry, which must be a plain file name ([`check_entry_name`]). The
+/// compressed file is checked first, the output is written to a temporary file
+/// (`<name>.unpack-<pid>`, locked while it is written; a killed unpack leaves it for
+/// [`PointBank::clean_temporaries`]), checked against the manifest's size and SHA-256 and
+/// renamed into place. Returns the path of the bank.
 pub fn unpack(
     manifest: &DownloadManifest,
     compressed: impl AsRef<Path>,
     directory: impl AsRef<Path>,
 ) -> Result<PathBuf> {
     let compressed = compressed.as_ref();
+    for entry in &manifest.files {
+        check_entry_name(&entry.name)?;
+        check_entry_name(&entry.compressed_name)?;
+    }
     let verified = verify_download(manifest, compressed, false)?;
     if verified.kind != DownloadKind::Compressed {
         return Err(Error::InvalidInput(format!(
@@ -409,13 +441,14 @@ pub fn unpack(
     let temporary = directory.as_ref().join(temporary_name);
     let result = (|| -> Result<()> {
         let mut decoder = flate2::read::GzDecoder::new(BufReader::new(File::open(compressed)?));
-        let mut output = std::io::BufWriter::new(File::create(&temporary)?);
+        let output = File::create(&temporary)?;
+        super::bank::lock_temporary(&output)?;
+        let mut output = std::io::BufWriter::new(output);
         std::io::copy(&mut decoder, &mut output)?;
         let file = output
             .into_inner()
             .map_err(|error| Error::Io(error.into_error()))?;
         file.sync_all()?;
-        drop(file);
         let (bytes, sha256) = file_digest(&temporary)?;
         if bytes != entry.bytes || sha256 != entry.sha256 {
             return Err(Error::Cache(format!(
@@ -426,6 +459,8 @@ pub fn unpack(
             )));
         }
         std::fs::rename(&temporary, &target)?;
+        // The lock of the temporary file is released only once it has its final name.
+        drop(file);
         Ok(())
     })();
     if result.is_err() && temporary.exists() {

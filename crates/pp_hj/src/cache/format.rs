@@ -320,6 +320,9 @@ fn parse_footer(family: Family, payload: &[u8], footer_offset: u64) -> Result<Fi
 /// Read the header of `file` and return its family.
 pub(crate) fn read_header(file: &dyn ByteSource) -> Result<([u8; HEADER_LEN as usize], Family)> {
     let length = file.size()?;
+    if length == 0 {
+        return Err(bad("file is empty (0 bytes)"));
+    }
     if length < HEADER_LEN {
         return Err(bad("file is shorter than a header"));
     }

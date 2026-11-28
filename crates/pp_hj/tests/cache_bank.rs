@@ -864,13 +864,20 @@ fn corrupted_and_wrong_family_files_are_rejected() {
         ),
     }
 
-    // Files without a complete header and files that are not banks are refused.
+    // Files without a complete header and files that are not banks are refused. An
+    // empty file is the exception: it loads as a bank without records (as append treats
+    // it), but a verification still refuses it.
     for length in [0, 5, 127] {
         std::fs::write(&damaged, &good[..length]).unwrap();
-        assert!(
-            matches!(PointBank::new().load(&damaged), Err(Error::Cache(_))),
-            "truncation to {length} bytes accepted"
-        );
+        if length == 0 {
+            let report = PointBank::new().load(&damaged).unwrap();
+            assert!(report.empty && report.records_in_file == 0);
+        } else {
+            assert!(
+                matches!(PointBank::new().load(&damaged), Err(Error::Cache(_))),
+                "truncation to {length} bytes accepted"
+            );
+        }
         assert!(matches!(
             PointBank::verify_file(&damaged, false),
             Err(Error::Cache(_))
