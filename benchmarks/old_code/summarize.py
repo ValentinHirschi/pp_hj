@@ -203,13 +203,13 @@ def section(document, one_off_reference=None):
         if not block:
             continue
         per_eval = block.get("per_evaluation", {})
-        text = (f"- {mode}, time limit of {fmt(limit['limit_s'], 0)} s: evaluations above it (the runs' own limit, "
-                "per boson): " + ", ".join(f"{channel} {b['n_above']} of {b['n_evaluations']} (max "
-                                           f"{fmt(b['max_wall_s'])} s)" for channel, b in per_eval.items()))
+        text = (f"- {mode}, {fmt(limit['limit_s'], 0)} s limit: evaluations above it (the benchmark's limit per "
+                "evaluation): " + ", ".join(f"{channel} {b['n_above']} of {b['n_evaluations']} (max "
+                                            f"{fmt(b['max_wall_s'])} s)" for channel, b in per_eval.items()))
         me = block.get("per_w_plus_z_matrix_element")
         if me:
-            text += (f"; W + Z points above it (the old grid filler's limit per matrix element): {me['n_above']} of "
-                     f"{me['n_evaluations']}"
+            text += (f"; W + Z matrix elements above it (the old grid filler's limit, which would have counted them "
+                     f"as failures): {me['n_above']} of {me['n_evaluations']}"
                      + (" (" + ", ".join(f"{a['id']}" + (f" {a['stratum']}" if a.get("stratum") else "")
                                          + f" {fmt(a['wall_s'])} s" for a in me["above"]) + ")" if me["above"] else ""))
         lines.append(text)
