@@ -44,6 +44,12 @@ numerica = { git = "https://github.com/symbolica-dev/symbolica", branch = "commu
 graphica = { git = "https://github.com/symbolica-dev/symbolica", branch = "community" }
 symbolica-typst-plugin = { git = "https://github.com/symbolica-dev/symbolica-typst-plugin", rev = "57b7455b37c30f4f87353c0073e49f5225e937ab" }
 
+# TEMPORARY (local development only): RustFlow with the canonical numerical kernel, branch
+# pp-hj/fast-transport of the RustFlow clone, until it is merged upstream. Before release this
+# table is removed and the rev above moves to the upstream commit.
+[patch."https://github.com/alphal00p/RustFlow"]
+symbolica-amflow = { path = "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/wt/rustflow-perf" }
+
 # Dependencies carry the numerics; keep them optimised in debug and test builds too.
 [profile.dev.package."*"]
 opt-level = 2
