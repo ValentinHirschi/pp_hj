@@ -33,8 +33,11 @@ import threading
 import time
 
 HERE = pathlib.Path(__file__).resolve().parent
-RUNTREE_DEFAULT = pathlib.Path("/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runtree")
-WORK_DEFAULT = pathlib.Path("/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs")
+# Workspace that holds this checkout and the SCRATCHPAD work area (old plugin, grids, run trees).
+# Set PP_HJ_WORKSPACE to override; the default is the parent directory of the repository checkout.
+WS = pathlib.Path(os.environ.get("PP_HJ_WORKSPACE", pathlib.Path(__file__).resolve().parents[3]))
+RUNTREE_DEFAULT = WS / "SCRATCHPAD/work/baseline/runtree"
+WORK_DEFAULT = WS / "SCRATCHPAD/work/baseline/runs"
 
 # Masses passed to the old code, printed as the old C++ bridge did (%.17e). MW is the value that follows
 # from the legacy param_card (aEWM1 = 132.2319, Gf, MZ); the old code snaps mH^2/mV^2 to a fixed rational.

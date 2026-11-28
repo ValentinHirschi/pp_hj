@@ -34,10 +34,14 @@ and the schemas of the point sets and of the reference documents in `REFERENCE.m
 
 All Python is standard library only (Python 3.9 or later).
 
+`$PP_HJ_WORKSPACE` below is the directory that holds this repository checkout next to the `SCRATCHPAD` work area
+(unpacked old plugin, boundary grids, run trees, and an `ops/env.sh` that sets `WOLFRAM_KERNEL` and `WOLFRAMINIT`).
+The scripts read the same environment variable and default to the parent directory of the checkout.
+
 ## Quick start
 
 ```
-source /shared/vhirschi/t3code/pp_hj/SCRATCHPAD/ops/env.sh        # WOLFRAM_KERNEL, WOLFRAMINIT
+source $PP_HJ_WORKSPACE/SCRATCHPAD/ops/env.sh        # WOLFRAM_KERNEL, WOLFRAMINIT
 cd benchmarks
 python3 old_code/setup_runtree.py                                  # about 80 s; default run tree under SCRATCHPAD/work/baseline
 python3 old_code/run_benchmark.py --points points/check_sa.json --mode syscall    --channels Z,W --name cs_sys --workers 2
@@ -48,7 +52,7 @@ python3 old_code/collect_reference.py --points points/check_sa.json --runs <work
 One point by hand, exactly the recipe of the email (system-call mode, W boson at the check_sa point):
 
 ```
-R=/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runtree
+R=$PP_HJ_WORKSPACE/SCRATCHPAD/work/baseline/runtree
 PPHJ_OLD_SCRIPT=$R/ew/expew.wls \
 PPHJ_OLD_ARGS='["1.00000000000000000e+06","-2.95745822106593405e+05","1.25090000000000003e+02","8.03849940447737197e+01","/absolute/path/out.tmp"]' \
 OMP_THREAD_LIMIT=1 KMP_BLOCKTIME=0 taskset -c <cpu> "$WOLFRAM_KERNEL" -noinit -noprompt -script old_code/run_syscall.wl
@@ -420,11 +424,11 @@ so that concurrent oracle calls cannot disturb each other. For many points write
 ## Reproducing the reference files
 
 ```
-source /shared/vhirschi/t3code/pp_hj/SCRATCHPAD/ops/env.sh
+source $PP_HJ_WORKSPACE/SCRATCHPAD/ops/env.sh
 cd benchmarks
 python3 old_code/make_points.py                      # point sets (deterministic)
 python3 old_code/setup_runtree.py                    # run tree
-W=/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs
+W=$PP_HJ_WORKSPACE/SCRATCHPAD/work/baseline/runs
 for set in check_sa mc200; do
   python3 old_code/run_benchmark.py --points points/$set.json --mode syscall    --channels Z,W --name ${set}_sys
   python3 old_code/run_benchmark.py --points points/$set.json --mode persistent --channels Z,W --name ${set}_per

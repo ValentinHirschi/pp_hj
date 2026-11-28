@@ -43,7 +43,9 @@ import time
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import old_code_edits  # noqa: E402
 
-WS = pathlib.Path("/shared/vhirschi/t3code/pp_hj")
+# Workspace that holds this checkout and the SCRATCHPAD work area (old plugin, grids, run trees).
+# Set PP_HJ_WORKSPACE to override; the default is the parent directory of the repository checkout.
+WS = pathlib.Path(os.environ.get("PP_HJ_WORKSPACE", pathlib.Path(__file__).resolve().parents[3]))
 OLD_DEFAULT = WS / "SCRATCHPAD/old_impl/higgsew_zip/aschweitzer-higgsew-b117233073e7"
 GRID_DEFAULT = WS / "SCRATCHPAD/old_impl/grids_run"
 RUNTREE_DEFAULT = WS / "SCRATCHPAD/work/baseline/runtree"

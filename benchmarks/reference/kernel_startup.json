@@ -454,7 +454,7 @@
       "timed_out": false,
       "threads": 394,
       "kernel_boot_s": 7.020874,
-      "user_base_directory": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs/tmpzhs1276p/fresh_userbase_default_userbase_0",
+      "user_base_directory": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/baseline/runs/tmpzhs1276p/fresh_userbase_default_userbase_0",
       "loadavg": [
        107.046875,
        130.82275390625,
@@ -472,7 +472,7 @@
       "timed_out": false,
       "threads": 394,
       "kernel_boot_s": 6.50758,
-      "user_base_directory": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs/tmpzhs1276p/fresh_userbase_default_userbase_1",
+      "user_base_directory": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/baseline/runs/tmpzhs1276p/fresh_userbase_default_userbase_1",
       "loadavg": [
        135.95166015625,
        136.4208984375,
@@ -490,7 +490,7 @@
       "timed_out": false,
       "threads": 394,
       "kernel_boot_s": 5.29799,
-      "user_base_directory": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs/tmpzhs1276p/fresh_userbase_default_userbase_2",
+      "user_base_directory": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/baseline/runs/tmpzhs1276p/fresh_userbase_default_userbase_2",
       "loadavg": [
        162.38134765625,
        141.892578125,
@@ -531,7 +531,7 @@
       "timed_out": false,
       "threads": 11,
       "kernel_boot_s": 5.382808,
-      "user_base_directory": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs/tmp6ionu486/fresh_userbase_quiet_userbase_0",
+      "user_base_directory": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/baseline/runs/tmp6ionu486/fresh_userbase_quiet_userbase_0",
       "loadavg": [
        157.185546875,
        142.79296875,
@@ -549,7 +549,7 @@
       "timed_out": false,
       "threads": 11,
       "kernel_boot_s": 4.918453,
-      "user_base_directory": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs/tmp6ionu486/fresh_userbase_quiet_userbase_1",
+      "user_base_directory": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/baseline/runs/tmp6ionu486/fresh_userbase_quiet_userbase_1",
       "loadavg": [
        151.80517578125,
        141.91650390625,
@@ -567,7 +567,7 @@
       "timed_out": false,
       "threads": 11,
       "kernel_boot_s": 4.993772,
-      "user_base_directory": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs/tmp6ionu486/fresh_userbase_quiet_userbase_2",
+      "user_base_directory": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/baseline/runs/tmp6ionu486/fresh_userbase_quiet_userbase_2",
       "loadavg": [
        146.6953125,
        141.02099609375,
@@ -608,7 +608,7 @@
       "timed_out": false,
       "threads": 394,
       "kernel_boot_s": 5.544049,
-      "user_base_directory": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs/tmp6ionu486/fresh_userbase_default_pinned_userbase_0",
+      "user_base_directory": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/baseline/runs/tmp6ionu486/fresh_userbase_default_pinned_userbase_0",
       "loadavg": [
        142.47509765625,
        140.240234375,
@@ -626,7 +626,7 @@
       "timed_out": false,
       "threads": 394,
       "kernel_boot_s": 5.584063,
-      "user_base_directory": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs/tmp6ionu486/fresh_userbase_default_pinned_userbase_1",
+      "user_base_directory": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/baseline/runs/tmp6ionu486/fresh_userbase_default_pinned_userbase_1",
       "loadavg": [
        144.19921875,
        140.634765625,
@@ -644,7 +644,7 @@
       "timed_out": false,
       "threads": 394,
       "kernel_boot_s": 7.718119,
-      "user_base_directory": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs/tmp6ionu486/fresh_userbase_default_pinned_userbase_2",
+      "user_base_directory": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/baseline/runs/tmp6ionu486/fresh_userbase_default_pinned_userbase_2",
       "loadavg": [
        170.8125,
        146.259765625,

@@ -7,7 +7,7 @@ reference files) with Mathematica 15.0.1, after
 `python3 old_code/setup_runtree.py`. `R` stands for `python3 old_code/run_benchmark.py`; every run used the
 default time limit of 700 s per evaluation and at most 8 kernels, each pinned to its own CPU. The raw
 output (`results.jsonl` per run, kernel logs) is under
-`/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs/<name>` and is not part of the repository.
+`$PP_HJ_WORKSPACE/SCRATCHPAD/work/baseline/runs/<name>` and is not part of the repository.
 
 | run | command | used for |
 | --- | --- | --- |
@@ -37,7 +37,7 @@ in file order (the first 16 for the `ab_*` runs).
 Collection:
 
 ```
-W=/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs
+W=$PP_HJ_WORKSPACE/SCRATCHPAD/work/baseline/runs
 python3 old_code/collect_reference.py --points points/check_sa.json --runs $W/cs_sys $W/cs_per $W/cs_top_sys $W/cs_top_per
 python3 old_code/collect_reference.py --points points/mc200.json \
     --runs $W/mc200_sys2 $W/mc200_sys $W/mc200_per $W/mc200_top_sys $W/mc200_top_per $W/pilot_per $W/bulk_per_clearcache \

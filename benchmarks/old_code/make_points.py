@@ -23,15 +23,17 @@ Conventions (identical to the old plugin, see fortran_bridge_ggHg_EW.cpp:162-164
 import argparse
 import json
 import math
+import os
 import pathlib
 import random
 
 SCHEMA = "pp_hj.points.v1"
 MH = 125.09
 SEED = 20261127
-OLD_DEFAULT = pathlib.Path(
-    "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/old_impl/higgsew_zip/aschweitzer-higgsew-b117233073e7"
-)
+# Workspace that holds this checkout and the SCRATCHPAD work area (old plugin, grids, run trees).
+# Set PP_HJ_WORKSPACE to override; the default is the parent directory of the repository checkout.
+WS = pathlib.Path(os.environ.get("PP_HJ_WORKSPACE", pathlib.Path(__file__).resolve().parents[3]))
+OLD_DEFAULT = WS / "SCRATCHPAD/old_impl/higgsew_zip/aschweitzer-higgsew-b117233073e7"
 TABLE = "Results/cross_sections/MadFKS/sampling_points/processed_v3_fm_grid_30k.dat"
 
 # Strata of the Monte Carlo sample, tested in this order; a row belongs to the first one it matches.
