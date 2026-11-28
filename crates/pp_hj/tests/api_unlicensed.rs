@@ -525,8 +525,10 @@ fn child_owner_exiting_hands_over() {
 }
 
 /// A `SYMBOLICA_LOCK_DIR` that Symbolica refuses (accessible by group or others, not a
-/// directory, or holding a lock path that is not a regular file) gives the licence error
-/// naming it, instead of Symbolica's abort at the owner's first symbolic operation.
+/// directory, holding a lock path that is not a regular file, empty, not writable, or
+/// holding a read-only lock file) gives the licence error naming it, instead of
+/// Symbolica's abort at the owner's first symbolic operation, and `usable_here` says no
+/// beforehand.
 #[test]
 fn unusable_lock_directory() {
     let base = lock_directory("unusable_lock_directory");
@@ -545,9 +547,33 @@ fn unusable_lock_directory() {
     let mut cases = vec![
         (file, "is not a directory"),
         (odd_lock, "not a regular file"),
+        // Empty: Symbolica cannot inspect the directory "".
+        (PathBuf::new(), "is set but empty"),
     ];
     if cfg!(unix) {
         cases.push((open, "has mode 755"));
+    }
+    // Permissions that usable_here tests without creating or opening anything: a
+    // directory without write permission (the lock file cannot be created in it, nor a
+    // missing directory below it) and a read-only lock file.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let read_only = base.join("read_only");
+        std::fs::create_dir_all(&read_only).unwrap();
+        let locked_file = base.join("locked_file");
+        std::fs::create_dir_all(&locked_file).unwrap();
+        std::fs::set_permissions(&locked_file, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let lock = locked_file.join(symbolic_guard::LOCK_FILE_NAME);
+        std::fs::write(&lock, b"").unwrap();
+        std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o400)).unwrap();
+        std::fs::set_permissions(&read_only, std::fs::Permissions::from_mode(0o500)).unwrap();
+        // Permission bits do not bind a privileged user.
+        if std::fs::write(read_only.join("probe"), b"").is_err() {
+            cases.push((read_only.clone(), "cannot be opened"));
+            cases.push((read_only.join("missing"), "cannot be created"));
+            cases.push((locked_file, "cannot be opened"));
+        }
     }
     for (directory, expected) in cases {
         let output = child_command("unusable_lock_directory", &directory)
@@ -562,6 +588,14 @@ fn unusable_lock_directory() {
             directory.display(),
             output.status,
             String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(
+            base.join("read_only"),
+            std::fs::Permissions::from_mode(0o700),
         );
     }
     let _ = std::fs::remove_dir_all(&base);
@@ -579,6 +613,49 @@ fn child_unusable_lock_directory() {
     let message = refused_by_lock_directory(Calculator::new());
     assert!(message.contains(&expected), "{message}");
     println!("refused: {message}");
+    println!("CASE OK {case}");
+}
+
+/// A missing `SYMBOLICA_LOCK_DIR` below a writable directory is usable: `usable_here`
+/// says so without creating it, and `enter` creates it with mode 0700, as Symbolica does.
+#[test]
+fn missing_lock_directory_is_usable() {
+    let case = "missing_lock_directory";
+    let base = lock_directory(case);
+    let missing = base.join("nested").join("locks");
+    let output = child_command(case, &missing).output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(
+        output.status.success() && stdout.contains("CASE OK missing_lock_directory"),
+        "{:?}:\n{stdout}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[ignore = "child process of missing_lock_directory_is_usable"]
+fn child_missing_lock_directory() {
+    let case = "missing_lock_directory";
+    if !is_child(case) {
+        return;
+    }
+    let directory = PathBuf::from(std::env::var_os("SYMBOLICA_LOCK_DIR").unwrap());
+    assert!(symbolic_guard::usable_here());
+    assert!(
+        !directory.exists(),
+        "usable_here created {}",
+        directory.display()
+    );
+    symbolic_guard::enter("a test").unwrap();
+    assert!(directory.is_dir());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&directory).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700, "{mode:o}");
+    }
     println!("CASE OK {case}");
 }
 
