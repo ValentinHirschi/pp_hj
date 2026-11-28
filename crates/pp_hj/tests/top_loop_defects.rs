@@ -1,6 +1,7 @@
 //! Regression tests for the defects the independent verification of the top loop found:
 //! per-form-factor bounds, best value when the precision is exhausted, bounded MPFR
-//! precision, input range, one Gram matrix, cheap small batches.
+//! precision, input range, one Gram matrix, cheap small batches, and (CORE2 verification)
+//! no MPFR escalation towards tolerances below the binary64 output floor.
 
 use std::time::{Duration, Instant};
 
@@ -304,5 +305,75 @@ fn small_batches_reuse_one_evaluator() {
     println!("one-point form_factors_batch: {per_call:?} per call; TopLoop::new: {construction:?}");
     if std::env::var("PP_HJ_ASSERT_TIMINGS").is_ok_and(|v| v == "1") {
         assert!(per_call < construction, "{per_call:?} vs {construction:?}");
+    }
+}
+
+/// CORE2 verifier: a tolerance below the binary64 output floor (about 4e-16, the rounding
+/// of the returned form factors) escalated double-double -> MPFR 256 -> 512 -> 1024 bits
+/// without improving the estimate, 60-110 ms per point instead of under 2 ms.
+#[test]
+fn tolerances_below_the_output_floor_stop_without_mpfr() {
+    let mut evaluator = TopLoop::new().unwrap();
+    let mut strict = TopLoop::with_options(Options {
+        tolerance: 1e-16,
+        ..Options::default()
+    })
+    .unwrap();
+    // The verifier's points: (sqrt(s), t/s).
+    for (rs, fraction) in [
+        (1000.0, 0.3),
+        (13000.0, 1e-6),
+        (40000.0, 1e-9),
+        (125.1, 0.5),
+        (300.0, 1e-10),
+        (50000.0, 0.5),
+    ] {
+        let s: f64 = rs * rs;
+        let total = s - MH2;
+        let point = Point::MassAndTransfers {
+            mh2: MH2,
+            t: -total * fraction,
+            u: -total * (1.0 - fraction),
+        };
+        let reachable = evaluator.evaluate_with(point, MT, 1e-15).unwrap();
+        let exact = reference(point);
+        for tolerance in [3e-16, 1e-16, 1e-30] {
+            let start = Instant::now();
+            let best = evaluator.evaluate_with(point, MT, tolerance).unwrap();
+            let elapsed = start.elapsed();
+            println!(
+                "sqrt(s) = {rs}, t/s = {fraction:e}, tolerance {tolerance:e}: {:?}, estimate {:.3e} (at 1e-15: {:?}, {:.3e}), {:.2} ms",
+                best.precision,
+                best.relative_error,
+                reachable.precision,
+                reachable.relative_error,
+                elapsed.as_secs_f64() * 1e3
+            );
+            if best.relative_error > tolerance {
+                // Unreachable: no MPFR, and the estimate is that of the cheaper
+                // arithmetic up to the rounding floor.
+                assert!(
+                    !matches!(best.precision, Precision::Multi(_)),
+                    "{:?}",
+                    best.precision
+                );
+                assert!(best.relative_error <= 2.0 * reachable.relative_error);
+            }
+            // The returned value is as good as its bounds say.
+            for i in 0..4 {
+                assert!(
+                    size(&(best.form_factors.values[i] - exact[i])) <= best.form_factor_errors[i]
+                );
+            }
+        }
+        // The strict path reports the unreachable tolerance as an accuracy failure
+        // naming the output rounding, without trying MPFR first.
+        match strict.evaluate(point, MT) {
+            Ok(evaluation) => assert!(evaluation.relative_error <= 1e-16),
+            Err(Error::Accuracy(m)) => {
+                assert!(m.contains("binary64") && !m.contains("Multi"), "{m}");
+            }
+            Err(other) => panic!("{other}"),
+        }
     }
 }

@@ -491,3 +491,134 @@ fn complex_helicity_amplitudes_reproduce_the_per_helicity_values() {
         }
     }
 }
+
+/// A point at `sqrt(s) = rs` with `t = -(s - mh2) fraction`, `u = -(s - mh2) (1 - fraction)`
+/// and `s` off its closed value `mh2 - t - u` by the relative `defect`.
+fn shifted_point(mh2: f64, rs: f64, fraction: f64, defect: f64) -> KinematicsBatch<f64> {
+    let total = rs * rs - mh2;
+    let (t, u) = (-total * fraction, -total * (1.0 - fraction));
+    let s = (mh2 - t - u) * (1.0 + defect);
+    KinematicsBatch::from_s_t_u(vec![s], vec![t], vec![u], mh2).unwrap()
+}
+
+#[test]
+fn input_off_closure_is_evaluated_at_one_consistent_point() {
+    // CORE2 verifier: with s + t + u - mh2 = 5e-7 s (inside the default closure tolerance
+    // of 1e-6), the top loop used s = mh2 - t - u while HEFT and the helicity weights used
+    // the given s. In the class l1 = l2 = -l4 this was amplified like (s/mh2)^2: at 13 TeV
+    // |top|^2 was off by 1.95e-3 while estimated at 2.1e-7 and flagged as met.
+    let parameters = Parameters::default();
+    let mh2 = parameters.mh2();
+    let terms = top_and_heft_terms();
+    let suppressed = HelicityConfiguration::new(1, 1, -1).unwrap();
+    let engine = MatrixElement::new(parameters.clone());
+    for (rs, defect) in [(13000.0, 5e-7), (13000.0, -5e-7), (1000.0, 5e-7)] {
+        let shifted = shifted_point(mh2, rs, 0.3, defect);
+        let closed = shifted_point(mh2, rs, 0.3, 0.0);
+        assert!((shifted.get(0).closure_defect() - defect).abs() < 1e-12);
+        for helicity in [
+            HelicitySelection::Configuration(suppressed),
+            HelicitySelection::Summed,
+        ] {
+            let detailed = engine
+                .evaluate_detailed(&terms, &shifted, AlphaS::Reference, helicity)
+                .unwrap();
+            let at_closed = engine
+                .evaluate_detailed(&terms, &closed, AlphaS::Reference, helicity)
+                .unwrap();
+            // The reference at the closed point (mh2, t, u), in 512-bit arithmetic.
+            let reference = reference_values(&parameters, &closed, &terms, helicity);
+            for (k, term) in detailed.terms.iter().enumerate() {
+                let error = (term.values[0] - reference[k][0]).abs();
+                println!(
+                    "sqrt(s) = {rs}, defect {defect:e}, {helicity:?}, term {k}: relative deviation {:.2e}, estimate {:.2e}, met {}",
+                    error / term.scales[0],
+                    term.relative_errors()[0],
+                    term.target_met[0]
+                );
+                assert!(
+                    error <= term.errors[0] + 1e-14 * term.scales[0],
+                    "term {k}: true error {error:e} above the estimate {:e}",
+                    term.errors[0]
+                );
+                if term.target_met[0] {
+                    assert!(error <= 1e-5 * term.scales[0]);
+                }
+                // The given s only enters the checks: the evaluation is that of the
+                // closed point.
+                assert_eq!(term.values[0], at_closed.terms[k].values[0]);
+                assert_eq!(term.errors[0], at_closed.terms[k].errors[0]);
+            }
+        }
+    }
+    // The same through momenta: the printed check_sa momenta have a closure defect of
+    // 1e-8; the suppressed class of |top|^2 is evaluated at (mh2, t, u) of the momenta.
+    let parameters = Parameters::legacy_param_card();
+    let engine = MatrixElement::new(parameters.clone());
+    let mut momenta = MomentumBatch::new();
+    momenta.push(&PhaseSpacePoint::new(
+        [500.0, 0.0, 0.0, 500.0],
+        [500.0, 0.0, 0.0, -500.0],
+        [507.8238, 109.1886, 437.8703, -196.4304],
+        [492.1762, -109.1886, -437.8703, 196.4304],
+    ));
+    let points = momenta.mandelstam(&parameters.mh2(), &1e-6).unwrap();
+    assert!(points.get(0).closure_defect().abs() > 1e-9);
+    let helicity = HelicitySelection::Configuration(suppressed);
+    let detailed = engine
+        .evaluate_momenta_detailed(&terms, &momenta, AlphaS::Reference, helicity, 1e-6)
+        .unwrap();
+    let reference = reference_values(&parameters, &points, &terms, helicity);
+    for (k, term) in detailed.terms.iter().enumerate() {
+        let error = (term.values[0] - reference[k][0]).abs();
+        assert!(
+            error <= term.errors[0] + 1e-14 * term.scales[0],
+            "check_sa momenta, term {k}: true error {error:e} above the estimate {:e}",
+            term.errors[0]
+        );
+    }
+}
+
+#[test]
+fn tight_targets_do_not_run_mpfr_for_nothing() {
+    // CORE2 verifier: at target 1e-15 the first tolerance (2.5e-16, below the top loop's
+    // binary64 output floor of about 4e-16) sent both points to MPFR up to 1024 bits,
+    // 125.8 ms for two points against 0.9 ms at 1e-14.
+    let parameters = Parameters::default();
+    let mh2 = parameters.mh2();
+    let points =
+        KinematicsBatch::from_s_t(vec![1.69e8, 1.0e6], vec![-1.69e8 * 1e-6, -3e5], mh2).unwrap();
+    for target in [1e-14, 1e-15, 1e-16] {
+        let provider = Arc::new(TopLoopProvider::new(&parameters));
+        let engine = MatrixElement::new(parameters.clone())
+            .with_provider(Contribution::TopLoop, provider.clone())
+            .with_precision_target(target)
+            .unwrap();
+        let start = std::time::Instant::now();
+        let detailed = engine
+            .evaluate_detailed(
+                &[Term::top_loop_squared()],
+                &points,
+                AlphaS::Reference,
+                HelicitySelection::Summed,
+            )
+            .unwrap();
+        let statistics = provider.statistics();
+        println!(
+            "target {target:e}: {:.2} ms, met {:?}, rounds {}, {statistics:?}, relative errors {:?}",
+            start.elapsed().as_secs_f64() * 1e3,
+            detailed.target_met,
+            detailed.rounds.len(),
+            detailed.terms[0].relative_errors()
+        );
+        assert_eq!(statistics.multi, 0, "target {target:e}: {statistics:?}");
+        assert_eq!(statistics.failed, 0);
+        // The first request is at the tolerance floor (1e-15) at the latest.
+        assert!(
+            detailed.contributions[&Contribution::TopLoop]
+                .tolerances
+                .iter()
+                .all(|t| *t >= 1e-15)
+        );
+    }
+}
