@@ -149,7 +149,12 @@ replaces it by a complete file. This version of the crate never leaves such a fi
 first append is created complete or not at all, section 3), but an interrupted first
 append of an earlier version or `touch` can. `verify_file` refuses an empty file, and
 `compact_file` has nothing to compact in it. A file shorter than a header but not empty
-is damaged.
+is damaged. As an input, an empty file adds nothing anywhere: `pp_hj_cache append`
+ignores it when it infers the family of a new target (with only empty inputs it appends
+nothing and leaves the target as it is; `--family` creates an empty bank file), and
+`pp_hj_cache merge --output` of only empty files writes nothing, like `--output-dir`
+(empty files together with record-less files of one family give an empty bank of that
+family).
 
 ### 2.4 Record payload
 
@@ -263,6 +268,25 @@ file is atomically replaced by the compacted copy (a new inode with the old file
 permission bits and group, as for `save`), and appenders waiting for that lock continue
 with the new file.
 
+**Symbolic links and special files.** A bank path that is a symbolic link stands for the
+file it points to, for readers and writers alike. Readers open the path and so read that
+file; `append`, `save`, `compact_file` and `pp_hj_cache unpack` extend, create or replace
+the file the link points to (following chains of links; a relative link target is
+relative to the link's directory) and leave the link a link. Their temporary files go
+next to that file, and `clean_temporaries` of the link looks there as well as next to
+the link. A dangling link is therefore a bank file that does not exist yet: the first
+append creates the link's target, complete or not at all, with a single link of its
+first version. A link to an empty file has that file replaced by a complete one. (To
+replace a link by a regular file, remove the link first.) Writers check the path before
+they write anything and fail at once, without retrying: a chain of more than 40 links (a
+loop) and anything that is not a regular file (a directory, FIFO, socket or device) are
+an `Error::InvalidInput`, and a missing file whose directory does not exist (for a
+dangling link: the directory of its target) is an `Error::Io` naming both. Readers refuse
+a path that names no regular file with `Error::InvalidInput` before opening it, so a FIFO
+cannot block them; `load_dir` and directory inputs of `pp_hj_cache` skip such entries.
+An append that loses the race for a new file to another process (or finds that file
+removed again) retries with the first version it already wrote, at the cost of a link.
+
 **Locking summary.**
 
 | operation | lock of the file | sees | without `flock` support |
@@ -277,7 +301,12 @@ Locks are advisory `flock` locks (Rust's `File::lock` and `File::lock_shared`). 
 coordinate threads and processes on one machine and on file systems that implement
 them (local disks, and NFSv4 or Lustre where `flock` is enabled). A process that dies
 releases its locks; at worst it leaves an unsealed file, which the next reader scans and
-the next writer repairs, or a temporary file.
+the next writer repairs, or a temporary file. Linux NFS clients emulate `flock` with
+whole-file `fcntl` locks, so there an exclusive lock needs a descriptor open for writing
+and a shared lock one open for reading (otherwise `EBADF`). Every lock of this crate is
+taken that way: shared locks by readers on read-only descriptors, exclusive locks by
+writers and by the probe of `clean_temporaries` on descriptors open for writing (tested
+with an `LD_PRELOAD` library that imposes these rules on `flock`).
 
 **File systems without locks.** Some file systems refuse `flock` altogether: Lustre
 mounted without `flock`/`localflock` and some FUSE file systems fail with `ENOSYS`, NFS
@@ -305,11 +334,14 @@ process killed before its rename leaves this file behind (up to the size of the 
 `PointBank::clean_temporaries(path)` removes such files when their process `<pid>` no
 longer runs on this host (checked in `/proc`) and nobody holds them locked (every writer
 locks its temporary file, which also protects writers on other hosts that share the
-directory); otherwise they are kept and the reason is reported. Where the liveness of a
-process cannot be told (no `/proc`), nothing is removed. `save` and `compact_file` clean
-the temporary files of their bank before they write, a first append those of its
-target, and `pp_hj_cache clean <files or directories>` does it on request (for a
-directory, the temporary files of every `*.pphj` name in it).
+directory); otherwise they are kept and the reason is reported. The lock is probed on a
+descriptor open for writing, as the `fcntl` emulation of NFS requires; a file the
+cleaning user may not write is probed read-only, and where that probe is refused
+(`EBADF`) the file is kept with that reason. Where the liveness of a process cannot be
+told (no `/proc`), nothing is removed. `save` and `compact_file` clean the temporary
+files of their bank before they write, a first append those of its target, and
+`pp_hj_cache clean <files or directories>` does it on request (for a directory, the
+temporary files of every `*.pphj` name in it).
 
 **Chambers.** A boundary value can be transported along a straight path only inside a
 region of constant sign of the invariants. The chamber of a point is the sign pattern
@@ -738,8 +770,8 @@ export reproduces the bank files byte for byte.
 |---|---|
 | `convert-legacy` | convert a grid of the old implementation (`--threads`) |
 | `info` | family, sizes, counts per boson and chamber, accuracy, provenance; whether the file is sealed |
-| `merge` | combine files or directories of files into new files, one per family |
-| `append` | add records of files of the same family to a file without rewriting it (locked; creates a missing file complete or not at all; repairs an unsealed or empty file) |
+| `merge` | combine files or directories of files into new files, one per family (empty files add nothing; only empty files: nothing is written) |
+| `append` | add records of files of the same family to a file without rewriting it (locked; creates a missing file complete or not at all; repairs an unsealed or empty file; empty inputs add nothing; follows symbolic links) |
 | `compact` | atomically replace files by copies without superseded records (locked; permissions and group kept) |
 | `clean` | remove stale temporary files of killed writers next to bank files or in directories |
 | `thin` | select complete crossing groups under a size, count or radius limit; refuses empty cells (`--allow-uncovered`) and checks `--max-bytes` before writing |
@@ -755,15 +787,16 @@ export reproduces the bank files byte for byte.
 
 Messages go to standard output; a closed pipe (as with `| head`) ends the program with
 exit status 0. Errors go to standard error with exit status 1; warnings about unsealed
-files that were read by scanning, empty files and files read without a lock go to
-standard error as well.
+files that were read by scanning, empty files and files read without a lock (by `info`,
+`verify`, `defaults`, `merge`, `append` and `recover`) go to standard error as well.
 
 ## 12. Tests
 
 ```sh
 cargo test --release -p pp_hj -j 16 --lib cache
 cargo test --release -p pp_hj -j 16 --test cache_bank --test cache_legacy \
-    --test cache_robustness --test cache_ranking --test cache_cli --test cache_recovery
+    --test cache_robustness --test cache_ranking --test cache_cli --test cache_recovery \
+    --test cache_edges
 ```
 
 - `cache_bank`: encodings, bit-exact round trips, determinism, appending, rejection of
@@ -798,6 +831,15 @@ cargo test --release -p pp_hj -j 16 --test cache_bank --test cache_legacy \
   unlocked readers during concurrent appends, permissions and group kept by `save` and
   `compact`, stale temporary files, manifest entry names, huge query limits, and the
   realizable chamber keys.
+- `cache_edges`: symbolic links through every writer (a dangling link, also through a
+  chain of two links, gets its target created with one link of the first version; a link
+  to an empty file keeps pointing to the now complete file; appends, compactions, saves,
+  merges and unpacks through links change the file pointed to; stale temporary files
+  are cleaned next to it; loops and links into missing directories fail at once), paths
+  that name a directory or a FIFO (refused by writers and readers without blocking),
+  empty inputs of `append` and `merge`, stale temporary files where `flock` is emulated
+  with `fcntl` locks as on NFS (an `LD_PRELOAD` library), and the warning of `recover`
+  without locks. Every test of this file fails on the code before it.
 
 Further tests need inputs that are not in the repository and are ignored by default: the
 parser against the 16 records of RustFlow's `fixtures/gg-hg/full-systems.json` (all 100
@@ -814,7 +856,7 @@ PPHJ_LEGACY_BANKS=<dir with legacy_planar.pphj and legacy_nonplanar.pphj> \
 PPHJ_HOSTING_DIR=<dir with legacy_planar.pphj.gz and legacy_nonplanar.pphj.gz> \
 cargo test --release -p pp_hj -j 16 --test cache_bank --test cache_legacy \
     --test cache_ranking --test cache_cli --test cache_robustness --test cache_recovery \
-    -- --include-ignored
+    --test cache_edges -- --include-ignored
 ```
 
 ## 13. Versioning

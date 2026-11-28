@@ -21,7 +21,9 @@
 //!   (where a file system has no locks, reads go ahead without them and say so, while
 //!   appends and compactions refuse). Files are created and replaced atomically, killed
 //!   writers never leave a file that later loads reject, and
-//!   [`PointBank::clean_temporaries`] removes their temporary files.
+//!   [`PointBank::clean_temporaries`] removes their temporary files. A bank path that is a
+//!   symbolic link stands for the file it points to (writers keep the link); paths that
+//!   name no regular file are refused at once.
 //!   Loading is lazy: only the index is read, record payloads are fetched and verified
 //!   when a query returns them. Banks can also be loaded from memory
 //!   ([`PointBank::load_bytes`], [`PointBank::load_shared`], [`PointBank::load_static`]).

@@ -1277,15 +1277,24 @@ pub(crate) fn bank_target(path: &Path) -> Result<PathBuf> {
                 }
             }
         }
-        Err(error) => Err(error.into()),
+        Err(error) => Err(io_error_at(path, error)),
     }
+}
+
+/// The I/O error `error` of an operation on `path`, with the path in its message (the
+/// kind is kept).
+fn io_error_at(path: &Path, error: std::io::Error) -> Error {
+    Error::Io(std::io::Error::new(
+        error.kind(),
+        format!("{}: {error}", path.display()),
+    ))
 }
 
 /// Open the bank file `path` for reading. Anything but a regular file (or a symbolic link
 /// to one) is refused at once with [`Error::InvalidInput`], before it is opened, so that
-/// a FIFO cannot block the reader.
+/// a FIFO cannot block the reader. A missing file is an [`Error::Io`] that names it.
 fn open_regular(path: &Path) -> Result<File> {
-    let metadata = std::fs::metadata(path)?;
+    let metadata = std::fs::metadata(path).map_err(|error| io_error_at(path, error))?;
     if !metadata.is_file() {
         return Err(not_regular(
             path,
@@ -2216,9 +2225,9 @@ impl PointBank {
         let _ = Self::clean_temporaries(path);
         let file = open_exclusive(path, false).map_err(|error| match error {
             // Name the path as given (not its link target) for a missing file.
-            Error::Io(error) if error.kind() == std::io::ErrorKind::NotFound => Error::Io(
-                std::io::Error::new(error.kind(), format!("{}: {error}", named.display())),
-            ),
+            Error::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                io_error_at(named, error)
+            }
             other => other,
         })?;
         let bytes_before = file.metadata()?.len();
