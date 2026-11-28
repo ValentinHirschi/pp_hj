@@ -23,9 +23,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use pp_hj::Error;
 use pp_hj::cache::legacy::{
-    LegacyOptions, LegacyReal, Listing, bclist_path, convert_grid, legacy_b_w, legacy_b_z,
-    legacy_family_name, legacy_grid_bits, legacy_provenance, legacy_record, parse_bclist,
-    parse_hash_inventory, physical_root_sheets,
+    LegacyOptions, LegacyReal, Listing, bclist_path, convert_grid, convert_grid_with_threads,
+    legacy_b_w, legacy_b_z, legacy_family_name, legacy_grid_bits, legacy_provenance, legacy_record,
+    parse_bclist, parse_bclist_point, parse_hash_inventory, physical_root_sheets,
 };
 use pp_hj::cache::{
     FAMILIES, PointBank, family_name, format_rational, json, parse_rational, record_bits,
@@ -439,6 +439,137 @@ fn a_small_grid_directory_is_converted() {
         legacy_record(family, &boundary, "test", &options),
         Err(Error::InvalidInput(_))
     ));
+}
+
+/// The converter skips only the symbolic file of the origin. A symbolic or damaged file
+/// at any other point stops the conversion with an error naming the file, instead of
+/// being dropped silently.
+#[test]
+fn only_the_origin_file_may_be_skipped() {
+    let family = Family::Planar;
+    let name = legacy_family_name(family);
+    let delta = "2.5*^-27";
+    let origin_text = "{{vv[1] -> 0, vv[2] -> 0, vv[3] -> 0, vv[4] -> 0}, {{1, 0, -Log[-s]}, {Pi^2/6, Zeta[3], 0}}, 0}\n";
+    let regular = [
+        parse_rational("30").unwrap(),
+        parse_rational("-10").unwrap(),
+        legacy_b_w(),
+    ];
+    let other = [
+        parse_rational("-7/3").unwrap(),
+        parse_rational("-5/2").unwrap(),
+        legacy_b_z(),
+    ];
+    let make_grid = |scratch: &Scratch, extra: Option<(&str, String)>| -> PathBuf {
+        let grid = scratch.0.join(name);
+        std::fs::create_dir_all(grid.join("BClist")).unwrap();
+        std::fs::create_dir_all(grid.join("Exists")).unwrap();
+        let (text, _) = synthetic_file(family, &regular, delta, 11);
+        std::fs::write(bclist_path(family, &grid, "101"), text).unwrap();
+        std::fs::write(
+            bclist_path(family, &grid, "713435753044295829"),
+            origin_text,
+        )
+        .unwrap();
+        if let Some((hash, text)) = extra {
+            std::fs::write(bclist_path(family, &grid, hash), text).unwrap();
+        }
+        grid
+    };
+    let options = LegacyOptions::default();
+
+    // The origin alone is skipped, with or without an inventory.
+    let scratch = Scratch::new("origin");
+    let grid = make_grid(&scratch, None);
+    let report = convert_grid(family, &grid, None, &options, &PointBank::new()).unwrap();
+    assert_eq!((report.converted, report.skipped.len()), (1, 1));
+    let inventory = scratch.0.join("inventory.m");
+    std::fs::write(
+        &inventory,
+        "<|\n{30,-10,13074/5399}->\"101\",\n{0,0,0}->\"713435753044295829\"\n|>\n",
+    )
+    .unwrap();
+    let report =
+        convert_grid(family, &grid, Some(&inventory), &options, &PointBank::new()).unwrap();
+    assert_eq!((report.converted, report.skipped.len()), (1, 1));
+    assert_eq!(
+        parse_bclist_point(origin_text).unwrap(),
+        [Rational::zero(), Rational::zero(), Rational::zero()]
+    );
+
+    // Symbolic entries at another point.
+    let symbolic = format!(
+        "{{{{vv[1] -> -7/3, vv[2] -> -5/2, vv[3] -> 14631/7775, vv[4] -> {}}}, {{{{1, Log[2], 0}}}}, 0}}\n",
+        format_rational(&(&(&other[2] - &other[0]) - &other[1]))
+    );
+    // A regular file cut short and a file with junk in a number.
+    let (whole, _) = synthetic_file(family, &other, delta, 12);
+    let cut = whole[..whole.len() / 2].to_owned();
+    let junk = whole.replacen("*^", "*^x", 1);
+    for (label, text) in [("symbolic", symbolic), ("truncated", cut), ("junk", junk)] {
+        let scratch = Scratch::new(label);
+        let grid = make_grid(&scratch, Some(("202", text)));
+        let bank = PointBank::new();
+        match convert_grid(family, &grid, None, &options, &bank) {
+            Err(Error::InvalidInput(message)) => {
+                assert!(
+                    message.contains(&format!("BClist_{name}_p202.txt")),
+                    "{label}: {message}"
+                )
+            }
+            Err(other) => panic!("{label}: unexpected error {other}"),
+            Ok(report) => panic!("{label}: accepted, skipped {:?}", report.skipped),
+        }
+    }
+
+    // An inventory that lists the symbolic file at another point does not make it the
+    // origin file.
+    let scratch = Scratch::new("listed");
+    let grid = make_grid(&scratch, None);
+    let inventory = scratch.0.join("inventory.m");
+    std::fs::write(
+        &inventory,
+        "<|\n{30,-10,13074/5399}->\"101\",\n{1,0,0}->\"713435753044295829\"\n|>\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        convert_grid(family, &grid, Some(&inventory), &options, &PointBank::new()),
+        Err(Error::InvalidInput(_))
+    ));
+}
+
+/// The conversion runs on a pool of the requested size, with the same result as on the
+/// ambient pool; zero threads are refused.
+#[test]
+fn conversion_takes_an_explicit_thread_count() {
+    let family = Family::Nonplanar;
+    let scratch = Scratch::new("threads");
+    let grid = scratch.0.join(legacy_family_name(family));
+    std::fs::create_dir_all(grid.join("BClist")).unwrap();
+    for index in 0..6u64 {
+        let s = Rational::from((30 + 7 * index as i64, 1i64));
+        let t = Rational::from((-1 - 3 * index as i64, 2i64));
+        let point = [s, t, legacy_b_w()];
+        let (text, _) = synthetic_file(family, &point, "1.0*^-27", 40 + index);
+        std::fs::write(
+            bclist_path(family, &grid, &format!("{}", 500 + index)),
+            text,
+        )
+        .unwrap();
+    }
+    let options = LegacyOptions::default();
+    assert!(matches!(
+        convert_grid_with_threads(family, &grid, None, &options, &PointBank::new(), 0),
+        Err(Error::InvalidInput(_))
+    ));
+    let serial = PointBank::new();
+    convert_grid_with_threads(family, &grid, None, &options, &serial, 1).unwrap();
+    let parallel = PointBank::new();
+    let report = convert_grid_with_threads(family, &grid, None, &options, &parallel, 3).unwrap();
+    assert_eq!(report.converted, 6);
+    let (a, b) = (serial.infos(family), parallel.infos(family));
+    assert_eq!(a.len(), 6);
+    assert!(a.iter().zip(&b).all(|(x, y)| x.digest == y.digest));
 }
 
 #[test]
