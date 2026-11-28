@@ -136,12 +136,14 @@ pub const STORED_ERROR_LIFT_MARGIN: u32 = 4;
 
 /// Bound on the relative change of the amplitude per unit of [`transport_cost`] between
 /// the evaluated point and the point the input describes, used for small displacements
-/// (mass-ratio snapping, an `s + t + u` closure absorbed into `s`). On 1,600 snapped
-/// evaluations of the old table (200 rows, W and Z, KeepTU and KeepST, legacy and
-/// default cards; `displacement_bound_calibration` in `tests/ew_calibration.rs`) the
-/// evaluated change over the cost has median 0.33, 99th percentile 1.02 and maximum
-/// 1.45; the factor keeps a margin of 4 above the maximum. Displacements whose bound
-/// exceeds a tenth of the tolerance are evaluated instead of bounded.
+/// (mass-ratio snapping, an `s + t + u` closure absorbed into `s`). On 2,400 snapped
+/// points of the old table (300 rows, W and Z, KeepTU and KeepST, legacy and default
+/// cards), each evaluated together with the point it describes at tolerance `1e-10`
+/// (`displacement_bound_calibration` in `tests/ew_calibration.rs`), the change of the
+/// amplitude plus both error estimates, over the cost, has median 0.33, 99th percentile
+/// 1.02 and maximum 1.45; the factor keeps a margin of 4 above the maximum. Counted
+/// displacements whose bound exceeds a tenth of the tolerance are evaluated instead of
+/// bounded.
 pub const DISPLACEMENT_SENSITIVITY: f64 = 6.0;
 
 /// A displacement whose bound exceeds this share of the tolerance is evaluated (the
@@ -2661,7 +2663,7 @@ impl EwEngine {
     /// in flight hold transported vectors (about 50 kB each), but the estimates of the
     /// whole batch are returned together, several kB each (mostly the reports of the
     /// seven vectors): on the full old Monte Carlo table at 12 threads one batch of 29,175
-    /// points per boson peaks at about 1.5 GB, batches of 2,000 points at about 1.1 GB.
+    /// points per boson peaks at about 1.6 GB, batches of 2,000 points at about 1.1 GB.
     /// Split very large batches.
     ///
     /// # Errors
