@@ -30,6 +30,7 @@ and the schemas of the point sets and of the reference documents in `REFERENCE.m
 | `old_me.py` | squared matrix elements assembled from the old form factors (the old plugin's normalisation) |
 | `make_points.py` | builds the point sets in `benchmarks/points` |
 | `measure_startup.py` | measures the cost of a bare kernel start in several runtime configurations, including the first start of a fresh installation |
+| `test_old_code_tools.py` | regression tests of the collection and summary tools (no kernel is started): `python3 -m unittest discover -s benchmarks/old_code -p 'test_*.py'` |
 
 All Python is standard library only (Python 3.9 or later).
 
@@ -178,8 +179,9 @@ reference runs and for the memory comparison, never for the two-loop reference r
 ## CPU time versus wall time, and the cost of a kernel start
 
 The first measurement on this host showed 47 s wall but 111 s user CPU for one W call. Neither number
-describes the old code: both came from the start-up of a freshly installed Mathematica, which differs
-from every later start.
+describes the old code: most of the excess came from the start-up of a freshly installed Mathematica,
+which differs from every later start (what the measurements below account for, and what they do not, is
+summed up at the end of the next paragraph).
 
 **First starts of a fresh installation.** Until 22:15 UTC on the evening of the measurements every kernel
 start took about 7 s. At 22:15:16 an automatic paclet update of one of the kernels wrote
@@ -193,7 +195,18 @@ script): with the environment as is and not pinned, 7.3 s wall, 41 s user and 7.
 threads; with `OMP_THREAD_LIMIT=1 KMP_BLOCKTIME=0`, 5.9 s wall, 2.5 s user, 1.9 s system, 11 threads;
 pinned to one CPU (environment as is), 6.1 s wall, 2.8 s user, 2.1 s system, 394 threads. A call to
 `SetSystemOptions[... "ParallelThreadNumber" -> 1]` in a script comes too late to prevent this, and
-`OMP_NUM_THREADS=1` does not prevent it.
+`OMP_NUM_THREADS=1` does not prevent it. One check_sa W call on a fresh installation, pinned
+(`fresh_userbase_default_pinned`, a single diagnostic call at a 1-minute load average of 176 to 198) took
+42.0 s wall and 38.6 s CPU (34.5 s user, 4.1 s system): 7.0 s kernel start-up and 34.3 s wall (33.1 s CPU)
+for the script proper, which is what the script proper costs with a warm user base (34.6 s, 33.9 s CPU
+pinned). On a fresh installation only the start-up costs more; the script proper runs no further parallel
+regions (pinned, spinning workers would have slowed it down). Adding a fresh unpinned start (7.3 s wall,
+41.2 s user, 7.6 s system) to the script proper of a warm unpinned call (34.5 s wall, 32.8 s user, 1.0 s
+system for the whole call, of which the start-up takes 1.9 s, 1.3 s and 0.2 s) gives about 40 s wall,
+73 s user and 81 s of CPU in total. The fresh start thus accounts for most of the first measurement's 47 s
+wall and for about two thirds of its 111 s user CPU; the remaining 7 s wall and 38 s user are not explained
+by these measurements. The unpinned fresh W call itself was not repeated, because it spins 394 threads on
+the shared host.
 
 **Every later start.** With the paclet index in place a kernel starts with 9 threads in 1.9 s wall and
 1.3 s user CPU, whether the environment is quiet or not (configurations `default_unpinned`,
@@ -207,8 +220,9 @@ is no hidden parallelism and no parallel garbage collection to account for.
 The 57 system-call evaluations of the mc200 set that had started before 22:15 were repeated afterwards
 (run `mc200_sys2`), so that the reference timings all refer to the 1.3 s start-up; the earlier ones are
 kept as repetitions. A comparison with figures obtained on a fresh installation (or with a user base
-directory that is not writable, so that the index is rebuilt at every start) must add about 5 s of wall
-time per call, and, unpinned on a many-core host, about 45 CPU-seconds per call.
+directory that is not writable, so that the index is rebuilt at every start) must add about 5 to 6 s of
+wall time per call (5.4 s unpinned, 5.9 s pinned), and, unpinned on a many-core host, about 45
+CPU-seconds per call.
 
 The benchmark runs every kernel with the quiet environment and pinned to its own CPU, and records wall
 time **and** CPU time. Pinned, user plus system time is 96 to 99 % of the wall time in the median; on this
@@ -230,19 +244,30 @@ runs never share a CPU. The idle fraction of each chosen CPU and the load averag
   the mass passed in. With MW = 80.38499404477372 (legacy card) the snapped ratio differs from the true one
   by 1.5e-7 relative: a code that uses the physical ratio differs from the old numbers at that level, and
   the old code cannot be run for other masses.
-- **Certified accuracy.** The transport stops when its own error estimate on the master integrals is below
-  1e-16 (absolute, on quantities of order 1 to 1e3); the form factors are printed as doubles after
-  `Rationalize[..., 1e-32]`. Digits beyond that are not meaningful, although the code is deterministic and
-  reproduces them. How far the printed digits can be trusted shows when the start point of a transport
-  changes: with the one-loop grid growing as in the old production (`--hj1l-grow`), 137 of the 200 mc200
-  points differ in some printed digit from the reference, by at most 4.9e-13 of the largest printed
-  number of the point, and the squared matrix element by at most 1.3e-15 relative; single components that
-  nearly cancel can differ completely (relative differences of order 1 on numbers 1e-13 times smaller than
-  the largest). The old Monte Carlo table agrees with the 2 Re(EW HEFT^*) assembled from the reference
-  form factors to 5.8e-15 relative in the median and 7.1e-10 at most (collinear and deep-threshold
-  points); the table was made in the old production, whose grid state is not known. A comparison should
-  therefore use a tolerance relative to the size of the amplitude (for instance the helicity-summed norm
-  of the form factors), not component by component.
+- **Accuracy of the printed digits, per channel.** The transport stops when its own error estimate on the
+  master integrals is below 1e-16 (absolute, on quantities of order 1 to 1e3); the form factors are
+  printed as doubles after `Rationalize[..., 1e-32]`. The code is deterministic and reproduces every digit,
+  but not every digit is meaningful. How far they can be trusted shows when the start point of a transport
+  changes, and differs between the channels:
+  - **Top loop: about 1e-13 of the largest form factor.** With the one-loop grid growing as in the old
+    production (`--hj1l-grow`), 137 of the 200 mc200 points differ in some printed digit from the
+    reference, by at most 4.9e-13 of the largest printed number of the point, and |M_top|^2 by at most
+    1.3e-15 relative; single components that nearly cancel can differ completely (relative differences of
+    order 1 on numbers 1e-13 times smaller than the largest).
+  - **Electroweak (W, Z): about 1e-9 relative at collinear and deep-threshold points, about 1e-14 elsewhere
+    (at most 6e-13).** The old Monte Carlo table (made by the old production, whose grid state is not known)
+    agrees with the 2 Re(EW HEFT^*) assembled from the reference form factors to 5.6e-15 relative in the
+    median over the 200 points. Per stratum (`SUMMARY.md`, `summary.table_comparison`): medians 8e-16 to
+    3e-14 and maxima 8.5e-14 (multi-TeV), 8.1e-14 (TeV), 5.8e-13 (threshold) and 4.7e-14 (bulk), but at
+    deep-threshold points median 1.3e-12 and maximum 1.3e-11 (15 of 25 above 1e-12) and at collinear points
+    median 1.4e-12 and maximum 7.1e-10 (18 of 30 above 1e-12, 2 above 1e-10). The contraction with the HEFT
+    amplitude does not cancel at the largest differences (sum of the absolute values of the terms over the
+    absolute value of the sum: 2.2 at `mc200-01820`, 9.0 at `mc200-07841`), so the EW form factors
+    themselves differ at that level between the old production and the reference.
+
+  A comparison should therefore use a tolerance relative to the size of the amplitude (for instance the
+  helicity-summed norm of the form factors, or the squared matrix element), not component by component,
+  and it must allow about 1e-9 relative for the EW channel at collinear and deep-threshold points.
 - **Cost depends on the kinematics.** Each evaluation performs eight transports (two families at four
   crossings; the non-planar (s,u) crossing is computed but never used by the form factors), each from the
   nearest of about 4000 grid points per crossing region. Their number of expansion segments varies with the
@@ -256,11 +281,16 @@ runs never share a CPU. The idle fraction of each chosen CPU and the load averag
   bridge discards; the bridge then finds no numbers in the output file. The benchmark records the abort
   reason from the old code's error log instead. The old grid filler allowed 700 s per matrix element (W
   plus Z) and three attempts; here the limit is 700 s per boson and there is one attempt.
-- **Observed failures: none.** No reference evaluation failed: 0 of 1200 on mc200 (W, Z and top, both
-  modes), 0 of 300 on the scan, 0 of 18 at check_sa, and none of the repetitions. The slowest evaluation
-  took 615 s (scan, sqrt(s) = 4 TeV, cos(theta*) = 0.9999, Z), below the limit; by W + Z per point the
-  slowest mc200 points are collinear (up to 765 s in persistent mode) and deep-threshold (up to 720 s).
-  The 8 mc200 points
+- **Observed failures: none under the benchmark's limit; 2 of 200 (mc200) and 7 of 100 (scan) under
+  the old one.** No reference evaluation failed: 0 of 1200 on mc200 (W, Z and top, both modes), 0 of 300
+  on the scan, 0 of 18 at check_sa, and none of the repetitions. The slowest evaluation took 615 s (scan,
+  sqrt(s) = 4 TeV, cos(theta*) = 0.9999, Z), below the limit of 700 s per boson. Under the old grid
+  filler's limit of 700 s per W + Z matrix element, however, 2 of the 200 mc200 points would have failed
+  in both modes: `mc200-07841` (collinear, 780.6 s as system calls, 765.3 s persistent) and `mc200-00058`
+  (deep threshold, 723.0 s and 719.5 s); and 7 of the 100 scan points (persistent mode, 702 to 1208 s, all
+  at sqrt(s) of 1 TeV or more with cos(theta*) of 0.99 or more, six of them collinear). Retrying would not
+  have helped, since the cost is deterministic. Both counts are in `SUMMARY.md` ("Failures") and in
+  `summary.old_time_limit`. The 8 mc200 points
   outside the range of the boundary grid (3 at sqrt(s) above 4381 GeV, 5 with pT below 0.0053 GeV) did
   not fail either; the one at 7.3 TeV starts its transports at a distance of 7.2e3 from the nearest grid
   point and costs 561 s for W + Z. Aborts do occur for input the old code rejects: an unphysical point
@@ -296,42 +326,55 @@ runs never share a CPU. The idle fraction of each chosen CPU and the load averag
   expression instead of numbers (observed here in a diagnostic run). The runner never schedules the same
   point and channel in two kernels at once.
 - **One-loop script.** Its grid grows with every call (see above), most of the shipped grid points are at
-  the unphysical mH^2/mT^2 = 1/2, and it works at 200 digits. From the shipped grid a call is far from
-  cheap away from the few points the authors had evaluated: 63 s per system call in the median over the
-  mc200 points (about 6 expansion segments per transport), whereas the check_sa point, which is on the
-  grid up to the rationalisation (distance 5e-18), takes 7 to 9 s as a system call and 1.1 s in persistent
-  mode (4.3 s as the first request of a kernel, which carries about 3 s of one-off autoloading).
-  With the grid growing as in the old production (`--hj1l-grow`; 8 workers, so each worker's grid gained
-  the points of about 25 earlier calls) the same 200 calls took 2.5 times less in total (median 21 s
-  instead of 63 s), and the results then depend on the order of the calls (see "Certified accuracy"). In
-  a long Monte Carlo run the old one-loop code therefore becomes cheaper with time, and its cost per point
-  is not a fixed number; the reference values are those with the reset grid.
+  the unphysical mH^2/mT^2 = 1/2, and it works at 200 digits. From the shipped grid a call is far from cheap
+  away from the few points the authors had evaluated: 63 s per system call in the median over the mc200
+  points (about 6 expansion segments per transport), whereas the check_sa point, which is on the grid up to
+  the rationalisation (distance 5e-18), takes 7.2 s as a system call (median of three; the first took 8.9 s)
+  and 1.2 s in persistent mode (median of three). The first request of the persistent kernel took 4.3 s:
+  paired with the two repeats of the same point in the same kernel, the first top request of a kernel
+  carries 3.2 s of one-off autoloading (for W and Z, measured the same way at check_sa: 2.2 s and 3.5 s).
+  With the grid growing as in the old production (`--hj1l-grow`; 8 workers, so each worker's grid gained the
+  points of about 25 earlier calls) the same 200 calls took 2.5 times less in total (median 21 s instead of
+  63 s), and the results then depend on the order of the calls (see "Accuracy of the printed digits"). In a
+  long Monte Carlo run the old one-loop code therefore becomes cheaper with time, and its cost per point is
+  not a fixed number; the reference values are those with the reset grid.
 
 ## Recommended comparison protocol
 
 The figures quoted here are from `SUMMARY.md` (mc200 set unless stated otherwise). "Table-weighted" means
 the stratum means weighted with the strata's shares of the old Monte Carlo table, i.e. the expected cost
 of an average point of that table; the plain median and mean over the mc200 sample are dominated by the
-deliberately over-sampled expensive strata.
+deliberately over-sampled expensive strata. Each table-weighted figure is given with its sampling
+uncertainty from a stratified bootstrap of the 200 points (10000 replicates, fixed seed 20261128; the
+points of each stratum are resampled with replacement, the shares are fixed): "± SE" is the standard
+deviation of the replicates, the 95 % interval their central 95 %. This covers the choice of the 200
+points only, not the run-to-run spread from the host load (see "Conditions").
 
 - **Throughput in a Monte Carlo run** (the use case of pp_hj, and the primary metric: core-seconds per
   phase-space point for W and Z together): compare with **persistent mode with preloading**, per-request
   CPU time (user plus system), W and Z summed per point. It is the most favourable configuration the old
-  code offers: no kernel start-up, no reloading, no pipe latency. Reference: **44.0 core-seconds per point
-  table-weighted** (44.9 s wall); per stratum (mean core-seconds) bulk 39.1, threshold 41.8, TeV 70.4,
-  multi-TeV 148.6, deep threshold 228.1, collinear 273.4; over the sample median 45.9, mean 112.3,
-  10th/90th percentile 25.9/268.8, maximum 754.9. This is consistent with the "about 47 core-seconds per
-  point" of the old production, which ran fifo listeners (these also reloaded the static data for every
-  request, which costs 1 % more, and aged for up to 30 minutes). The old code is single-threaded, so with
+  code offers: no kernel start-up, no reloading, no pipe latency. Reference: **44.0 ± 3.2 core-seconds per
+  point table-weighted** (95 % interval 38.5 to 50.9; wall 44.9 ± 3.2 s); per stratum (mean core-seconds)
+  bulk 39.1, threshold 41.8, TeV 70.4, multi-TeV 148.6, deep threshold 228.1, collinear 273.4; over the
+  sample median 45.9, mean 112.3, 10th/90th percentile 25.9/268.8, maximum 754.9. The figure includes the
+  one-off autoloading of the first W and Z request of each of the 8 kernels (2.2 s and 3.5 s, measured at
+  check_sa); these requests fell on multi-TeV points, so they add about 0.005 core-s to the table-weighted
+  mean (0.23 s to the plain sample mean). This is consistent, within one standard error, with the "about
+  47 core-seconds per point" of the old production, which ran fifo listeners (these also reloaded the
+  static data for every request, which costs 1 % more, and aged for up to 30 minutes). When pp_hj is timed
+  on the same 200 points, weight it with the same strata and bootstrap both codes with the same resampled
+  points, so that the comparison is like for like. The old code is single-threaded, so with
   N kernels on N free cores the wall time per point is this figure divided by N, at 2 to 4 GB of memory
   per kernel (below).
 - **Out-of-the-box cost of one matrix element** (a user of the old plugin calling it from MadGraph):
-  **system-call mode**, whole process, W plus Z: 53.0 core-seconds per point table-weighted (54.7 s wall).
+  **system-call mode**, whole process, W plus Z: 53.0 ± 2.9 core-seconds per point table-weighted (95 %
+  interval 47.9 to 59.4; wall 54.7 ± 3.0 s).
   Of the difference to persistent mode, 2 x 1.3 s is the kernel start-up (a property of Mathematica and of
   this host) and about 3.5 s per call the loading of the package and data and first-use autoloading inside
   the script.
 - **Top loop:** the reference values come from the reset grid. Persistent mode (with `--clear-cache`):
-  49.1 core-seconds per point table-weighted; system-call mode: 56.1. With the grid growing as in the old
+  49.1 ± 1.6 core-seconds per point table-weighted (95 % interval 45.9 to 52.1); system-call mode:
+  56.1 ± 1.7 (52.8 to 59.3). With the grid growing as in the old
   production the same calls cost 2.5 times less after about 25 calls per grid, and less still later, so
   quote the reset-grid figure as the reference and the growing-grid figure as the old production's
   behaviour.
@@ -339,15 +382,21 @@ deliberately over-sampled expensive strata.
   one-loop median 649 MB (maximum 1222 MB). Persistent two-loop kernels grow by 23 MB per request in the
   median, to 3.4 GB (maximum 4.2 GB) after 50 requests; with `ClearSystemCache[]` they stay at 0.4 GB
   (maximum 0.5 GB). Quote the growth per request and the value after a stated number of requests.
-- **Accuracy and robustness:** compare with a tolerance relative to the size of the amplitude (see
-  "Certified accuracy") that also covers the snapped mass ratio (1.5e-7 relative for the W boson with the
-  legacy card), and compare failure rates on the same points (`SUMMARY.md`, "Failures").
+- **Accuracy and robustness:** compare with a tolerance relative to the size of the amplitude (see "Accuracy
+  of the printed digits"): for the top loop about 1e-13 of the largest form factor; for the EW channel about
+  1e-14 relative on the squared matrix element in general (at most 6e-13) but about 1e-9 at collinear and
+  deep-threshold points; and in both cases at least the snapped mass ratio (1.5e-7 relative for the W boson
+  with the legacy card). Compare failure rates on the same points (`SUMMARY.md`, "Failures"), and state the
+  time limit: under the old grid filler's 700 s per W + Z matrix element the old code fails on 2 of the 200
+  mc200 points and 7 of the 100 scan points; under 700 s per boson on none.
 - **Conditions:** run both codes pinned to one CPU each, on cores without an active hyper-thread sibling,
   and record the host load; prefer CPU time to wall time when the host is shared (pinned, CPU time is 96
   to 99 % of the wall time here). Timings on this host depend on its load (1-minute load average 160 to
   300 during these runs): the same evaluations repeated in another run took a median 0.92 to 1.02 times
-  as long, with 10th/90th percentiles 0.84 and 1.14. Compare medians of repeated runs, or runs made at
-  the same time.
+  as long, with 10th/90th percentiles 0.84 and 1.14. This spread comes on top of the bootstrap
+  uncertainty above. Compare medians of repeated runs, or runs made at the same time. Single-point
+  figures such as check_sa are medians over repeated evaluations (`--repeat`); the first evaluation of a
+  persistent kernel is slower (one-off autoloading) and is listed separately in `SUMMARY.md`.
 
 ## The oracle for single points
 
@@ -384,7 +433,12 @@ python3 old_code/summarize.py
 This is the shape of the procedure. The committed files were made with the runs listed in their `runs`
 entries; `RUNS.md` gives the exact command line of every run (with the repetitions and the extra runs
 behind `extra_measurements.json`) and the exact collection commands. Repetitions for the determinism check
-are further runs appended to `--runs` (for check_sa: `--repeat 3`). Two two-loop runs should not use the
+are further runs appended to `--runs`, or evaluations repeated within a run (`--repeat 3` for check_sa);
+only the latter enter the timing statistics, because they share the reference run's configuration and
+time. The collection is deterministic (the bootstrap uses a fixed seed): re-running the commands gives
+byte-identical files. `summarize.py` writes the committed `SUMMARY.md` only when `--reference` is the
+default `benchmarks/reference`; for any other directory it writes `SUMMARY.md` into that directory, or
+wherever `--summary-out` says. Two two-loop runs should not use the
 same run tree at the same time (the runner keeps one point and channel out of two kernels only within a
 run, and `--clean-view` would delete the other run's temporary files); a two-loop run and a top run can.
 
