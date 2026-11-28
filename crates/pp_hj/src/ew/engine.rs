@@ -119,11 +119,13 @@ pub const STORED_ERROR_LIFT_MARGIN: u32 = 4;
 
 /// Bound on the relative change of the amplitude per unit of [`transport_cost`] between
 /// the evaluated point and the point the input describes, used for small displacements
-/// (mass-ratio snapping, an `s + t + u` closure absorbed into `s`). Measured ratios of
-/// the actual change to the cost are at most about 1.3 (legacy and default cards,
-/// KeepTU and KeepST, see `tests/ew_engine.rs`); the factor keeps a margin of 4 above
-/// that. Larger displacements are evaluated instead of bounded.
-pub const DISPLACEMENT_SENSITIVITY: f64 = 5.0;
+/// (mass-ratio snapping, an `s + t + u` closure absorbed into `s`). On 1,600 snapped
+/// evaluations of the old table (200 rows, W and Z, KeepTU and KeepST, legacy and
+/// default cards; `displacement_bound_calibration` in `tests/ew_calibration.rs`) the
+/// evaluated change over the cost has median 0.33, 99th percentile 1.02 and maximum
+/// 1.45; the factor keeps a margin of 4 above the maximum. Displacements whose bound
+/// exceeds a tenth of the tolerance are evaluated instead of bounded.
+pub const DISPLACEMENT_SENSITIVITY: f64 = 6.0;
 
 /// A displacement whose bound exceeds this share of the tolerance is evaluated (the
 /// point the input describes is computed as well and the actual difference reported)
@@ -248,9 +250,11 @@ pub enum SnapConvention {
     /// Snap `b` within [`EngineOptions::mass_ratio_tolerance`] and keep `s` and `t`; `u`
     /// absorbs the shift `(b_snapped - b) mV^2`: the old code's convention, for
     /// reproducing its numbers. With the legacy card the shift is `2.3e-3` GeV^2, which
-    /// changes the amplitude by up to `1.4e-1` at `|u| ~ 1e-2` GeV^2 (about 0.9% of the
-    /// old Monte Carlo table deviates from the unsnapped amplitude by more than `1e-5`);
-    /// with the default card it is `1e-5` GeV^2.
+    /// changes the amplitude by up to `1.4e-1` at `|u| ~ 1e-2` GeV^2: on 240 of the
+    /// 29,175 rows of the old Monte Carlo table (0.82%, all with `|u|` or `|t|` below
+    /// 100 GeV^2) `2 Re(EW HEFT^*)` at the requested masses differs from the snapped
+    /// value by more than `1e-5`, up to `4.6e-2`. With the default card the shift is
+    /// `1e-5` GeV^2.
     KeepST,
 }
 
