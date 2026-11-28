@@ -462,8 +462,8 @@ code's numbers are the ones that are off (Section 3.4 of
 [docs/benchmark.pdf](docs/benchmark.pdf) has the details). With the default card the
 stored ratios differ from yours by about 1e-9: `KeepTU` then changes values by about
 1e-9, but `KeepST` moves `u` by 1.1e-5 (W) and 5.1e-5 (Z) GeV^2, which changes values by
-roughly that shift over `|u|`: up to 1.0e-3 (W) and 4.5e-3 (Z) at row 1820 of the table
-(`|u| = 4.6e-3 GeV^2`). That change is not in the error estimate. Use `Exact` (the
+the order of that shift over `|u|`: up to 1.0e-3 (W) and 4.5e-3 (Z), at row 1820 of the
+table (`|u| = 4.6e-3 GeV^2`). That change is not in the error estimate. Use `Exact` (the
 default) for physics at your masses.
 
 **Legacy mode.** `--legacy-card` (command line), `legacy_param_card()` (Rust) and
@@ -533,7 +533,9 @@ bounds, and points can exist where they are too small. Known limits, all flagged
   default 15,000 units per phase of a point (about 3 core-minutes; the old Monte Carlo
   table needs a median of 30 units per row, W and Z together, and at most 9,242). Set it
   with `CalculatorBuilder::work_budget(units)`, `--work-budget UNITS` or
-  `pp_hj.Calculator(work_budget=units)`. The result of a point therefore depends only on
+  `pp_hj.Calculator(work_budget=units)`; below 46 units only points stored in the bank
+  are served, since a transport starts only when the remaining work pays for one chart
+  at the price of RustFlow's MPFR fallback. The result of a point therefore depends only on
   its inputs, the bank and the settings, not on the machine, its load or the number of
   threads. A point that uses up its budget returns its best value with its honest
   estimate (flagged when it misses the target), or fails when a master integral could
@@ -576,8 +578,10 @@ At points present in several sources the more accurate record wins. `--no-defaul
 (`default_banks(false)`, `default_banks=False`) keeps only the explicit banks.
 `pp_hj bank` shows what a calculator loads, `pp_hj_cache defaults` what the lookup
 finds. A `*.pphj` file in `$PP_HJ_CACHE_DIR` that is not a readable bank (damaged, or
-not a bank at all) stops every electroweak evaluation with a cache error naming the
-file; HEFT and top-loop evaluations are not affected. A file cut short (an interrupted
+not a bank at all) stops electroweak evaluations with a cache error naming the file:
+every one when its header or index is damaged, otherwise those that need a damaged
+record (which also hides the shipped bank's intact copy of it). HEFT and top-loop
+evaluations are not affected. A file cut short (an interrupted
 download or write) is read up to its last complete record. Check a file with
 `pp_hj_cache verify FILE`, then delete or replace a damaged one, or salvage the complete
 records of a truncated one with `pp_hj_cache recover --output NEW.pphj FILE`.

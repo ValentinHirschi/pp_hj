@@ -155,7 +155,8 @@ struct Global {
     /// Deterministic work budget of every electroweak point, in kernel-chart units
     /// (about 10 ms of one core each) [default: 15000]: counted from what the transports
     /// do, so results do not depend on the machine's load; a point that uses it up
-    /// returns its best value, flagged when it misses the target
+    /// returns its best value, flagged when it misses the target. Below 46 only points
+    /// stored in the bank are served (a transport needs one chart at the MPFR price)
     #[arg(long, global = true, value_name = "UNITS")]
     work_budget: Option<u64>,
 }

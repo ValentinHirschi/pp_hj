@@ -138,7 +138,9 @@ pub const STORED_ERROR_LIFT_MARGIN: u32 = 4;
 /// the evaluated point and the point the input describes, used for small displacements
 /// (mass-ratio snapping, an `s + t + u` closure absorbed into `s`). On 2,400 snapped
 /// points of the old table (300 rows, W and Z, KeepTU and KeepST, legacy and default
-/// cards), each evaluated together with the point it describes at tolerance `1e-10`
+/// cards; about 1,200 of them independent, since the Z cases coincide between the cards
+/// and in the linear regime the W ratios do not depend on the size of the shift), each
+/// evaluated together with the point it describes at tolerance `1e-10`
 /// (`displacement_bound_calibration` in `tests/ew_calibration.rs`), the change of the
 /// amplitude plus both error estimates, over the cost, has median 0.33, 99th percentile
 /// 1.02 and maximum 1.45; the factor keeps a margin of 4 above the maximum. Counted
@@ -200,6 +202,20 @@ pub type WorkUnits = u64;
 /// the worst case would reach the wall-time cap ([`EngineOptions::escalation_budget`],
 /// 15 minutes) first, and its result would then depend on the host's load.
 pub const DEFAULT_WORK_BUDGET: WorkUnits = 15_000;
+
+/// `count` of `noun` in words ("1 unit", "15000 units").
+fn counted(count: u64, noun: &str) -> String {
+    if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
+/// `count` work units in words ("1 unit", "15000 units").
+fn units(count: WorkUnits) -> String {
+    counted(count, "unit")
+}
 
 /// [`WorkUnits`] of the preparation of one kernel transport (the segment, its singular
 /// points and the normalised coordinates): less than a chart.
@@ -578,6 +594,12 @@ pub struct EngineOptions {
     /// inputs, the bank and the options, not on the host's load or the number of threads
     /// (unless [`EngineOptions::escalation_budget`] binds first, or
     /// [`EngineOptions::write_back`] changes the bank during a batch).
+    ///
+    /// A transport starts only when the remaining work pays for its preparation and one
+    /// chart at the price of RustFlow's MPFR fallback: 46 units at the first rung with the
+    /// default [`EngineOptions::kernel`] settings (order 48), 81 at the escalated rung
+    /// (order 64). A budget below 46 therefore serves only points stored in the bank, and
+    /// fails every other one with the work exhausted before its first transport.
     pub work_budget: WorkUnits,
     /// Wall-time cap of one point, a safety net behind [`EngineOptions::work_budget`]
     /// (default 15 minutes: above the 2 to 3 core-minutes of a point that uses up its
@@ -1740,8 +1762,9 @@ impl EwEngine {
     /// What a point's budget is, for messages.
     fn budget_text(&self) -> String {
         format!(
-            "work budget of {} units (time cap {:?})",
-            self.options.work_budget, self.options.escalation_budget
+            "work budget of {} (time cap {:?})",
+            units(self.options.work_budget),
+            self.options.escalation_budget
         )
     }
 
@@ -2157,11 +2180,11 @@ impl EwEngine {
                         // the remaining work pays for a step; its end is the budget's.
                         let left = allowance_of(meter) == 0;
                         history.push(format!(
-                            "{rung:?} source {label} (cost {:.3}): stopped after {allowance} \
-                             steps, all that the point's remaining work allowed ({} units \
-                             left of its {}{})",
+                            "{rung:?} source {label} (cost {:.3}): stopped after {}, all \
+                             that the point's remaining work allowed ({} left of its {}{})",
                             candidate.cost,
-                            meter.remaining(),
+                            counted(allowance, "step"),
+                            units(meter.remaining()),
                             self.budget_text(),
                             if left { "; exhausted" } else { "" }
                         ));
@@ -3248,6 +3271,24 @@ mod tests {
             .is_valid()
         );
         assert!(SupportedRegion::default().is_valid());
+        // The smallest work that starts a transport (EngineOptions::work_budget docs): the
+        // preparation and one chart at the MPFR fallback price, at every production
+        // digit count of the first rung and at the escalated rung.
+        let defaults = EngineOptions::default();
+        for digits in defaults.kernel.digits..=DOUBLE_DOUBLE_DIGITS - defaults.kernel.guard_digits {
+            let first = KernelSettings {
+                digits,
+                ..defaults.kernel
+            };
+            assert_eq!(TRANSPORT_WORK + chart_work(mpfr_bits(&first), 48), 46);
+        }
+        assert_eq!(
+            TRANSPORT_WORK + chart_work(mpfr_bits(&defaults.escalation), 64),
+            81
+        );
+        assert_eq!(units(1), "1 unit");
+        assert_eq!(units(15000), "15000 units");
+        assert_eq!(counted(1, "step"), "1 step");
         assert_eq!(chart_work(106, 35), 1);
         assert_eq!(chart_work(106, 10), 1);
         assert_eq!(chart_work(106, 64), 3);
