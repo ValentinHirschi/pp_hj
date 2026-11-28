@@ -308,7 +308,22 @@ pub fn heft_virtual(parameters: &Parameters, mu_r: f64, order: EpsOrder) -> Resu
 
 /// `2 Re(EW two loops conj(HEFT tree))` in GeV^2: the old
 /// `g g > H GGHEFT^2==1 GGHEW^2==1 QCD^2==4`, optionally restricted to one boson.
-pub fn ew_heft_born(parameters: &Parameters, mu_r: f64, bosons: EwBosons) -> Result<f64> {
+///
+/// `loops` mirrors the old `n_loops_EW`: the Born-level interference contains the
+/// two-loop amplitude only, so it is returned for [`EwLoops::TwoLoop`] and
+/// [`EwLoops::Both`], and it is zero for [`EwLoops::ThreeLoop`], for which the old code
+/// set the two-loop couplings to zero. The validity range (masses and `muR`) is checked
+/// in every case.
+pub fn ew_heft_born(
+    parameters: &Parameters,
+    mu_r: f64,
+    bosons: EwBosons,
+    loops: EwLoops,
+) -> Result<f64> {
+    check_ew_point(parameters, mu_r)?;
+    if loops == EwLoops::ThreeLoop {
+        return Ok(0.0);
+    }
     let tree = heft_tree(parameters);
     let mut total = 0.0;
     for boson in bosons.list() {
@@ -411,8 +426,8 @@ mod tests {
         );
         assert!(
             (ratio(
-                ew_heft_born(&doubled, mu, EwBosons::Both).unwrap(),
-                ew_heft_born(&base, mu, EwBosons::Both).unwrap()
+                ew_heft_born(&doubled, mu, EwBosons::Both, EwLoops::Both).unwrap(),
+                ew_heft_born(&base, mu, EwBosons::Both, EwLoops::Both).unwrap()
             ) - 4.0)
                 .abs()
                 < 1e-13
@@ -439,8 +454,23 @@ mod tests {
     fn selections_split_the_totals() {
         let p = Parameters::default();
         let mu = p.mh();
-        let born = |b| ew_heft_born(&p, mu, b).unwrap();
+        let born = |b| ew_heft_born(&p, mu, b, EwLoops::Both).unwrap();
         assert!((born(EwBosons::W) + born(EwBosons::Z) - born(EwBosons::Both)).abs() < 1e-18);
+        // n_loops_EW: the Born interference is the two-loop amplitude's; the old
+        // n_loops_EW = 3 zeroed the two-loop couplings and with them this term.
+        for bosons in [EwBosons::Both, EwBosons::W, EwBosons::Z] {
+            assert_eq!(
+                ew_heft_born(&p, mu, bosons, EwLoops::TwoLoop).unwrap(),
+                ew_heft_born(&p, mu, bosons, EwLoops::Both).unwrap()
+            );
+            assert_eq!(
+                ew_heft_born(&p, mu, bosons, EwLoops::ThreeLoop).unwrap(),
+                0.0
+            );
+        }
+        assert!(born(EwBosons::Both) > 0.0);
+        // The validity range is enforced for every loop selection.
+        assert!(ew_heft_born(&p, mu * 1.001, EwBosons::Both, EwLoops::ThreeLoop).is_err());
         let virt = |b, l, o| ew_heft_virtual(&p, mu, b, l, o).unwrap();
         let all = virt(EwBosons::Both, EwLoops::Both, EpsOrder::Finite);
         let by_boson = virt(EwBosons::W, EwLoops::Both, EpsOrder::Finite)
@@ -489,12 +519,12 @@ mod tests {
         };
         let heavier = with(&|i| i.mh = decimal("126").unwrap());
         assert!(
-            matches!(ew_heft_born(&heavier, heavier.mh(), EwBosons::Both), Err(Error::Unsupported(m)) if m.contains("mH"))
+            matches!(ew_heft_born(&heavier, heavier.mh(), EwBosons::Both, EwLoops::Both), Err(Error::Unsupported(m)) if m.contains("mH"))
         );
         assert!(heft_virtual(&heavier, heavier.mh(), EpsOrder::Finite).is_ok());
         let other_w = with(&|i| i.aewm1 = decimal("128").unwrap());
         assert!(
-            matches!(ew_heft_born(&other_w, other_w.mh(), EwBosons::W), Err(Error::Unsupported(m)) if m.contains("mW"))
+            matches!(ew_heft_born(&other_w, other_w.mh(), EwBosons::W, EwLoops::Both), Err(Error::Unsupported(m)) if m.contains("mW"))
         );
         let other_z = with(&|i| i.mz = decimal("91.5").unwrap());
         assert!(
@@ -509,6 +539,6 @@ mod tests {
         );
         // The legacy card (MW = 80.384994) is inside the tolerance.
         let legacy = Parameters::legacy_param_card();
-        assert!(ew_heft_born(&legacy, legacy.mh(), EwBosons::Both).is_ok());
+        assert!(ew_heft_born(&legacy, legacy.mh(), EwBosons::Both, EwLoops::Both).is_ok());
     }
 }

@@ -143,7 +143,8 @@ impl HelicityConfiguration {
 
     /// A configuration from three helicities, each `+1` or `-1`.
     pub fn new(l1: i8, l2: i8, l4: i8) -> Result<Self> {
-        if [l1, l2, l4].iter().any(|l| l.abs() != 1) {
+        // `matches!` rather than `abs()`, which overflows for `i8::MIN` with overflow checks.
+        if [l1, l2, l4].iter().any(|l| !matches!(l, 1 | -1)) {
             return Err(Error::InvalidInput(format!(
                 "gluon helicities must be +1 or -1, got ({l1}, {l2}, {l4})"
             )));
@@ -703,6 +704,14 @@ mod tests {
             assert_eq!(h.parity_conjugate().index(), 7 - index);
         }
         assert!(HelicityConfiguration::new(1, 0, 1).is_err());
+        // i8::MIN used to overflow `abs()` (a panic with overflow checks); now an error.
+        for bad in [i8::MIN, i8::MAX, 2, -2] {
+            assert!(matches!(
+                HelicityConfiguration::new(bad, 1, 1),
+                Err(Error::InvalidInput(_))
+            ));
+            assert!(HelicityConfiguration::new(1, -1, bad).is_err());
+        }
         assert!(HelicityConfiguration::from_index(8).is_err());
         let class = |l1, l2, l4| HelicityConfiguration::new(l1, l2, l4).unwrap().class();
         assert_eq!(class(1, 1, 1), HelicityClass::Equal);
