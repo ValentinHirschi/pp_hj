@@ -100,8 +100,8 @@ numpy. Its tests run with `pytest` from `crates/pp_hj_py`
 ## The Symbolica licence
 
 > **`pp_hj` uses [Symbolica](https://symbolica.io) for exact algebra, multi-precision
-> arithmetic and, in the electroweak engine, symbolic kernels. Symbolica is not open
-> source: without a licence it runs in single-core mode.**
+> arithmetic and, in the electroweak engine, symbolic kernels. Symbolica has its own
+> licence terms: without a licence key it runs in single-core mode.**
 >
 > - **Request a licence on the Symbolica website, <https://symbolica.io>.** A licence is
 >   **free for one core**: without one, Symbolica runs in single-core mode.
@@ -127,8 +127,9 @@ What happens without a licence:
   same user started while the first one runs aborts with the notice *Cannot start another
   restricted Symbolica thread*. Monte Carlo runs with several processes per machine
   therefore need a licence.
-- Use a calculator from the thread that created it (in Python: the thread that called
-  `pp_hj.Calculator(...)`); evaluations release the GIL but stay on that thread.
+- Use a calculator from the thread that created it and its parameters (in Python: the
+  thread that called `pp_hj.Calculator(...)`); evaluations release the GIL but stay on
+  that thread.
 
 ## Quick start
 
