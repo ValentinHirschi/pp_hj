@@ -5,6 +5,7 @@
 //! from HEPKit / FeynKIT; exact algebra and multi-precision arithmetic come from Symbolica.
 
 pub mod cache;
+pub mod calculator;
 pub mod data;
 pub mod error;
 pub mod ew;
@@ -17,6 +18,7 @@ pub mod tensor;
 pub mod top_loop;
 pub mod types;
 
+pub use calculator::{Calculator, CalculatorBuilder, NamedTerm, Points};
 pub use error::{Error, Result};
 pub use types::{Contribution, FormFactors, Invariants};
 
