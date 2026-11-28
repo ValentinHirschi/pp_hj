@@ -150,6 +150,13 @@ pub const CLOSURE_ROUNDING: f64 = 64.0 * f64::EPSILON / 2.0;
 /// `z = 2.5e-11`). Inside the region a point can still fail when the bank has no source
 /// near it (for example within `1e-12` of the non-planar branch surface `4 - b + s = 0`
 /// of a crossing), but then within [`EngineOptions::escalation_budget`].
+///
+/// A scan of 36 points along the edges (`supported_region_scan` in
+/// `tests/ew_engine.rs`: `s` from `2e4` to `1.6e7` GeV^2 with `z` down to `6e-11`, and
+/// `x` down to `1.1e-6`) with the shipped bank and a 30 s budget returned a value at every
+/// point. Most took under 1.5 s; at `s >= 4e6` GeV^2 with `z <= 1e-10`, and in the soft
+/// and collinear corner (`x <= 1e-5` with `z <= 1e-8`), they used the whole budget and
+/// missed the tolerance `1e-6` (estimates `2e-6` to `4e-4`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SupportedRegion {
     /// Smallest admitted `(s - mH^2) / s`.

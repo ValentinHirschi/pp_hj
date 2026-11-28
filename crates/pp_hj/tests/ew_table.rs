@@ -632,31 +632,30 @@ fn snapping_rows_against_unsnapped_references() {
     let tolerance = vec![1e-8; snapped.len()];
     let production_snapped = engine.evaluate(&snapped, &tolerance).unwrap();
     let production_exact = engine.evaluate(&exact, &tolerance).unwrap();
-    let mut reference = Vec::new();
-    for point in &described {
-        let mut result = None;
-        for digits in [22, 20] {
-            let attempt = engine
-                .evaluate_fixed(
-                    std::slice::from_ref(point),
-                    KernelSettings {
-                        digits,
-                        guard_digits: 16,
-                        series_order: 80,
-                        max_steps: 800,
-                    },
-                    Arithmetic::Multiple(320),
-                )
-                .unwrap()
-                .pop()
-                .unwrap();
-            let done = attempt.is_ok();
-            result = Some(attempt);
-            if done {
-                break;
-            }
+    // All references at once (points in parallel), the failures again at 20 digits.
+    let precise = |digits: u32, points: &[EwPoint]| {
+        engine
+            .evaluate_fixed(
+                points,
+                KernelSettings {
+                    digits,
+                    guard_digits: 16,
+                    series_order: 80,
+                    max_steps: 800,
+                },
+                Arithmetic::Multiple(320),
+            )
+            .unwrap()
+    };
+    let mut reference = precise(22, &described);
+    let missing: Vec<usize> = (0..described.len())
+        .filter(|&i| reference[i].is_err())
+        .collect();
+    if !missing.is_empty() {
+        let retry: Vec<EwPoint> = missing.iter().map(|&i| described[i].clone()).collect();
+        for (i, result) in missing.into_iter().zip(precise(20, &retry)) {
+            reference[i] = result;
         }
-        reference.push(result.unwrap());
     }
     let interference = |batch: &KinematicsBatch<f64>,
                         w: &FormFactors<f64>,
