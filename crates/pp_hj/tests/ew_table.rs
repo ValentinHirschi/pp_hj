@@ -368,3 +368,167 @@ fn old_monte_carlo_table_interference() {
         &failures[..failures.len().min(20)]
     );
 }
+
+/// The rows of the table where pp_hj and the old code differ most, checked
+/// independently: (a) pp_hj's production value against a much more precise pp_hj
+/// reference (every vector by the kernel at 24 digits, or 22/20 where the sources do
+/// not allow 24, in MPFR, projected at 320 bits), and (b) `2 Re(EW HEFT^*)` re-evaluated
+/// at the old code's own invariants (`(p1 + p2)^2`, `(p1 - pg)^2` in binary64 and
+/// `u = mH^2 - s - t`), which is what the old code fed into both amplitudes.
+///
+/// `PPHJ_TABLE_ROWS=list:...` selects the rows (default: the ten largest deviations of
+/// the round-2 full run); `PPHJ_LEGACY_BANKS` is required.
+#[test]
+#[ignore = "independent check of the worst rows; needs PPHJ_LEGACY_BANKS"]
+fn worst_rows_independent_check() {
+    use pp_hj::ew::engine::{EwEngine, KernelSettings};
+    use pp_hj::ew::projection::Arithmetic;
+    use pp_hj::ew::transport::EwPoint;
+    use pp_hj::kinematics::PhaseSpacePoint;
+    use pp_hj::matrix_element::AmplitudeBatch;
+    use symbolica::domains::rational::Rational;
+    if std::env::var("PPHJ_TABLE_ROWS").is_err() {
+        // SAFETY of the test harness: only this test reads the variable here.
+        unsafe {
+            std::env::set_var(
+                "PPHJ_TABLE_ROWS",
+                "list:13265,21307,17360,8062,21226,10718,23961,27891,18574,23930,10624",
+            )
+        };
+    }
+    let table = load(&std::env::var("PPHJ_TABLE").unwrap_or_else(|_| DEFAULT_TABLE.into()));
+    let rows = selection(table.rows.len());
+    let directory = std::env::var("PPHJ_LEGACY_BANKS").expect("PPHJ_LEGACY_BANKS");
+    let bank = PointBank::new();
+    for file in ["legacy_planar.pphj", "legacy_nonplanar.pphj"] {
+        bank.load(format!("{directory}/{file}")).unwrap();
+    }
+    let threads: usize = std::env::var("PPHJ_EW_THREADS")
+        .ok()
+        .map_or(14, |v| v.parse().unwrap());
+    let engine = EwEngine::new(
+        Arc::new(bank),
+        EngineOptions {
+            threads,
+            checked_fallback: false,
+            ..EngineOptions::default()
+        },
+    )
+    .unwrap();
+    let parameters = Parameters::legacy_param_card();
+    let mh2 = parameters.mh2();
+    let r = |x: f64| Rational::try_from(x).unwrap();
+    // Production, reference and naive-invariant points for both bosons.
+    let mut stable = Vec::new();
+    let mut naive = Vec::new();
+    let mut points = Vec::new();
+    let mut naive_points = Vec::new();
+    for &row in &rows {
+        let momenta = PhaseSpacePoint::from_slice(&table.rows[row]).unwrap();
+        let k = momenta.mandelstam(&mh2).unwrap();
+        let legacy = momenta.legacy_invariants(&mh2);
+        for mv in [parameters.mw(), parameters.mz()] {
+            points.push(EwPoint::from_rationals(r(k.s), r(k.t), r(mh2), r(mv * mv), 1e-6).unwrap());
+            naive_points.push(
+                EwPoint::from_rationals(r(legacy.s), r(legacy.t), r(mh2), r(mv * mv), 1e-6)
+                    .unwrap(),
+            );
+        }
+        stable.push(k);
+        naive.push(legacy);
+    }
+    let production = engine.evaluate(&points, &vec![1e-6; points.len()]).unwrap();
+    let mut reference = vec![];
+    for point in &points {
+        let mut result = None;
+        for digits in [24, 22, 20] {
+            let attempt = engine
+                .evaluate_fixed(
+                    std::slice::from_ref(point),
+                    KernelSettings {
+                        digits,
+                        guard_digits: 16,
+                        series_order: 80,
+                        max_steps: 800,
+                    },
+                    Arithmetic::Multiple(320),
+                )
+                .unwrap()
+                .pop()
+                .unwrap();
+            if attempt.is_ok() {
+                result = Some(attempt);
+                break;
+            }
+            result = Some(attempt);
+        }
+        reference.push(result.unwrap());
+    }
+    let at_naive = engine
+        .evaluate(&naive_points, &vec![1e-8; naive_points.len()])
+        .unwrap();
+    let interference = |batch: &KinematicsBatch<f64>,
+                        w: &FormFactors<f64>,
+                        z: &FormFactors<f64>,
+                        alpha_s: f64|
+     -> f64 {
+        let heft = pp_hj::heft::form_factors(&batch.get(0));
+        AmplitudeBatch::from_form_factors(
+            &parameters,
+            batch,
+            AlphaS::Constant(alpha_s),
+            &[
+                (Contribution::EwW, std::slice::from_ref(w)),
+                (Contribution::EwZ, std::slice::from_ref(z)),
+                (Contribution::Heft, std::slice::from_ref(&heft)),
+            ],
+        )
+        .unwrap()
+        .evaluate(&Term::ew_heft_interference(), HelicitySelection::Summed)
+        .unwrap()[0]
+    };
+    println!(
+        "row      old ME               pp_hj               |pp/old-1|  |pp/ref-1|  estimate(W,Z)       |naive/old-1| t_naive/t-1"
+    );
+    for (n, &row) in rows.iter().enumerate() {
+        let alpha_s = table.alpha_s[row];
+        let k = &stable[n];
+        let batch = KinematicsBatch::from_s_t_u(vec![k.s], vec![k.t], vec![k.u], mh2).unwrap();
+        fn get(v: &[pp_hj::Result<EwEstimate>], i: usize) -> Option<FormFactors<f64>> {
+            v[i].as_ref().ok().map(|e| e.form_factors.clone())
+        }
+        let (Some(pw), Some(pz)) = (get(&production, 2 * n), get(&production, 2 * n + 1)) else {
+            println!("{row}: production failed");
+            continue;
+        };
+        let ours = interference(&batch, &pw, &pz, alpha_s);
+        let reference_value = match (get(&reference, 2 * n), get(&reference, 2 * n + 1)) {
+            (Some(rw), Some(rz)) => interference(&batch, &rw, &rz, alpha_s),
+            _ => f64::NAN,
+        };
+        let legacy = &naive[n];
+        let naive_batch = KinematicsBatch::from_s_t(vec![legacy.s], vec![legacy.t], mh2).unwrap();
+        let naive_value = match (get(&at_naive, 2 * n), get(&at_naive, 2 * n + 1)) {
+            (Some(nw), Some(nz)) => interference(&naive_batch, &nw, &nz, alpha_s),
+            _ => f64::NAN,
+        };
+        let estimates = (
+            production[2 * n]
+                .as_ref()
+                .map_or(f64::NAN, |e| e.relative_error()),
+            production[2 * n + 1]
+                .as_ref()
+                .map_or(f64::NAN, |e| e.relative_error()),
+        );
+        println!(
+            "{row:<6} {:.15e} {ours:.15e} {:.2e}    {:.2e}    {:.1e}, {:.1e}    {:.2e}    {:.2e}",
+            table.old[row],
+            (ours / table.old[row] - 1.0).abs(),
+            (ours / reference_value - 1.0).abs(),
+            estimates.0,
+            estimates.1,
+            (naive_value / table.old[row] - 1.0).abs(),
+            legacy.t / k.t - 1.0
+        );
+    }
+}

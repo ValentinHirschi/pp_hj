@@ -702,3 +702,396 @@ fn unservable_points_fail_fast_with_clear_errors() {
         Err(Error::Unsupported(_))
     ));
 }
+
+fn reference_of<'a>(
+    w: &'a [&'static str; 8],
+    z: &'a [&'static str; 8],
+    boson: &str,
+) -> &'a [&'static str; 8] {
+    if boson == "W" { w } else { z }
+}
+
+fn reference_text(numbers: &[&'static str; 8], index: usize) -> &'static str {
+    numbers[index]
+}
+
+/// One old-code result: `s`, `t` in GeV^2 and the four real then four imaginary parts of
+/// the W and of the Z form factors printed by the original `expew.wls` (legacy card).
+struct OldCode {
+    s: f64,
+    t: f64,
+    w: [&'static str; 8],
+    z: [&'static str; 8],
+}
+
+/// Old-code results (original `expew.wls`, Mathematica 15 on this host, legacy card,
+/// 2026-11-28; raw outputs in `SCRATCHPAD/work/ew2/oracle/`) at nine new points.
+const ORACLE_ROOT6: [OldCode; 9] = [
+    OldCode {
+        // old code: W 248.36 s, Z 266.22 s
+        s: 1000000.0,
+        t: -5000.0,
+        w: [
+            "2.3811901474022195e-12",
+            "1.2148548486052961e-14",
+            "-2.768597895644186e-12",
+            "2.4095310830657864e-12",
+            "-1.5749998677950363e-11",
+            "-7.766045377792658e-14",
+            "-1.8871951569774275e-12",
+            "-1.5641777526251584e-11",
+        ],
+        z: [
+            "6.824764721204843e-13",
+            "3.687315508685702e-15",
+            "-2.3738810696406526e-12",
+            "7.13132360497295e-13",
+            "-1.0657769021292172e-11",
+            "-5.259310627931097e-14",
+            "-1.4419546533371239e-12",
+            "-1.0588576101327582e-11",
+        ],
+    },
+    OldCode {
+        // old code: W 187.24 s, Z 183.74 s
+        s: 1000000.0,
+        t: -12000.0,
+        w: [
+            "7.516467954867665e-13",
+            "9.583086048299684e-15",
+            "-1.0783040549782034e-12",
+            "7.788576956658774e-13",
+            "-5.383942998271413e-12",
+            "-6.298791684809234e-14",
+            "-6.566995114430352e-13",
+            "-5.317587353547641e-12",
+        ],
+        z: [
+            "2.4936884077504146e-13",
+            "3.525267970783574e-15",
+            "-9.284669297374882e-13",
+            "2.7450017195537853e-13",
+            "-3.751572949281244e-12",
+            "-4.393710708127868e-14",
+            "-5.104410832033818e-13",
+            "-3.707215228074572e-12",
+        ],
+    },
+    OldCode {
+        // old code: W 49.53 s, Z 49.05 s
+        s: 250000.0,
+        t: -2000.0,
+        w: [
+            "8.277471210591429e-12",
+            "6.8523476457602e-14",
+            "-1.3436380571496308e-11",
+            "8.444878838396424e-12",
+            "-4.600683372867869e-11",
+            "-3.609121490153428e-13",
+            "-4.773351618363093e-12",
+            "-4.559631953942715e-11",
+        ],
+        z: [
+            "2.413011041774484e-12",
+            "2.1899149067386e-14",
+            "-1.0637412008359127e-11",
+            "2.5892287952932167e-12",
+            "-3.0395296368594775e-11",
+            "-2.394895603935003e-13",
+            "-2.7331847540252125e-12",
+            "-3.018789459429164e-11",
+        ],
+    },
+    OldCode {
+        // old code: W 21.08 s, Z 27.81 s
+        s: 40000.0,
+        t: -8000.0,
+        w: [
+            "3.1927213771040217e-12",
+            "1.1643950730855664e-12",
+            "-2.8142308398819008e-12",
+            "4.99677839987815e-12",
+            "-1.0873209997871086e-11",
+            "-2.164701341789248e-12",
+            "2.5619085396627844e-12",
+            "-1.3683253311502755e-11",
+        ],
+        z: [
+            "1.5034326026596113e-12",
+            "6.212422585991209e-13",
+            "-1.6207225120372547e-12",
+            "2.5370148548317682e-12",
+            "-7.495995905981427e-12",
+            "-1.596579296277482e-12",
+            "2.0628225474023368e-12",
+            "-9.639107516926964e-12",
+        ],
+    },
+    OldCode {
+        // old code: W 19.5 s, Z 18.8 s
+        s: 16000.0,
+        t: -150.0,
+        w: [
+            "1.575268461392522e-10",
+            "2.872191317214311e-12",
+            "-4.009103641368011e-12",
+            "2.792767851198803e-10",
+            "-7.320698272701936e-10",
+            "-8.359913774662393e-12",
+            "9.641565525690093e-12",
+            "-1.2570525950051974e-9",
+        ],
+        z: [
+            "3.967598938988012e-11",
+            "8.27681370555565e-13",
+            "-1.1877684415256162e-12",
+            "7.445539428482009e-11",
+            "-4.701726046646218e-10",
+            "-5.306177368973333e-12",
+            "6.057880933771531e-12",
+            "-8.123156136075666e-10",
+        ],
+    },
+    OldCode {
+        // old code: W 366.14 s, Z 427.33 s
+        s: 1000000.0,
+        t: -10.0,
+        w: [
+            "2.337639689507821e-9",
+            "2.3373570633089055e-14",
+            "-1.4703897053397849e-9",
+            "2.3375030609360986e-9",
+            "-1.0954772928257226e-8",
+            "-1.0953598568419358e-13",
+            "-1.0990865463475982e-9",
+            "-1.0954190107265737e-8",
+        ],
+        z: [
+            "5.863130259301178e-10",
+            "5.863509898770425e-15",
+            "-1.253452319539406e-9",
+            "5.863349208045904e-10",
+            "-7.035532017596874e-9",
+            "-7.034840886091978e-14",
+            "-8.243950393502149e-10",
+            "-7.035188783897475e-9",
+        ],
+    },
+    OldCode {
+        // old code: W 378.9 s, Z 420.41 s
+        s: 4000000.0,
+        t: -3984302.4919,
+        w: [
+            "5.7054811608303514e-15",
+            "1.2815451271620054e-10",
+            "-5.682288477642225e-15",
+            "4.545947739727079e-10",
+            "-2.7258358988129626e-14",
+            "1.3599817906615187e-10",
+            "2.714824325823957e-14",
+            "-2.1718849116633948e-9",
+        ],
+        z: [
+            "1.4246305977779279e-15",
+            "1.1391431891885667e-10",
+            "-1.4189913296571448e-15",
+            "1.1352158652964127e-10",
+            "-1.752313188845709e-14",
+            "1.1152940960991595e-10",
+            "1.7452408457322647e-14",
+            "-1.3962693611845731e-9",
+        ],
+    },
+    OldCode {
+        // old code: W 26.59 s, Z 25.36 s
+        s: 90000.0,
+        t: -3000.0,
+        w: [
+            "6.182811586199388e-12",
+            "2.349379605599457e-13",
+            "-1.0737589266768534e-11",
+            "6.680418044014586e-12",
+            "-2.991407378653002e-11",
+            "-9.607583928248794e-13",
+            "2.347213202503222e-13",
+            "-2.9651799211092e-11",
+        ],
+        z: [
+            "2.2387767955782685e-12",
+            "9.81582388896189e-14",
+            "-7.587682321719581e-12",
+            "2.620010083102829e-12",
+            "-1.9937042793936504e-11",
+            "-6.521715391556758e-13",
+            "1.1722830080649908e-12",
+            "-1.9922414699955043e-11",
+        ],
+    },
+    OldCode {
+        // old code: W 18.71 s, Z 19.67 s
+        s: 20000.0,
+        t: -2000.0,
+        w: [
+            "1.2488929938585251e-11",
+            "2.8963501010471496e-12",
+            "-3.5098540994917092e-12",
+            "2.5071025584990033e-11",
+            "-5.335191222469e-11",
+            "-6.282796323566174e-12",
+            "6.745285430087057e-12",
+            "-9.072866052436732e-11",
+        ],
+        z: [
+            "3.687000616463439e-12",
+            "1.079596391441765e-12",
+            "-1.3276554169023326e-12",
+            "8.812532991814217e-12",
+            "-3.485278649228209e-11",
+            "-4.259707703153778e-12",
+            "4.586777802113117e-12",
+            "-6.073493136884251e-11",
+        ],
+    },
+];
+
+/// The old code at new points where a crossed non-planar vector lies on the side
+/// `4 - b + s > 0` (`|t|` or `|u|` below `(4 - b) mV^2`, (101 GeV)^2 for the W and
+/// (133 GeV)^2 for the Z), which the seeds cannot reach and round 1 never validated:
+/// central, soft and collinear points for both bosons, and one point that lies on the
+/// other side for the W only. The engine uses the shipped bank, or the legacy banks
+/// when `PPHJ_LEGACY_BANKS` is set; points are built as the old code built them.
+#[test]
+fn old_code_in_the_root6_chamber() {
+    let engine = match std::env::var("PPHJ_LEGACY_BANKS") {
+        Ok(directory) => {
+            let bank = PointBank::new();
+            for file in ["legacy_planar.pphj", "legacy_nonplanar.pphj"] {
+                bank.load(format!("{directory}/{file}")).unwrap();
+            }
+            Arc::new(
+                EwEngine::new(
+                    Arc::new(bank),
+                    EngineOptions {
+                        threads: threads(),
+                        ..EngineOptions::default()
+                    },
+                )
+                .unwrap(),
+            )
+        }
+        Err(_) => shipped_engine(),
+    };
+    let policy = pp_hj::ew::transport::KinematicsPolicy::default();
+    let mut failures = Vec::new();
+    let mut root6 = 0;
+    for point in &ORACLE_ROOT6 {
+        for (boson, mv, reference) in [("W", MW_LEGACY, &point.w), ("Z", MZ, &point.z)] {
+            let exact = EwPoint::from_f64(point.s, point.t, MH * MH, mv * mv, &policy).unwrap();
+            let u = MH * MH - point.s - point.t;
+            let limit = (4.0 - MH * MH / (mv * mv)) * mv * mv;
+            if point.t.abs() < limit || u.abs() < limit {
+                root6 += 1;
+            }
+            let estimate = evaluate(&engine, &exact, 1e-12);
+            let mut worst: f64 = 0.0;
+            for i in 0..4 {
+                let value = &estimate.projection.values[i];
+                for (part, text) in [(&value.re, reference[i]), (&value.im, reference[i + 4])] {
+                    let old = Float::parse(text, Some(128)).unwrap();
+                    worst = worst.max(((part.clone() - &old) / &old).to_f64().abs());
+                }
+            }
+            println!(
+                "s={:e} t={:e} {boson}: max |value/old - 1| = {worst:.2e}; estimate {:.1e}; {:.3} CPU-s; rung {:?}",
+                point.s,
+                point.t,
+                estimate.relative_error(),
+                estimate.cpu_seconds(),
+                estimate.rung
+            );
+            // Where the old code differs by more than ten times the estimate (and beyond the
+            // digits it prints), decide with a much more precise evaluation of pp_hj
+            // (MPFR kernel at 24 digits, or 22/20 where the sources do not allow 24,
+            // 320-bit projection): pp_hj must agree with it within its estimate.
+            if worst > (10.0 * estimate.relative_error()).max(1e-14) {
+                let mut reference = None;
+                for digits in [24, 22, 20] {
+                    let attempt = engine
+                        .evaluate_fixed(
+                            std::slice::from_ref(&exact),
+                            pp_hj::ew::engine::KernelSettings {
+                                digits,
+                                guard_digits: 16,
+                                series_order: 80,
+                                max_steps: 800,
+                            },
+                            Arithmetic::Multiple(320),
+                        )
+                        .unwrap()
+                        .pop()
+                        .unwrap();
+                    if let Ok(result) = attempt {
+                        reference = Some(result);
+                        break;
+                    }
+                }
+                let reference = reference.expect("a precise reference at 20 digits or more");
+                let (mut ours, mut old_vs_reference) = (0.0f64, 0.0f64);
+                for i in 0..4 {
+                    let value = &estimate.projection.values[i];
+                    let precise = &reference.projection.values[i];
+                    for (part, exact_part, text) in [
+                        (
+                            &value.re,
+                            &precise.re,
+                            reference_text(reference_of(&point.w, &point.z, boson), i),
+                        ),
+                        (
+                            &value.im,
+                            &precise.im,
+                            reference_text(reference_of(&point.w, &point.z, boson), i + 4),
+                        ),
+                    ] {
+                        let old = Float::parse(text, Some(128)).unwrap();
+                        ours = ours.max(((part.clone() - exact_part) / exact_part).to_f64().abs());
+                        old_vs_reference = old_vs_reference
+                            .max(((exact_part.clone() - &old) / &old).to_f64().abs());
+                    }
+                }
+                // The estimate is defined in the helicity-summed Gram norm; a small
+                // component can carry a larger relative error.
+                let gram = gram_difference(
+                    &estimate.projection.values,
+                    &reference.projection.values,
+                    exact.point(),
+                );
+                println!(
+                    "    precise pp_hj (estimate {:.1e}): pp_hj vs precise: Gram norm {gram:.2e}, \
+                     largest component {ours:.2e}; old code vs precise: largest component {old_vs_reference:.2e}",
+                    reference.relative_error()
+                );
+                assert!(gram <= estimate.relative_error() + reference.relative_error());
+                // Per form factor, the absolute bounds hold as well.
+                for i in 0..4 {
+                    let value = &estimate.projection.values[i];
+                    let precise = &reference.projection.values[i];
+                    let difference = (value.re.clone() - &precise.re)
+                        .to_f64()
+                        .hypot((value.im.clone() - &precise.im).to_f64());
+                    let bound = estimate.projection.absolute_errors[i]
+                        + reference.projection.absolute_errors[i];
+                    println!(
+                        "    F{}: |difference| {difference:.2e}, bound {bound:.2e}",
+                        i + 1
+                    );
+                    assert!(difference <= bound, "F{}", i + 1);
+                }
+            }
+            if !(worst <= 1e-10) {
+                failures.push(format!("s={} t={} {boson}: {worst:.2e}", point.s, point.t));
+            }
+        }
+    }
+    assert!(root6 >= 16, "{root6} evaluations in the root-6 chamber");
+    assert!(failures.is_empty(), "{failures:?}");
+}

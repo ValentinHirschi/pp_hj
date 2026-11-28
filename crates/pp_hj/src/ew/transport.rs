@@ -739,6 +739,24 @@ pub fn cached_boundary(
     system: &HiggsJetIntegralSystem,
     record: &BoundaryRecord,
 ) -> Result<CachedBoundary> {
+    let boundary = cached_boundary_unchecked(system, record)?;
+    boundary.validate()?;
+    Ok(boundary)
+}
+
+/// [`cached_boundary`] without RustFlow's exact domain test of the point (the accuracy
+/// claim and the shapes are still checked). For callers that have established that the
+/// point is regular (its [`super::cell::Cell`] exists, its root sheets are the physical
+/// ones) and hand the boundary to RustFlow's canonical kernel, which tests both ends of
+/// every segment exactly against all singular polynomials again. The exact domain test
+/// costs about 0.5 ms (planar) to 3 ms (non-planar) per record.
+///
+/// # Errors
+/// As [`cached_boundary`], except the domain test.
+pub fn cached_boundary_unchecked(
+    system: &HiggsJetIntegralSystem,
+    record: &BoundaryRecord,
+) -> Result<CachedBoundary> {
     super::seeds::validate_record(record)?;
     if super::germ::family_of(system) != record.family {
         return Err(Error::InvalidInput(format!(
@@ -771,7 +789,6 @@ pub fn cached_boundary(
             &record.provenance,
         )?,
     };
-    boundary.validate()?;
     Ok(boundary)
 }
 

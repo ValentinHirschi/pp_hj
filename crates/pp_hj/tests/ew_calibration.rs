@@ -131,7 +131,9 @@ fn error_estimates_bound_the_true_error() {
             labels.push((row, boson, k.s, k.t, k.u));
         }
     }
-    let reference = engine
+    // The reference: 24 digits where the sources allow, fewer (down to 20) where the
+    // propagated source error does not reach 24 (soft and collinear points).
+    let mut reference = engine
         .evaluate_fixed(
             &points,
             KernelSettings {
@@ -143,6 +145,48 @@ fn error_estimates_bound_the_true_error() {
             Arithmetic::Multiple(320),
         )
         .unwrap();
+    for digits in [22, 20] {
+        let missing: Vec<usize> = (0..points.len())
+            .filter(|&i| reference[i].is_err())
+            .collect();
+        if missing.is_empty() {
+            break;
+        }
+        let retry: Vec<EwPoint> = missing.iter().map(|&i| points[i].clone()).collect();
+        let again = engine
+            .evaluate_fixed(
+                &retry,
+                KernelSettings {
+                    digits,
+                    guard_digits: 16,
+                    series_order: 80,
+                    max_steps: 800,
+                },
+                Arithmetic::Multiple(320),
+            )
+            .unwrap();
+        for (i, result) in missing.into_iter().zip(again) {
+            reference[i] = result;
+        }
+    }
+    let unresolved: Vec<String> = reference
+        .iter()
+        .zip(&labels)
+        .filter_map(|(r, l)| {
+            r.as_ref()
+                .err()
+                .map(|e| format!("row {} {}: {}", l.0, l.1, e))
+        })
+        .collect();
+    println!(
+        "reference failed at {} of {} points{}",
+        unresolved.len(),
+        points.len(),
+        unresolved.first().map_or(String::new(), |e| format!(
+            ", e.g. {}",
+            &e[..e.len().min(300)]
+        ))
+    );
     let tolerances: Vec<f64> = std::env::var("PPHJ_CALIBRATION_TOLERANCES")
         .unwrap_or_else(|_| "1e-6,1e-10".into())
         .split(',')
@@ -211,8 +255,9 @@ fn error_estimates_bound_the_true_error() {
         trues.sort_by(f64::total_cmp);
         estimates.sort_by(f64::total_cmp);
         println!(
-            "tolerance {tolerance:.0e}: {} points ({skipped} skipped: reference or production failed)",
-            ratios.len()
+            "tolerance {tolerance:.0e}: {} points ({skipped} skipped: reference or production failed; production failed at {})",
+            ratios.len(),
+            production.iter().filter(|r| r.is_err()).count()
         );
         println!(
             "  true error: median {:.2e}, 90% {:.2e}, max {:.2e}; estimate: median {:.2e}, 90% {:.2e}, max {:.2e}",

@@ -62,7 +62,7 @@ use super::seeds::EPSILON_ORDERS;
 use super::timing::{StageTime, Stopwatch};
 use super::transport::{
     EwEvaluator, EwOptions, EwPoint, NAMESPACE, NEEDED, boundary_record, cached_boundary,
-    coordinates, duplicate,
+    cached_boundary_unchecked, coordinates, duplicate,
 };
 use super::{BoundarySource, Family};
 use crate::cache::{PointBank, RecordInfo};
@@ -426,6 +426,106 @@ struct Group {
     infos: Vec<RecordInfo>,
     /// Flat `ln |P_k|` coordinates, `stride` per entry.
     z: Vec<f64>,
+    /// The coordinate with the widest spread in the cell.
+    key: usize,
+    /// Entry ids sorted by coordinate `key`: the search scans only the window of
+    /// entries whose `key` coordinate alone does not already exceed the bound.
+    order: Vec<u32>,
+}
+
+impl Group {
+    /// Choose the sort coordinate and sort the entries.
+    fn finalize(&mut self, stride: usize) {
+        let count = self.infos.len();
+        if count == 0 || stride == 0 {
+            return;
+        }
+        let spread = |k: usize| {
+            let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+            for id in 0..count {
+                let x = self.z[id * stride + k];
+                if x.is_finite() {
+                    low = low.min(x);
+                    high = high.max(x);
+                }
+            }
+            high - low
+        };
+        self.key = (0..stride)
+            .max_by(|&a, &b| spread(a).total_cmp(&spread(b)))
+            .unwrap_or(0);
+        let key = self.key;
+        let z = &self.z;
+        let mut order: Vec<u32> = (0..count as u32).collect();
+        order.sort_by(|&a, &b| {
+            z[a as usize * stride + key].total_cmp(&z[b as usize * stride + key])
+        });
+        self.order = order;
+    }
+
+    /// Insert the last pushed entry at its sorted position.
+    fn insert_sorted(&mut self, stride: usize) {
+        let id = self.infos.len() - 1;
+        if self.order.len() != id {
+            self.finalize(stride);
+            return;
+        }
+        let x = self.z[id * stride + self.key];
+        let key = self.key;
+        let z = &self.z;
+        let position = self
+            .order
+            .partition_point(|&other| z[other as usize * stride + key] < x);
+        self.order.insert(position, id as u32);
+    }
+}
+
+/// The best candidates of a search, at the target's mass ratio and at others.
+struct Best {
+    same: Vec<(f64, usize)>,
+    other: Vec<(f64, usize)>,
+    limit: usize,
+    max_cost: f64,
+    prefer_same: bool,
+}
+
+impl Best {
+    fn bound_of(&self, list: &[(f64, usize)]) -> f64 {
+        if list.len() < self.limit {
+            self.max_cost
+        } else {
+            list.last().map_or(self.max_cost, |c| c.0)
+        }
+    }
+
+    fn bound(&self, same_b: bool) -> f64 {
+        if same_b || !self.prefer_same {
+            self.bound_of(&self.same)
+        } else {
+            self.bound_of(&self.other)
+        }
+    }
+
+    /// The largest bound of the two lists: no entry beyond it can enter either.
+    fn window(&self) -> f64 {
+        if self.prefer_same {
+            self.bound_of(&self.same).max(self.bound_of(&self.other))
+        } else {
+            self.bound_of(&self.same)
+        }
+    }
+
+    fn push(&mut self, same_b: bool, cost: f64, id: usize) {
+        let limit = self.limit;
+        let list = if same_b || !self.prefer_same {
+            &mut self.same
+        } else {
+            &mut self.other
+        };
+        let position = list.partition_point(|c| c.0 <= cost);
+        list.insert(position, (cost, id));
+        list.truncate(limit);
+    }
 }
 
 #[derive(Default)]
@@ -668,7 +768,11 @@ impl EwEngine {
             let index = &mut fresh[family_slot(family)];
             index.stride = self.singular(family).len();
             for info in self.bank.infos(family) {
-                self.add_to_index(index, info);
+                self.add_to_index(index, info, false);
+            }
+            let stride = index.stride;
+            for group in index.groups.values_mut() {
+                group.finalize(stride);
             }
         }
         *self
@@ -678,17 +782,21 @@ impl EwEngine {
         Ok(())
     }
 
-    fn add_to_index(&self, index: &mut FamilyIndex, info: RecordInfo) {
+    fn add_to_index(&self, index: &mut FamilyIndex, info: RecordInfo, keep_sorted: bool) {
         let set = self.singular(info.family);
         let admissible = set.cell(&info.point).ok().filter(|_| {
             physical_root_sheets(info.family, &info.point)
                 .is_ok_and(|sheets| sheets == info.root_sheets)
         });
+        let stride = index.stride;
         match admissible {
             Some(cell) => {
                 let group = index.groups.entry(cell).or_default();
                 group.z.extend(set.log_coordinates(&info.point));
                 group.infos.push(info);
+                if keep_sorted {
+                    group.insert_sorted(stride);
+                }
                 index.records += 1;
             }
             None => index.skipped += 1,
@@ -791,56 +899,73 @@ impl EwEngine {
         let stride = family.stride;
         let b = &target.point[2];
         let b64 = b.to_f64();
-        let mut same: Vec<(f64, usize)> = Vec::new();
-        let mut other: Vec<(f64, usize)> = Vec::new();
+        let mut best = Best {
+            same: Vec::new(),
+            other: Vec::new(),
+            limit,
+            max_cost: self.options.max_cost,
+            prefer_same: self.options.prefer_same_mass_ratio,
+        };
         let mut hit = None;
-        let bound = |list: &Vec<(f64, usize)>| {
-            if list.len() < limit {
-                self.options.max_cost
-            } else {
-                list.last().map_or(self.options.max_cost, |c| c.0)
-            }
-        };
-        let push = |list: &mut Vec<(f64, usize)>, cost: f64, id: usize| {
-            let position = list.partition_point(|c| c.0 <= cost);
-            list.insert(position, (cost, id));
-            list.truncate(limit);
-        };
-        let mut admissible = 0usize;
-        for (id, info) in group.infos.iter().enumerate() {
+        let key = group.key;
+        let anchor = target.z[key];
+        let coordinate = |id: usize| group.z[id * stride + key];
+        let mut visit = |id: usize, best: &mut Best| {
+            let info = &group.infos[id];
             if self.effective_digits(info) < digits || info.root_sheets != target.sheets {
-                continue;
+                return;
             }
-            admissible += 1;
             let same_b = info.point[2].to_f64() == b64 && info.point[2] == *b;
             let z = &group.z[id * stride..(id + 1) * stride];
-            let list_bound = if same_b || !self.options.prefer_same_mass_ratio {
-                bound(&same)
-            } else {
-                bound(&other)
-            };
-            let cost = transport_cost_bounded(&target.z, z, list_bound);
+            let bound = best.bound(same_b);
+            let cost = transport_cost_bounded(&target.z, z, bound);
             if cost == 0.0 && info.point == target.point {
                 hit = Some(info.clone());
-                continue;
+                return;
             }
-            if cost <= list_bound {
-                if same_b || !self.options.prefer_same_mass_ratio {
-                    push(&mut same, cost, id);
-                } else {
-                    push(&mut other, cost, id);
-                }
+            if cost <= bound {
+                best.push(same_b, cost, id);
             }
+        };
+        // Scan outwards from the target's position in the sort order; the key
+        // coordinate alone is a lower bound of the cost.
+        let start = group
+            .order
+            .partition_point(|&id| coordinate(id as usize) < anchor);
+        for &id in &group.order[start..] {
+            if coordinate(id as usize) - anchor > best.window() {
+                break;
+            }
+            visit(id as usize, &mut best);
         }
-        let candidates = same
+        for &id in group.order[..start].iter().rev() {
+            if anchor - coordinate(id as usize) > best.window() {
+                break;
+            }
+            visit(id as usize, &mut best);
+        }
+        let candidates: Vec<Candidate> = best
+            .same
             .into_iter()
-            .chain(other)
+            .chain(best.other)
             .map(|(cost, id)| Candidate {
                 same_b: group.infos[id].point[2] == *b,
                 info: group.infos[id].clone(),
                 cost,
             })
             .collect();
+        // The number of admissible records is reported only when nothing was found.
+        let admissible = if candidates.is_empty() {
+            group
+                .infos
+                .iter()
+                .filter(|info| {
+                    self.effective_digits(info) >= digits && info.root_sheets == target.sheets
+                })
+                .count()
+        } else {
+            candidates.len()
+        };
         Ok((candidates, hit, admissible))
     }
 
@@ -872,13 +997,16 @@ impl EwEngine {
                 approximate(&info.point)
             ))
         })?;
+        // Indexed records are regular points of their cell on the physical sheets, and
+        // the kernel tests the ends of every segment exactly: RustFlow's exact domain
+        // test of the source is not repeated here.
         let digits = self.effective_digits(info);
         let boundary = if digits > record.verified_digits {
             let mut trusted = (*record).clone();
             trusted.verified_digits = digits;
-            cached_boundary(self.system(info.family), &trusted)?
+            cached_boundary_unchecked(self.system(info.family), &trusted)?
         } else {
-            cached_boundary(self.system(info.family), &record)?
+            cached_boundary_unchecked(self.system(info.family), &record)?
         };
         let boundary = Arc::new(boundary);
         self.memo.insert(key, boundary.clone());
@@ -1156,7 +1284,7 @@ impl EwEngine {
                 match (info, self.index.write()) {
                     (Some(info), Ok(mut index)) => {
                         let slot = family_slot(target.family);
-                        self.add_to_index(&mut index[slot], info);
+                        self.add_to_index(&mut index[slot], info, true);
                     }
                     _ => {
                         transported.report.write_back_error =
@@ -1536,13 +1664,18 @@ impl EwEngine {
                         better.report.rung,
                         better.report.verified_digits
                     ));
-                    if better.report.largest_error >= slots[slot].report.largest_error {
+                    // Keep the more accurate of the two.
+                    if better.report.largest_error < slots[slot].report.largest_error {
+                        slots[slot] = better;
+                    } else {
                         exhausted[slot] = true;
                     }
-                    slots[slot] = better;
                 }
                 Err(error) => {
-                    escalations.push(format!("vector {slot}: escalation failed: {error}"));
+                    escalations.push(format!(
+                        "vector {slot}: escalation failed: {}",
+                        short(&error.to_string(), 300)
+                    ));
                     exhausted[slot] = true;
                 }
             }
@@ -1601,5 +1734,81 @@ fn error_with_history(error: Error, history: &[String]) -> Error {
     match error {
         Error::Cache(_) => Error::Cache(history.join("; ")),
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The windowed search returns exactly the candidates of an exhaustive scan.
+    #[test]
+    fn windowed_search_equals_exhaustive_search() {
+        let bank = PointBank::new();
+        bank.load_dir(crate::cache::default_bank_dir()).unwrap();
+        let engine = EwEngine::new(
+            Arc::new(bank),
+            EngineOptions {
+                candidates: 4,
+                ..EngineOptions::default()
+            },
+        )
+        .unwrap();
+        let mh2 = 125.09f64 * 125.09;
+        let mut compared = 0;
+        for (s, t) in [
+            (1.0e6, -3.0e5),
+            (2.0e4, -1.0e2),
+            (1.6e7, -5.0e3),
+            (4.0e5, -3.8e5),
+            (1.57e4, -10.0),
+        ] {
+            for mv in [80.385f64, 91.1876, 85.0] {
+                let point =
+                    EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mv * mv, 1e-6).unwrap();
+                for (family, crossing) in NEEDED {
+                    let target = engine.target(family, &point.crossings()[crossing]).unwrap();
+                    for digits in [12, 26] {
+                        let (found, _, _) = engine.candidates(&target, digits, 4).unwrap();
+                        // Exhaustive: every admissible entry, same mass ratio first.
+                        let index = engine.index.read().unwrap();
+                        let family_index = &index[family_slot(family)];
+                        let group = &family_index.groups[&target.cell];
+                        let stride = family_index.stride;
+                        let mut same = Vec::new();
+                        let mut other = Vec::new();
+                        for (id, info) in group.infos.iter().enumerate() {
+                            if engine.effective_digits(info) < digits
+                                || info.root_sheets != target.sheets
+                            {
+                                continue;
+                            }
+                            let cost =
+                                transport_cost(&target.z, &group.z[id * stride..(id + 1) * stride]);
+                            if cost > engine.options.max_cost
+                                || (cost == 0.0 && info.point == target.point)
+                            {
+                                continue;
+                            }
+                            if info.point[2] == target.point[2] {
+                                same.push((cost, id));
+                            } else {
+                                other.push((cost, id));
+                            }
+                        }
+                        same.sort_by(|a, b| a.0.total_cmp(&b.0));
+                        other.sort_by(|a, b| a.0.total_cmp(&b.0));
+                        same.truncate(4);
+                        other.truncate(4);
+                        let expected: Vec<f64> =
+                            same.iter().chain(&other).map(|(cost, _)| *cost).collect();
+                        let obtained: Vec<f64> = found.iter().map(|c| c.cost).collect();
+                        assert_eq!(obtained, expected, "{family:?} {crossing} {s} {t} {mv}");
+                        compared += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(compared, 5 * 3 * 7 * 2);
     }
 }
