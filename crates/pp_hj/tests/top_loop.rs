@@ -99,40 +99,70 @@ fn form_factors_match_the_old_code() {
     let points = reference_points();
     assert!(points.len() >= 40, "only {} reference points", points.len());
     let mut evaluator = TopLoop::new().unwrap();
-    let mut worst = 0f64;
+    // Largest deviation of a single form factor, relative to the largest of the four.
+    let component = |a: &[Complex<f64>; 4], b: &[Complex<f64>; 4]| {
+        let scale = b.iter().map(|z| z.re.hypot(z.im)).fold(0.0, f64::max);
+        (0..4)
+            .map(|i| (a[i] - b[i]).norm_squared().sqrt() / scale)
+            .fold(0.0, f64::max)
+    };
+    let (mut worst, mut worst_component, mut worst_component_exact) = (0f64, 0f64, 0f64);
     for p in &points {
         let evaluation = evaluator.evaluate(&p.invariants, p.mt).unwrap();
         let ours = &evaluation.form_factors.values;
+        // The same in double-double arithmetic, to tell our rounding from the old code's.
+        let (dd, _) = evaluator
+            .evaluate_double_double(&p.invariants, p.mt)
+            .unwrap();
+        let exact: [Complex<f64>; 4] = std::array::from_fn(|i| {
+            Complex::new(dd.values[i].re.to_f64(), dd.values[i].im.to_f64())
+        });
         let distance = gram_distance(ours, &p.form_factors, &p.invariants);
-        // Largest deviation of a single form factor, relative to the largest of the four.
-        let scale = p
-            .form_factors
-            .iter()
-            .map(|z| z.re.hypot(z.im))
-            .fold(0.0, f64::max);
-        let component = (0..4)
-            .map(|i| (ours[i] - p.form_factors[i]).norm_squared().sqrt() / scale)
-            .fold(0.0, f64::max);
+        let (to_old, old_to_exact, to_exact) = (
+            component(ours, &p.form_factors),
+            component(&p.form_factors, &exact),
+            component(ours, &exact),
+        );
         println!(
-            "{:14} sqrt(s) = {:9.3} t = {:14.6e} mH = {:6.2} mt = {:7.2}: Gram distance {:.2e}, component {:.2e}, {:?}, estimate {:.1e}",
+            "{:15} sqrt(s) = {:10.3} t = {:14.6e} mH = {:6.2} mt = {:7.2}: Gram distance {:.2e}; components: \
+             ours-old {:.2e}, old-exact {:.2e}, ours-exact {:.2e}; {:?}, estimate {:.1e}",
             p.label,
             p.invariants.s.sqrt(),
             p.invariants.t,
             p.invariants.mh2.sqrt(),
             p.mt,
             distance,
-            component,
+            to_old,
+            old_to_exact,
+            to_exact,
             evaluation.precision,
             evaluation.relative_error
         );
         worst = worst.max(distance);
+        worst_component = worst_component.max(to_old);
+        worst_component_exact = worst_component_exact.max(to_exact);
         assert!(
             distance < 1e-10,
             "{}: Gram distance {distance:e} to the old code",
             p.label
         );
+        assert!(
+            gram_distance(&exact, &p.form_factors, &p.invariants) < 1e-10,
+            "{}: double-double evaluation away from the old code",
+            p.label
+        );
+        // A single form factor may be far less accurate than the amplitude where its tensor
+        // structure is suppressed (soft and collinear points), in the old code as in binary64.
+        assert!(
+            to_exact < 1e-9,
+            "{}: a form factor is off by {to_exact:e}",
+            p.label
+        );
     }
-    println!("worst Gram distance to the old code: {worst:e}");
+    println!(
+        "worst Gram distance to the old code: {worst:e}; worst single form factor: {worst_component:e} against the \
+         old code, {worst_component_exact:e} against double-double"
+    );
 }
 
 fn heft(k: &Invariants<f64>) -> [f64; 4] {

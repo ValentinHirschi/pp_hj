@@ -59,6 +59,11 @@
 //! no allowed precision brings below the tolerance is an [`Error::Accuracy`], never a
 //! silently inaccurate number. The returned [`Evaluation`] names the arithmetic used.
 //!
+//! The norm weighs each form factor with the length of its tensor structure. A form factor
+//! whose structure is suppressed at a point (`F2` and `F3` in the soft limit, `F3` for
+//! `t -> 0`, `F2` for `u -> 0`) is thus known as well as the amplitude needs it, and its own
+//! relative error can exceed the bound; lower the tolerance if single form factors matter.
+//!
 //! The binary64 and double-double bounds are empirical, not theorems: on 120000 random
 //! points and on the 29175 real-emission points of the old plugin's NLO runs the largest
 //! error of a scalar function is 0.56 of its bound, and the largest error of the amplitude
