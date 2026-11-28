@@ -5,6 +5,22 @@
 //! the invariants. The masters are obtained by transporting stored boundary values to the
 //! requested point with RustFlow. This module fixes the interchange types between the
 //! storage of boundary values ([`BoundaryRecord`], [`BoundarySource`]) and the transport.
+//!
+//! # Layout
+//!
+//! * [`provider`]: [`provider::EwProvider`], the
+//!   [`FormFactorProvider`](crate::matrix_element::FormFactorProvider) for `EwW` and
+//!   `EwZ` that [`MatrixElement`](crate::matrix_element::MatrixElement) uses.
+//! * [`engine`]: the production evaluator: source selection over a
+//!   [`PointBank`](crate::cache::PointBank), RustFlow's canonical kernel, the compiled
+//!   projection, precision control by escalation, optional bank growth.
+//! * [`projection`]: the 2,470 projection coefficients compiled into one Symbolica
+//!   evaluator, with the propagation of all errors to the amplitude.
+//! * [`cell`]: singular polynomials of the systems, cells and the source-selection cost.
+//! * [`transport`]: exact points ([`transport::EwPoint`]) and RustFlow's checked
+//!   transport ([`transport::EwEvaluator`], the escalation's last rung).
+//! * [`germ`], [`seeds`], [`timing`]: physical root sheets and chambers, the shipped
+//!   native seeds, stage timing.
 
 use std::sync::Arc;
 
@@ -13,12 +29,19 @@ use symbolica::domains::rational::Rational;
 
 use crate::Result;
 
+pub mod cell;
+pub mod engine;
 pub mod germ;
+pub mod projection;
+pub mod provider;
 pub mod seeds;
+pub mod timing;
 pub mod transport;
 
 /// The two canonical systems of master integrals.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Family {
     /// `Planar_EW1`, 48 masters, 2 square roots.
     Planar,
@@ -75,7 +98,10 @@ pub struct BoundaryRecord {
 /// its verified results back into.
 pub trait BoundarySource: Send + Sync {
     /// Up to `limit` records of `family` in the same kinematic chamber as `target`
-    /// (same signs of `s`, `t`, `u = b - s - t`, `b` and `4 - b`), nearest first.
+    /// (same signs of `s`, `t`, `u = b - s - t`, `b` and `4 - b`, and for the
+    /// non-planar family of `4 - b + s`, see [`germ::Chamber`]), nearest first.
+    /// Implementations may use a coarser label; callers that transport check the full
+    /// [`cell::Cell`] themselves.
     fn nearest(
         &self,
         family: Family,

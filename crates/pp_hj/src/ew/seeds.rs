@@ -25,6 +25,7 @@ use symbolica::domains::rational::Rational;
 use symbolica_amflow::gg_hg::HiggsJetIntegralSystem;
 
 use super::germ::{Chamber, family_of, physical_root_sheets};
+use super::transport::MassRatio;
 use super::{BoundaryRecord, BoundarySource, Family};
 use crate::{Error, Result};
 
@@ -216,6 +217,28 @@ pub fn parse_bundle(
             .collect::<Result<Vec<_>>>()?
             .try_into()
             .map_err(|_| bad("expected three coordinates"))?;
+        // The point must be regular, its mass label must match b and its permutation
+        // the signs of the crossed invariants.
+        let chamber = Chamber::of(family, &point)
+            .map_err(|e| bad(&format!("the point is not a regular point: {e}")))?;
+        let expected_b = match record.mass.as_str() {
+            "W" => MassRatio::W.value(),
+            "Z" => MassRatio::Z.value(),
+            _ => return Err(bad("unknown mass label")),
+        };
+        if point[2] != expected_b {
+            return Err(bad("the mass ratio differs from the mass label"));
+        }
+        use super::germ::Sign::{Negative, Positive};
+        let expected_signs = match record.permutation {
+            1 | 2 => (Positive, Negative, Negative),
+            3 => (Negative, Negative, Positive),
+            4 => (Negative, Positive, Negative),
+            _ => return Err(bad("unknown permutation")),
+        };
+        if (chamber.s, chamber.t, chamber.u) != expected_signs {
+            return Err(bad("the signs of s, t, u differ from the permutation"));
+        }
         let mut root_sheets = Vec::with_capacity(family.roots());
         for index in 1..=family.roots() {
             root_sheets.push(match record.root_sheets.get(&format!("root{index}")) {
@@ -224,14 +247,22 @@ pub fn parse_bundle(
                 _ => return Err(bad("missing or invalid root sheet")),
             });
         }
-        if record.root_sheets.len() != family.roots()
-            || root_sheets != physical_root_sheets(family, &point)?
-        {
+        let physical = physical_root_sheets(family, &point)
+            .map_err(|e| bad(&format!("no physical root sheets: {e}")))?;
+        if record.root_sheets.len() != family.roots() || root_sheets != physical {
             return Err(bad(
                 "root sheets differ from the physical convention at the point",
             ));
         }
-        let verified_digits = record.verified_digits.min(record.input_verified_digits);
+        // A claim beyond what the stored precision can carry is capped (RustFlow's
+        // convention, as in the conversion to its boundary type).
+        let mut verified_digits = record.verified_digits.min(record.input_verified_digits);
+        while verified_digits > 1
+            && symbolica_amflow::Precision::decimal(verified_digits)
+                .map_or(true, |p| p.bits > record.working_bits)
+        {
+            verified_digits -= 1;
+        }
         if verified_digits < manifest.verified_digits
             || record.working_bits != manifest.working_bits
         {
