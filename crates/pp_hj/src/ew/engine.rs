@@ -238,9 +238,12 @@ impl KernelSettings {
 /// The stored boundaries sit at two mass ratios `b = mH^2 / mV^2` (those of
 /// [`super::transport::MassRatio`]). By default the point is evaluated exactly at the
 /// requested ratio: the kernel transports in `b` as well, from sources at the nearest
-/// stored ratio (preferred, [`EngineOptions::prefer_same_mass_ratio`]), which costs the
-/// same as a transport at fixed `b` (the default card's ratios lie `1e-9` from the stored
-/// ones). Snapping `b` to the stored ratio changes the physics; the two snapping
+/// stored ratio (preferred, [`EngineOptions::prefer_same_mass_ratio`]; the default
+/// card's ratios lie `1e-9` from the stored ones). The charts are the same as at fixed
+/// `b`; the exact preparation of a segment that also moves in `b` costs about 1.4 ms per
+/// transport, measured as 1% more CPU per point than [`SnapConvention::KeepTU`] with the
+/// shipped bank and 10 to 13% more with the legacy banks, whose transports take one
+/// chart. Snapping `b` to the stored ratio changes the physics; the two snapping
 /// conventions exist to reproduce numbers computed that way, and their effect is
 /// included in the reported error ([`EwEstimate::displacement`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

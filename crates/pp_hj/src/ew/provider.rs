@@ -1,5 +1,4 @@
-//! [`EwProvider`]: the electroweak form factors as a
-//! [`FormFactorProvider`](crate::matrix_element::FormFactorProvider) for
+//! [`EwProvider`]: the electroweak form factors as a [`FormFactorProvider`] for
 //! [`MatrixElement`](crate::matrix_element::MatrixElement).
 //!
 //! ```no_run
