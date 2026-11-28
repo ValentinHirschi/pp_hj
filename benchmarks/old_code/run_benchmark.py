@@ -329,6 +329,7 @@ class Runner:
             "timeout_s": self.args.timeout,
             "preload": self.args.preload if self.args.mode == "persistent" else None,
             "hj1l_reset": not self.args.hj1l_grow,
+            "clear_cache": bool(self.args.clear_cache) if self.args.mode == "persistent" else None,
             "workers": len(self.cpus),
             "cpus": self.cpus,
             "host": host_info(),
@@ -470,7 +471,8 @@ class Runner:
                 fields = [job.tag] + job.args + ([] if top else [str(out_dir / f"{job.tag}.tmp")])
                 handle.write(" ".join(fields) + "\n")
         extra = dict(self.base_env(), PPHJ_OLD_REQUESTS=request_file, PPHJ_OLD_RECORDS=record_file,
-                     PPHJ_OLD_TIMEOUT=str(self.args.timeout))
+                     PPHJ_OLD_TIMEOUT=str(self.args.timeout),
+                     PPHJ_OLD_CLEAR_CACHE="1" if self.args.clear_cache else "0")
         if top:
             tree.reset()
             extra.update(PPHJ_OLD_SCRIPT=str(tree.path / "exphj1l_persistent.wls"), PPHJ_OLD_HJ1L_DIR=str(tree.path),
@@ -661,6 +663,9 @@ def main():
     parser.add_argument("--preload", choices=("once", "none"), default="once",
                         help="persistent mode: load static data once per kernel (default) or per request as the original")
     parser.add_argument("--hj1l-grow", action="store_true", help="top channel: let the one-loop grid grow instead of resetting it")
+    parser.add_argument("--clear-cache", action="store_true",
+                        help="persistent mode: ClearSystemCache[] after each request (bounds the kernel's memory; "
+                             "not what the old code did)")
     parser.add_argument("--ids", help="comma list of point ids to run (default: all)")
     parser.add_argument("--limit", type=int, help="run only the first N points")
     parser.add_argument("--repeat", type=int, default=1, help="evaluate the selected points this many times")

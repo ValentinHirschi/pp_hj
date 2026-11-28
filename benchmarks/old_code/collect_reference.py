@@ -224,7 +224,7 @@ def main():
         header, evals, kernels, end = load_run(directory)
         mode = header["mode"]
         run_info = {key: header.get(key) for key in (
-            "name", "mode", "channels", "timeout_s", "preload", "hj1l_reset", "workers", "cpus", "host",
+            "name", "mode", "channels", "timeout_s", "preload", "hj1l_reset", "clear_cache", "workers", "cpus", "host",
             "mathematica_version", "environment", "started_utc")}
         run_info["n_evaluations"] = len(evals)
         if end:

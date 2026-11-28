@@ -165,27 +165,36 @@ to request (see "Behaviour of the old code").
   to abort the request instead of `Quit[]`, exactly as `expew_fifo.wls` does for the two-loop code). One
   missing semicolon had to be added (`hj-5`) because the statement now sits inside a loop.
 
-## CPU time versus wall time
+## CPU time versus wall time, and the cost of a kernel start
 
-The first measurement on this host showed 47 s wall but 111 s user CPU for one W call. The cause is the
-kernel start-up, not the old code:
+The first measurement on this host showed 47 s wall but 111 s user CPU for one W call. Neither number
+describes the old code; two effects of the kernel start-up were responsible.
 
-- The host has 384 logical CPUs. While it starts, the kernel creates one OpenMP worker thread per logical
-  CPU (394 threads in total) and runs a few parallel regions; with Intel's OpenMP runtime the workers then
-  spin for `KMP_BLOCKTIME` = 200 ms each before they sleep. `SetSystemOptions[... "ParallelThreadNumber"
-  -> 1]` comes too late to prevent this, and `OMP_NUM_THREADS=1` does not prevent it either.
-- After the start-up the old code is strictly single-threaded: during a transport only the main thread
-  accumulates CPU time (checked through `/proc/<pid>/task/*/stat`), and there is no parallel garbage
-  collection.
-- With `KMP_BLOCKTIME=0` the excess disappears; with `OMP_THREAD_LIMIT=1` the pool is not created at all
-  (11 threads). Pinned to one CPU, user plus system time agrees with the wall time to a few per cent.
+**OpenMP worker threads.** The host has 384 logical CPUs. While it starts, the kernel creates one OpenMP
+worker thread per logical CPU (394 threads in total) and runs a few parallel regions; with Intel's OpenMP
+runtime the workers then spin for `KMP_BLOCKTIME` = 200 ms each before they sleep. An empty script cost
+43 to 54 s of user CPU time in 8 to 16 s of wall time. `SetSystemOptions[... "ParallelThreadNumber" -> 1]`
+comes too late to prevent this, and `OMP_NUM_THREADS=1` does not prevent it either. With
+`KMP_BLOCKTIME=0` the excess disappears (5 s user); with `OMP_THREAD_LIMIT=1` the pool is not created at
+all (11 threads). After the start-up the old code is strictly single-threaded: in persistent mode the main
+thread accounts for 99.6 % of the user CPU time of the requests (from `/proc/<pid>/task/*/stat`), so there
+is no hidden parallelism and no parallel garbage collection to account for.
 
-`measure_startup.py` documents this with numbers (`benchmarks/reference/kernel_startup.json`, tabulated
-at the end of `SUMMARY.md`). The benchmark therefore runs every kernel with the quiet environment and
-pinned to its own CPU, and records wall time **and** CPU time; on this shared host the CPU time of the
-pinned process is the more robust figure. A bare kernel start costs about 7 s of wall time here
-(licence check-out and initialisation); it is part of every system-call evaluation, is reported separately
-(`kernel_boot_s`), and is absent from persistent-mode times.
+**Paclet index.** Until 22:15 UTC on the evening of the measurements every kernel start took about 7 s
+(3 s user and 2.7 s system CPU even when pinned and quiet). At 22:15:16 an automatic paclet update of one
+of the kernels wrote `~/.Wolfram/Paclets/Configuration/pacletData_15.0.1.0_*.pmd3`; from then on a kernel
+starts in 1.3 s. Before that, each start of this freshly installed Mathematica rebuilt the paclet index.
+The 57 system-call evaluations of the mc200 set that had started before were repeated afterwards (run
+`mc200_sys2`), so that the reference timings all refer to the 1.3 s start-up; the earlier ones are kept as
+repetitions.
+
+`measure_startup.py` measures a bare kernel start and one W call in three configurations (environment as
+is, quiet environment, quiet and pinned); the result is `benchmarks/reference/kernel_startup.json`,
+tabulated at the end of `SUMMARY.md`. The benchmark runs every kernel with the quiet environment and
+pinned to its own CPU, and records wall time **and** CPU time. Pinned, user plus system time is 97 % of
+the wall time in the median; on this shared host (load average 220 to 310 on 384 logical CPUs during the
+runs) the CPU time of the pinned process is the more robust figure. The kernel start-up is part of every
+system-call evaluation, is reported separately (`kernel_boot_s`), and is absent from persistent-mode times.
 
 The CPUs are chosen at the start of a run among the idlest ones, judged together with their hyper-thread
 sibling (cores without an active sibling are preferred), and reserved through lock files so that concurrent
@@ -218,12 +227,24 @@ runs never share a CPU. The idle fraction of each chosen CPU and the load averag
   bridge discards; the bridge then finds no numbers in the output file. The benchmark records the abort
   reason from the old code's error log instead. The old grid filler allowed 700 s per matrix element (W
   plus Z) and three attempts; here the limit is 700 s per boson and there is one attempt.
-- **Persistent mode leaks memory.** The kernel's memory in use grows with every request (order 100 MB per
-  request for expensive points), because the solver keeps indexed definitions on Module-local symbols,
-  which Mathematica does not reclaim. The old production restarted its listeners every 30 minutes. The
-  benchmark records the growth instead of hiding it; a kernel serves about 50 requests here.
+- **Persistent mode grows in memory.** The kernel's memory in use grows with every new point (see
+  `SUMMARY.md`: tens of MB per request in the median, several GB after 50 requests). It is not a leak in
+  the old code's definitions: Mathematica keeps results of symbolic and numerical operations in internal
+  caches, and these fill up with the ever-changing kinematics. Repeating the same point does not grow the
+  kernel, and `ClearSystemCache[]` after each request keeps it at the size of a single call without a
+  measurable cost in time (`--clear-cache`; not what the old code did, whose production restarted its
+  listeners every 30 minutes). The benchmark's persistent reference runs are done as the old code was,
+  without clearing, and record the growth.
+- **Two processes must not evaluate the same point at the same time.** The temporary boundary files are
+  named after the point, so two kernels working on the same point and boson share them; the one that
+  finishes first deletes them and the other then fails or, worse, prints an unevaluated symbolic
+  expression instead of numbers (observed here in a diagnostic run). The runner never schedules the same
+  point and channel in two kernels at once.
 - **One-loop script.** Its grid grows with every call (see above), most of the shipped grid points are at
-  the unphysical mH^2/mT^2 = 1/2, and it works at 200 digits.
+  the unphysical mH^2/mT^2 = 1/2, and it works at 200 digits. From the shipped grid a call is far from
+  cheap away from the few points the authors had evaluated (the check_sa point is in the grid, which is
+  why that call takes a second): see the top rows of the tables in `SUMMARY.md`, and the comparison of the
+  reset and growing grids there.
 
 ## Recommended comparison protocol
 
@@ -243,6 +264,18 @@ The numbers behind these recommendations are in `SUMMARY.md`.
   old code's certified accuracy and the snapped mass ratio, and compare failure rates on the same points.
 - Run both codes pinned to one CPU each, on cores without an active hyper-thread sibling, and record the
   host load; prefer CPU time to wall time when the host is shared.
+
+## The oracle for single points
+
+```
+python3 old_code/oracle.py --s 1.0e6 --t -2.95745822106593405e5 --channel W          # eight numbers
+python3 old_code/oracle.py --s 1.0e6 --t -2.95745822106593405e5 --channel top --json # with measurements
+```
+
+`oracle.py` runs the original script once in system-call mode on a reserved CPU. It takes an exclusive lock
+per point and channel (see the previous section) and gives the one-loop script a private copy of its grid,
+so that concurrent oracle calls cannot disturb each other. For many points write a point set
+(`REFERENCE.md`) and use `run_benchmark.py --mode persistent`, which is faster per point.
 
 ## Reproducing the reference files
 
@@ -264,6 +297,12 @@ python3 old_code/measure_startup.py --call
 python3 old_code/summarize.py
 ```
 
-Repetitions for the determinism check are further runs with other `--name`s appended to `--runs`. Two
-two-loop runs must not use the same run tree at the same time (they would share temporary boundary
-files); a two-loop run and a top run can.
+The committed files were made with the runs listed in their `runs` entries (names as in
+`RUNS.md`, which also gives the exact command lines). Repetitions for the determinism check are further
+runs appended to `--runs` (for check_sa: `--repeat 3`). Two two-loop runs must not use the same run tree
+at the same time (they would share temporary boundary files); a two-loop run and a top run can.
+
+Options of `run_benchmark.py` worth knowing: `--preload none` (reload static data per request, the
+original fifo behaviour), `--clear-cache` (bounded memory in persistent mode), `--hj1l-grow` (let the
+one-loop grid grow), `--timeout` (default 700 s per evaluation), `--ids`, `--limit`, `--repeat`,
+`--workers` (at most 8), `--cpus`, `--keep-logs`, `--clean-view`.

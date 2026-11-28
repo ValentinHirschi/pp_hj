@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Paired comparisons between benchmark runs: what the variants of persistent mode cost or save.
+
+Writes benchmarks/reference/extra_measurements.json (schema pp_hj.old_code_extra.v1) with up to four
+comparisons, each made on the evaluations (point, channel) that succeeded in both runs of a pair:
+
+  preload        persistent mode with static data loaded once  vs  reloaded per request (the original fifo
+                 behaviour): time per request;
+  clear_cache    persistent mode as is  vs  with ClearSystemCache[] after each request: memory and time;
+  hj1l_grow      one-loop script with its grid reset before each request  vs  growing as in the old
+                 production: time, and whether the printed digits still agree;
+  syscall_overhead  system-call mode (script proper, without kernel start-up)  vs  persistent mode: the
+                 per-call cost of loading the package and data and of first-use autoloading.
+
+Only the Python standard library is used.
+"""
+
+import argparse
+import json
+import pathlib
+import statistics
+
+from collect_reference import load_run, stats
+
+HERE = pathlib.Path(__file__).resolve().parent
+
+
+def evaluations(directory):
+    header, evals, kernels, _ = load_run(directory)
+    return header, {(r["point_id"], r["channel"]): r for r in evals}, kernels
+
+
+def digits_agree(a, b):
+    """Largest relative difference between two lists of printed numbers (None if either is missing)."""
+    if not a or not b:
+        return None
+    worst = 0.0
+    for x, y in zip(a, b):
+        x, y = float(x), float(y)
+        scale = max(abs(x), abs(y))
+        if scale > 0:
+            worst = max(worst, abs(x - y) / scale)
+    return worst
+
+
+def pair(run_a, run_b, label_a, label_b, time_key_a="wall_s", time_key_b="wall_s"):
+    header_a, a, kernels_a = evaluations(run_a)
+    header_b, b, kernels_b = evaluations(run_b)
+    keys = [key for key in a if key in b and a[key]["status"] == "ok" and b[key]["status"] == "ok"]
+    if not keys:
+        return None
+    ta = [a[key][time_key_a] for key in keys]
+    tb = [b[key][time_key_b] for key in keys]
+    differences = [x - y for x, y in zip(ta, tb)]
+    relative = [digits_agree(a[key]["values"], b[key]["values"]) for key in keys]
+    block = {
+        "runs": {label_a: header_a["name"], label_b: header_b["name"]},
+        "n_common_ok": len(keys),
+        f"{label_a}_s": stats(ta),
+        f"{label_b}_s": stats(tb),
+        f"{label_a}_minus_{label_b}_s": stats(differences),
+        "sum_ratio": sum(ta) / sum(tb),
+        "n_identical_printed_digits": sum(1 for key in keys if a[key]["values"] == b[key]["values"]),
+        "max_relative_difference_of_values": max(relative),
+    }
+    return block, a, b, keys, kernels_a, kernels_b
+
+
+def memory_block(evals, keys):
+    in_use = [evals[key]["mem_in_use_bytes"] / 1048576.0 for key in keys if evals[key].get("mem_in_use_bytes")]
+    rss = [evals[key]["max_rss_kb"] / 1024.0 for key in keys if evals[key].get("max_rss_kb")]
+    return {"mem_in_use_after_request_mb": stats(in_use), "vm_hwm_mb": stats(rss)}
+
+
+def growth_per_request(evals):
+    """Median increase of the memory in use from one request of a kernel to the next, in MB."""
+    by_kernel = {}
+    for record in evals.values():
+        if record.get("mem_in_use_bytes") is not None:
+            by_kernel.setdefault((record["worker"], record.get("kernel_generation")), []).append(record)
+    steps = []
+    for records in by_kernel.values():
+        records.sort(key=lambda r: r["index_in_kernel"])
+        steps.extend((later["mem_in_use_bytes"] - earlier["mem_in_use_bytes"]) / 1048576.0
+                     for earlier, later in zip(records, records[1:]))
+    return stats(steps)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--preload", nargs=2, type=pathlib.Path, metavar=("ONCE", "PER_REQUEST"))
+    parser.add_argument("--clear-cache", nargs=2, type=pathlib.Path, metavar=("AS_IS", "CLEARED"))
+    parser.add_argument("--hj1l-grow", nargs=2, type=pathlib.Path, metavar=("RESET", "GROW"))
+    parser.add_argument("--syscall-overhead", nargs=2, type=pathlib.Path, action="append", metavar=("SYSCALL", "PERSISTENT"))
+    parser.add_argument("--out", type=pathlib.Path, default=HERE.parent / "reference" / "extra_measurements.json")
+    args = parser.parse_args()
+    document = {"schema": "pp_hj.old_code_extra.v1", "comparisons": {}}
+    if args.preload:
+        result = pair(args.preload[1], args.preload[0], "per_request", "once")
+        if result:
+            block, a, b, keys, _, _ = result
+            block["note"] = ("same points, same kernel layout; per_request is the original fifo behaviour of "
+                             "re-reading the differential-equation data, the grid index and FFlist.mx for every request")
+            document["comparisons"]["preload"] = block
+    if args.clear_cache:
+        result = pair(args.clear_cache[0], args.clear_cache[1], "as_is", "cleared")
+        if result:
+            block, a, b, keys, _, _ = result
+            block["memory_as_is"] = memory_block(a, keys)
+            block["memory_cleared"] = memory_block(b, keys)
+            block["growth_per_request_as_is_mb"] = growth_per_request({k: a[k] for k in a})
+            block["growth_per_request_cleared_mb"] = growth_per_request({k: b[k] for k in b})
+            block["note"] = ("as_is: the full persistent run, in which these points were served by kernels that had "
+                             "already handled other requests; cleared: fresh kernels with ClearSystemCache[] after "
+                             "each request")
+            document["comparisons"]["clear_cache"] = block
+    if args.hj1l_grow:
+        result = pair(args.hj1l_grow[0], args.hj1l_grow[1], "reset", "grow")
+        if result:
+            block, a, b, keys, _, _ = result
+            block["note"] = ("one-loop script; reset: the grid is restored before each request (reference values); "
+                             "grow: every evaluated point stays in the worker's grid, as in the old production, so "
+                             "later requests start from nearer points and the result depends on the order")
+            document["comparisons"]["hj1l_grow"] = block
+    for runs in args.syscall_overhead or []:
+        result = pair(runs[0], runs[1], "syscall_script", "persistent", time_key_a="script_wall_s")
+        if result:
+            block, a, b, keys, _, _ = result
+            later = [key for key in keys if b[key].get("index_in_kernel") != 1]
+            block["syscall_script_minus_persistent_excluding_first_requests_s"] = stats(
+                [a[key]["script_wall_s"] - b[key]["wall_s"] for key in later])
+            block["syscall_kernel_boot_s"] = stats([a[key]["kernel_boot_s"] for key in keys])
+            block["note"] = ("syscall_script is the time of the old script inside the kernel, without the kernel "
+                             "start-up, which is listed separately")
+            document["comparisons"].setdefault("syscall_overhead", {})[block["runs"]["syscall_script"]] = block
+    args.out.write_text(json.dumps(document, indent=1) + "\n")
+    print(json.dumps(document, indent=1))
+
+
+if __name__ == "__main__":
+    main()

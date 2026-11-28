@@ -11,7 +11,11 @@
      PPHJ_OLD_RECORDS      file that receives one JSON record per line (start-up, each request, finish)
      PPHJ_OLD_PRELOAD      "WZ", "W", "Z" (two-loop), "top" (one-loop) or "none": static data to load once
      PPHJ_OLD_TIMEOUT      per-request time limit in seconds (default 700, the old grid filler's value)
-     PPHJ_OLD_HJ1L_RESET   "1": reset the one-loop grid before each request (default), "0": let it grow *)
+     PPHJ_OLD_HJ1L_RESET   "1": reset the one-loop grid before each request (default), "0": let it grow
+     PPHJ_OLD_CLEAR_CACHE  "1": call ClearSystemCache[] after each request, outside the timed region. The
+                           kernel's memory otherwise grows with every new point, because Mathematica keeps
+                           results of symbolic and numerical operations in internal caches (default "0":
+                           the behaviour of the old code) *)
 
 pphjRequests = Select[StringSplit /@ StringSplit[ReadString[Environment["PPHJ_OLD_REQUESTS"]], "\n"], Length[#] > 1 &];
 pphjRecordFile = Environment["PPHJ_OLD_RECORDS"];
@@ -19,6 +23,7 @@ pphjPreloadBosons = Switch[Environment["PPHJ_OLD_PRELOAD"],
   "WZ", {"W", "Z"}, "W", {"W"}, "Z", {"Z"}, "top", {"top"}, _, {}];
 pphjTimeLimit = If[StringQ[Environment["PPHJ_OLD_TIMEOUT"]], ToExpression[Environment["PPHJ_OLD_TIMEOUT"]], 700];
 pphjPid = ToString[$ProcessID];
+pphjClearCache = (Environment["PPHJ_OLD_CLEAR_CACHE"] === "1");
 
 (* One JSON record per line; the file is opened and closed for every record so that a watchdog sees it. *)
 pphjAppend[record_Association] := Module[{stream = OpenAppend[pphjRecordFile, PageWidth -> Infinity]},
@@ -102,7 +107,8 @@ pphjEnd[peak_] := Module[{wall = AbsoluteTime[] - pphjW0, cpu = TimeUsed[] - pph
     "main_thread_sys_s" -> pphjDiff[pphjP0["main_sys"], proc["main_sys"]],
     "peak_bytes_during" -> If[IntegerQ[peak], peak, Null], "mem_in_use_bytes" -> MemoryInUse[],
     "session_max_bytes" -> MaxMemoryUsed[], "vm_rss_kb" -> proc["rss"], "vm_hwm_kb" -> proc["hwm"],
-    "marks" -> pphjMarks, "families" -> pphjFamilies, "transports" -> pphjTransports|>]];
+    "marks" -> pphjMarks, "families" -> pphjFamilies, "transports" -> pphjTransports|>];
+  If[pphjClearCache, ClearSystemCache[]]];
 
 pphjFinish[] := Module[{proc = pphjProc[]},
   pphjAppend[<|"type" -> "finish", "session_s" -> SessionTime[], "cpu_s" -> TimeUsed[],

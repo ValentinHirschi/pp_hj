@@ -158,6 +158,57 @@ def startup_section(document):
     return lines + [""]
 
 
+def spread(block, digits=2):
+    return (f"median {fmt(block.get('median'), digits)}, mean {fmt(block.get('mean'), digits)}, "
+            f"p10 {fmt(block.get('p10'), digits)}, p90 {fmt(block.get('p90'), digits)}, max {fmt(block.get('max'), digits)}")
+
+
+def extra_section(document):
+    lines = ["## Paired comparisons (`extra_measurements.json`)", "",
+             "Each comparison uses the evaluations (point and channel) that succeeded in both runs.", ""]
+    comparisons = document["comparisons"]
+    for name, block in (comparisons.get("syscall_overhead") or {}).items():
+        lines.append(
+            f"- **Per-call overhead of system-call mode** (`{block['runs']['syscall_script']}` vs "
+            f"`{block['runs']['persistent']}`, {block['n_common_ok']} evaluations): script proper minus persistent "
+            f"request, in seconds: {spread(block['syscall_script_minus_persistent_s'])}; ratio of the summed times "
+            f"{block['sum_ratio']:.3f}; kernel start-up in addition: median "
+            f"{fmt(block['syscall_kernel_boot_s'].get('median'), 2)} s. Identical printed digits in "
+            f"{block['n_identical_printed_digits']} of {block['n_common_ok']}.")
+    block = comparisons.get("preload")
+    if block:
+        lines.append(
+            f"- **Loading static data once** (`{block['runs']['once']}` vs `{block['runs']['per_request']}`, "
+            f"{block['n_common_ok']} evaluations): time per request when everything is reloaded as in the original fifo "
+            f"script minus time with preloading, in seconds: {spread(block['per_request_minus_once_s'])}; ratio of the "
+            f"summed times {block['sum_ratio']:.3f}. Identical printed digits in {block['n_identical_printed_digits']} "
+            f"of {block['n_common_ok']}.")
+    block = comparisons.get("clear_cache")
+    if block:
+        as_is, cleared = block["memory_as_is"], block["memory_cleared"]
+        lines.append(
+            f"- **Memory growth of the persistent kernel** (`{block['runs']['as_is']}` vs `{block['runs']['cleared']}`, "
+            f"{block['n_common_ok']} evaluations): memory in use grows per request by "
+            f"{spread(block['growth_per_request_as_is_mb'], 0)} MB as the old code runs, and by "
+            f"{spread(block['growth_per_request_cleared_mb'], 0)} MB with `ClearSystemCache[]` after each request. "
+            f"Peak resident memory of the kernel while serving these points: median "
+            f"{fmt(as_is['vm_hwm_mb'].get('median'), 0)} MB (max {fmt(as_is['vm_hwm_mb'].get('max'), 0)}) as is, median "
+            f"{fmt(cleared['vm_hwm_mb'].get('median'), 0)} MB (max {fmt(cleared['vm_hwm_mb'].get('max'), 0)}) cleared. "
+            f"Time per request as is minus cleared, in seconds: {spread(block['as_is_minus_cleared_s'])}; ratio of the "
+            f"summed times {block['sum_ratio']:.3f}. Identical printed digits in {block['n_identical_printed_digits']} "
+            f"of {block['n_common_ok']}.")
+    block = comparisons.get("hj1l_grow")
+    if block:
+        lines.append(
+            f"- **One-loop script with a growing grid** (`{block['runs']['reset']}` vs `{block['runs']['grow']}`, "
+            f"{block['n_common_ok']} evaluations): seconds per request with the grid reset before each request: "
+            f"{spread(block['reset_s'])}; with the grid growing as in the old production: {spread(block['grow_s'])}; "
+            f"ratio of the summed times {block['sum_ratio']:.2f}. Identical printed digits in "
+            f"{block['n_identical_printed_digits']} of {block['n_common_ok']}; largest relative difference of a printed "
+            f"number {block['max_relative_difference_of_values']:.1e}.")
+    return lines + [""]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     default = pathlib.Path(__file__).resolve().parents[1] / "reference"
@@ -174,6 +225,9 @@ def main():
             document = json.loads(path.read_text())
             lines += section(document)
             machine[name] = {"runs": document["runs"], "summary": document["summary"]}
+    extra = args.reference / "extra_measurements.json"
+    if extra.exists():
+        lines += extra_section(json.loads(extra.read_text()))
     startup = args.reference / "kernel_startup.json"
     if startup.exists():
         lines += startup_section(json.loads(startup.read_text()))
