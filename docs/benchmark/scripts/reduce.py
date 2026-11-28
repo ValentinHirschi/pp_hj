@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Reduce the raw benchmark sources to the small data files of docs/benchmark/data.
 
-The raw sources live outside the repository (absolute paths below, under SCRATCHPAD). This
-script reads them, checks a few cross-consistencies, and writes
+The raw sources live outside the repository, in the SCRATCHPAD work area of the workspace
+$PP_HJ_WORKSPACE (the directory that holds the checkout and SCRATCHPAD; default: the parent
+directory of the checkout, as in benchmarks/old_code). This script reads them, checks a few
+cross-consistencies, and writes
 
     docs/benchmark/data/numbers.json        every number the document prints (read by Typst)
     docs/benchmark/data/ew_deviation_hist.csv
@@ -13,7 +15,12 @@ script reads them, checks a few cross-consistencies, and writes
 
 Standard library only (Python 3.9+). Run from anywhere:
 
-    python3 docs/benchmark/scripts/reduce.py
+    PP_HJ_WORKSPACE=<workspace> python3 docs/benchmark/scripts/reduce.py
+
+Provenance is recorded without local absolute paths: files of this repository relative to its
+root, raw sources as "$PP_HJ_WORKSPACE/SCRATCHPAD/...". Memory is converted to MiB (2^20 B)
+throughout: the pp_hj logs print peak memory (VmHWM) in decimal MB (10^6 B), the old-code
+baseline and the VmRSS lines of ew_engine_bench in MiB (kB / 1024).
 
 Numbers that exist only as text in a report (no raw log) are transcribed in TRANSCRIBED
 below, each with its file and line. Everything else is parsed from raw files.
@@ -23,6 +30,7 @@ import csv
 import gzip
 import json
 import math
+import os
 import random
 import re
 import statistics
@@ -31,11 +39,29 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 DATA = HERE.parent / "data"
 REPO = HERE.parents[2]
+WS = Path(os.environ.get("PP_HJ_WORKSPACE", REPO.parent)).resolve()
+
+# Memory units: decimal MB (pp_hj VmHWM / 1e6) to MiB.
+MIB_PER_MB = 1e6 / 2 ** 20
+
+
+def rel(path):
+    """Provenance string without local absolute paths."""
+    path = Path(path)
+    try:
+        return str(path.resolve().relative_to(REPO))
+    except ValueError:
+        pass
+    try:
+        return "$PP_HJ_WORKSPACE/" + str(path.resolve().relative_to(WS))
+    except ValueError:
+        return str(path)
+
 
 # ---------------------------------------------------------------------------------------------
-# Provenance: the raw sources (absolute paths).
+# Provenance: the raw sources.
 # ---------------------------------------------------------------------------------------------
-S = Path("/shared/vhirschi/t3code/pp_hj/SCRATCHPAD")
+S = WS / "SCRATCHPAD"
 EW2 = S / "work/ew2"
 VEW2 = S / "work/verify-ew2"
 SRC = {
@@ -106,7 +132,9 @@ MH = 125.09
 # ---------------------------------------------------------------------------------------------
 # Numbers found only as text in reports (file:line). Kept to the minimum.
 # ---------------------------------------------------------------------------------------------
-R = S / "work/integration/reports"
+R = "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports"
+RF4 = "$PP_HJ_WORKSPACE/SCRATCHPAD/work/rustflow4/reviews"
+OLDC = "benchmarks/old_code"
 TRANSCRIBED = {
     "verify_ew2_keeptu_unsnapped_max": {"value": 1.6e-7, "source": f"{R}/verify_ew2.md:21"},
     "verify_ew2_keepst_unsnapped_max": {"value": 1.4e-1, "source": f"{R}/verify_ew2.md:20"},
@@ -121,24 +149,29 @@ TRANSCRIBED = {
     "params_first_ms_hi": {"value": 205, "source": f"{R}/impl_core.md:286"},
     "toploop_old44_note": {"value": 44, "source": f"{R}/impl_toploop.md:81"},
     "toploop_mpfr_points": {"value": 29175, "source": f"{R}/impl_toploop.md:140"},
-    "coverage_fail_s_lo": {"value": 11, "source": f"{R}/verify_ew2.md:228"},
-    "coverage_fail_s_hi": {"value": 15, "source": f"{R}/verify_ew2.md:228"},
+    "coverage_soft_fail_s_lo": {"value": 0.3, "source": f"{R}/verify_ew2.md:123"},
+    "coverage_soft_fail_s_hi": {"value": 9.4, "source": f"{R}/verify_ew2.md:123"},
+    "coverage_t_fail_s_lo": {"value": 11, "source": f"{R}/verify_ew2.md:123,228"},
+    "coverage_t_fail_s_hi": {"value": 15, "source": f"{R}/verify_ew2.md:123,228"},
+    "root6_surface_fail_s_lo": {"value": 72, "source": f"{R}/verify_ew2.md:27,123,168"},
+    "root6_surface_fail_s_hi": {"value": 79, "source": f"{R}/verify_ew2.md:27,123,168"},
+    "root6_surface_legacy_s": {"value": 1.25, "source": f"{R}/verify_ew2.md:123"},
     "escalation_budget_s": {"value": 120, "source": f"{R}/impl_ew2.md:125"},
     "projection_coefficients": {"value": 2470, "source": f"{R}/impl_ew2.md:11"},
     "toploop_coefficients": {"value": 50, "source": f"{R}/impl_toploop.md:4"},
     "transports_per_boson": {"value": 7, "source": f"{R}/impl_ew.md:2"},
     "interference_cosine_min": {"value": 0.9, "source": f"{R}/impl_ew2.md:354"},
     "kclass_cal_points_verifier": {"value": 200, "source": f"{R}/verify_ew2.md:78"},
-    "review_dyson_bound": {"value": 61.0, "source": f"{S}/work/rustflow4/reviews/pr34-gemini.md:6"},
-    "review_true_growth": {"value": 75.67, "source": f"{S}/work/rustflow4/reviews/pr34-gemini.md:6"},
-    "review_componentwise": {"value": 111.0, "source": f"{S}/work/rustflow4/reviews/pr34-gemini.md:6"},
-    "old_run_to_run_p10": {"value": 0.84, "source": f"{REPO}/benchmarks/old_code/README.md:403"},
-    "old_run_to_run_p90": {"value": 1.14, "source": f"{REPO}/benchmarks/old_code/README.md:403"},
-    "old_fresh_install_extra_wall_lo_s": {"value": 5, "source": f"{REPO}/benchmarks/old_code/README.md:225-226"},
-    "old_fresh_install_extra_wall_hi_s": {"value": 6, "source": f"{REPO}/benchmarks/old_code/README.md:225-226"},
-    "old_snap_tolerance": {"value": 1e-4, "source": f"{REPO}/benchmarks/old_code/README.md:245"},
-    "old_kernel_rss_gb_lo": {"value": 2, "source": f"{REPO}/benchmarks/old_code/README.md:374-375"},
-    "old_kernel_rss_gb_hi": {"value": 4, "source": f"{REPO}/benchmarks/old_code/README.md:374-375"},
+    "review_dyson_bound": {"value": 61.0, "source": f"{RF4}/pr34-gemini.md:6"},
+    "review_true_growth": {"value": 75.67, "source": f"{RF4}/pr34-gemini.md:6"},
+    "review_componentwise": {"value": 111.0, "source": f"{RF4}/pr34-gemini.md:6"},
+    "old_run_to_run_p10": {"value": 0.84, "source": f"{OLDC}/README.md:403"},
+    "old_run_to_run_p90": {"value": 1.14, "source": f"{OLDC}/README.md:403"},
+    "old_fresh_install_extra_wall_lo_s": {"value": 5, "source": f"{OLDC}/README.md:225-226"},
+    "old_fresh_install_extra_wall_hi_s": {"value": 6, "source": f"{OLDC}/README.md:225-226"},
+    "old_snap_tolerance": {"value": 1e-4, "source": f"{OLDC}/README.md:245"},
+    "old_kernel_rss_gb_lo": {"value": 2, "source": f"{OLDC}/README.md:374-375"},
+    "old_kernel_rss_gb_hi": {"value": 4, "source": f"{OLDC}/README.md:374-375"},
 }
 
 
@@ -185,7 +218,7 @@ def num(pattern, string, cast=float, group=1, flags=0):
 def parse_table_log(path):
     """Header and summary lines printed by tests/ew_table.rs."""
     t = text(path)
-    out = {"source": str(path)}
+    out = {"source": rel(path)}
     m = re.search(r"bank (\w+), (\d+) rows, threads (\d+) \(effective (\d+)\), tolerance ([0-9.e+-]+); "
                   r"load ([0-9.]+) s wall, ([0-9.]+) s CPU", t)
     if m:
@@ -201,6 +234,7 @@ def parse_table_log(path):
                   r"([0-9.]+) wall-s per row\); peak memory (\d+) MB", t)
     out.update(rows=int(m.group(1)), wall_s=float(m.group(2)), process_cpu_s=float(m.group(3)),
                cpu_per_row=float(m.group(4)), wall_per_row=float(m.group(5)), peak_mb=int(m.group(6)))
+    out["peak_mib"] = out["peak_mb"] * MIB_PER_MB  # the log prints VmHWM / 1e6
     m = re.search(r"engine CPU per row \(W\+Z\): median ([0-9.]+), mean ([0-9.]+), 90% ([0-9.]+), "
                   r"99% ([0-9.]+), max ([0-9.]+)", t)
     out["engine_cpu"] = dict(zip(("median", "mean", "p90", "p99", "max"), map(float, m.groups())))
@@ -247,14 +281,27 @@ def parse_bench_blocks(path):
         b["peak_mb"] = num(r"peak memory (\d+) MB", chunk, int)
         m = re.search(r"resident memory: (\d+) MB before the batch, (\d+) MB after it", chunk)
         if m:
-            b["rss_before_mb"], b["rss_after_mb"] = int(m.group(1)), int(m.group(2))
-        m = re.search(r"projection: StageTime \{ wall: ([0-9.]+)(ms|s|µs)", chunk)
-        if m:
-            b["projection_build_s"] = float(m.group(1)) * {"ms": 1e-3, "s": 1.0, "µs": 1e-6}[m.group(2)]
+            # ew_engine_bench prints VmRSS in kB / 1024, i.e. MiB (labelled "MB")
+            b["rss_before_mib"], b["rss_after_mib"] = int(m.group(1)), int(m.group(2))
+        for stage in ("systems", "kernels", "projection", "index"):
+            m = re.search(stage + r": StageTime \{ wall: ([0-9.]+)(ms|s|µs)", chunk)
+            if m:
+                b[f"{stage}_wall_s"] = float(m.group(1)) * {"ms": 1e-3, "s": 1.0, "µs": 1e-6}[m.group(2)]
+        if "projection_wall_s" in b:
+            b["projection_build_s"] = b["projection_wall_s"]
         b["load_wall_s"] = num(r"load ([0-9.]+) s wall", chunk)
         blocks.append(b)
     loads = re.findall(r"load average: ([0-9.]+),", t)
     return blocks, [float(x) for x in loads]
+
+
+def select_random(n, seed, count=29175):
+    """Rows chosen by `random:N:SEED` in tests/ew_table.rs and examples/ew_engine_bench.rs."""
+    state, chosen = seed, set()
+    while len(chosen) < min(n, count):
+        state = (state * 6364136223846793005 + 1442695040888963407) % 2 ** 64
+        chosen.add((state >> 33) % count)
+    return sorted(chosen)
 
 
 def tsv_stats(rows):
@@ -310,7 +357,7 @@ def table_strata():
 # ---------------------------------------------------------------------------------------------
 def main():
     DATA.mkdir(parents=True, exist_ok=True)
-    N = {"provenance": {k: str(v) for k, v in SRC.items()},
+    N = {"provenance": {k: rel(v) for k, v in SRC.items()},
          "transcribed": {k: v for k, v in TRANSCRIBED.items()}}
 
     # ----------------------------------------------------------------- EW table runs
@@ -355,6 +402,17 @@ def main():
                                     and min(abs(float(r["t"])), abs(float(r["u"]))) / float(r["s"]) < 1e-3),
         "rows_over_1s": sum(1 for x in cpu if x > 1.0), "rows_over_10s": sum(1 for x in cpu if x > 10.0),
         "top300_cpu_share": top300,
+        # the expensive tail: rows above 1.2 s engine CPU (the largest row of the 400-row bench sample is 1.13 s)
+        "tail_threshold_s": 1.2,
+        "tail_rows": sum(1 for x in cpu if x > 1.2),
+        "tail_cpu_share": sum(x for x in cpu if x > 1.2) / sum(cpu),
+        "mean_without_tail": sum(x for x in cpu if x <= 1.2) / sum(1 for x in cpu if x <= 1.2),
+        "rows_over_3s": sum(1 for x in cpu if x > 3.0),
+        "over_3s_not_soft": [{"row": int(r["row"]), "cpu": float(r["cpu_w"]) + float(r["cpu_z"]),
+                              "softness": (float(r["s"]) - MH * MH) / float(r["s"]),
+                              "min_tu_over_s": min(abs(float(r["t"])), abs(float(r["u"]))) / float(r["s"])}
+                             for r in full_rows if float(r["cpu_w"]) + float(r["cpu_z"]) > 3.0
+                             and (float(r["s"]) - MH * MH) / float(r["s"]) >= 1e-4],
         "worst": [{"row": int(r["row"]), "deviation": float(r["deviation"]), "err_w": float(r["err_w"]),
                    "err_z": float(r["err_z"]), "s": float(r["s"]), "t": float(r["t"]), "u": float(r["u"])}
                   for r in worst],
@@ -393,6 +451,7 @@ def main():
     N["ew_table_shipped"] = {"log": ship_log, "deviation": describe(sdev), "engine_cpu": describe(scpu),
                              "unmet": sum(1 for r in ship_rows if r["met"] != "1")}
     N["ew_table_superseded"] = parse_table_log_lenient(SRC["table_superseded_log"])
+    N["ew_table_superseded"]["peak_gib"] = N["ew_table_superseded"]["peak_mb"] * 1e6 / 2 ** 30
 
     # verifier runs
     N["v_table_full"] = parse_table_log(SRC["v_table_full_log"])
@@ -412,9 +471,11 @@ def main():
     N["v_shipped"] = parse_table_log(SRC["v_shipped_tight_log"])  # first block: shipped 6000 rows
     snap = text(SRC["v_snapcheck"])
     snaps = re.findall(r"row (\d+) (W legacy|W default|Z): KeepTU vs unsnapped Gram ([0-9.e+-]+); KeepST vs unsnapped "
-                       r"Gram ([0-9.e+-]+); estimates ([0-9.e+-]+)", snap)
-    N["v_snapcheck"] = [{"row": int(r), "case": k, "keeptu": float(a), "keepst": float(b), "estimate": float(e)}
-                        for r, k, a, b, e in snaps]
+                       r"Gram ([0-9.e+-]+); estimates ([0-9.e+-]+)[^;]*; unsnapped rung (\w+) cpu ([0-9.]+)s", snap)
+    N["v_snapcheck"] = [{"row": int(r), "case": k, "keeptu": float(a), "keepst": float(b), "estimate": float(e),
+                         "unsnapped_rung": g, "unsnapped_cpu_s": float(c)}
+                        for r, k, a, b, e, g, c in snaps]
+    assert len(N["v_snapcheck"]) == 12
     leg = [x for x in N["v_snapcheck"] if x["case"] == "W legacy"]
     z2298 = next(x for x in N["v_snapcheck"] if x["case"] == "Z" and x["row"] == 2298)
     N["snap_summary"] = {
@@ -426,6 +487,19 @@ def main():
         "row1820_default_Z": next(x["keeptu"] for x in N["v_snapcheck"] if x["case"] == "Z" and x["row"] == 1820),
         "row2298_Z_estimate": z2298["estimate"], "row2298_Z_snap": z2298["keeptu"],
     }
+    # cost of the unsnapped evaluation against KeepTU (tu3000.tsv, legacy card) at the same rows
+    tu_by_row = {int(r["row"]): r for r in tu_rows}
+    cheap = [x for x in N["v_snapcheck"] if x["row"] != 1820]
+    N["snap_summary"]["unsnapped_cpu_other_rows"] = [min(x["unsnapped_cpu_s"] for x in cheap),
+                                                     max(x["unsnapped_cpu_s"] for x in cheap)]
+    N["snap_summary"]["keeptu_cpu_other_rows"] = [
+        min(min(float(tu_by_row[r]["cpu_w"]), float(tu_by_row[r]["cpu_z"])) for r in {x["row"] for x in cheap}),
+        max(max(float(tu_by_row[r]["cpu_w"]), float(tu_by_row[r]["cpu_z"])) for r in {x["row"] for x in cheap})]
+    r1820 = {x["case"]: x for x in N["v_snapcheck"] if x["row"] == 1820}
+    N["snap_summary"]["row1820_unsnapped_cpu"] = {k: v["unsnapped_cpu_s"] for k, v in r1820.items()}
+    N["snap_summary"]["row1820_unsnapped_rung"] = sorted({v["unsnapped_rung"] for v in r1820.values()})
+    N["snap_summary"]["row1820_keeptu_cpu"] = {"W": float(tu_by_row[1820]["cpu_w"]), "Z": float(tu_by_row[1820]["cpu_z"])}
+    N["snap_summary"]["row1820_keeptu_rung"] = {"W": tu_by_row[1820]["rung_w"], "Z": tu_by_row[1820]["rung_z"]}
     soft = text(SRC["v_soft_log"])
     soft_rows = {int(r["row"]): float(r["deviation"]) for r in read_tsv(SRC["v_soft_tsv"])}
     nine = [13265, 21307, 17360, 8062, 10718, 23961, 27891, 18574, 23930]
@@ -433,6 +507,21 @@ def main():
                         "dev_max": num(r"max ([0-9.e+-]+); rungs", soft),
                         "nine_min": min(soft_rows[r] for r in nine), "nine_max": max(soft_rows[r] for r in nine),
                         "row21226": soft_rows[21226], "row6634": soft_rows[6634]}
+    soft_full = {int(r["row"]): r for r in read_tsv(SRC["v_soft_tsv"])}
+    N["v_soft_1e12"]["row25222"] = float(soft_full[25222]["deviation"])
+    N["v_soft_1e12"]["row25222_err_z"] = float(soft_full[25222]["err_z"])
+    N["v_soft_1e12"]["row25222_met"] = soft_full[25222]["met"] == "1"
+    # which of the largest deviations of the full run the 24-digit check covered
+    worst_ids = [w["row"] for w in N["ew_table_full"]["worst"]]
+    checked = [int(x) for x in re.findall(r"^(\d+)\s+\S+\s+\S+\s+[0-9.e+-]+\s+[0-9.e+-]+\s+[0-9.e+-]+, ",
+                                         text(SRC["worst_rows_log"]), re.M)]
+    ranks = sorted(worst_ids.index(r) + 1 for r in checked)
+    skipped = [i + 1 for i, r in enumerate(worst_ids[:max(ranks)]) if r not in checked and i > 0]
+    assert ranks == [2, 3, 4, 5, 6, 7, 8, 9, 10, 12] and skipped == [11], (ranks, skipped)
+    N["worst_check"] = {"ranks": ranks, "ranks_text": "2–10 and 12", "skipped_rank": skipped[0],
+                        "skipped_row": worst_ids[skipped[0] - 1],
+                        "skipped_dev": N["ew_table_full"]["worst"][skipped[0] - 1]["deviation"]}
+    assert N["worst_check"]["skipped_row"] == 25222
     # |u| of the rows that fail under KeepTU
     bad = [r for r in tu_rows if float(r["deviation"]) > 1e-5]
     N["v_table_tu"]["bad_abs_u_min"] = min(abs(float(r["u"])) for r in bad)
@@ -496,15 +585,40 @@ def main():
     bt, lt = parse_bench_blocks(SRC["bench_threads_log"])
     btol, ltol = parse_bench_blocks(SRC["bench_tol_log"])
     bsh, lsh = parse_bench_blocks(SRC["bench_shipped_log"])
-    for js, blk in ((SRC["bench_t1"], b1[0]), (SRC["bench_shipped"], bsh[0])):
-        j = json.loads(text(js))
-        assert abs(j["wall"] - blk["wall_s"]) < 0.01, (js, j["wall"], blk["wall_s"])
+    # the JSON lines of the same runs carry the peak memory unrounded (VmHWM / 1e6)
+    for js, blks in ((SRC["bench_t1"], b1), (SRC["bench_threads"], bt), (SRC["bench_tol6"], btol[0:1]),
+                     (SRC["bench_tol8"], btol[1:2]), (SRC["bench_tol10"], btol[2:3]), (SRC["bench_shipped"], bsh)):
+        lines = [json.loads(x) for x in text(js).splitlines() if x.strip()]
+        assert len(lines) == len(blks), js
+        for j, blk in zip(lines, blks):
+            assert abs(j["wall"] - blk["wall_s"]) < 0.01, (js, j["wall"], blk["wall_s"])
+            assert j["threads"] == blk["threads"] and j["points"] == blk["points"]
+            assert abs(j["peak_mb"] - blk["peak_mb"]) <= 0.5
+            blk["peak_mib"] = j["peak_mb"] * MIB_PER_MB
+    # threads=16,4 ran in one process (run_bench.sh): VmHWM of the 4-thread batch is the process peak,
+    # i.e. that of the preceding 16-thread batch; no separate 4-thread peak exists.
+    assert bt[0]["threads"] == 16 and bt[1]["threads"] == 4 and bt[1]["peak_mb"] == bt[0]["peak_mb"]
+    bt[1]["peak_is_process_peak_after_16_threads"] = True
     N["bench"] = {
         "t1": b1[0], "t16": bt[0], "t4": bt[1],
         "tol6": btol[0], "tol8": btol[1], "tol10": btol[2],
         "shipped1500": bsh[0],
         "load_1min": {"t1": l1, "threads": lt, "tol": ltol, "shipped": lsh},
     }
+    N["bench"]["t1_wall_over_cpu"] = b1[0]["wall_s"] / b1[0]["process_cpu_s"]
+    # The random bench samples, located in the full-table run (same rows, engine CPU of that run)
+    def sample_in_full(n, seed):
+        ids = select_random(n, seed)
+        c_ = [float(by_row_full[i]["cpu_w"]) + float(by_row_full[i]["cpu_z"]) for i in ids]
+        return {"n": n, "seed": seed, "engine_mean_in_full_run": sum(c_) / len(c_), "engine_max_in_full_run": max(c_),
+                "tail_rows": sum(1 for x in c_ if x > 1.2)}
+    by_row_full = {int(r["row"]): r for r in full_rows}
+    assert [int(r["row"]) for r in ship_rows] == select_random(6000, 23)
+    assert sorted(int(r["row"]) for r in tight_rows) == select_random(2000, 17)
+    N["bench_samples"] = {"t1_400": sample_in_full(400, 21), "tol6_1500": sample_in_full(1500, 41),
+                          "shipped_6000": sample_in_full(6000, 23),
+                          "full_engine_mean": sum(cpu) / len(cpu)}
+    N["bench_samples"]["t1_400"]["process_cpu_below_full"] = 1 - b1[0]["core_s_per_point"] / full_log["cpu_per_row"]
     N["bench"]["speedup_4"] = b1[0]["wall_s"] / bt[1]["wall_s"]
     N["bench"]["speedup_16"] = b1[0]["wall_s"] / bt[0]["wall_s"]
     N["bench"]["tol8_over_tol6"] = btol[1]["process_cpu_s"] / btol[0]["process_cpu_s"]
@@ -545,7 +659,8 @@ def main():
                   "soft_gram_vs_precise": num(r"s=1.6e4 t=-1.5e2 W:.*?Gram norm ([0-9.e+-]+)", r6, float, flags=re.S),
                   "soft_old_vs_precise": num(r"s=1.6e4 t=-1.5e2 W:.*?old code vs precise: largest component ([0-9.e+-]+)", r6, float, flags=re.S),
                   "t10_max_component": max(v["max_component"] for v in r6vals if v["s"] == 1e6 and v["t"] == -10.0),
-                  "collinear_max_component": max(v["max_component"] for v in r6vals if v["s"] == 4e6)}
+                  "collinear_max_component": max(v["max_component"] for v in r6vals if v["s"] == 4e6),
+                  "all_max": max(v["max_component"] for v in r6vals)}
     vo = text(SRC["v_oracle"])
     vpts = re.findall(r"(q\d) (w|z) \(s=([0-9.e+-]+), t=([0-9.e+-]+)\): max component \|ours/old-1\| ([0-9.e+-]+), "
                       r"Gram ([0-9.e+-]+)", vo)
@@ -555,7 +670,10 @@ def main():
                     "regular_max_component": max(v["max_component"] for v in reg),
                     "regular_max_gram": max(v["gram"] for v in reg),
                     "q3_gram": max(v["gram"] for v in vvals if v["id"] == "q3"),
-                    "q6_gram": max(v["gram"] for v in vvals if v["id"] == "q6")}
+                    "q6_gram": max(v["gram"] for v in vvals if v["id"] == "q6"),
+                    "q6_max_component": max(v["max_component"] for v in vvals if v["id"] == "q6"),
+                    "q6_max_component_z": max(v["max_component"] for v in vvals if v["id"] == "q6" and v["boson"] == "z"),
+                    "all_max_component": max(v["max_component"] for v in vvals)}
     r1 = text(SRC["v_round1"])
     r1v = [float(x) for x in re.findall(r"max \|value/old - 1\| = ([0-9.e+-]+)", r1)]
     N["round1"] = {"evaluations": len(r1v), "max": max(r1v)}
@@ -735,6 +853,8 @@ def main():
         "peak_kb_t16_min": min(int(x) for x in re.findall(r"threads 16, run \d.*?peak memory (\d+) kB", pf)),
         "load": num(r"load average before: ([0-9.]+)", pf),
     }
+    for k in ("t1", "t16", "t16_min"):
+        N["toploop_perf"][f"peak_mib_{k}"] = N["toploop_perf"][f"peak_kb_{k}"] / 1024
     sb = text(SRC["core2_stab"])
     N["toploop_stab"] = {
         "default_median": num(r"default options \(tolerance 1e-10\): true error median ([0-9.e+-]+)", sb),
@@ -773,6 +893,8 @@ def main():
         "shipped_records": {f.get("family", f.get("name")): f.get("records") for f in man_.get("files", [])},
     }
     N["banks"]["legacy_bytes"] = N["banks"]["legacy_planar_bytes"] + N["banks"]["legacy_nonplanar_bytes"]
+    N["banks"]["shipped_mib"] = N["banks"]["shipped_bytes"] / 2 ** 20
+    N["banks"]["legacy_mib"] = N["banks"]["legacy_bytes"] / 2 ** 20
     lm = json.loads(text(SRC["legacy_manifest"]))
     N["banks"]["legacy_records"] = {f["family"]: f["records"] for f in lm["files"]}
     for f in lm["files"]:
@@ -799,7 +921,10 @@ def main():
     top_p = N["old"]["top_weighted"]["persistent"]
     top_s = N["old"]["top_weighted"]["syscall"]
     new_ew = full_log["cpu_per_row"]
-    new_top = N["toploop_perf"]["provider_alone_us"] * 1e-6
+    # top loop: CPU of HEFT + top loop through the matrix-element layer (median of three runs, one thread).
+    # The provider-alone figure is a single wall-clock run and is reported separately.
+    new_top = N["toploop_perf"]["t1_cpu_us"] * 1e-6
+    grow = N["old"]["comparisons"]["hj1l_grow"]["sum_ratio"]
     N["headline"] = {
         "old_ew_persistent": old_p["cpu_s"], "old_ew_persistent_se": old_p["bootstrap"]["cpu_s"]["se"],
         "old_ew_syscall": old_s["cpu_s"], "old_ew_syscall_se": old_s["bootstrap"]["cpu_s"]["se"],
@@ -809,16 +934,25 @@ def main():
         "new_ew_full": new_ew, "new_ew_full_verifier": N["v_table_full"]["cpu_per_row"],
         "new_ew_shipped": ship_log["cpu_per_row"], "new_ew_t1": b1[0]["core_s_per_point"],
         "new_ew_t1_wall": b1[0]["wall_per_point"],
+        # one-core estimate for a table-representative point: the full-table process CPU per row
+        # (the one-thread bench sample of 400 rows contains none of the expensive tail)
+        "new_ew_one_core_estimate": new_ew,
         "new_top": new_top,
+        "new_top_provider_wall": N["toploop_perf"]["provider_alone_us"] * 1e-6,
         "speedup_ew_persistent": old_p["cpu_s"] / new_ew,
         "speedup_ew_syscall": old_s["cpu_s"] / new_ew,
         "speedup_ew_persistent_shipped": old_p["cpu_s"] / ship_log["cpu_per_row"],
-        "speedup_ew_t1": old_p["cpu_s"] / b1[0]["core_s_per_point"],
         "speedup_top_persistent": top_p["cpu_s"] / new_top,
         "old_sum_persistent": old_p["cpu_s"] + top_p["cpu_s"],
         "new_sum": new_ew + new_top,
+        # old top loop with the grid growing as in the old production: at least 2.5 times cheaper
+        "old_top_grow_ratio": grow,
+        "old_top_persistent_grow": top_p["cpu_s"] / grow,
+        "old_sum_persistent_grow": old_p["cpu_s"] + top_p["cpu_s"] / grow,
     }
     N["headline"]["speedup_sum"] = N["headline"]["old_sum_persistent"] / N["headline"]["new_sum"]
+    N["headline"]["speedup_sum_grow"] = N["headline"]["old_sum_persistent_grow"] / N["headline"]["new_sum"]
+    N["headline"]["speedup_top_grow"] = N["headline"]["old_top_persistent_grow"] / new_top
 
     # ----------------------------------------------------------------- ranges over all new-code runs
     logs = [full_log, tight_log, ship_log, N["v_table_full"], N["v_shipped"]]
@@ -830,15 +964,18 @@ def main():
         loads += ls
     proj = [lg["projection_wall_s"] for lg in logs] + [b["projection_build_s"] for b in blocks_all
                                                          if b.get("projection_build_s", 0) > 1]
-    systems = [lg["systems_wall_s"] for lg in logs]
-    index_legacy = [lg["index_wall_s"] for lg in logs if lg["bank"] == "legacy"]
-    index_shipped = [lg["index_wall_s"] for lg in logs if lg["bank"] == "shipped"]
+    systems = [lg["systems_wall_s"] for lg in logs] + [b["systems_wall_s"] for b in blocks_all]
+    index_legacy = ([lg["index_wall_s"] for lg in logs if lg["bank"] == "legacy"]
+                    + [b["index_wall_s"] for b in blocks_all if b["bank"] == "legacy"])
+    index_shipped = ([lg["index_wall_s"] for lg in logs if lg["bank"] == "shipped"]
+                     + [b["index_wall_s"] for b in blocks_all if b["bank"] == "shipped"])
+    kernels = [lg["kernels_wall_s"] for lg in logs] + [b["kernels_wall_s"] for b in blocks_all]
     load_total = [lg["load_wall_s"] for lg in logs] + [b["load_wall_s"] for b in blocks_all if b["load_wall_s"] > 1]
     N["ranges"] = {
         "new_load_1min": [min(loads), max(loads)],
         "projection_build_s": [min(proj), max(proj)],
         "systems_s": [min(systems), max(systems)],
-        "kernels_s": [min(lg["kernels_wall_s"] for lg in logs), max(lg["kernels_wall_s"] for lg in logs)],
+        "kernels_s": [min(kernels), max(kernels)],
         "index_legacy_s": [min(index_legacy), max(index_legacy)],
         "index_shipped_s": [min(index_shipped), max(index_shipped)],
         "load_total_s": [min(load_total), max(load_total)],
@@ -856,11 +993,12 @@ def main():
 def parse_table_log_lenient(path):
     """Like parse_table_log, for logs without the header line (filtered) or with a failed assertion."""
     t = text(path)
-    out = {"source": str(path)}
+    out = {"source": rel(path)}
     m = re.search(r"evaluated (\d+) rows in ([0-9.]+) s wall, ([0-9.]+) s process CPU \(([0-9.]+) CPU-s and "
                   r"([0-9.]+) wall-s per row\); peak memory (\d+) MB", t)
     out.update(rows=int(m.group(1)), wall_s=float(m.group(2)), process_cpu_s=float(m.group(3)),
                cpu_per_row=float(m.group(4)), wall_per_row=float(m.group(5)), peak_mb=int(m.group(6)))
+    out["peak_mib"] = out["peak_mb"] * MIB_PER_MB  # the log prints VmHWM / 1e6
     m = re.search(r"threads (\d+) \(effective", t)
     if m:
         out["threads"] = int(m.group(1))

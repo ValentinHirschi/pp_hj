@@ -133,32 +133,48 @@ def fig_deviation():
 def fig_timing_bars():
     N = json.loads((DATA / "numbers.json").read_text())
     h = N["headline"]
+    # (label, old reset grid, new, old with the grid growing as in the old production or None)
     groups = [
-        ("EW two-loop, W+Z", h["old_ew_persistent"], h["new_ew_full"]),
-        ("Top-quark loop", h["old_top_persistent"], h["new_top"]),
-        ("W+Z+top", h["old_sum_persistent"], h["new_sum"]),
+        ("EW two-loop, W+Z", h["old_ew_persistent"], h["new_ew_full"], None),
+        ("Top-quark loop", h["old_top_persistent"], h["new_top"], h["old_top_persistent_grow"]),
+        ("W+Z+top", h["old_sum_persistent"], h["new_sum"], h["old_sum_persistent_grow"]),
     ]
-    fig, ax = plt.subplots(figsize=(6.6, 2.25))
+    fig, ax = plt.subplots(figsize=(6.6, 2.45))
     y = np.arange(len(groups))[::-1] * 1.0
     hgt = 0.34
-    for yi, (label, old, new) in zip(y, groups):
-        ax.barh(yi + hgt / 2 + 0.02, old, height=hgt, color=OLD, linewidth=0, left=1e-6)
-        ax.barh(yi - hgt / 2 - 0.02, new, height=hgt, color=NEW, linewidth=0, left=1e-6)
-        ax.text(old * 1.25, yi + hgt / 2 + 0.02, f"{fmt_sig(old, 3)} s", va="center", ha="left", color=INK, fontsize=7.5)
-        ratio = old / new
-        rtxt = f"{ratio / 1e6:.1f} million" if ratio >= 1e5 else f"{ratio:,.0f}"
-        ax.text(new * 1.25, yi - hgt / 2 - 0.02, f"{fmt_sig(new, 3)} s   ({rtxt} times fewer)",
-                va="center", ha="left", color=INK, fontsize=7.5)
+    x0 = 1e-6
+
+    def speedup(r):
+        return f"\u00d7{r / 1e6:.1f} million" if r >= 1e5 else f"\u00d7{r:,.0f}"
+
+    for yi, (label, old, new, grow) in zip(y, groups):
+        yo, yn = yi + hgt / 2 + 0.02, yi - hgt / 2 - 0.02
+        ax.barh(yo, old - x0, height=hgt, color=OLD, linewidth=0, left=x0)
+        ax.barh(yn, new - x0, height=hgt, color=NEW, linewidth=0, left=x0)
+        inside = f"{fmt_sig(old, 3)} s" + (" (reset grid)" if grow else "")
+        ax.text(x0 * 1.6, yo, inside, va="center", ha="left", color=INK, fontsize=7.5)
+        if grow:
+            ax.plot([grow, grow], [yo - hgt / 2, yo + hgt / 2], color=INK, linewidth=1.4, solid_capstyle="butt")
+            ax.text(old * 1.25, yo, f"growing grid \u2264 {fmt_sig(grow, 3)} s", va="center", ha="left",
+                    color=INK, fontsize=7)
+        txt = f"{fmt_sig(new, 3)} s   speed-up {speedup(old / new)}"
+        if grow:
+            txt += f" (\u2264 {speedup(grow / new)} with growing grid)"
+        ax.text(new * 1.25, yn, txt, va="center", ha="left", color=INK, fontsize=7.5)
     ax.set_xscale("log")
-    ax.set_xlim(1e-6, 3e4)
+    ax.set_xlim(x0, 3e4)
     ax.set_yticks(y)
     ax.set_yticklabels([g[0] for g in groups])
     ax.grid(axis="y", visible=False)
     ax.set_xlabel("CPU core-seconds per phase-space point (mean over the old Monte Carlo table)")
     from matplotlib.patches import Patch
+    from matplotlib.lines import Line2D
     ax.legend(handles=[Patch(color=OLD, label="old code (Mathematica, persistent kernel)"),
-                       Patch(color=NEW, label="pp_hj (provisional)")],
-              frameon=False, loc="lower left", bbox_to_anchor=(0.0, 1.0), ncol=2, borderaxespad=0.2)
+                       Patch(color=NEW, label="pp_hj (provisional)"),
+                       Line2D([], [], color=INK, marker="|", linestyle="none", markersize=9, markeredgewidth=1.4,
+                              label="old top loop, growing grid (\u2265 2.5\u00d7 cheaper)")],
+              frameon=False, loc="lower left", bbox_to_anchor=(0.0, 1.0), ncol=3, borderaxespad=0.2,
+              handlelength=1.4, columnspacing=1.2)
     ax.tick_params(axis="y", length=0)
     fig.tight_layout()
     save(fig, "timing_bars.svg")

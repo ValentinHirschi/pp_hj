@@ -1,188 +1,208 @@
 {
  "provenance": {
-  "table_full": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/table/final_legacy.tsv",
-  "table_full_log": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/table/final_legacy.log",
-  "table_tight": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/table/tight_legacy.tsv",
-  "table_tight_log": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/table/tight_legacy.log",
-  "table_shipped": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/table/shipped_random.tsv",
-  "table_shipped_log": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/table/shipped_random.log",
-  "table_superseded_log": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/table/full_legacy.log",
-  "worst_rows_log": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/table/worst_rows.log",
-  "bench_t1": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/bench/threads1.json",
-  "bench_t1_log": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/bench/threads1.log",
-  "bench_threads": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/bench/threads.json",
-  "bench_threads_log": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/bench/threads.log",
-  "bench_tol6": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/bench/tol6.json",
-  "bench_tol8": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/bench/tol8.json",
-  "bench_tol10": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/bench/tol10.json",
-  "bench_tol_log": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/bench/tolerances.log",
-  "bench_shipped": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/bench/shipped.json",
-  "bench_shipped_log": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/bench/shipped.log",
-  "cost_study": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/bench/cost_study.summary",
-  "calibration_log": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/calibration/cal300b.log",
-  "root6_log": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/oracle/compare_shipped.log",
-  "v_table_full_log": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/verify-ew2/table/full.log",
-  "v_table_tu": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/verify-ew2/table/tu3000.tsv",
-  "v_table_tu_log": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/verify-ew2/table/tu3000.log",
-  "v_shipped_tight_log": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/verify-ew2/table/shipped_tight.log",
-  "v_soft_log": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/verify-ew2/table/soft_1e-12.log",
-  "v_soft_tsv": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/verify-ew2/table/soft_1e-12.tsv",
-  "v_snapcheck": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/verify-ew2/probe_snapcheck2.log",
-  "v_oracle": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/verify-ew2/probe_oracle_legacy.log",
-  "v_round1": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/verify-ew2/round1_points.log",
-  "v_engine": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/verify-ew2/ew_engine_nocapture.log",
-  "v_cal100": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/verify-ew2/cal100.log",
-  "ref_summary": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/wt/docs/benchmarks/reference/summary.json",
-  "ref_mc200": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/wt/docs/benchmarks/reference/mc200.json",
-  "ref_startup": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/wt/docs/benchmarks/reference/kernel_startup.json",
-  "points_mc200": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/wt/docs/benchmarks/points/mc200.json",
-  "old_table": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/old_impl/higgsew_zip/aschweitzer-higgsew-b117233073e7/Results/cross_sections/MadFKS/sampling_points/processed_v3_fm_grid_30k.dat",
-  "core_tests": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/core/alltests3.log",
-  "core2_perf": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/core2/perf1.log",
-  "core2_stab": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/core2/stabfull.log",
-  "core2_all3": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/core2/all3.log",
-  "toploop_integ": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/toploop/integ.log",
-  "toploop_vorc": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/verify-toploop/v2/compare_oracle.txt",
-  "shipped_planar": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/wt/docs/data/cache/planar.pphj",
-  "shipped_nonplanar": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/wt/docs/data/cache/nonplanar.pphj",
-  "shipped_manifest": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/wt/docs/data/cache/MANIFEST.json",
-  "legacy_planar": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/cache/legacy_planar.pphj",
-  "legacy_nonplanar": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/cache/legacy_nonplanar.pphj",
-  "legacy_manifest": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/wt/docs/data/cache/LEGACY_MANIFEST.json",
-  "integral_systems": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/wt/docs/data/gg_hg/integral-systems.json",
-  "cargo_lock": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/wt/docs/Cargo.lock",
+  "table_full": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/table/final_legacy.tsv",
+  "table_full_log": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/table/final_legacy.log",
+  "table_tight": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/table/tight_legacy.tsv",
+  "table_tight_log": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/table/tight_legacy.log",
+  "table_shipped": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/table/shipped_random.tsv",
+  "table_shipped_log": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/table/shipped_random.log",
+  "table_superseded_log": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/table/full_legacy.log",
+  "worst_rows_log": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/table/worst_rows.log",
+  "bench_t1": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/bench/threads1.json",
+  "bench_t1_log": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/bench/threads1.log",
+  "bench_threads": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/bench/threads.json",
+  "bench_threads_log": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/bench/threads.log",
+  "bench_tol6": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/bench/tol6.json",
+  "bench_tol8": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/bench/tol8.json",
+  "bench_tol10": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/bench/tol10.json",
+  "bench_tol_log": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/bench/tolerances.log",
+  "bench_shipped": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/bench/shipped.json",
+  "bench_shipped_log": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/bench/shipped.log",
+  "cost_study": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/bench/cost_study.summary",
+  "calibration_log": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/calibration/cal300b.log",
+  "root6_log": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/oracle/compare_shipped.log",
+  "v_table_full_log": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/verify-ew2/table/full.log",
+  "v_table_tu": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/verify-ew2/table/tu3000.tsv",
+  "v_table_tu_log": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/verify-ew2/table/tu3000.log",
+  "v_shipped_tight_log": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/verify-ew2/table/shipped_tight.log",
+  "v_soft_log": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/verify-ew2/table/soft_1e-12.log",
+  "v_soft_tsv": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/verify-ew2/table/soft_1e-12.tsv",
+  "v_snapcheck": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/verify-ew2/probe_snapcheck2.log",
+  "v_oracle": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/verify-ew2/probe_oracle_legacy.log",
+  "v_round1": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/verify-ew2/round1_points.log",
+  "v_engine": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/verify-ew2/ew_engine_nocapture.log",
+  "v_cal100": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/verify-ew2/cal100.log",
+  "ref_summary": "benchmarks/reference/summary.json",
+  "ref_mc200": "benchmarks/reference/mc200.json",
+  "ref_startup": "benchmarks/reference/kernel_startup.json",
+  "points_mc200": "benchmarks/points/mc200.json",
+  "old_table": "$PP_HJ_WORKSPACE/SCRATCHPAD/old_impl/higgsew_zip/aschweitzer-higgsew-b117233073e7/Results/cross_sections/MadFKS/sampling_points/processed_v3_fm_grid_30k.dat",
+  "core_tests": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/core/alltests3.log",
+  "core2_perf": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/core2/perf1.log",
+  "core2_stab": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/core2/stabfull.log",
+  "core2_all3": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/core2/all3.log",
+  "toploop_integ": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/toploop/integ.log",
+  "toploop_vorc": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/verify-toploop/v2/compare_oracle.txt",
+  "shipped_planar": "data/cache/planar.pphj",
+  "shipped_nonplanar": "data/cache/nonplanar.pphj",
+  "shipped_manifest": "data/cache/MANIFEST.json",
+  "legacy_planar": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/cache/legacy_planar.pphj",
+  "legacy_nonplanar": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/cache/legacy_nonplanar.pphj",
+  "legacy_manifest": "data/cache/LEGACY_MANIFEST.json",
+  "integral_systems": "data/gg_hg/integral-systems.json",
+  "cargo_lock": "Cargo.lock",
   "meminfo": "/proc/meminfo",
   "cpuinfo": "/proc/cpuinfo"
  },
  "transcribed": {
   "verify_ew2_keeptu_unsnapped_max": {
    "value": 1.6e-07,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/integration/reports/verify_ew2.md:21"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/verify_ew2.md:21"
   },
   "verify_ew2_keepst_unsnapped_max": {
    "value": 0.14,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/integration/reports/verify_ew2.md:20"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/verify_ew2.md:20"
   },
   "verify_ew2_keepst_u_shift_gev2": {
    "value": 0.0023,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/integration/reports/verify_ew2.md:20"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/verify_ew2.md:20"
   },
   "verify_ew2_seeds_hard_points": {
    "value": 17,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/integration/reports/verify_ew2.md:17"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/verify_ew2.md:17"
   },
   "verify_ew2_seeds_max_dev": {
    "value": 1.6e-16,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/integration/reports/verify_ew2.md:17"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/verify_ew2.md:17"
   },
   "verify_ew2_seeds_max_ratio": {
    "value": 0.13,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/integration/reports/verify_ew2.md:17"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/verify_ew2.md:17"
   },
   "verify_ew2_budget_wall_max_s": {
    "value": 662,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/integration/reports/verify_ew2.md:128"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/verify_ew2.md:128"
   },
   "verify_ew2_budget_wall_min_s": {
    "value": 557,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/integration/reports/verify_ew2.md:128"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/verify_ew2.md:128"
   },
   "toploop_new_us": {
    "value": 218,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/integration/reports/impl_core2.md:180"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/impl_core2.md:180"
   },
   "params_first_ms_lo": {
    "value": 93,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/integration/reports/impl_core.md:286"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/impl_core.md:286"
   },
   "params_first_ms_hi": {
    "value": 205,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/integration/reports/impl_core.md:286"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/impl_core.md:286"
   },
   "toploop_old44_note": {
    "value": 44,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/integration/reports/impl_toploop.md:81"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/impl_toploop.md:81"
   },
   "toploop_mpfr_points": {
    "value": 29175,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/integration/reports/impl_toploop.md:140"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/impl_toploop.md:140"
   },
-  "coverage_fail_s_lo": {
+  "coverage_soft_fail_s_lo": {
+   "value": 0.3,
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/verify_ew2.md:123"
+  },
+  "coverage_soft_fail_s_hi": {
+   "value": 9.4,
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/verify_ew2.md:123"
+  },
+  "coverage_t_fail_s_lo": {
    "value": 11,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/integration/reports/verify_ew2.md:228"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/verify_ew2.md:123,228"
   },
-  "coverage_fail_s_hi": {
+  "coverage_t_fail_s_hi": {
    "value": 15,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/integration/reports/verify_ew2.md:228"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/verify_ew2.md:123,228"
+  },
+  "root6_surface_fail_s_lo": {
+   "value": 72,
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/verify_ew2.md:27,123,168"
+  },
+  "root6_surface_fail_s_hi": {
+   "value": 79,
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/verify_ew2.md:27,123,168"
+  },
+  "root6_surface_legacy_s": {
+   "value": 1.25,
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/verify_ew2.md:123"
   },
   "escalation_budget_s": {
    "value": 120,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/integration/reports/impl_ew2.md:125"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/impl_ew2.md:125"
   },
   "projection_coefficients": {
    "value": 2470,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/integration/reports/impl_ew2.md:11"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/impl_ew2.md:11"
   },
   "toploop_coefficients": {
    "value": 50,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/integration/reports/impl_toploop.md:4"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/impl_toploop.md:4"
   },
   "transports_per_boson": {
    "value": 7,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/integration/reports/impl_ew.md:2"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/impl_ew.md:2"
   },
   "interference_cosine_min": {
    "value": 0.9,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/integration/reports/impl_ew2.md:354"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/impl_ew2.md:354"
   },
   "kclass_cal_points_verifier": {
    "value": 200,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/integration/reports/verify_ew2.md:78"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/integration/reports/verify_ew2.md:78"
   },
   "review_dyson_bound": {
    "value": 61.0,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/rustflow4/reviews/pr34-gemini.md:6"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/rustflow4/reviews/pr34-gemini.md:6"
   },
   "review_true_growth": {
    "value": 75.67,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/rustflow4/reviews/pr34-gemini.md:6"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/rustflow4/reviews/pr34-gemini.md:6"
   },
   "review_componentwise": {
    "value": 111.0,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/rustflow4/reviews/pr34-gemini.md:6"
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/rustflow4/reviews/pr34-gemini.md:6"
   },
   "old_run_to_run_p10": {
    "value": 0.84,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/wt/docs/benchmarks/old_code/README.md:403"
+   "source": "benchmarks/old_code/README.md:403"
   },
   "old_run_to_run_p90": {
    "value": 1.14,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/wt/docs/benchmarks/old_code/README.md:403"
+   "source": "benchmarks/old_code/README.md:403"
   },
   "old_fresh_install_extra_wall_lo_s": {
    "value": 5,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/wt/docs/benchmarks/old_code/README.md:225-226"
+   "source": "benchmarks/old_code/README.md:225-226"
   },
   "old_fresh_install_extra_wall_hi_s": {
    "value": 6,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/wt/docs/benchmarks/old_code/README.md:225-226"
+   "source": "benchmarks/old_code/README.md:225-226"
   },
   "old_snap_tolerance": {
    "value": 0.0001,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/wt/docs/benchmarks/old_code/README.md:245"
+   "source": "benchmarks/old_code/README.md:245"
   },
   "old_kernel_rss_gb_lo": {
    "value": 2,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/wt/docs/benchmarks/old_code/README.md:374-375"
+   "source": "benchmarks/old_code/README.md:374-375"
   },
   "old_kernel_rss_gb_hi": {
    "value": 4,
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/wt/docs/benchmarks/old_code/README.md:374-375"
+   "source": "benchmarks/old_code/README.md:374-375"
   }
  },
  "ew_table_full": {
   "log": {
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/table/final_legacy.log",
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/table/final_legacy.log",
    "bank": "legacy",
    "rows": 29175,
    "threads": 14,
@@ -199,6 +219,7 @@
    "cpu_per_row": 0.2191,
    "wall_per_row": 0.0578,
    "peak_mb": 2815,
+   "peak_mib": 2684.5932006835938,
    "engine_cpu": {
     "median": 0.1146,
     "mean": 0.1923,
@@ -279,6 +300,25 @@
   "rows_over_1s": 150,
   "rows_over_10s": 34,
   "top300_cpu_share": 0.311053393819021,
+  "tail_threshold_s": 1.2,
+  "tail_rows": 125,
+  "tail_cpu_share": 0.28605626503713033,
+  "mean_without_tail": 0.13787318416523237,
+  "rows_over_3s": 41,
+  "over_3s_not_soft": [
+   {
+    "row": 1820,
+    "cpu": 8.4264,
+    "softness": 0.23490046201599732,
+    "min_tu_over_s": 2.2322341248432227e-07
+   },
+   {
+    "row": 25207,
+    "cpu": 3.0441000000000003,
+    "softness": 0.0008275593064109083,
+    "min_tu_over_s": 1.9885220149791394e-08
+   }
+  ],
   "worst": [
    {
     "row": 6634,
@@ -466,7 +506,7 @@
  ],
  "ew_table_tight": {
   "log": {
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/table/tight_legacy.log",
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/table/tight_legacy.log",
    "bank": "legacy",
    "rows": 2000,
    "threads": 14,
@@ -483,6 +523,7 @@
    "cpu_per_row": 0.8902,
    "wall_per_row": 0.4469,
    "peak_mb": 2952,
+   "peak_mib": 2815.24658203125,
    "engine_cpu": {
     "median": 0.1174,
     "mean": 0.3667,
@@ -538,7 +579,7 @@
  },
  "ew_table_shipped": {
   "log": {
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/table/shipped_random.log",
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/table/shipped_random.log",
    "bank": "shipped",
    "rows": 6000,
    "threads": 14,
@@ -555,6 +596,7 @@
    "cpu_per_row": 0.3414,
    "wall_per_row": 0.0323,
    "peak_mb": 1040,
+   "peak_mib": 991.8212890625,
    "engine_cpu": {
     "median": 0.251,
     "mean": 0.3275,
@@ -601,13 +643,14 @@
   "unmet": 0
  },
  "ew_table_superseded": {
-  "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/ew2/table/full_legacy.log",
+  "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/ew2/table/full_legacy.log",
   "rows": 29175,
   "wall_s": 784.5,
   "process_cpu_s": 5834.1,
   "cpu_per_row": 0.2,
   "wall_per_row": 0.0269,
   "peak_mb": 12627,
+  "peak_mib": 12042.045593261719,
   "threads": 16,
   "deviation": {
    "median": 1.67e-15,
@@ -615,10 +658,11 @@
    "p99": 1.49e-12,
    "max": 6.76e-08
   },
-  "failed_rows": 15
+  "failed_rows": 15,
+  "peak_gib": 11.759810149669647
  },
  "v_table_full": {
-  "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/verify-ew2/table/full.log",
+  "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/verify-ew2/table/full.log",
   "bank": "legacy",
   "rows": 29175,
   "threads": 12,
@@ -635,6 +679,7 @@
   "cpu_per_row": 0.1986,
   "wall_per_row": 0.0181,
   "peak_mb": 2114,
+  "peak_mib": 2016.0675048828125,
   "engine_cpu": {
    "median": 0.1036,
    "mean": 0.1826,
@@ -660,13 +705,14 @@
  },
  "v_table_tu": {
   "log": {
-   "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/verify-ew2/table/tu3000.log",
+   "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/verify-ew2/table/tu3000.log",
    "rows": 3000,
    "wall_s": 83.1,
    "process_cpu_s": 638.0,
    "cpu_per_row": 0.2127,
    "wall_per_row": 0.0277,
    "peak_mb": 1457,
+   "peak_mib": 1389.5034790039062,
    "deviation": {
     "median": 2.86e-08,
     "p90": 4.94e-07,
@@ -719,7 +765,7 @@
   ]
  ],
  "v_shipped": {
-  "source": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/verify-ew2/table/shipped_tight.log",
+  "source": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/verify-ew2/table/shipped_tight.log",
   "bank": "shipped",
   "rows": 6000,
   "threads": 14,
@@ -736,6 +782,7 @@
   "cpu_per_row": 0.3395,
   "wall_per_row": 0.0351,
   "peak_mb": 931,
+  "peak_mib": 887.8707885742188,
   "engine_cpu": {
    "median": 0.2484,
    "mean": 0.3256,
@@ -765,84 +812,108 @@
    "case": "W legacy",
    "keeptu": 1.63e-07,
    "keepst": 0.136,
-   "estimate": 8.3e-09
+   "estimate": 8.3e-09,
+   "unsnapped_rung": "KernelEscalated",
+   "unsnapped_cpu_s": 9.2
   },
   {
    "row": 1820,
    "case": "W default",
    "keeptu": 8.06e-10,
    "keepst": 0.00102,
-   "estimate": 7.2e-09
+   "estimate": 7.2e-09,
+   "unsnapped_rung": "KernelEscalated",
+   "unsnapped_cpu_s": 9.6
   },
   {
    "row": 1820,
    "case": "Z",
    "keeptu": 2.74e-09,
    "keepst": 0.0045,
-   "estimate": 1.1e-10
+   "estimate": 1.1e-10,
+   "unsnapped_rung": "KernelEscalated",
+   "unsnapped_cpu_s": 19.5
   },
   {
    "row": 2298,
    "case": "W legacy",
    "keeptu": 1.6e-07,
    "keepst": 0.0197,
-   "estimate": 4.1e-11
+   "estimate": 4.1e-11,
+   "unsnapped_rung": "Kernel",
+   "unsnapped_cpu_s": 0.8
   },
   {
    "row": 2298,
    "case": "W default",
    "keeptu": 7.92e-10,
    "keepst": 9.98e-05,
-   "estimate": 4.1e-11
+   "estimate": 4.1e-11,
+   "unsnapped_rung": "Kernel",
+   "unsnapped_cpu_s": 0.8
   },
   {
    "row": 2298,
    "case": "Z",
    "keeptu": 2.68e-09,
    "keepst": 0.000447,
-   "estimate": 7.5e-11
+   "estimate": 7.5e-11,
+   "unsnapped_rung": "Kernel",
+   "unsnapped_cpu_s": 0.8
   },
   {
    "row": 2776,
    "case": "W legacy",
    "keeptu": 1.65e-07,
    "keepst": 0.00298,
-   "estimate": 3.4e-12
+   "estimate": 3.4e-12,
+   "unsnapped_rung": "Kernel",
+   "unsnapped_cpu_s": 0.4
   },
   {
    "row": 2776,
    "case": "W default",
    "keeptu": 8.17e-10,
    "keepst": 1.55e-05,
-   "estimate": 1.4e-12
+   "estimate": 1.4e-12,
+   "unsnapped_rung": "Kernel",
+   "unsnapped_cpu_s": 0.4
   },
   {
    "row": 2776,
    "case": "Z",
    "keeptu": 2.79e-09,
    "keepst": 6.95e-05,
-   "estimate": 1.2e-11
+   "estimate": 1.2e-11,
+   "unsnapped_rung": "Kernel",
+   "unsnapped_cpu_s": 0.5
   },
   {
    "row": 1332,
    "case": "W legacy",
    "keeptu": 1.65e-07,
    "keepst": 0.00026,
-   "estimate": 1.1e-09
+   "estimate": 1.1e-09,
+   "unsnapped_rung": "Kernel",
+   "unsnapped_cpu_s": 0.5
   },
   {
    "row": 1332,
    "case": "W default",
    "keeptu": 8.18e-10,
    "keepst": 1.45e-06,
-   "estimate": 1.1e-09
+   "estimate": 1.1e-09,
+   "unsnapped_rung": "Kernel",
+   "unsnapped_cpu_s": 0.5
   },
   {
    "row": 1332,
    "case": "Z",
    "keeptu": 2.79e-09,
    "keepst": 6.45e-06,
-   "estimate": 2.3e-09
+   "estimate": 2.3e-09,
+   "unsnapped_rung": "Kernel",
+   "unsnapped_cpu_s": 0.5
   }
  ],
  "snap_summary": {
@@ -859,7 +930,31 @@
   "row1820_default_W": 8.06e-10,
   "row1820_default_Z": 2.74e-09,
   "row2298_Z_estimate": 7.5e-11,
-  "row2298_Z_snap": 2.68e-09
+  "row2298_Z_snap": 2.68e-09,
+  "unsnapped_cpu_other_rows": [
+   0.4,
+   0.8
+  ],
+  "keeptu_cpu_other_rows": [
+   0.4258,
+   0.7608
+  ],
+  "row1820_unsnapped_cpu": {
+   "W legacy": 9.2,
+   "W default": 9.6,
+   "Z": 19.5
+  },
+  "row1820_unsnapped_rung": [
+   "KernelEscalated"
+  ],
+  "row1820_keeptu_cpu": {
+   "W": 0.8755,
+   "Z": 7.2873
+  },
+  "row1820_keeptu_rung": {
+   "W": "Kernel",
+   "Z": "KernelEscalated"
+  }
  },
  "v_soft_1e12": {
   "rows": 18,
@@ -867,7 +962,28 @@
   "nine_min": 4.274e-13,
   "nine_max": 3.54e-11,
   "row21226": 1.732e-08,
-  "row6634": 6.826e-06
+  "row6634": 6.826e-06,
+  "row25222": 8.65e-09,
+  "row25222_err_z": 6.964e-09,
+  "row25222_met": false
+ },
+ "worst_check": {
+  "ranks": [
+   2,
+   3,
+   4,
+   5,
+   6,
+   7,
+   8,
+   9,
+   10,
+   12
+  ],
+  "ranks_text": "2\u201310 and 12",
+  "skipped_rank": 11,
+  "skipped_row": 25222,
+  "skipped_dev": 8.65e-09
  },
  "bench": {
   "t1": {
@@ -896,10 +1012,15 @@
    "escalated": 38,
    "estimates": 800,
    "peak_mb": 326,
-   "rss_before_mb": 240,
-   "rss_after_mb": 301,
+   "rss_before_mib": 240,
+   "rss_after_mib": 301,
+   "systems_wall_s": 0.624660564,
+   "kernels_wall_s": 0.021833020999999998,
+   "projection_wall_s": 6.769425441,
+   "index_wall_s": 0.26273650400000004,
    "projection_build_s": 6.769425441,
-   "load_wall_s": 7.81
+   "load_wall_s": 7.81,
+   "peak_mib": 310.7578125
   },
   "t16": {
    "bank": "legacy",
@@ -927,10 +1048,15 @@
    "escalated": 38,
    "estimates": 800,
    "peak_mb": 1260,
-   "rss_before_mb": 241,
-   "rss_after_mb": 1124,
+   "rss_before_mib": 241,
+   "rss_after_mib": 1124,
+   "systems_wall_s": 0.545866767,
+   "kernels_wall_s": 0.017147957000000002,
+   "projection_wall_s": 6.717814259,
+   "index_wall_s": 0.266459135,
    "projection_build_s": 6.717814259,
-   "load_wall_s": 7.68
+   "load_wall_s": 7.68,
+   "peak_mib": 1201.73828125
   },
   "t4": {
    "bank": "legacy",
@@ -958,10 +1084,16 @@
    "escalated": 38,
    "estimates": 800,
    "peak_mb": 1260,
-   "rss_before_mb": 1166,
-   "rss_after_mb": 1125,
+   "rss_before_mib": 1166,
+   "rss_after_mib": 1125,
+   "systems_wall_s": 0.5136808270000001,
+   "kernels_wall_s": 0.017072547,
+   "projection_wall_s": 1.4499999999999999e-06,
+   "index_wall_s": 0.266047345,
    "projection_build_s": 1.4499999999999999e-06,
-   "load_wall_s": 0.91
+   "load_wall_s": 0.91,
+   "peak_mib": 1201.73828125,
+   "peak_is_process_peak_after_16_threads": true
   },
   "tol6": {
    "bank": "legacy",
@@ -989,10 +1121,15 @@
    "escalated": 170,
    "estimates": 3000,
    "peak_mb": 1144,
-   "rss_before_mb": 244,
-   "rss_after_mb": 953,
+   "rss_before_mib": 244,
+   "rss_after_mib": 953,
+   "systems_wall_s": 0.513999427,
+   "kernels_wall_s": 0.017097527,
+   "projection_wall_s": 7.010281899,
+   "index_wall_s": 0.263908323,
    "projection_build_s": 7.010281899,
-   "load_wall_s": 7.93
+   "load_wall_s": 7.93,
+   "peak_mib": 1091.0859375
   },
   "tol8": {
    "bank": "legacy",
@@ -1020,10 +1157,15 @@
    "escalated": 170,
    "estimates": 3000,
    "peak_mb": 1374,
-   "rss_before_mb": 242,
-   "rss_after_mb": 1142,
+   "rss_before_mib": 242,
+   "rss_after_mib": 1142,
+   "systems_wall_s": 0.52796237,
+   "kernels_wall_s": 0.016892568,
+   "projection_wall_s": 6.656784911,
+   "index_wall_s": 0.26107685700000005,
    "projection_build_s": 6.656784911,
-   "load_wall_s": 7.6
+   "load_wall_s": 7.6,
+   "peak_mib": 1310.16015625
   },
   "tol10": {
    "bank": "legacy",
@@ -1051,10 +1193,15 @@
    "escalated": 170,
    "estimates": 3000,
    "peak_mb": 2131,
-   "rss_before_mb": 242,
-   "rss_after_mb": 1152,
+   "rss_before_mib": 242,
+   "rss_after_mib": 1152,
+   "systems_wall_s": 0.5534127160000001,
+   "kernels_wall_s": 0.016667438,
+   "projection_wall_s": 6.782873152,
+   "index_wall_s": 0.280079087,
    "projection_build_s": 6.782873152,
-   "load_wall_s": 7.76
+   "load_wall_s": 7.76,
+   "peak_mib": 2032.3984375000002
   },
   "shipped1500": {
    "bank": "shipped",
@@ -1082,10 +1229,15 @@
    "escalated": 170,
    "estimates": 3000,
    "peak_mb": 857,
-   "rss_before_mb": 214,
-   "rss_after_mb": 723,
+   "rss_before_mib": 214,
+   "rss_after_mib": 723,
+   "systems_wall_s": 0.519144441,
+   "kernels_wall_s": 0.018173157,
+   "projection_wall_s": 6.782004798,
+   "index_wall_s": 0.011283861999999999,
    "projection_build_s": 6.782004798,
-   "load_wall_s": 7.34
+   "load_wall_s": 7.34,
+   "peak_mib": 817.00390625
   },
   "load_1min": {
    "t1": [
@@ -1105,10 +1257,36 @@
     120.84
    ]
   },
+  "t1_wall_over_cpu": 1.0344488188976377,
   "speedup_4": 4.108678655199374,
   "speedup_16": 15.231884057971014,
   "tol8_over_tol6": 1.2823228634039445,
   "tol10_over_tol6": 3.196128560993426
+ },
+ "bench_samples": {
+  "t1_400": {
+   "n": 400,
+   "seed": 21,
+   "engine_mean_in_full_run": 0.1349475,
+   "engine_max_in_full_run": 1.0615,
+   "tail_rows": 0,
+   "process_cpu_below_full": 0.42035600182565036
+  },
+  "tol6_1500": {
+   "n": 1500,
+   "seed": 41,
+   "engine_mean_in_full_run": 0.1799028666666667,
+   "engine_max_in_full_run": 43.3112,
+   "tail_rows": 4
+  },
+  "shipped_6000": {
+   "n": 6000,
+   "seed": 23,
+   "engine_mean_in_full_run": 0.20836753333333335,
+   "engine_max_in_full_run": 92.3363,
+   "tail_rows": 28
+  },
+  "full_engine_mean": 0.19228751670951158
  },
  "cost_study": {
   "transports": 5040,
@@ -1290,7 +1468,8 @@
   "soft_gram_vs_precise": 7.2e-16,
   "soft_old_vs_precise": 1.47e-15,
   "t10_max_component": 7.71e-15,
-  "collinear_max_component": 4.87e-12
+  "collinear_max_component": 4.87e-12,
+  "all_max": 4.87e-12
  },
  "v_root6": {
   "points": 8,
@@ -1298,7 +1477,10 @@
   "regular_max_component": 2.89e-15,
   "regular_max_gram": 1.08e-15,
   "q3_gram": 2.2e-14,
-  "q6_gram": 7.14e-12
+  "q6_gram": 7.14e-12,
+  "q6_max_component": 0.000675,
+  "q6_max_component_z": 0.000358,
+  "all_max_component": 0.000675
  },
  "round1": {
   "evaluations": 26,
@@ -3962,7 +4144,10 @@
   "peak_kb_t1": 43872,
   "peak_kb_t16": 97452,
   "peak_kb_t16_min": 63260,
-  "load": 174.8
+  "load": 174.8,
+  "peak_mib_t1": 42.84375,
+  "peak_mib_t16": 95.16796875,
+  "peak_mib_t16_min": 61.77734375
  },
  "toploop_stab": {
   "default_median": 3.43e-14,
@@ -4018,6 +4203,8 @@
    "nonplanar": 1177
   },
   "legacy_bytes": 395335491,
+  "shipped_mib": 14.197761535644531,
+  "legacy_mib": 377.0213041305542,
   "legacy_records": {
    "planar": 32689,
    "nonplanar": 32687
@@ -4058,15 +4245,21 @@
   "new_ew_shipped": 0.3414,
   "new_ew_t1": 0.127,
   "new_ew_t1_wall": 0.1314,
-  "new_top": 2.232e-05,
+  "new_ew_one_core_estimate": 0.2191,
+  "new_top": 2.296e-05,
+  "new_top_provider_wall": 2.232e-05,
   "speedup_ew_persistent": 200.9028746719169,
   "speedup_ew_syscall": 241.95074355983522,
   "speedup_ew_persistent_shipped": 128.93327428417396,
-  "speedup_ew_t1": 346.5970066190314,
-  "speedup_top_persistent": 2199569.7975309663,
+  "speedup_top_persistent": 2138257.747425574,
   "old_sum_persistent": 93.11221772150816,
-  "new_sum": 0.21912231999999998,
-  "speedup_sum": 424.93260258246704
+  "new_sum": 0.21912295999999998,
+  "old_top_grow_ratio": 2.503476439506984,
+  "old_top_persistent_grow": 19.610489280482085,
+  "old_sum_persistent_grow": 63.62830912109907,
+  "speedup_sum": 424.9313614671332,
+  "speedup_sum_grow": 290.3771887761058,
+  "speedup_top_grow": 854115.3867805786
  },
  "ranges": {
   "new_load_1min": [
@@ -4078,20 +4271,20 @@
    7.647239605
   ],
   "systems_s": [
-   0.530904453,
+   0.5136808270000001,
    0.651107105
   ],
   "kernels_s": [
-   0.017464817,
-   0.020150355000000002
+   0.016667438,
+   0.021833020999999998
   ],
   "index_legacy_s": [
-   0.269118616,
+   0.26107685700000005,
    0.32339013899999997
   ],
   "index_shipped_s": [
    0.010053732999999999,
-   0.010197822
+   0.011283861999999999
   ],
   "load_total_s": [
    7.32,
