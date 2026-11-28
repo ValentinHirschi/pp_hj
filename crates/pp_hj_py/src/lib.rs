@@ -7,15 +7,16 @@ use std::sync::RwLock;
 
 use numpy::{AllowTypeChange, Complex64, PyArray1, PyArrayLike1, PyArrayLikeDyn, PyArrayMethods};
 use pyo3::create_exception;
-use pyo3::exceptions::{PyException, PyOSError, PyValueError};
+use pyo3::exceptions::{PyException, PyOSError, PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList, PyString};
+use pyo3::sync::PyOnceLock;
+use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple, PyType};
 
 use pp_hj::cache::{
     AppendReport, BankStats, LoadReport, SaveReport, VerifyReport, family_name, format_rational,
     parse_family,
 };
-use pp_hj::calculator::madgraph::{check_point, parse_param_card};
+use pp_hj::calculator::madgraph::{CHECK_SQRT_S, check_point, parse_param_card};
 use pp_hj::calculator::{
     self, Calculator, GgHOptions, GgHPiece, NamedTerm, Points, licence_status,
 };
@@ -23,6 +24,7 @@ use pp_hj::ew::engine::SnapConvention;
 use pp_hj::ggh::{EpsOrder, EwBosons, EwLoops};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
 use pp_hj::params::{Parameters, SmInputs, decimal, decimal_from_f64};
+use pp_hj::symbolic_guard;
 use pp_hj::tensor::HelicityConfiguration;
 use pp_hj::{Contribution, Error};
 
@@ -57,9 +59,45 @@ create_exception!(
     "The feature or parameter range is not implemented."
 );
 
+/// `pp_hj.LicenceError`, a subclass of `UnsupportedError` and `RuntimeError` created when
+/// the module is initialised.
+static LICENCE_ERROR: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+
+const LICENCE_ERROR_DOC: &str = "Symbolica is not licensed (SYMBOLICA_LICENSE is not set) and this \
+thread may not use its symbolic kernel: without a licence one thread per user may, and pp_hj \
+refuses other threads (and, on Linux, other processes of the same user) instead of letting \
+Symbolica abort the process. Deriving Parameters, building a Calculator (unless it is given \
+derived Parameters) and every electroweak evaluation need it; HEFT and top-loop evaluations do \
+not. The first thread that needs it owns it until that thread exits. A licence is free for one \
+core; for multicore use request a trial licence at https://symbolica.io.";
+
+fn create_licence_error(py: Python<'_>) -> PyResult<Bound<'_, PyType>> {
+    let bases = PyTuple::new(
+        py,
+        [
+            py.get_type::<UnsupportedError>().into_any(),
+            py.get_type::<PyRuntimeError>().into_any(),
+        ],
+    )?;
+    let namespace = PyDict::new(py);
+    namespace.set_item("__doc__", LICENCE_ERROR_DOC)?;
+    namespace.set_item("__module__", "pp_hj")?;
+    let class =
+        py.import("builtins")?
+            .getattr("type")?
+            .call1(("LicenceError", bases, namespace))?;
+    Ok(class.cast_into::<PyType>()?)
+}
+
 /// Map a `pp_hj` error to a Python exception.
 fn to_py(error: Error) -> PyErr {
     let message = error.to_string();
+    if symbolic_guard::is_licence_error(&error) {
+        return Python::attach(|py| match LICENCE_ERROR.get(py) {
+            Some(class) => PyErr::from_type(class.bind(py).clone(), message),
+            None => UnsupportedError::new_err(message),
+        });
+    }
     match error {
         Error::InvalidInput(_) => PyValueError::new_err(message),
         Error::Kinematics(_) => KinematicsError::new_err(message),
@@ -268,6 +306,11 @@ fn helicity_of(value: Option<&Bound<'_, PyAny>>) -> PyResult<HelicitySelection> 
     if value.is_none() {
         return Ok(HelicitySelection::Summed);
     }
+    if value.is_instance_of::<PyBool>() {
+        return Err(PyValueError::new_err(
+            "helicity must be None, an index 0..7, a tuple (l1, l2, l4) or a pattern such as '+-+', not a bool",
+        ));
+    }
     let configuration = if let Ok(index) = value.extract::<usize>() {
         HelicityConfiguration::from_index(index).py_err()?
     } else if let Ok(text) = value.cast::<PyString>() {
@@ -301,6 +344,31 @@ fn helicity_of(value: Option<&Bound<'_, PyAny>>) -> PyResult<HelicitySelection> 
     Ok(HelicitySelection::Configuration(configuration))
 }
 
+/// Reject input that numpy would cast to binary64 with a loss of meaning: booleans and
+/// complex numbers (numpy only warns when it drops an imaginary part).
+fn require_real(value: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
+    if value.is_instance_of::<PyBool>() {
+        return Err(PyValueError::new_err(format!(
+            "{name} must be real numbers, got a bool"
+        )));
+    }
+    let numpy = value.py().import("numpy")?;
+    let Ok(array) = numpy.call_method1("asarray", (value,)) else {
+        // Not convertible at all: the extraction reports it.
+        return Ok(());
+    };
+    let kind: String = array.getattr("dtype")?.getattr("kind")?.extract()?;
+    match kind.as_str() {
+        "c" => Err(PyValueError::new_err(format!(
+            "{name} must be real numbers, got complex values"
+        ))),
+        "b" => Err(PyValueError::new_err(format!(
+            "{name} must be real numbers, got booleans"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// The strong coupling: None (reference), a number, or one value per point.
 enum Coupling {
     Reference,
@@ -314,6 +382,7 @@ impl Coupling {
             None => Ok(Coupling::Reference),
             Some(value) if value.is_none() => Ok(Coupling::Reference),
             Some(value) => {
+                require_real(value, "alpha_s")?;
                 if let Ok(number) = value.extract::<f64>() {
                     return Ok(Coupling::Constant(number));
                 }
@@ -340,6 +409,7 @@ fn vector(value: Option<&Bound<'_, PyAny>>, name: &str) -> PyResult<Option<Vec<f
         None => Ok(None),
         Some(value) if value.is_none() => Ok(None),
         Some(value) => {
+            require_real(value, name)?;
             if let Ok(number) = value.extract::<f64>() {
                 return Ok(Some(vec![number]));
             }
@@ -353,6 +423,7 @@ fn vector(value: Option<&Bound<'_, PyAny>>, name: &str) -> PyResult<Option<Vec<f
 
 /// Momenta in MadGraph order, shape (n, 4, 4), (n, 16), (4, 4) or (16,).
 fn momentum_rows(momenta: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
+    require_real(momenta, "momenta")?;
     let array: PyArrayLikeDyn<'_, f64, AllowTypeChange> = momenta.extract().map_err(|_| {
         PyValueError::new_err("momenta must be an array of shape (n, 4, 4) or (n, 16)")
     })?;
@@ -470,6 +541,12 @@ fn verify_report<'py>(py: Python<'py>, report: &VerifyReport) -> PyResult<Bound<
 ///
 /// The electroweak engine (about 7 s to build once per process) and the point bank are
 /// created on the first evaluation that needs an electroweak amplitude.
+///
+/// Without a Symbolica licence, building a calculator (unless it is given derived
+/// Parameters) and every electroweak evaluation must happen on the one thread that owns
+/// Symbolica in this process: the first thread that needed it, until that thread exits.
+/// Other threads get ``LicenceError`` instead of an abort; HEFT and top-loop evaluations
+/// work on any thread.
 #[pyclass(frozen, name = "Calculator", module = "pp_hj")]
 struct PyCalculator {
     inner: RwLock<Calculator>,
@@ -515,16 +592,17 @@ impl PyCalculator {
         }
         match snap_convention {
             None => {}
+            Some("exact") => builder = builder.snap_convention(SnapConvention::Exact),
             Some("keep_tu") => builder = builder.snap_convention(SnapConvention::KeepTU),
             Some("keep_st") => builder = builder.snap_convention(SnapConvention::KeepST),
             Some(other) => {
                 return Err(PyValueError::new_err(format!(
-                    "snap_convention must be 'keep_tu' or 'keep_st', got '{other}'"
+                    "snap_convention must be 'exact', 'keep_tu' or 'keep_st', got '{other}'"
                 )));
             }
         }
-        // Parameters are derived symbolically on this thread, which an unlicensed
-        // Symbolica then requires for every later symbolic operation.
+        // Parameters are derived symbolically on this thread (without a licence it must
+        // be the thread that owns Symbolica in this process; LicenceError otherwise).
         let calculator = builder.build().py_err()?;
         Ok(Self {
             inner: RwLock::new(calculator),
@@ -574,8 +652,8 @@ impl PyCalculator {
             t.as_ref(),
             u.as_ref(),
         )?;
-        // Releasing the GIL keeps the evaluation on this thread, which an unlicensed
-        // Symbolica requires for the electroweak engine.
+        // Releasing the GIL keeps the evaluation on this thread (without a licence the
+        // electroweak engine must run on the thread that owns Symbolica).
         let result = PyDict::new(py);
         if !detailed {
             let values = py
@@ -616,7 +694,12 @@ impl PyCalculator {
     /// The form factors F1..F4 of one contribution (``"heft"``, ``"top"``, ``"w"``,
     /// ``"z"``) in the old scripts' normalisation, with the provider's estimate of the
     /// amplitude's relative error. Returns ``values`` (complex, shape (n, 4)),
-    /// ``relative_errors``, ``failures`` and ``tolerance``.
+    /// ``relative_errors``, ``snapping_shifts``, ``failures`` and ``tolerance``. With a
+    /// snapping convention (``legacy=True``, ``snap_convention="keep_st"`` or
+    /// ``"keep_tu"``) the snapped point is the target of ``relative_errors``, and
+    /// ``snapping_shifts`` bounds the relative change of the amplitude from the snapped
+    /// point to the requested masses, for information (0 without snapping, NaN at
+    /// failures).
     #[pyo3(signature = (contribution, momenta=None, *, s=None, t=None, u=None, tolerance=None))]
     #[allow(clippy::too_many_arguments)]
     fn form_factors<'py>(
@@ -650,6 +733,7 @@ impl PyCalculator {
         let result = PyDict::new(py);
         result.set_item("values", PyArray1::from_vec(py, flat).reshape([n, 4])?)?;
         result.set_item("relative_errors", array(py, evaluation.relative_errors))?;
+        result.set_item("snapping_shifts", array(py, evaluation.snapping_shifts))?;
         result.set_item("failures", evaluation.failures)?;
         result.set_item("tolerance", evaluation.tolerance)?;
         Ok(result)
@@ -657,8 +741,11 @@ impl PyCalculator {
 
     /// The colour-stripped complex helicity amplitudes A(l1, l2, l4) of the coherent sum
     /// of ``contributions`` (names as in ``form_factors``), shape (n, 8), configurations
-    /// in MadGraph order (---, --+, -+-, -++, +--, +-+, ++-, +++), HELAS phases.
-    /// ``(24/256) |A|^2`` is the per-helicity value of ``evaluate``.
+    /// in MadGraph order (---, --+, -+-, -++, +--, +-+, ++-, +++), HELAS phases. The
+    /// eight ``(24/256) |A|^2`` add up to the helicity sum, which meets the precision
+    /// target; a configuration is accurate to about the target times that sum (a strongly
+    /// suppressed one evaluated with ``evaluate(helicity=...)`` gets more precise form
+    /// factors and can differ much more relative to its own value).
     #[pyo3(signature = (contributions, momenta, *, alpha_s=None))]
     fn helicity_amplitudes<'py>(
         &self,
@@ -881,6 +968,17 @@ impl PyCalculator {
         self.read().licensed()
     }
 
+    /// The electroweak snapping convention: ``"exact"`` (default), ``"keep_tu"`` or
+    /// ``"keep_st"`` (legacy mode).
+    #[getter]
+    fn snap_convention(&self) -> &'static str {
+        match self.read().engine_options().snap_convention {
+            SnapConvention::Exact => "exact",
+            SnapConvention::KeepTU => "keep_tu",
+            SnapConvention::KeepST => "keep_st",
+        }
+    }
+
     /// Whether the electroweak engine has been built.
     #[getter]
     fn ew_ready(&self) -> bool {
@@ -945,8 +1043,10 @@ fn version() -> &'static str {
 }
 
 /// Whether Symbolica runs licensed: ``{"licensed": bool, "max_threads": int | None,
-/// "summary": str}`` (``max_threads`` is the number of threads the electroweak engine
-/// may use, None for any number).
+/// "summary": str, "usable_here": bool}`` (``max_threads`` is the number of threads the
+/// electroweak engine may use, None for any number; ``usable_here`` whether the calling
+/// thread may do symbolic work now: always with a licence, without one when it owns
+/// Symbolica in this process or nobody does).
 #[pyfunction]
 fn licence_status_dict(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let status = licence_status();
@@ -954,6 +1054,7 @@ fn licence_status_dict(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     dict.set_item("licensed", status.licensed)?;
     dict.set_item("max_threads", status.max_threads)?;
     dict.set_item("summary", status.summary)?;
+    dict.set_item("usable_here", symbolic_guard::usable_here())?;
     Ok(dict)
 }
 
@@ -979,10 +1080,17 @@ fn term_name(text: &str) -> PyResult<String> {
 }
 
 /// The phase-space point of MadGraph's standalone check program (RAMBO at sqrt(s) =
-/// 1000 GeV with the RANMAR seeds 1802, 9373), shape (4, 4), MadGraph order.
+/// 1000 GeV with the RANMAR seeds 1802, 9373), shape (4, 4), MadGraph order. ``mh``
+/// must satisfy 0 <= mh < 1000 GeV (ValueError otherwise).
 #[pyfunction]
 #[pyo3(signature = (mh=125.09))]
 fn check_momenta(py: Python<'_>, mh: f64) -> PyResult<Bound<'_, PyAny>> {
+    if !(mh.is_finite() && (0.0..CHECK_SQRT_S).contains(&mh)) {
+        return Err(PyValueError::new_err(format!(
+            "the Higgs mass must satisfy 0 <= mh < {CHECK_SQRT_S} GeV (the check point's \
+             sqrt(s)), got {mh}"
+        )));
+    }
     let rows = check_point(mh).momenta.concat();
     Ok(PyArray1::from_vec(py, rows).reshape([4, 4])?.into_any())
 }
@@ -1033,6 +1141,9 @@ fn _pp_hj(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("CacheError", py.get_type::<CacheError>())?;
     m.add("AccuracyError", py.get_type::<AccuracyError>())?;
     m.add("UnsupportedError", py.get_type::<UnsupportedError>())?;
+    let licence_error =
+        LICENCE_ERROR.get_or_try_init(py, || create_licence_error(py).map(Bound::unbind))?;
+    m.add("LicenceError", licence_error.bind(py))?;
     m.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

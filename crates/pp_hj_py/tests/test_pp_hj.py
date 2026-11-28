@@ -27,8 +27,12 @@ def relative(value, reference):
 def test_module_helpers():
     assert pp_hj.__version__ == pp_hj.version() == "0.1.0"
     status = pp_hj.licence_status()
-    assert set(status) == {"licensed", "max_threads", "summary"}
+    assert set(status) == {"licensed", "max_threads", "summary", "usable_here"}
     assert status["max_threads"] in (None, 1)
+    assert status["usable_here"]
+    assert issubclass(pp_hj.LicenceError, pp_hj.UnsupportedError)
+    assert issubclass(pp_hj.LicenceError, RuntimeError)
+    assert pp_hj.LicenceError.__module__ == "pp_hj"
     names = {entry["name"]: entry for entry in pp_hj.terms()}
     assert names["2Re(EW HEFT*)"]["orders"] == "GGGHEW^2==1 GGGHEFT^2==1"
     assert names["|EW|^2"]["identifier"] == "ew2"
@@ -104,7 +108,12 @@ def test_form_factors(legacy):
     reference = np.array(old_w[:4]) + 1j * np.array(old_w[4:])
     assert np.max(np.abs(values[0] - reference)) < 1e-12 * np.max(np.abs(old_w))
     assert out["relative_errors"][0] <= 1e-13
+    # Legacy mode snaps the mass ratio on purpose: the estimate refers to the snapped
+    # point, and the shift to the requested masses is reported apart.
+    assert legacy.snap_convention == "keep_st"
+    assert 1e-10 < out["snapping_shifts"][0] < 1e-4
     heft = legacy.form_factors("heft", s=[S, 4e5], t=[T, -1e5])
+    assert heft["snapping_shifts"].tolist() == [0.0, 0.0]
     assert heft["values"].shape == (2, 4)
     assert relative(heft["values"][0, 0].real, -4.0 / T) < 1e-15
 
@@ -197,11 +206,39 @@ def test_errors(default):
         pp_hj.Calculator(threads=0)
     with pytest.raises(ValueError):
         pp_hj.Calculator(precision_target=-1.0)
+    with pytest.raises(ValueError):
+        pp_hj.Calculator(snap_convention="other")
+    assert pp_hj.Calculator(default.parameters, snap_convention="exact").snap_convention == "exact"
+    assert default.snap_convention == "exact"
     # The electroweak quantities need a bank.
     no_bank = pp_hj.Calculator(default_banks=False)
     with pytest.raises(ValueError):
         no_bank.evaluate(s=[S], t=[T], terms=["ew2"])
     assert not no_bank.ew_ready
+
+
+def test_inputs_must_be_real(default):
+    momenta = pp_hj.check_momenta()
+    with pytest.raises(ValueError, match="complex"):
+        default.evaluate(momenta.astype(np.complex128), terms=["heft2"])
+    with pytest.raises(ValueError, match="bool"):
+        default.evaluate(np.ones((4, 4), dtype=bool), terms=["heft2"])
+    with pytest.raises(ValueError, match="complex"):
+        default.evaluate(s=np.array([S + 0j]), t=[T], terms=["heft2"])
+    with pytest.raises(ValueError, match="bool"):
+        default.evaluate(s=True, t=[T], terms=["heft2"])
+    with pytest.raises(ValueError, match="complex"):
+        default.evaluate(s=[S], t=[T], terms=["heft2"], alpha_s=[0.1 + 0j])
+    with pytest.raises(ValueError, match="bool"):
+        default.evaluate(s=[S], t=[T], terms=["heft2"], helicity=True)
+    # Integers are fine (and helicity 1 is the configuration --+).
+    by_int = default.evaluate(s=[int(S)], t=[T], terms=["heft2"], helicity=1)["heft2"]
+    by_pattern = default.evaluate(s=[S], t=[T], terms=["heft2"], helicity="--+")["heft2"]
+    assert by_int == by_pattern
+    for mh in (1000.0, 2000.0, -1.0, float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            pp_hj.check_momenta(mh)
+    assert np.all(np.isfinite(pp_hj.check_momenta(999.0)))
 
 
 def test_lazy_electroweak_engine():
@@ -260,6 +297,7 @@ def child_result(result):
 
 
 def test_threads_without_a_licence_fall_back_to_one_electroweak_thread():
+    # A private lock directory: independent of this process's own Symbolica use.
     unlicensed = child_result(run_python(UNLICENSED_CHILD, unlicensed_environment()))
     print(json.dumps(unlicensed, indent=1))
     assert not unlicensed["licensed"]
