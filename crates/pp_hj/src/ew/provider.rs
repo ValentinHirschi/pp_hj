@@ -25,14 +25,17 @@
 //! with [`EwPoint::from_invariants`] (the batch's `t` and `u` are kept, so soft and
 //! collinear points are not degraded by `u = mH^2 - s - t`), snapping `mH^2 / mV^2` to the
 //! nearest stored ratio within [`EngineOptions::mass_ratio_tolerance`] and transporting in
-//! `b` otherwise.
+//! `b` otherwise. [`SnapConvention::KeepST`] instead keeps `s` and `t` as the old code
+//! did ([`EwPoint::from_rationals`]).
 //!
 //! [`MatrixElement`]: crate::matrix_element::MatrixElement
 
 use std::path::Path;
 use std::sync::Arc;
 
-use super::engine::{EngineOptions, EwEngine, EwEstimate};
+use symbolica::domains::rational::Rational;
+
+use super::engine::{EngineOptions, EwEngine, EwEstimate, SnapConvention};
 use super::transport::EwPoint;
 use crate::cache::{PointBank, default_bank_dir};
 use crate::kinematics::KinematicsBatch;
@@ -146,11 +149,26 @@ impl EwProvider {
             ));
         }
         let tolerance = self.engine.options().mass_ratio_tolerance;
+        let convention = self.engine.options().snap_convention;
         Ok((0..batch.len())
-            .map(|i| {
-                EwPoint::from_invariants(
+            .map(|i| match convention {
+                SnapConvention::KeepTU => EwPoint::from_invariants(
                     batch.s[i], batch.t[i], batch.u[i], batch.mh2, mv2, tolerance,
-                )
+                ),
+                SnapConvention::KeepST => {
+                    let exact = |name: &str, value: f64| {
+                        Rational::try_from(value).map_err(|_| {
+                            Error::InvalidInput(format!("{name} = {value} is not finite"))
+                        })
+                    };
+                    EwPoint::from_rationals(
+                        exact("s", batch.s[i])?,
+                        exact("t", batch.t[i])?,
+                        exact("mH^2", batch.mh2)?,
+                        exact("mV^2", mv2)?,
+                        tolerance,
+                    )
+                }
             })
             .collect())
     }

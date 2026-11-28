@@ -71,6 +71,9 @@ use crate::{Error, Result};
 
 pub use super::cell::transport_cost;
 
+/// Decimal digits plus guard digits that select RustFlow's double-double kernel.
+const DOUBLE_DOUBLE_DIGITS: u32 = 27;
+
 /// Points per worker thread in one chunk of a batch.
 const CHUNK_PER_THREAD: usize = 8;
 /// Smallest chunk of a batch.
@@ -106,6 +109,22 @@ impl KernelSettings {
     }
 }
 
+/// Which two invariants a point keeps exactly when its mass ratio is snapped to a stored
+/// one (the third follows from `s + t + u = b mV^2` with the snapped `b`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SnapConvention {
+    /// Keep `t` and `u`; `s` absorbs the shift (relative `1e-11` for the default
+    /// masses). The small invariants of soft and collinear points stay as given.
+    #[default]
+    KeepTU,
+    /// Keep `s` and `t`; `u` absorbs the shift `(b_snapped - b) mV^2`, the old code's
+    /// convention. With the legacy parameter card, whose `mH^2 / mW^2` lies `1.5e-7`
+    /// (relative) from the stored ratio, that is `2.3e-3` GeV^2, i.e. a relative change
+    /// of `1e-6` of the form factors near threshold where `|u|` is a few hundred GeV^2.
+    /// Use it to reproduce old numbers.
+    KeepST,
+}
+
 /// Growth of the bank by the engine's own results.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WriteBack {
@@ -139,10 +158,21 @@ pub struct EngineOptions {
     /// Worker threads (1: everything on the calling thread). Clamped to 1 without a
     /// Symbolica licence.
     pub threads: usize,
-    /// The production rung: double-double kernel.
+    /// The production rung: double-double kernel. Its `digits` is a minimum: the digits
+    /// requested for a target are `max(digits, ceil(-log10 tolerance) + kernel_margin)`
+    /// over the points that need the target, capped so that `digits + guard_digits`
+    /// stays within double-double (27). A tight local budget makes the kernel restart in
+    /// MPFR near singular surfaces (25 to 50 times slower), so the production budget
+    /// follows the tolerance instead of being fixed high.
     pub kernel: KernelSettings,
-    /// The escalation rung: MPFR kernel. Its `digits` is the most that is requested;
-    /// fewer are requested when they suffice, and never more than the source holds.
+    /// Decimal digits requested from the masters beyond the tolerance: they cover the
+    /// cancellation of the projection (typically 4 to 6 digits, up to 20 near
+    /// threshold, where the escalation takes over).
+    pub kernel_margin: u32,
+    /// The escalation rung: kernel at more digits, in double-double while `digits +
+    /// 6 <= 27` and in MPFR (with this rung's guard digits) beyond. Its `digits` is the
+    /// most that is requested; fewer are requested when they suffice, and never more
+    /// than the source holds.
     pub escalation: KernelSettings,
     /// Stored boundaries tried per target and rung before giving up on that rung.
     pub candidates: usize,
@@ -152,7 +182,14 @@ pub struct EngineOptions {
     pub prefer_same_mass_ratio: bool,
     /// Converted boundaries kept in memory.
     pub memo_capacity: usize,
-    /// MPFR bits of an escalated projection (doubled once more if still not enough).
+    /// Take the verified digits of a stored record as what its own per-coefficient error
+    /// estimates support (`floor(-log10(largest error))`, capped by its precision) when
+    /// that exceeds its claim. The converted legacy records claim 24 digits (a cap of
+    /// the conversion) while their stored errors, the old code's estimates, support 25
+    /// to 28; the kernel otherwise propagates a floor of `10^-24` from every source.
+    pub trust_stored_errors: bool,
+    /// MPFR bits of an escalated projection (doubled, up to four times this, while the
+    /// projection's rounding still dominates).
     pub projection_bits: u32,
     /// Use RustFlow's checked transport as the last rung.
     pub checked_fallback: bool,
@@ -164,6 +201,9 @@ pub struct EngineOptions {
     /// A requested `mH^2 / mV^2` within this absolute distance of a stored ratio is
     /// replaced by the nearest one (see [`super::transport::snap_mass_ratio`]).
     pub mass_ratio_tolerance: f64,
+    /// Which invariants a snapped point keeps (used by the provider when it builds
+    /// points from a batch).
+    pub snap_convention: SnapConvention,
     /// [`crate::matrix_element::FormFactorProvider::form_factors`] fails when a point
     /// misses the tolerance (`true`) or returns the best value (`false`).
     pub strict: bool,
@@ -175,11 +215,12 @@ impl Default for EngineOptions {
             tolerance: 1e-6,
             threads: 1,
             kernel: KernelSettings {
-                digits: 16,
-                guard_digits: 8,
+                digits: 12,
+                guard_digits: 6,
                 series_order: 48,
-                max_steps: 200,
+                max_steps: 300,
             },
+            kernel_margin: 6,
             escalation: KernelSettings {
                 digits: 30,
                 guard_digits: 10,
@@ -187,10 +228,11 @@ impl Default for EngineOptions {
                 max_steps: 400,
             },
             candidates: 3,
-            max_cost: 3.0,
+            max_cost: 8.0,
             prefer_same_mass_ratio: true,
             memo_capacity: 1024,
-            projection_bits: 256,
+            trust_stored_errors: true,
+            projection_bits: 128,
             checked_fallback: true,
             checked: EwOptions {
                 insert_results: false,
@@ -200,6 +242,7 @@ impl Default for EngineOptions {
             },
             write_back: None,
             mass_ratio_tolerance: 1e-6,
+            snap_convention: SnapConvention::KeepTU,
             strict: true,
         }
     }
@@ -212,8 +255,8 @@ pub enum Rung {
     Hit,
     /// Double-double kernel ([`EngineOptions::kernel`]).
     Kernel,
-    /// MPFR kernel ([`EngineOptions::escalation`]).
-    KernelMultiple,
+    /// Kernel at more digits, double-double or MPFR ([`EngineOptions::escalation`]).
+    KernelEscalated,
     /// RustFlow's checked transport.
     Checked,
 }
@@ -735,7 +778,7 @@ impl EwEngine {
         };
         let mut admissible = 0usize;
         for (id, info) in group.infos.iter().enumerate() {
-            if info.verified_digits < digits || info.root_sheets != target.sheets {
+            if self.effective_digits(info) < digits || info.root_sheets != target.sheets {
                 continue;
             }
             admissible += 1;
@@ -771,6 +814,22 @@ impl EwEngine {
         Ok((candidates, hit, admissible))
     }
 
+    /// Verified digits of a stored record as the engine uses them: its claim, or with
+    /// [`EngineOptions::trust_stored_errors`] what its largest stored error supports on
+    /// RustFlow's scale `max(1, |value|)` when that is more, capped by its precision.
+    pub fn effective_digits(&self, info: &RecordInfo) -> u32 {
+        if !self.options.trust_stored_errors {
+            return info.verified_digits;
+        }
+        let cap = ((f64::from(info.bits) * std::f64::consts::LOG10_2) as u32).saturating_sub(4);
+        let supported = if info.max_error > 0.0 {
+            (-info.max_error.log10()).floor().clamp(0.0, 1e6) as u32
+        } else {
+            cap
+        };
+        info.verified_digits.max(supported.min(cap))
+    }
+
     fn convert(&self, info: &RecordInfo) -> Result<(Arc<CachedBoundary>, bool, StageTime)> {
         let watch = Stopwatch::start();
         let key = (info.family, info.digest);
@@ -783,7 +842,15 @@ impl EwEngine {
                 approximate(&info.point)
             ))
         })?;
-        let boundary = Arc::new(cached_boundary(self.system(info.family), &record)?);
+        let digits = self.effective_digits(info);
+        let boundary = if digits > record.verified_digits {
+            let mut trusted = (*record).clone();
+            trusted.verified_digits = digits;
+            cached_boundary(self.system(info.family), &trusted)?
+        } else {
+            cached_boundary(self.system(info.family), &record)?
+        };
+        let boundary = Arc::new(boundary);
         self.memo.insert(key, boundary.clone());
         Ok((boundary, false, watch.stop()))
     }
@@ -837,7 +904,7 @@ impl EwEngine {
                     report.rung = Rung::Hit;
                     report.memo_hit = memo_hit;
                     report.conversion = conversion;
-                    report.source_verified_digits = info.verified_digits;
+                    report.source_verified_digits = boundary.accuracy.verified_digits();
                     report.source_provenance = short(&info.provenance, 120);
                     report.verified_digits = boundary.accuracy.verified_digits();
                     report.largest_error = largest_error(&boundary);
@@ -897,7 +964,7 @@ impl EwEngine {
                         report.working_bits = diagnostics.working_bits;
                     }
                     report.source = candidate.info.point.clone();
-                    report.source_verified_digits = candidate.info.verified_digits;
+                    report.source_verified_digits = source.accuracy.verified_digits();
                     report.source_provenance = short(&candidate.info.provenance, 120);
                     report.cost = candidate.cost;
                     report.same_mass_ratio = candidate.same_b;
@@ -1071,11 +1138,24 @@ impl EwEngine {
         }
     }
 
-    /// The vector for `target` at the production rung, falling back to the higher rungs
-    /// when it fails.
-    fn obtain(&self, target: &Target) -> Result<Transported> {
-        let mut history = Vec::new();
+    /// Digits requested from the production rung for points with `tolerance`.
+    pub fn production_digits(&self, tolerance: f64) -> u32 {
         let kernel = self.options.kernel;
+        let wanted = (-tolerance.log10()).ceil().max(0.0) as u32 + self.options.kernel_margin;
+        wanted
+            .max(kernel.digits)
+            .min(DOUBLE_DOUBLE_DIGITS.saturating_sub(kernel.guard_digits))
+    }
+
+    /// The vector for `target` at the production rung (digits from the tightest
+    /// tolerance of the points that need it), falling back to the higher rungs when it
+    /// fails.
+    fn obtain(&self, target: &Target, tolerance: f64) -> Result<Transported> {
+        let mut history = Vec::new();
+        let kernel = KernelSettings {
+            digits: self.production_digits(tolerance),
+            ..self.options.kernel
+        };
         match self.kernel_transport(target, Rung::Kernel, &kernel, kernel.digits, &mut history) {
             Ok(result) => Ok(result),
             Err(error) => self
@@ -1084,30 +1164,43 @@ impl EwEngine {
         }
     }
 
-    /// The vector for `target` at a rung above the production one, with at least
-    /// `digits` digits requested: MPFR kernel, then the checked transport.
+    /// The vector for `target` at a rung above the production one, with `digits` digits
+    /// requested: the kernel at those digits (double-double while they fit, MPFR
+    /// beyond), then the checked transport.
     fn escalate(
         &self,
         target: &Target,
         digits: u32,
         history: &mut Vec<String>,
     ) -> Result<Transported> {
-        let mut settings = self.options.escalation;
-        settings.digits = digits
+        let digits = digits
             .min(self.options.escalation.digits)
             .max(self.options.kernel.digits);
+        let guard = self.options.kernel.guard_digits;
+        let settings = if digits + guard <= DOUBLE_DOUBLE_DIGITS {
+            KernelSettings {
+                digits,
+                guard_digits: guard,
+                ..self.options.escalation
+            }
+        } else {
+            KernelSettings {
+                digits,
+                ..self.options.escalation
+            }
+        };
         // Sources need one digit more than requested (their own floor is propagated).
         match self.kernel_transport(
             target,
-            Rung::KernelMultiple,
+            Rung::KernelEscalated,
             &settings,
-            settings.digits + 1,
+            digits + 1,
             history,
         ) {
             Ok(result) => Ok(result),
             Err(error) => {
                 if self.options.checked_fallback {
-                    self.checked_transport(target, settings.digits.max(16), history)
+                    self.checked_transport(target, digits.max(16), history)
                 } else {
                     Err(error)
                 }
@@ -1175,11 +1268,20 @@ impl EwEngine {
             .iter()
             .map(|(family, point)| self.target(*family, point))
             .collect();
+        // The tightest tolerance of the points that share a target.
+        let mut target_tolerance = vec![f64::INFINITY; unique.len()];
+        for (wires, &tolerance) in wiring.iter().zip(tolerances) {
+            for &t in wires {
+                if tolerance > 0.0 {
+                    target_tolerance[t] = target_tolerance[t].min(tolerance);
+                }
+            }
+        }
         // Production rung for every target, non-planar first (longer).
         let mut order: Vec<usize> = (0..unique.len()).filter(|&t| targets[t].is_ok()).collect();
         order.sort_by_key(|&t| (unique[t].0 == Family::Planar, t));
         let computed = self.run(&order, |&t| match &targets[t] {
-            Ok(target) => self.obtain(target),
+            Ok(target) => self.obtain(target, target_tolerance[t].min(1.0)),
             Err(error) => Err(duplicate(error)),
         });
         let mut first: Vec<Option<Result<Transported>>> = (0..unique.len()).map(|_| None).collect();
@@ -1289,7 +1391,7 @@ impl EwEngine {
             let mut history = Vec::new();
             let outcome = match current.rung {
                 Rung::Hit | Rung::Kernel => self.escalate(targets[slot], digits, &mut history),
-                Rung::KernelMultiple if self.options.checked_fallback => {
+                Rung::KernelEscalated if self.options.checked_fallback => {
                     self.checked_transport(targets[slot], digits.max(16), &mut history)
                 }
                 _ => Err(Error::Cache("no further rung".into())),
