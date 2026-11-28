@@ -44,12 +44,25 @@
 //! therefore stores the optimised evaluator (Symbolica's serde encoding, through
 //! bincode) in a cache directory ([`evaluator_cache_dir`]: `$PP_HJ_EVALUATOR_CACHE`, or
 //! `$XDG_CACHE_HOME/pp_hj`, or `~/.cache/pp_hj`) under a key made of the digest of the
-//! form-factor document, the Symbolica and pp_hj versions and the Horner iterations, and
-//! loads it in later processes. A loaded evaluator is accepted only if the file's digest
-//! matches and it reproduces, bit for bit, the binary64 values of all coefficients at a
-//! fixed test point recorded when it was built; otherwise (or when the directory cannot
-//! be read or written) the evaluator is rebuilt. `PP_HJ_EVALUATOR_CACHE=off` disables
-//! the cache.
+//! form-factor document, the Symbolica and pp_hj versions, the build recipe and the
+//! Horner iterations, and loads it in later processes. The recipe is the digest of this
+//! source file as compiled in ([`RECIPE_DIGEST`]): the file holds everything that decides
+//! how the evaluator is built (parsing, the order of coefficients and parameters, the
+//! optimisation settings), so a changed recipe never loads an evaluator built by an older
+//! one. A loaded evaluator is accepted only if the file's digest matches and it
+//! reproduces, bit for bit, the binary64 values of all coefficients at a fixed test point
+//! recorded when it was built; otherwise (or when the directory cannot be read or
+//! written) the evaluator is rebuilt. `PP_HJ_EVALUATOR_CACHE=off` disables the cache.
+//! Files of other keys are left in place (about 4 MB each).
+//!
+//! # Memory
+//!
+//! Each compiled evaluator holds its own copy of the program (314k instructions) and its
+//! stack, so the number of evaluators, not the number of threads, sets the projection's
+//! memory. Evaluators are pooled and created on demand up to a limit
+//! ([`Projection::set_evaluator_limit`]: double-double and binary64 each, and MPFR, all bit
+//! widths together, half of it); a projection that finds none idle at the limit waits for
+//! one.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -71,6 +84,11 @@ use crate::{Error, Result};
 /// its copy private to the installation into RustFlow.
 const DOCUMENT: &str = include_str!("../../../../data/gg_hg/generic-form-factors.json");
 
+/// The source of this file, which is the build recipe of the compiled evaluator: its
+/// digest is part of the evaluator cache key, so any change here invalidates the cached
+/// evaluators.
+const RECIPE_SOURCE: &str = include_str!("projection.rs");
+
 /// Symbolica namespace of the parsed coefficients (separate from the systems').
 const PARSE_NAMESPACE: &str = "pp_hj_projection";
 
@@ -87,8 +105,6 @@ pub const SLOTS: usize = 7;
 const DOUBLE_DOUBLE_UNIT: f64 = 1.232595164407831e-32; // 2^-106
 /// Unit roundoff of binary64.
 const BINARY64_UNIT: f64 = f64::EPSILON / 2.0;
-/// MPFR evaluators kept for reuse (each holds tens of MB; a new one costs tens of ms).
-const MULTIPLE_POOL: usize = 4;
 /// Safety factor on rounding estimates obtained from comparing two precisions. The
 /// difference of the two evaluations estimates the rounding of the lower one; scaled by
 /// the ratio of the unit roundoffs it estimates that of the higher one only up to the
@@ -220,7 +236,7 @@ pub struct Projection {
     binary64: Pool<ExpressionEvaluator<Complex<f64>>>,
     double: Pool<ExpressionEvaluator<Complex<DoubleFloat>>>,
     evaluator_limit: AtomicUsize,
-    multiple: Mutex<Vec<(u32, ExpressionEvaluator<Complex<Float>>)>>,
+    multiple: WidthPool<ExpressionEvaluator<Complex<Float>>>,
     build_time: Duration,
     operations: usize,
     origin: EvaluatorOrigin,
@@ -256,13 +272,26 @@ pub fn evaluator_cache_dir() -> Option<PathBuf> {
         .map(|home| home.join(".cache").join("pp_hj"))
 }
 
+/// The blake3 digest (hexadecimal) of the evaluator's build recipe, this source file as
+/// compiled in; part of the evaluator cache key.
+pub static RECIPE_DIGEST: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| blake3::hash(RECIPE_SOURCE.as_bytes()).to_hex().to_string());
+
 /// The cache key of the evaluator built with `horner_iterations`.
 fn cache_key(horner_iterations: usize) -> String {
+    cache_key_with(horner_iterations, &RECIPE_DIGEST)
+}
+
+/// The cache key of the evaluator built with `horner_iterations` by the recipe with
+/// digest `recipe`: it covers the document, the Symbolica and pp_hj versions, the recipe,
+/// the Horner iterations and the architecture.
+fn cache_key_with(horner_iterations: usize, recipe: &str) -> String {
     let mut hasher = blake3::Hasher::new();
     hasher.update(CACHE_MAGIC);
     hasher.update(DOCUMENT.as_bytes());
     hasher.update(symbolica::license::LicenseManager::get_version().as_bytes());
     hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
+    hasher.update(recipe.as_bytes());
     hasher.update(&(horner_iterations as u64).to_le_bytes());
     hasher.update(std::env::consts::ARCH.as_bytes());
     hasher.finalize().to_hex()[..32].to_owned()
@@ -496,8 +525,113 @@ impl<E> Drop for Pooled<'_, E> {
     }
 }
 
+/// Evaluators of several bit widths (MPFR) under one limit on the number alive at once.
+/// A request for a width with no idle evaluator, at the limit, replaces an idle evaluator
+/// of another width, or waits for one to be returned.
+struct WidthPool<E> {
+    state: Mutex<WidthState<E>>,
+    returned: Condvar,
+}
+
+struct WidthState<E> {
+    idle: Vec<(u32, E)>,
+    /// Evaluators alive (idle or in use).
+    alive: usize,
+    /// Largest number alive at once.
+    peak: usize,
+    /// Evaluators created so far.
+    created: usize,
+}
+
+impl<E> WidthPool<E> {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(WidthState {
+                idle: Vec::new(),
+                alive: 0,
+                peak: 0,
+                created: 0,
+            }),
+            returned: Condvar::new(),
+        }
+    }
+
+    fn statistics(&self) -> (usize, usize) {
+        self.state
+            .lock()
+            .map_or((0, 0), |state| (state.created, state.peak))
+    }
+
+    fn take(&self, bits: u32, limit: usize, make: impl FnOnce() -> E) -> WidthPooled<'_, E> {
+        let found = match self.state.lock() {
+            Ok(mut state) => loop {
+                if let Some(position) = state.idle.iter().position(|(b, _)| *b == bits) {
+                    break Some(state.idle.swap_remove(position).1);
+                }
+                if state.alive < limit.max(1) {
+                    state.alive += 1;
+                    state.peak = state.peak.max(state.alive);
+                    state.created += 1;
+                    break None;
+                }
+                if !state.idle.is_empty() {
+                    // Replace an idle evaluator of another width; it is dropped outside
+                    // the lock.
+                    let replaced = state.idle.swap_remove(0);
+                    state.created += 1;
+                    drop(state);
+                    drop(replaced);
+                    break None;
+                }
+                state = match self.returned.wait(state) {
+                    Ok(state) => state,
+                    Err(_) => break None,
+                };
+            },
+            Err(_) => None,
+        };
+        WidthPooled {
+            pool: self,
+            bits,
+            evaluator: Some(found.unwrap_or_else(make)),
+        }
+    }
+}
+
+/// A borrowed evaluator of one width that returns to its pool when dropped.
+struct WidthPooled<'a, E> {
+    pool: &'a WidthPool<E>,
+    bits: u32,
+    evaluator: Option<E>,
+}
+
+impl<E> WidthPooled<'_, E> {
+    fn get(&mut self) -> &mut E {
+        self.evaluator.as_mut().expect("present until dropped")
+    }
+}
+
+impl<E> Drop for WidthPooled<'_, E> {
+    fn drop(&mut self) {
+        if let Some(evaluator) = self.evaluator.take()
+            && let Ok(mut state) = self.pool.state.lock()
+        {
+            state.idle.push((self.bits, evaluator));
+            self.pool.returned.notify_one();
+        }
+    }
+}
+
 /// Default of [`Projection::set_evaluator_limit`].
 pub const DEFAULT_EVALUATOR_LIMIT: usize = 6;
+
+/// Largest number of MPFR evaluators (all bit widths together) alive at once for a
+/// [`Projection::evaluator_limit`] of `evaluator_limit`: half of it, at least one. An
+/// MPFR evaluator holds more than a double-double one, and MPFR projections are rare
+/// (escalations only).
+fn multiple_limit(evaluator_limit: usize) -> usize {
+    evaluator_limit.div_ceil(2).max(1)
+}
 
 fn magnitude_dd(value: &Complex<DoubleFloat>) -> f64 {
     value.re.to_f64().hypot(value.im.to_f64())
@@ -712,7 +846,7 @@ impl Projection {
             binary64: Pool::new(),
             double: Pool::new(),
             evaluator_limit: AtomicUsize::new(DEFAULT_EVALUATOR_LIMIT),
-            multiple: Mutex::new(Vec::new()),
+            multiple: WidthPool::new(),
             build_time: watch.elapsed(),
             operations,
             origin,
@@ -725,9 +859,11 @@ impl Projection {
     }
 
     /// Largest number of double-double (and, separately, binary64) evaluators the
-    /// projection creates, default [`DEFAULT_EVALUATOR_LIMIT`]. Each holds about 30 MB;
-    /// projections beyond the limit wait for an idle one. A projection takes about a
-    /// quarter of a point's time, so with 16 threads about 4 run at once on average.
+    /// projection creates, default [`DEFAULT_EVALUATOR_LIMIT`]; MPFR evaluators (all bit
+    /// widths together) are limited to half of it, at least one. Each holds about 30 MB
+    /// (more in MPFR); projections beyond the limit wait for an idle one. A projection
+    /// takes about a quarter of a point's time, so with 16 threads about 4 run at once on
+    /// average.
     pub fn set_evaluator_limit(&self, limit: usize) {
         self.evaluator_limit.store(limit.max(1), Ordering::Relaxed);
     }
@@ -740,6 +876,12 @@ impl Projection {
     /// Evaluators created so far: `(double-double, binary64)`.
     pub fn evaluators_created(&self) -> (usize, usize) {
         (self.double.created(), self.binary64.created())
+    }
+
+    /// MPFR evaluators: `(created so far, largest number alive at once)`. The second is at
+    /// most half of [`Projection::evaluator_limit`] (at least one) at the time.
+    pub fn multiple_evaluators(&self) -> (usize, usize) {
+        self.multiple.statistics()
     }
 
     /// Number of coefficients.
@@ -880,20 +1022,13 @@ impl Projection {
         }
         let n = self.weights.len();
         let mut out = vec![Complex::new(zero.clone(), zero.clone()); n];
-        let existing = self.multiple.lock().ok().and_then(|mut pool| {
-            pool.iter()
-                .position(|(b, _)| *b == bits)
-                .map(|position| pool.swap_remove(position).1)
-        });
-        let mut evaluator = existing.unwrap_or_else(|| self.make_multiple(bits));
-        evaluator.evaluate(&params, &mut out);
-        // MPFR evaluators are cheap to rebuild (tens of milliseconds) but hold tens of
-        // MB each; keep only a few.
-        if let Ok(mut pool) = self.multiple.lock()
-            && pool.len() < MULTIPLE_POOL
-        {
-            pool.push((bits, evaluator));
-        }
+        // MPFR evaluators are cheap to rebuild (tens of milliseconds) but hold tens of MB
+        // each: at most `multiple_limit` exist at once, whatever the number of threads.
+        let limit = multiple_limit(self.evaluator_limit.load(Ordering::Relaxed));
+        self.multiple
+            .take(bits, limit, || self.make_multiple(bits))
+            .get()
+            .evaluate(&params, &mut out);
         out
     }
 
@@ -1155,5 +1290,81 @@ impl std::fmt::Debug for Projection {
             .field("operations", &self.operations)
             .field("build_time", &self.build_time)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The cache key covers the build recipe: another recipe digest gives another key,
+    /// and a file stored under another recipe's key is refused even under this key's
+    /// file name.
+    #[test]
+    fn cache_key_covers_the_build_recipe() {
+        assert_eq!(
+            *RECIPE_DIGEST,
+            blake3::hash(RECIPE_SOURCE.as_bytes()).to_hex().to_string()
+        );
+        assert!(RECIPE_SOURCE.contains("fn cache_key_covers_the_build_recipe"));
+        let key = cache_key(HORNER_ITERATIONS);
+        assert_eq!(key, cache_key_with(HORNER_ITERATIONS, &RECIPE_DIGEST));
+        let older = cache_key_with(HORNER_ITERATIONS, "an older recipe");
+        assert_ne!(key, older);
+        assert_ne!(key, cache_key(HORNER_ITERATIONS + 1));
+        // A file written by the older recipe, renamed to this key's file name.
+        let mut body = Vec::new();
+        body.extend_from_slice(CACHE_MAGIC);
+        body.extend_from_slice(older.as_bytes());
+        body.extend_from_slice(&0u64.to_le_bytes());
+        body.extend_from_slice(blake3::hash(&body).as_bytes());
+        let directory =
+            std::env::temp_dir().join(format!("pp_hj_recipe_key_{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join(format!("projection-{key}.bin"));
+        std::fs::write(&path, &body).unwrap();
+        let outcome = load_template(&path, &key, 1);
+        std::fs::remove_dir_all(&directory).unwrap();
+        assert!(
+            matches!(&outcome, Err(message) if message.contains("cache key mismatch")),
+            "{:?}",
+            outcome.map(|t| t.is_some())
+        );
+    }
+
+    /// The MPFR pool never holds more evaluators than its limit, whatever the number of
+    /// concurrent requests and bit widths, and reuses idle ones of the right width.
+    #[test]
+    fn mpfr_pool_is_bounded() {
+        let pool: WidthPool<Vec<u8>> = WidthPool::new();
+        let made = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for thread in 0..8u32 {
+                let (pool, made) = (&pool, &made);
+                scope.spawn(move || {
+                    for round in 0..50u32 {
+                        let bits = [128, 256, 512][((thread + round) % 3) as usize];
+                        let mut taken = pool.take(bits, 2, || {
+                            made.fetch_add(1, Ordering::Relaxed);
+                            vec![0u8; 1024]
+                        });
+                        taken.get()[0] = 1;
+                        std::thread::yield_now();
+                    }
+                });
+            }
+        });
+        let (created, peak) = pool.statistics();
+        assert!(peak <= 2, "{peak}");
+        assert_eq!(created, made.load(Ordering::Relaxed));
+        assert!(pool.state.lock().unwrap().idle.len() <= 2);
+        // One width only: evaluators are reused, not recreated.
+        let single: WidthPool<u32> = WidthPool::new();
+        for _ in 0..10 {
+            let _ = single.take(128, 3, || 0).get();
+        }
+        assert_eq!(single.statistics(), (1, 1));
+        assert_eq!(multiple_limit(DEFAULT_EVALUATOR_LIMIT), 3);
+        assert_eq!(multiple_limit(1), 1);
     }
 }
