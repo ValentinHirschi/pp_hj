@@ -13,8 +13,10 @@ mathematical fingerprint and stores every number as an exact binary rational, so
 be downloaded, shared between users and machines, and kept across dependency updates.
 
 This document specifies the file format (version 1), states the rules by which records
-are stored, merged and searched, and describes the two banks derived from the grid of
-the old Mathematica implementation. The Rust API is `pp_hj::cache`; the command-line
+are stored, merged, searched and shared between processes, describes the two banks
+derived from the grid of the old Mathematica implementation (the shipped, thinned one
+and the full one, which is hosted separately), where a computation finds its banks, and
+how banks grow during Monte Carlo runs. The Rust API is `pp_hj::cache`; the command-line
 tool is `pp_hj_cache`.
 
 ## 1. Records
@@ -132,8 +134,22 @@ the verified footer, when the record is first needed. A full verification
 (`pp_hj_cache verify`) reads every frame, recomputes every check, compares the footer
 with the frames, decodes every record and re-checks its accuracy claim.
 
-The frames are a self-describing log. If the footer is missing because a writer was
-interrupted, `pp_hj_cache recover` rebuilds a bank from all complete frames.
+The frames are a self-describing log. A file is *sealed* when it ends with the trailer.
+If the footer is missing because a writer was interrupted, the complete frames are
+still there: `PointBank::load` then reads the file by scanning its frames from the
+start (every complete frame with a correct check, up to the first damaged one or a
+footer frame), the next `append` reseals it, and `pp_hj_cache recover` rebuilds a new
+file from it. A sealed file whose footer or trailer is inconsistent is damaged and is
+refused.
+
+An *empty* file (0 bytes) declares nothing. Readers (`load`, `load_dir`, `recover`,
+`default_banks`, `pp_hj_cache info`, `merge`) treat it as a bank without records and
+report it (`LoadReport::empty`, with a note in `LoadReport::damage`); the next `append`
+replaces it by a complete file. This version of the crate never leaves such a file (a
+first append is created complete or not at all, section 3), but an interrupted first
+append of an earlier version or `touch` can. `verify_file` refuses an empty file, and
+`compact_file` has nothing to compact in it. A file shorter than a header but not empty
+is damaged.
 
 ### 2.4 Record payload
 
@@ -193,18 +209,107 @@ is applied on insert, when files are loaded on top of each other, and to repeate
 points inside one file.
 
 **Validation.** A record is accepted only if its shape matches the family, all numbers
-are finite, errors are non-negative and the accuracy claim holds for every coefficient.
+are finite, errors are non-negative, it claims at most 4,096 verified digits
+(`pp_hj::cache::MAX_VERIFIED_DIGITS`) and the accuracy claim holds for every
+coefficient. The bound keeps the exact check cheap (it computes `10^digits`) and is far
+above what any computation produces (native seeds carry 40 digits). A larger claim is
+refused on insert (`Error::InvalidInput`) and treated as corruption in a file
+(`Error::Cache`), in the footer as well as in the record.
+
+**Loading.** `PointBank::load` reads the header and the footer under a *shared* lock of
+the file (`flock`), so it never sees the intermediate state of an append. The file then
+stays open without a lock, and a record payload is read and checked against the footer
+when it is first needed; later appends do not disturb this, since they never touch
+existing frames. A file that is not sealed (an append was killed) is read by scanning
+its frames, and `LoadReport::damage` says what was found; an empty file is a bank
+without records (section 2.3). A read past the end of a file (it was truncated after
+loading) is an `Error::Cache`, as is every other inconsistency.
 
 **Saving.** `PointBank::save` writes a new file: records ordered by `(s, t, b)` and
-root sheets, provenance texts in order of first use, written to a temporary file,
-synced and renamed. Two banks with the same records produce byte-identical files.
+root sheets, provenance texts in order of first use, written to a temporary file with a
+unique name (`<name>.tmp-<pid>-<counter>`, never picked up by `load_dir`, locked by its
+writer), synced, and renamed over the target, after which the directory is synced: the
+target is *atomically replaced* by a new file (a new inode). The new file gets the
+permission bits of the file it replaces and, where the writer may set it (it is a member
+of the group), its group; otherwise the file has the writer's group. Before the rename,
+the existing target is locked exclusively, so an append in progress completes first.
+Two banks with the same records produce byte-identical files.
 
-**Appending.** `PointBank::append` adds to an existing file the records it lacks or
-holds less accurately: the footer is removed, frames are written in its place, and a
-new footer follows. Existing frames are not touched, so open readers stay valid. The
-file is locked exclusively during the operation. A superseded record remains in the
-file until the bank is rewritten with `save`. An interrupted append leaves a file
-without footer, which `load` refuses and `recover` reads.
+**Appending.** `PointBank::append` adds to a file the records it lacks or holds less
+accurately, under an *exclusive* lock held from before the footer is read until the new
+footer is synced: the footer is removed, frames are written in its place, and a new
+footer follows. Existing frames are never touched. If the file was replaced by a rename
+while the appender waited for the lock (a concurrent `save` or `compact_file`), the
+appender opens and locks the replacement instead. A file left unsealed by an earlier,
+interrupted append is repaired first: it is cut after its last complete frame and
+continued from there (`AppendReport::repaired`). A superseded record remains in the file
+until the file is rewritten.
+
+A file that does not exist yet is created complete or not at all. Every payload that
+will be written is read and checked first, so a damaged source fails before anything is
+created. The first version is then written to a temporary file (locked) and hard-linked
+to the target name; the link fails if another process created the target in the
+meantime, and the appender then appends to that file under its lock. At every moment the
+target is therefore either missing or a complete sealed file, whenever the process is
+killed; a killed first append leaves at most its temporary file (see *Temporary files*).
+On a file system without hard links the target is created empty and locked, and the
+temporary file is renamed over it; a kill between the two leaves an empty file, which
+readers accept and the next append replaces. An existing empty file is replaced the
+same way, under its lock (`AppendReport::repaired` says so).
+
+**Compaction.** `PointBank::compact_file` rewrites a file without superseded records,
+exactly as `save` would write its records, while holding the file's exclusive lock: the
+file is atomically replaced by the compacted copy (a new inode with the old file's
+permission bits and group, as for `save`), and appenders waiting for that lock continue
+with the new file.
+
+**Locking summary.**
+
+| operation | lock of the file | sees | without `flock` support |
+|---|---|---|---|
+| `load`, `load_family`, `load_eager`, `load_dir`, `default_banks` | shared, while the index (and, eager, the payloads) is read | a sealed state, or the complete frames of an unsealed file | reads unlocked, repeats a torn read, reports it |
+| `verify_file`, `recover` | shared, for the whole check | a sealed state (`verify_file` refuses an unsealed file) | as `load` |
+| `append` | exclusive, for the whole operation; follows renames | — | refused (`Error::Unsupported`), nothing written |
+| `save` | exclusive on the file it replaces, for the rename | — | skips that lock |
+| `compact_file` | exclusive, for the whole operation | — | refused (`Error::Unsupported`), nothing written |
+
+Locks are advisory `flock` locks (Rust's `File::lock` and `File::lock_shared`). They
+coordinate threads and processes on one machine and on file systems that implement
+them (local disks, and NFSv4 or Lustre where `flock` is enabled). A process that dies
+releases its locks; at worst it leaves an unsealed file, which the next reader scans and
+the next writer repairs, or a temporary file.
+
+**File systems without locks.** Some file systems refuse `flock` altogether: Lustre
+mounted without `flock`/`localflock` and some FUSE file systems fail with `ENOSYS`, NFS
+without a lock manager with `ENOLCK`, others with `EOPNOTSUPP` or `EINVAL`. Reading is
+best effort there: `load`, `load_dir`, `default_banks`, `verify_file` and `recover` read
+the file without a lock and say so (`LoadReport::unlocked`, `VerifyReport::unlocked`;
+`pp_hj_cache` prints a warning). A read that overlaps an append can then see a
+half-written state, but never accept one: the trailer must be present, the footer must
+match its BLAKE3 digest, and every frame its check, so a torn read is a cache error or
+looks unsealed. Such a read is repeated after 100 ms, and again after further pauses
+for as long as the length of the file changed during the previous read and pause (a
+writer at work), for up to 10 s; the last result is final. A file left unsealed by a
+killed append does not change and is read twice; a load then reads its complete frames,
+and `verify_file` refuses it, as with locks. Records are never misread, because appends never rewrite existing frames and
+saves and compactions replace the file by a rename, which leaves an open file intact.
+`save` skips the lock of the file it replaces (nobody can append on such a file system).
+`append` and `compact_file` need the lock and fail with an `Error::Unsupported` that
+names the file and the limitation, before anything is written; on such a file system
+give each job its own file and merge the files afterwards (section 8). File systems
+that silently ignore advisory locks cannot be detected; the same rule applies there.
+
+**Temporary files.** A save, compaction or first append writes `<name>.tmp-<pid>-<n>`
+next to the bank file `<name>`; `pp_hj_cache unpack` writes `<name>.unpack-<pid>`. A
+process killed before its rename leaves this file behind (up to the size of the bank).
+`PointBank::clean_temporaries(path)` removes such files when their process `<pid>` no
+longer runs on this host (checked in `/proc`) and nobody holds them locked (every writer
+locks its temporary file, which also protects writers on other hosts that share the
+directory); otherwise they are kept and the reason is reported. Where the liveness of a
+process cannot be told (no `/proc`), nothing is removed. `save` and `compact_file` clean
+the temporary files of their bank before they write, a first append those of its
+target, and `pp_hj_cache clean <files or directories>` does it on request (for a
+directory, the temporary files of every `*.pphj` name in it).
 
 **Chambers.** A boundary value can be transported along a straight path only inside a
 region of constant sign of the invariants. The chamber of a point is the sign pattern
@@ -212,20 +317,52 @@ of `(s, t, u = b - s - t, b, 4 - b)`. For the non-planar family the sign of `4 -
 is part of the chamber as well: it is the radicand of root 6, it vanishes inside the
 physical region for the crossings whose first coordinate is negative, and a straight
 path cannot cross it. A physical point with `0 < b < 4` therefore has its crossings in
-three planar chambers and in up to five non-planar ones.
+three planar chambers and in up to five non-planar ones. `Chamber::of(family, point)`,
+`Chamber::key_of(family, point)` (a 12-bit integer, two bits per sign: `sign + 1`, and
+`3` in the sixth position for the planar family) and `PointBank::chamber_of` give this
+classification; code outside the bank that groups points by chamber should use them.
+The classification agrees sign for sign with `ew::germ::Chamber` (tested).
+`Chamber::from_key(key)` returns a chamber exactly for the keys `key_of` can return
+(218 of the 4,096 12-bit keys); impossible sign patterns, such as `b < 0` with
+`4 - b < 0` or `s, t, u > 0` with `b <= 0`, give `None`.
 
-**Nearest search.** `nearest(family, target, limit)` returns the records of the
-target's chamber closest to the target in the Euclidean distance of `(s, t, b)`.
-Candidates come from a double-precision k-d tree per chamber; the search radius is
-widened by the rounding error of double-precision distances and the candidates are
-ranked with exact rational arithmetic, so the result is that of an exhaustive exact
-search. Ties go to the record with more verified digits, then to the smaller
-coordinates. A query can also require a minimum number of verified digits, given root
-sheets, or the same `b` as the target. New records are searched linearly until they
-exceed a quarter of their chamber's tree, which is then rebuilt.
+**Searching.** A search returns records of the target's chamber only, in one of two
+orders (`pp_hj::cache::Ranking`):
 
-**Concurrency.** A bank is shared between threads. Queries take a shared lock per
-family and decode records outside it; inserts encode outside the lock.
+- `Euclidean`: by the Euclidean distance in `(s, t, b)`. Records of both bosons share a
+  chamber, so a record of the other boson can come first when it is closer in `(s, t)`.
+  On the shipped bank this happens for about a quarter of random W- and Z-ratio targets,
+  on the full legacy bank for about 18%.
+- `MassRatioFirst`: by `|b - b_target|` first, then by the Euclidean distance in
+  `(s, t)`. Every record with the target's exact `b` comes before every other record,
+  and among other ratios the nearest comes first. This is the order in which transport
+  sources should be tried: a transport that also moves `b` is much longer.
+
+Ties go to the record with more verified digits, then to the smaller point and root
+sheets, so the order never depends on how the bank was filled. A `SourceQuery` sets the
+ranking, the number of records, a minimum number of verified digits, a maximum
+`|b - b_target|` (`Some(0)` restricts to the target's own `b`) and, optionally, the root
+sheets; `PointBank::nearest_ranked` returns the decoded records and
+`nearest_ranked_info` their metadata with the exact squared distances in `(s, t, b)`.
+The older `Query` (`nearest_query`, `nearest_info`) is the Euclidean ranking with
+`same_b` meaning `max_delta_b = Some(0)`. A limit larger than the number of candidate
+records (up to `usize::MAX`) returns all of them; nothing is allocated for the limit.
+
+`BoundarySource::nearest(family, target, limit)` of a `PointBank`, the method the
+electroweak transport calls, uses `MassRatioFirst`: a W query never gets a Z record first
+when a W record exists in the chamber (tested on 1,000 W- and 1,000 Z-ratio targets per
+family on a synthetic bank, the shipped bank and the full legacy bank).
+
+Implementation: per chamber and value of `b`, a double-precision k-d tree; groups are
+visited in order of `|b - b_target|` and skipped once they cannot improve the result;
+the search radius is widened by the rounding error of double-precision distances and the
+candidates are ranked in exact rational arithmetic, so the result equals that of an
+exhaustive exact search (tested for both rankings on 1,000 targets per family on a
+synthetic bank and on the full legacy bank). New records are searched linearly until
+they exceed a quarter of their tree, which is then rebuilt.
+
+**Concurrency within a process.** A bank is shared between threads. Queries take a
+shared lock per family and decode records outside it; inserts encode outside the lock.
 
 ## 4. Stored precision
 
@@ -272,9 +409,12 @@ Rules of the conversion:
 - root sheets: a root whose radicand is `threshold - variable`, for a variable among
   `s`, `t`, `b`, `u` and a threshold of the old solver (`{0, 1}` for `s` and `t`,
   `{0, 1, 4}` for `b` and `u`), is on the opposite sheet when the variable exceeds the
-  threshold; all other roots are principal. The radicands are read from
-  `data/gg_hg/integral-systems.json`. For both families this reproduces the sheets
-  recorded with RustFlow's reference points and native seeds;
+  threshold; all other roots are principal. The radicands are those of
+  `data/gg_hg/integral-systems.json`, held by the converter as a fixed table of their
+  spellings with the rule each implies; a unit test checks the table against the file,
+  and another test checks that the rule gives the sheets of `ew::germ` at 16,000 random
+  points. For both families this reproduces the sheets recorded with RustFlow's
+  reference points and native seeds;
 - provenance names the grid, the list the point appears in and the conversion rule.
 
 Irregularities of the grid and how they are handled:
@@ -284,7 +424,7 @@ Irregularities of the grid and how they are handled:
 | File names carry a Mathematica hash that cannot be recomputed | every file is keyed on the point stored inside it; with an inventory `{s,t,b} -> "hash"` the stored point must equal the listed one |
 | Four lines of the `Exists` lists hold two points (non-planar W: 2, planar Z: 1, non-planar Z: 1) | points are parsed by their braces, not by lines; all 16,300 W and 16,296 Z points per family are read |
 | 92 planar and 90 non-planar files (W mass ratio) are in no `Exists` list | converted; their provenance says so |
-| The file of the origin `(0,0,0)` holds a symbolic boundary condition (logarithms, zeta values, multiple polylogarithms; `delta = 0`) | skipped and reported; it is the only file not converted |
+| The file of the origin `(0,0,0)` holds a symbolic boundary condition (logarithms, zeta values, multiple polylogarithms; `delta = 0`) | skipped and reported; it is the only file not converted. Only this file may be skipped: its stored point (and its inventory entry, if there is an inventory) must be the origin. A file with symbolic or unparsable entries anywhere else stops the conversion with an error naming the file |
 | The Euclidean base points (planar `(-1/10, -1/25, -1/50)`, non-planar `(-1/10, -1/5, -1)`, `delta` of `1.5e-53` and `2.6e-36`) | converted (256 and 192 bits); they lie outside the physical chambers |
 | One physical W point lacks its `(u,t,b)` and `(t,s,b)` files in the non-planar grid | the two existing non-planar files are converted; the point is never selected for a thinned bank |
 | `*` and `I` separated by a line break; marks and digits broken by continuation lines; accuracy marks ``0``238.9`` | handled by the tokenizer |
@@ -319,8 +459,10 @@ Records per chamber:
 
 These are 4,098 W and 4,074 Z physical points at their four crossings (one W point
 incomplete in the non-planar grid). The two banks are too large to ship in the
-repository; they are meant to be hosted separately and placed next to the shipped
-bank, or to be produced locally with the two commands above.
+repository; they are hosted as a gzip bundle (section 9), or can be produced locally
+with the two commands above. `pp_hj::cache::legacy::convert_grid` runs on the current
+rayon pool (the global one has a thread per logical CPU); `convert_grid_with_threads`
+takes an explicit thread count, which the command line passes (`--threads`).
 
 ## 6. The shipped bank
 
@@ -379,18 +521,208 @@ of the old form-factor expressions recorded for this project, they do not refer 
 it; if the new projection confirms this, dropping that crossing would shrink the
 non-planar file by a quarter.
 
-**Loading.** `PointBank::load_dir(pp_hj::cache::default_bank_dir())` loads the shipped
-bank: the directory is `data/cache` of the source tree, or the directory named by the
-environment variable `PP_HJ_CACHE_DIR`. Every `*.pphj` file of the directory is merged,
-so the converted grid of section 5 only needs to be placed there.
+**Loading.** The shipped bank is embedded in the library (section 7), and
+`pp_hj::cache::default_banks` merges it with every bank of `$PP_HJ_CACHE_DIR`, so the
+converted grid of section 5 only needs to be placed there.
+
+**Thinning limits.** `thin::plan` (and `pp_hj_cache thin`) fails when the limits are too
+tight to give every populated cell a group, since the thinned bank would lack starting
+points in a chamber the input covers; `ThinOptions::allow_uncovered`
+(`--allow-uncovered`) accepts that. The command also checks the size of its output
+against `--max-bytes` before writing anything. `thin::coverage_with_threads` computes
+the coverage statistics on a pool of a given size.
 
 **Default masses.** The shipped records sit at `mH^2/mW^2 = 13074/5399` and
 `mH^2/mZ^2 = 14631/7775`, the ratios of the old grid (`pp_hj::cache::legacy::legacy_b_w`
 and `legacy_b_z`). Parameters with exactly these ratios find starting points with the
-same `b`; any other ratio in `0 < b < 4` is in the same chambers and finds the same
-records at a distance in `b`.
+same `b` first (section 3, ranking by mass ratio); any other ratio in `0 < b < 4` is in
+the same chambers and finds the records of the nearer boson first, at a distance in `b`.
 
-## 7. JSON seed bundle
+## 7. Default banks and the embedded shipped bank
+
+Every computation should obtain its bank from one function:
+
+```rust
+let defaults = pp_hj::cache::default_banks(&explicit_paths)?;   // explicit: &[PathBuf]
+let bank: pp_hj::cache::PointBank = defaults.bank;              // defaults.sources: what was loaded
+```
+
+It merges, in this order:
+
+1. every entry of `explicit_paths`: a bank file, or a directory whose `*.pphj` files
+   are all loaded;
+2. every `*.pphj` file of the directory named by the environment variable
+   `PP_HJ_CACHE_DIR`, if it is set and not empty. This is where downloaded banks (the
+   full legacy cache, section 9) and banks grown by earlier runs belong. A value that is
+   not a directory is an error;
+3. the shipped bank embedded in the library.
+
+All sources are merged with the rule of section 3, so at a point present in several of
+them the more accurate record wins whatever the order (a grown 30-digit record replaces
+the shipped 24-digit one; the shipped native seeds replace the legacy records at their
+points). Files are loaded lazily and under a shared lock (without one, and reported,
+where the file system has no locks, section 3), so banks that other processes are
+appending to can be used. An empty file in one of the directories is a bank without
+records, and temporary files of writers (`*.pphj.tmp-*`) are not `*.pphj` files, so
+neither a killed job nor one in progress can make the lookup fail.
+`pp_hj_cache defaults [paths] [--json]` prints what this lookup finds.
+
+**Embedding.** The cargo feature `embedded-bank` (on by default) embeds
+`data/cache/planar.pphj` and `data/cache/nonplanar.pphj` with `include_bytes!`;
+`pp_hj::cache::embedded_files()` returns them and `load_embedded(&bank)` merges them
+lazily and without copying (`PointBank::load_static`). The embedded files are those of
+`data/cache` byte for byte (tested), and a copy of `pp_hj_cache` in another directory,
+with `PP_HJ_CACHE_DIR` set to an empty directory, loads exactly the shipped records
+while the source tree is physically hidden from it (an empty tmpfs mounted over the
+repository root in a private mount namespace, `unshare -rm`; where that is unavailable,
+`strace` checks that it opens no file of the source tree; tested). Without the
+feature, `data/cache` of the source tree takes the place of the embedded bank when
+`PP_HJ_CACHE_DIR` is not set and that directory exists.
+
+Banks can also be loaded from memory directly: `PointBank::load_bytes` (reads and checks
+every record now and keeps a copy), `load_shared` (an `Arc<[u8]>`, lazy) and
+`load_static` (a `&'static [u8]`, lazy, no copy); `PointBank::verify_bytes` checks a
+buffer completely.
+
+Measured (busy host, load average about 170, medians of 3 to 5 runs):
+
+| | |
+|---|---:|
+| `pp_hj_cache` stripped, with / without the embedded bank | 40,449,352 / 25,560,392 B (+14,888,960 B; the two files hold 14,887,432 B) |
+| `default_banks(&[])`, embedded bank only | 4.5 ms |
+| lazy load of the embedded bank (both families) | 3.5 ms |
+| lazy load of the shipped files from disk | 3.0 ms planar, 2.4 ms non-planar |
+| `default_banks` with the two full legacy banks in `PP_HJ_CACHE_DIR` | 145 ms |
+| lazy load of a full legacy bank | 62 ms planar, 59 ms non-planar |
+| eager load of a full legacy bank (every payload read and checked) | 0.82 s, 0.89 s |
+
+## 8. Growing banks in Monte Carlo runs
+
+A transport result can be inserted into the bank of a run (`BoundarySource::insert`)
+and written to disk for later runs. Two workflows are safe:
+
+- **One shared file per family**, for jobs on one machine or on a file system with
+  working `flock` (section 3): every job calls
+  `bank.append(Family::Planar, "$PP_HJ_CACHE_DIR/grown_planar.pphj")` (and the same for
+  the non-planar family) whenever it wants to persist new records. Appends are
+  serialised by the lock, readers never see a partial file, and a job killed during an
+  append leaves complete frames that the next reader scans and the next writer repairs.
+  The first append creates the file complete or not at all: a job killed during it, or
+  one whose source is damaged, leaves no file (at most a temporary file), so the other
+  jobs and every later lookup are unaffected. Superseded records accumulate;
+  `pp_hj_cache compact grown_planar.pphj` removes them while jobs keep running (the file
+  is atomically replaced under the lock and keeps its permissions and group, so the
+  jobs of other group members keep their access). On a file system without `flock`,
+  `append` and `compact` refuse with an error that says so; use one file per job there.
+- **One file per job**, which needs no locking at all: job `k` writes
+  `job_k_planar.pphj` with `save` or `append`, and afterwards
+
+  ```sh
+  pp_hj_cache merge jobs/ --output-dir merged --prefix grown_      # every *.pphj of jobs/
+  pp_hj_cache verify merged/grown_planar.pphj merged/grown_nonplanar.pphj
+  mv merged/grown_*.pphj "$PP_HJ_CACHE_DIR"/
+  ```
+
+  or, to fold job files into an existing shared file without rewriting it,
+  `pp_hj_cache append --to "$PP_HJ_CACHE_DIR/grown_planar.pphj" jobs/job_*_planar.pphj`.
+
+Either way the result is deduplicated with the more accurate record at every point, and
+merging the same records in any order gives byte-identical files. `append` refuses
+inputs of the other family. Tested with six processes appending concurrently (twice
+each) to one file while three others load and verify it, followed by merges of the
+shared file, of the job files and of their directory (byte-identical results equal to
+the in-process union) and a compaction of the shared file (byte-identical again); and
+with appends killed with `SIGKILL` at eight moments of a 20 MB append, after which the
+file loads, keeps all its earlier records, and is repaired by the next append; and with
+60 first appends to a new file killed at random moments (none left an empty or partial
+file; the directory loaded, merged and served as `PP_HJ_CACHE_DIR` after every kill).
+
+**Recovery after killed jobs.** Nothing has to be done for the bank files: an unsealed
+file is read by scanning and repaired by the next append, an empty file (left by an
+earlier version) is read as empty and replaced by the next append. What a killed save,
+compaction, first append or unpack can leave is a temporary file `<name>.tmp-<pid>-<n>`
+or `<name>.unpack-<pid>`, up to the size of the bank. The next `save` or `compact` of
+that bank removes it once its process is gone, and
+
+```sh
+pp_hj_cache clean "$PP_HJ_CACHE_DIR"         # or individual bank files
+```
+
+removes the stale temporary files of every bank in a directory (section 3, *Temporary
+files*). `pp_hj_cache recover damaged.pphj --output salvaged.pphj` remains for files
+damaged in other ways (for instance a truncated copy).
+
+## 9. Full legacy cache
+
+The two converted banks of section 5 (395 MB) are hosted as gzip files.
+`data/cache/LEGACY_MANIFEST.json` describes them: for each file the name, size and
+SHA-256 of the compressed and of the uncompressed file, the family, the mathematical
+fingerprint, the schema version, the record counts per boson and per number of verified
+digits, the provenance texts with their counts, and the conversion (tool, commit,
+command, source grid, parameters and statistics of the conversion).
+
+| file | uncompressed | gzip -9 | xz -9 | zstd -19 |
+|---|---:|---:|---:|---:|
+| `legacy_planar.pphj` | 169,015,735 | 120,865,926 (71.5%) | 104,291,728 (61.7%) | 107,794,087 (63.8%) |
+| `legacy_nonplanar.pphj` | 226,319,756 | 174,697,253 (77.2%) | 156,387,080 (69.1%) | 161,030,853 (71.2%) |
+| both | 395,335,491 | 295,563,179 (74.8%) | 260,678,808 (65.9%) | 268,824,940 (68.0%) |
+| decompression, planar / non-planar (median of 3) | | 0.65 s / 0.95 s | 3.35 s / 4.88 s | 0.27 s / 0.36 s |
+
+The mantissas of exact dyadic numbers are close to random bits, so no method gains
+much. The bundle uses gzip (`gzip -9 -n`): every system has it, `pp_hj` decompresses it
+itself (the `flate2` dependency it already has), so `pp_hj_cache` can check a download
+end to end and unpack it without external tools, and it decompresses five times faster
+than xz. xz would save 35 MB (12%); zstd is not smaller than xz.
+
+Hosted files: `legacy_planar.pphj.gz`, `legacy_nonplanar.pphj.gz`, `SHA256SUMS` (the
+checksums of the two compressed and the two uncompressed files) and a copy of
+`LEGACY_MANIFEST.json`.
+
+README snippet (`<HOSTING_URL>` is the directory that holds the hosted files):
+
+```sh
+# Full legacy cache: the complete boundary grid of the old implementation,
+# 296 MB download, 395 MB on disk. Any directory works; pp_hj finds the banks
+# through PP_HJ_CACHE_DIR.
+export PP_HJ_CACHE_DIR="$HOME/.cache/pp_hj"      # or "$PWD/data/cache" in a checkout
+mkdir -p "$PP_HJ_CACHE_DIR" && cd "$PP_HJ_CACHE_DIR"
+for f in legacy_planar.pphj.gz legacy_nonplanar.pphj.gz SHA256SUMS; do
+    curl -fL --retry 3 -O "<HOSTING_URL>/$f"
+done
+sha256sum -c --ignore-missing SHA256SUMS         # the downloads (macOS: shasum -a 256 -c ...)
+gunzip legacy_planar.pphj.gz legacy_nonplanar.pphj.gz
+sha256sum -c --ignore-missing SHA256SUMS         # the decompressed banks
+# Optional, with pp_hj built: decode every record and compare with the manifest.
+pp_hj_cache verify --manifest <pp_hj checkout>/data/cache/LEGACY_MANIFEST.json \
+    legacy_planar.pphj legacy_nonplanar.pphj
+```
+
+Instead of `gunzip`, `pp_hj_cache unpack --manifest .../LEGACY_MANIFEST.json
+legacy_planar.pphj.gz legacy_nonplanar.pphj.gz --output-dir "$PP_HJ_CACHE_DIR"` checks
+each download, decompresses it to a temporary file, checks the result and renames it
+into place. It refuses a manifest whose entry names are not plain file names (a path
+separator, `.`, `..` or an absolute path could write outside `--output-dir`).
+`pp_hj_cache verify --manifest` accepts compressed files too (it checks size
+and SHA-256, then decompresses in memory and checks the content). With the variable set,
+`pp_hj_cache defaults` lists the two banks next to the embedded one. Placing the banks
+in `data/cache` of a checkout works by pointing `PP_HJ_CACHE_DIR` there; the shipped
+files in that directory are identical to the embedded ones and change nothing. The
+`.gitignore` of `data/cache` keeps the large files out of the repository.
+
+The manifest is produced by
+
+```sh
+gzip -9 -n -c legacy_planar.pphj > legacy_planar.pphj.gz       # likewise non-planar
+pp_hj_cache manifest --bank legacy_planar.pphj legacy_nonplanar.pphj \
+    --compressed legacy_planar.pphj.gz legacy_nonplanar.pphj.gz \
+    --conversion conversion_planar.json conversion_nonplanar.json \
+    --description "..." --output data/cache/LEGACY_MANIFEST.json
+```
+
+which verifies each bank completely and checks that the compressed file decompresses to
+it.
+
+## 10. JSON seed bundle
 
 `pp_hj_cache import-json` and `export-json` convert between banks and the bundle format
 of `data/seeds` (schema `higgs-jet-supplied-boundaries-v1`: every number as
@@ -400,49 +732,92 @@ suffix ` [seed-bundle key=value; ...]` of the provenance text. Importing the shi
 bundle and exporting it again reproduces every record of the bundle, and importing the
 export reproduces the bank files byte for byte.
 
-## 8. Command-line tool
+## 11. Command-line tool
 
 | command | purpose |
 |---|---|
-| `convert-legacy` | convert a grid of the old implementation |
-| `info` | family, sizes, counts per boson and chamber, accuracy, provenance |
-| `merge` | combine files into new ones |
-| `append` | add records to an existing file without rewriting it |
-| `thin` | select complete crossing groups under a size, count or radius limit |
-| `coverage` | distance statistics of a thinned bank relative to a full one |
+| `convert-legacy` | convert a grid of the old implementation (`--threads`) |
+| `info` | family, sizes, counts per boson and chamber, accuracy, provenance; whether the file is sealed |
+| `merge` | combine files or directories of files into new files, one per family |
+| `append` | add records of files of the same family to a file without rewriting it (locked; creates a missing file complete or not at all; repairs an unsealed or empty file) |
+| `compact` | atomically replace files by copies without superseded records (locked; permissions and group kept) |
+| `clean` | remove stale temporary files of killed writers next to bank files or in directories |
+| `thin` | select complete crossing groups under a size, count or radius limit; refuses empty cells (`--allow-uncovered`) and checks `--max-bytes` before writing |
+| `coverage` | distance statistics of a thinned bank relative to a full one (`--threads`) |
 | `export-json`, `import-json` | conversion to and from the JSON seed bundle |
-| `verify` | full integrity check (`--shallow`: checksums and index only) |
-| `recover` | salvage a file without footer |
-| `nearest` | list the records nearest to a point |
-| `bench` | time loading and queries |
+| `verify` | full integrity check (`--shallow`: checksums and index only); with `--manifest`, check downloaded files, compressed or not, against a download manifest |
+| `manifest` | write a download manifest for banks and their gzip copies |
+| `unpack` | check downloaded gzip files against a manifest and decompress them into place |
+| `defaults` | show what `default_banks` loads (explicit paths, `$PP_HJ_CACHE_DIR`, embedded bank) |
+| `recover` | salvage the complete frames of a damaged file into a new file |
+| `nearest` | list the records nearest to a point (mass ratio first; `--euclidean`) |
+| `bench` | time loading and queries of files and of the embedded bank (`--embedded`) |
 
-## 9. Tests
+Messages go to standard output; a closed pipe (as with `| head`) ends the program with
+exit status 0. Errors go to standard error with exit status 1; warnings about unsealed
+files that were read by scanning, empty files and files read without a lock go to
+standard error as well.
+
+## 12. Tests
 
 ```sh
 cargo test --release -p pp_hj -j 16 --lib cache
-cargo test --release -p pp_hj -j 16 --test cache_bank --test cache_legacy
+cargo test --release -p pp_hj -j 16 --test cache_bank --test cache_legacy \
+    --test cache_robustness --test cache_ranking --test cache_cli --test cache_recovery
 ```
 
-cover the encodings, bit-exact round trips, determinism, appending, rejection of
-damaged and wrong-family files, recovery, the equality of the nearest search with an
-exhaustive exact search (1,000 targets per family), concurrent inserts and queries,
-thinning, the JSON bundle, a small grid directory in the syntax of the old
-implementation, and the shipped bank. Five further tests need inputs that are not in
-the repository and are ignored by default: the parser against the 16 records of
-RustFlow's `fixtures/gg-hg/full-systems.json` (all 100 stored digits), the set of
-converted points against the inventory of the old grid, the converted records against
-the native seeds, the nearest search on the full banks, and the coverage of the full
-grid by the shipped bank.
+- `cache_bank`: encodings, bit-exact round trips, determinism, appending, rejection of
+  damaged and wrong-family files, loading of truncated files by scanning, recovery, the
+  equality of both rankings with an exhaustive exact search (1,000 targets per family),
+  concurrent inserts and queries, thinning, the JSON bundle and the shipped bank.
+- `cache_legacy`: a small grid directory in the syntax of the old implementation, the
+  stored precision, the rule that only the origin file may be skipped, and the thread
+  count of the conversion.
+- `cache_robustness`: loads and verifications racing with appends (no failure; without
+  the shared lock 143 of 9,327 failed), reads past the end, concurrent saves to one
+  path, interrupted appends and their repair, compaction with concurrent appends, the
+  bound on verified digits, thinning that would leave cells empty, the thread count of
+  the coverage, the root-sheet rule against `ew::germ`, banks in memory, the embedded
+  bank against `data/cache`, and `default_banks` with explicit paths.
+- `cache_ranking`: the ranking by mass ratio on 1,000 W- and 1,000 Z-ratio targets per
+  family (synthetic and shipped bank), ratios between the bosons, `max_delta_b`, minimum
+  digits, the check_sa point, and the chamber key against `ew::germ::Chamber`.
+- `cache_cli`, which runs `pp_hj_cache` in separate processes: closed pipe, family
+  checks of `append`, the checks of `thin` before writing, concurrent appends from six
+  processes with loaders and a final merge and compaction, appends killed with
+  `SIGKILL`, the embedded bank in a copied program with the source tree hidden by
+  `unshare -rm` (`strace` as the fallback; the output names the method), the lookup
+  order through `PP_HJ_CACHE_DIR`, the hosting-bundle round trip, and
+  `LEGACY_MANIFEST.json`.
+- `cache_recovery`: empty files as banks without records (every reader, the CLI, and
+  their replacement by `append`), first appends that fail on a damaged source or are
+  killed at 60 random moments (no file or a complete one; loads, merges and
+  `PP_HJ_CACHE_DIR` lookups keep working; `clean` removes the leftovers), reads,
+  saves, appends and compactions on a file system without `flock` (simulated with an
+  `LD_PRELOAD` library built with `cc`, skipped with a message without one), including
+  unlocked readers during concurrent appends, permissions and group kept by `save` and
+  `compact`, stale temporary files, manifest entry names, huge query limits, and the
+  realizable chamber keys.
+
+Further tests need inputs that are not in the repository and are ignored by default: the
+parser against the 16 records of RustFlow's `fixtures/gg-hg/full-systems.json` (all 100
+stored digits), the set of converted points against the inventory of the old grid, the
+converted records against the native seeds, both rankings against exhaustive search on
+the full banks, the coverage of the full grid by the shipped bank, the ranking by mass
+ratio on the full banks, and the hosted files against `LEGACY_MANIFEST.json`.
 
 ```sh
 PPHJ_LEGACY_GRIDS=<dir with Planar_EW1 and NP_EW1> \
 PPHJ_LEGACY_INVENTORY=<dir with legacy_hash_Planar_EW1.m and legacy_hash_NP_EW1.m> \
 PPHJ_RUSTFLOW_FIXTURE=<RustFlow>/fixtures/gg-hg/full-systems.json \
 PPHJ_LEGACY_BANKS=<dir with legacy_planar.pphj and legacy_nonplanar.pphj> \
-cargo test --release -p pp_hj -j 16 --test cache_bank --test cache_legacy -- --include-ignored
+PPHJ_HOSTING_DIR=<dir with legacy_planar.pphj.gz and legacy_nonplanar.pphj.gz> \
+cargo test --release -p pp_hj -j 16 --test cache_bank --test cache_legacy \
+    --test cache_ranking --test cache_cli --test cache_robustness --test cache_recovery \
+    -- --include-ignored
 ```
 
-## 10. Versioning
+## 13. Versioning
 
 The schema version covers the layout and the encodings of this document. A reader
 accepts exactly the versions it knows; version 1 readers reject everything else. The

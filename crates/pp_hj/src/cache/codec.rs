@@ -22,6 +22,20 @@ pub(crate) const MAX_BITS: u32 = 1 << 20;
 pub(crate) const MAX_EXPONENT: i64 = 1 << 20;
 /// Largest byte length of an integer of a stored rational coordinate.
 pub(crate) const MAX_INTEGER_BYTES: usize = 1 << 16;
+/// Largest number of verified digits a record may claim (see
+/// [`super::MAX_VERIFIED_DIGITS`]).
+pub(crate) const MAX_VERIFIED_DIGITS: u32 = 4096;
+
+/// Read the verified-digits field of a head, rejecting claims beyond the bound.
+fn read_verified_digits(reader: &mut Reader<'_>) -> Result<u32> {
+    let digits = reader.varint_u32()?;
+    if digits > MAX_VERIFIED_DIGITS {
+        return Err(corrupt(format!(
+            "{digits} verified digits claimed, more than the limit of {MAX_VERIFIED_DIGITS}"
+        )));
+    }
+    Ok(digits)
+}
 
 fn corrupt(what: impl AsRef<str>) -> Error {
     Error::Cache(format!("corrupt record: {}", what.as_ref()))
@@ -443,7 +457,7 @@ pub(crate) fn put_head(out: &mut Vec<u8>, family: Family, head: &RecordHead) {
 /// Read a head written by [`put_head`].
 pub(crate) fn read_head(reader: &mut Reader<'_>, family: Family) -> Result<RecordHead> {
     let (point, sheets) = read_identity(reader, family)?;
-    let verified_digits = reader.varint_u32()?;
+    let verified_digits = read_verified_digits(reader)?;
     let provenance = u64::from_le_bytes(reader.array()?);
     let bits = reader.varint_u32()?;
     let max_error = f64::from_le_bytes(reader.array()?);
@@ -512,6 +526,12 @@ pub(crate) fn validate_shape(record: &BoundaryRecord) -> Result<()> {
             record.family,
             record.family.roots(),
             record.root_sheets.len()
+        )));
+    }
+    if record.verified_digits > MAX_VERIFIED_DIGITS {
+        return Err(Error::InvalidInput(format!(
+            "a record may claim at most {MAX_VERIFIED_DIGITS} verified digits, not {}",
+            record.verified_digits
         )));
     }
     Ok(())
@@ -784,7 +804,7 @@ fn read_errors(reader: &mut Reader<'_>, family: Family) -> Result<ErrorSection> 
 pub(crate) fn decode_head(family: Family, payload: &[u8]) -> Result<RecordHead> {
     let mut reader = Reader::new(payload);
     let (point, sheets) = read_identity(&mut reader, family)?;
-    let verified_digits = reader.varint_u32()?;
+    let verified_digits = read_verified_digits(&mut reader)?;
     let provenance = u64::from_le_bytes(reader.array()?);
     let bits = reader.varint_u32()?;
     if !(MIN_BITS..=MAX_BITS).contains(&bits) {
@@ -810,7 +830,7 @@ pub(crate) fn decode_record(
 ) -> Result<BoundaryRecord> {
     let mut reader = Reader::new(payload);
     let (point, sheets) = read_identity(&mut reader, family)?;
-    let verified_digits = reader.varint_u32()?;
+    let verified_digits = read_verified_digits(&mut reader)?;
     let provenance_key = u64::from_le_bytes(reader.array()?);
     let bits = reader.varint_u32()?;
     if !(MIN_BITS..=MAX_BITS).contains(&bits) {
@@ -947,5 +967,91 @@ mod tests {
         }
         assert!(dyadic_of(&Float::with_val(53, f64::NAN)).is_err());
         assert!(dyadic_of(&Float::with_val(53, f64::INFINITY)).is_err());
+    }
+
+    /// A small valid planar record: zero coefficients, zero errors, 24 digits.
+    fn zero_record(verified_digits: u32) -> BoundaryRecord {
+        let family = Family::Planar;
+        BoundaryRecord {
+            family,
+            point: [
+                Rational::from(30),
+                Rational::from(-10),
+                Rational::from((13074i64, 5399i64)),
+            ],
+            root_sheets: vec![false, true],
+            coefficients: vec![
+                vec![
+                    Complex::new(Float::with_val(64, 0), Float::with_val(64, 0));
+                    family.dimension()
+                ];
+                EPSILON_ORDERS
+            ],
+            errors: vec![vec![Float::with_val(53, 0); family.dimension()]; EPSILON_ORDERS],
+            verified_digits,
+            provenance: "zero test record".into(),
+        }
+    }
+
+    #[test]
+    fn verified_digits_beyond_the_limit_are_refused_everywhere() {
+        // In memory: a claim above the limit is malformed input, at the limit it is
+        // accepted (all errors are zero) and cheap to check.
+        assert!(matches!(
+            validate_shape(&zero_record(MAX_VERIFIED_DIGITS + 1)),
+            Err(Error::InvalidInput(_))
+        ));
+        assert!(matches!(
+            encode_record(&zero_record(u32::MAX)),
+            Err(Error::InvalidInput(_))
+        ));
+        let started = std::time::Instant::now();
+        let at_limit = zero_record(MAX_VERIFIED_DIGITS);
+        validate_shape(&at_limit).unwrap();
+        validate_accuracy(&at_limit).unwrap();
+        assert!(started.elapsed().as_secs_f64() < 1.0);
+
+        // In a file: a payload and an index entry that claim too many digits are corrupt.
+        let record = zero_record(24);
+        let (payload, head) = encode_record(&record).unwrap();
+        decode_head(record.family, &payload).unwrap();
+        let mut identity = Vec::new();
+        put_identity(&mut identity, record.family, &head.point, head.sheets);
+        assert_eq!(&payload[..identity.len()], &identity[..]);
+        assert_eq!(payload[identity.len()], 24);
+        for forged_digits in [MAX_VERIFIED_DIGITS + 1, 4_000_000, u32::MAX] {
+            let mut forged = identity.clone();
+            put_varint(&mut forged, u64::from(forged_digits));
+            forged.extend_from_slice(&payload[identity.len() + 1..]);
+            assert!(matches!(
+                decode_head(record.family, &forged),
+                Err(Error::Cache(_))
+            ));
+            assert!(matches!(
+                decode_record(record.family, &forged, &|_| Some("zero test record".into())),
+                Err(Error::Cache(_))
+            ));
+            let mut entry = Vec::new();
+            put_head(
+                &mut entry,
+                record.family,
+                &RecordHead {
+                    verified_digits: forged_digits,
+                    ..head.clone()
+                },
+            );
+            assert!(matches!(
+                read_head(&mut Reader::new(&entry), record.family),
+                Err(Error::Cache(_))
+            ));
+        }
+        let mut entry = Vec::new();
+        put_head(&mut entry, record.family, &head);
+        assert_eq!(
+            read_head(&mut Reader::new(&entry), record.family)
+                .unwrap()
+                .verified_digits,
+            24
+        );
     }
 }

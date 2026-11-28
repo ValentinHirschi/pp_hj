@@ -4,21 +4,39 @@
 //! [`pp_hj::cache`].
 
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use pp_hj::cache::legacy::{self, LegacyOptions, boson_of};
+use pp_hj::cache::manifest::{self, DownloadManifest};
 use pp_hj::cache::thin::{self, Quantiles, ThinOptions};
 use pp_hj::cache::{
-    self, BankStats, FAMILIES, FILE_EXTENSION, PointBank, Query, family_name, format_rational,
-    json, parse_family, parse_rational,
+    self, BankStats, FAMILIES, FILE_EXTENSION, LoadReport, PointBank, SourceQuery, family_name,
+    format_rational, json, parse_family, parse_rational,
 };
 use pp_hj::ew::{BoundarySource, Family};
 use pp_hj::symbolica::domains::rational::Rational;
 use pp_hj::{Error, Result};
 use sha2::Digest;
+
+/// Write one line to standard output. A closed pipe (a reader such as `head` that exits
+/// early) surfaces as an I/O error of kind `BrokenPipe`, which ends the program
+/// successfully instead of panicking.
+macro_rules! say {
+    ($($arg:tt)*) => {
+        emit(format_args!($($arg)*))?
+    };
+}
+
+fn emit(arguments: std::fmt::Arguments<'_>) -> Result<()> {
+    let mut out = std::io::stdout().lock();
+    out.write_fmt(arguments)
+        .and_then(|()| out.write_all(b"\n"))
+        .map_err(Error::Io)
+}
 
 #[derive(Parser)]
 #[command(
@@ -70,10 +88,10 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Merge bank files into new files (one per family), keeping the more accurate record
-    /// at equal points.
+    /// Merge bank files (or directories of bank files) into new files, one per family,
+    /// keeping the more accurate record at equal points.
     Merge {
-        /// Bank files to merge.
+        /// Bank files, or directories whose *.pphj files are all merged.
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
         /// Output file; allowed when all inputs belong to one family.
@@ -86,19 +104,37 @@ enum Command {
         #[arg(long, default_value = "")]
         prefix: String,
     },
-    /// Append to an existing bank file the records of other files that it lacks or holds
-    /// less accurately. Existing content is not rewritten.
+    /// Append to a bank file the records of other files that it lacks or holds less
+    /// accurately. Existing content is not rewritten; the file is locked, so several
+    /// processes can append to it at the same time.
     Append {
-        /// The bank file to extend (created if missing).
+        /// The bank file to extend (created if missing: complete, or not at all).
         #[arg(long)]
         to: PathBuf,
         /// Family of the target file; needed only when it does not exist yet and the
         /// inputs hold both families.
         #[arg(long)]
         family: Option<String>,
-        /// Bank files providing the records.
+        /// Bank files (or directories of bank files) providing the records; all must be
+        /// of the target's family.
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
+    },
+    /// Rewrite bank files without superseded records: each file is atomically replaced by
+    /// a compacted copy (same permissions and group) under the file lock.
+    Compact {
+        /// Bank files.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+    /// Remove the temporary files that killed saves, compactions, first appends or unpacks
+    /// left behind (`<name>.tmp-<pid>-<n>`, `<name>.unpack-<pid>`), when their process no
+    /// longer runs on this host and nobody holds them locked.
+    Clean {
+        /// Bank files (their temporary files are considered) or directories (the
+        /// temporary files of all *.pphj names in them).
+        #[arg(required = true)]
+        paths: Vec<PathBuf>,
     },
     /// Select a well-spread subset of complete crossing groups (farthest-point sampling in
     /// (ln|t|, ln|u|)) and write one file per family.
@@ -120,6 +156,9 @@ enum Command {
         /// Stop when every group is within this distance in (ln|t|, ln|u|) of a kept one.
         #[arg(long)]
         radius: Option<f64>,
+        /// Accept a selection that leaves a populated cell without a group.
+        #[arg(long)]
+        allow_uncovered: bool,
         /// Output directory; writes `<prefix><family>.pphj`.
         #[arg(long)]
         output_dir: PathBuf,
@@ -185,14 +224,57 @@ enum Command {
         append: bool,
     },
     /// Check bank files completely: checksums, index, and that every record decodes and
-    /// satisfies its accuracy claim.
+    /// satisfies its accuracy claim. With --manifest, check downloaded files (compressed
+    /// or not) against a download manifest such as data/cache/LEGACY_MANIFEST.json.
     Verify {
-        /// Bank files.
+        /// Bank files, or with --manifest the downloaded files.
         #[arg(required = true)]
         files: Vec<PathBuf>,
         /// Only check checksums and the index; do not decode the records.
         #[arg(long)]
         shallow: bool,
+        /// Download manifest to check the files against.
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+    },
+    /// Write a download manifest for bank files and their gzip-compressed copies.
+    Manifest {
+        /// Bank files, in the order of --compressed.
+        #[arg(long, required = true, num_args = 1..)]
+        bank: Vec<PathBuf>,
+        /// Their gzip-compressed copies (`gzip -9 -n`), in the same order.
+        #[arg(long, required = true, num_args = 1..)]
+        compressed: Vec<PathBuf>,
+        /// JSON files describing how each bank was produced, in the same order.
+        #[arg(long, num_args = 1..)]
+        conversion: Vec<PathBuf>,
+        /// What the files are.
+        #[arg(long)]
+        description: String,
+        /// The manifest to write.
+        #[arg(long)]
+        output: PathBuf,
+    },
+    /// Decompress downloaded files after checking them against a download manifest.
+    Unpack {
+        /// The download manifest.
+        #[arg(long)]
+        manifest: PathBuf,
+        /// The downloaded, compressed files.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Directory to write the banks to.
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
+    /// Show the banks a computation uses by default: the given paths, then every *.pphj
+    /// file of $PP_HJ_CACHE_DIR, then the shipped bank embedded in this program.
+    Defaults {
+        /// Bank files or directories to load first.
+        paths: Vec<PathBuf>,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
     },
     /// Salvage the complete records of a file without a valid footer into a new file.
     Recover {
@@ -217,12 +299,17 @@ enum Command {
         /// Number of records to list.
         #[arg(long, default_value_t = 4)]
         limit: usize,
+        /// Rank by the Euclidean distance in (s, t, b) instead of by mass ratio first.
+        #[arg(long)]
+        euclidean: bool,
     },
     /// Time loading and nearest-neighbour queries.
     Bench {
         /// Bank files.
-        #[arg(required = true)]
         files: Vec<PathBuf>,
+        /// Also time the shipped bank embedded in this program.
+        #[arg(long)]
+        embedded: bool,
         /// Number of queries per family.
         #[arg(long, default_value_t = 1000)]
         queries: usize,
@@ -235,18 +322,14 @@ enum Command {
 fn main() -> ExitCode {
     match run(Cli::parse().command) {
         Ok(()) => ExitCode::SUCCESS,
+        Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::BrokenPipe => {
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("error: {error}");
             ExitCode::FAILURE
         }
     }
-}
-
-fn pool(threads: usize) -> Result<rayon::ThreadPool> {
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(threads.max(1))
-        .build()
-        .map_err(|error| Error::InvalidInput(format!("cannot start worker threads: {error}")))
 }
 
 fn write_json(path: &Path, value: &serde_json::Value) -> Result<()> {
@@ -257,10 +340,60 @@ fn write_json(path: &Path, value: &serde_json::Value) -> Result<()> {
     Ok(())
 }
 
+fn print_json(value: &serde_json::Value) -> Result<()> {
+    let text = serde_json::to_string_pretty(value)
+        .map_err(|error| Error::Io(std::io::Error::other(error)))?;
+    say!("{text}");
+    Ok(())
+}
+
+/// The bank files named by `inputs`: files as given, directories replaced by their
+/// `*.pphj` files in name order.
+fn expand_inputs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for input in inputs {
+        if input.is_dir() {
+            let mut found: Vec<PathBuf> = Vec::new();
+            for entry in std::fs::read_dir(input)? {
+                let path = entry?.path();
+                if path.extension().is_some_and(|e| e == FILE_EXTENSION) && path.is_file() {
+                    found.push(path);
+                }
+            }
+            found.sort();
+            files.extend(found);
+        } else {
+            files.push(input.clone());
+        }
+    }
+    Ok(files)
+}
+
+/// Report a file that had to be read by scanning its frames, was empty, or was read
+/// without a lock.
+fn warn_damage(report: &LoadReport) {
+    if let Some(damage) = &report.damage {
+        eprintln!("warning: {}: {damage}", report.path.display());
+    }
+    if let Some(unlocked) = &report.unlocked {
+        eprintln!("warning: {}: {unlocked}", report.path.display());
+    }
+}
+
+/// The family of a load report for printing: `empty` for an empty file, which declares
+/// none.
+fn report_family(report: &LoadReport) -> &'static str {
+    if report.empty {
+        "empty"
+    } else {
+        family_name(report.family)
+    }
+}
+
 fn load_all(files: &[PathBuf]) -> Result<PointBank> {
     let bank = PointBank::new();
-    for file in files {
-        bank.load(file)?;
+    for file in expand_inputs(files)? {
+        warn_damage(&bank.load(&file)?);
     }
     Ok(bank)
 }
@@ -286,7 +419,7 @@ fn save_families(bank: &PointBank, directory: &Path, prefix: &str) -> Result<Vec
         }
         let path = family_path(directory, prefix, family);
         let report = bank.save(family, &path)?;
-        println!(
+        say!(
             "wrote {}: {} records, {} bytes",
             path.display(),
             report.records,
@@ -322,8 +455,8 @@ fn stats_json(stats: &BankStats) -> serde_json::Value {
     })
 }
 
-fn print_stats(stats: &BankStats) {
-    println!(
+fn print_stats(stats: &BankStats) -> Result<()> {
+    say!(
         "  {} records, {} bytes of encoded records ({:.0} bytes per record)",
         stats.records,
         stats.stored_bytes,
@@ -333,9 +466,9 @@ fn print_stats(stats: &BankStats) {
             stats.stored_bytes as f64 / stats.records as f64
         }
     );
-    println!("  records per boson and chamber:");
+    say!("  records per boson and chamber:");
     for ((b, chamber), count) in &stats.by_b_and_chamber {
-        println!(
+        say!(
             "    {:<28} {:<34} {:>7}{}",
             boson_label(b),
             chamber.to_string(),
@@ -347,18 +480,19 @@ fn print_stats(stats: &BankStats) {
             }
         );
     }
-    println!(
+    say!(
         "  records per verified digits: {:?}",
         stats.by_verified_digits
     );
-    println!(
+    say!(
         "  records per stored precision in bits: {:?}",
         stats.by_bits
     );
-    println!("  records per provenance:");
+    say!("  records per provenance:");
     for (text, count) in &stats.by_provenance {
-        println!("    {count:>7}  {text}");
+        say!("    {count:>7}  {text}");
     }
+    Ok(())
 }
 
 fn quantiles_json(q: &Quantiles) -> serde_json::Value {
@@ -388,20 +522,27 @@ fn coverage_json(report: &thin::CoverageReport) -> serde_json::Value {
     })
 }
 
-fn print_coverage(report: &thin::CoverageReport) {
-    println!(
+fn print_coverage(report: &thin::CoverageReport) -> Result<()> {
+    say!(
         "crossing groups: {} of {} retained; {} groups in cells without a retained group",
-        report.retained_groups, report.groups, report.uncovered_groups
+        report.retained_groups,
+        report.groups,
+        report.uncovered_groups
     );
     let q = &report.log_distance;
-    println!(
+    say!(
         "distance in (ln|t|, ln|u|) from each group to the nearest retained group of its cell:\n  median {:.3}, 90% {:.3}, 99% {:.3}, max {:.3}, mean {:.3} (worst factor in |t| or |u|: {:.2})",
-        q.median, q.p90, q.p99, q.max, q.mean, report.worst_factor
+        q.median,
+        q.p90,
+        q.p99,
+        q.max,
+        q.mean,
+        report.worst_factor
     );
-    println!(
+    say!(
         "Euclidean distance in (s, t, b) from each record to the nearest retained record of the same boson and chamber:"
     );
-    println!(
+    say!(
         "  {:<10} {:<4} {:<34} {:>7} {:>8} {:>10} {:>10} {:>10} {:>10} {:>9} {:>9}",
         "family",
         "V",
@@ -416,7 +557,7 @@ fn print_coverage(report: &thin::CoverageReport) {
         "rel.max"
     );
     for c in &report.chambers {
-        println!(
+        say!(
             "  {:<10} {:<4} {:<34} {:>7} {:>8} {:>10.4} {:>10.4} {:>10.4} {:>10.4} {:>9.4} {:>9.4}",
             family_name(c.family),
             boson_of(&c.b).unwrap_or("-"),
@@ -431,6 +572,7 @@ fn print_coverage(report: &thin::CoverageReport) {
             c.relative_distance.max
         );
     }
+    Ok(())
 }
 
 fn parse_point(text: &str) -> Result<[Rational; 3]> {
@@ -440,6 +582,97 @@ fn parse_point(text: &str) -> Result<[Rational; 3]> {
         .collect::<Result<_>>()?;
     <[Rational; 3]>::try_from(parts)
         .map_err(|_| Error::InvalidInput("a point needs three coordinates s,t,b".into()))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// BLAKE3 over the record digests of `family` in canonical order: equal for two banks
+/// exactly when they hold the same records.
+fn content_digest(bank: &PointBank, family: Family) -> String {
+    let mut hasher = blake3::Hasher::new();
+    for info in bank.infos(family) {
+        hasher.update(&info.digest);
+    }
+    hasher.finalize().to_hex().to_string()
+}
+
+fn load_report_json(report: &LoadReport) -> serde_json::Value {
+    serde_json::json!({
+        "source": report.path.display().to_string(),
+        "family": (!report.empty).then(|| family_name(report.family)),
+        "records_in_file": report.records_in_file,
+        "added": report.added,
+        "replaced": report.replaced,
+        "kept": report.kept,
+        "bytes": report.file_bytes,
+        "damage": report.damage,
+        "empty": report.empty,
+        "unlocked": report.unlocked,
+    })
+}
+
+/// Query targets for the benchmark: stored points displaced by a few per mille, which
+/// keeps them in the chamber of the point for all but a negligible fraction.
+fn bench_targets(bank: &PointBank, family: Family, queries: usize) -> Vec<[Rational; 3]> {
+    let infos = bank.infos(family);
+    if infos.is_empty() || queries == 0 {
+        return Vec::new();
+    }
+    let step = (infos.len() / queries).max(1);
+    (0..queries)
+        .map(|k| {
+            let point = &infos[(k * step) % infos.len()].point;
+            let shift =
+                |x: &Rational, per_mille: i64| x * &Rational::from((1000 + per_mille, 1000i64));
+            [
+                shift(&point[0], 1 + (k % 7) as i64),
+                shift(&point[1], -2 - (k % 5) as i64),
+                point[2].clone(),
+            ]
+        })
+        .collect()
+}
+
+/// Time the searches of `bank` for `family` with both rankings and print the result.
+fn bench_queries(bank: &PointBank, family: Family, queries: usize, limit: usize) -> Result<()> {
+    let targets = bench_targets(bank, family, queries);
+    if targets.is_empty() {
+        return Ok(());
+    }
+    for (name, query) in [
+        ("euclidean", SourceQuery::euclidean(limit)),
+        ("mass ratio first", SourceQuery::mass_ratio_first(limit)),
+    ] {
+        let started = Instant::now();
+        let mut found = 0usize;
+        for target in &targets {
+            found += bank.nearest_ranked_info(family, target, &query).len();
+        }
+        let search = started.elapsed().as_secs_f64();
+        let started = Instant::now();
+        let mut decoded = 0usize;
+        for target in &targets {
+            decoded += bank.nearest_ranked(family, target, &query)?.len();
+        }
+        let fetch = started.elapsed().as_secs_f64();
+        say!(
+            "  {} queries for the {} nearest, {name}: search only {:.1} us per query ({} hits); search, read, verify and decode {:.2} ms per query ({} records, {:.2} ms per record)",
+            targets.len(),
+            limit,
+            1.0e6 * search / targets.len() as f64,
+            found,
+            1.0e3 * fetch / targets.len() as f64,
+            decoded,
+            if decoded == 0 {
+                0.0
+            } else {
+                1.0e3 * (fetch - search) / decoded as f64
+            }
+        );
+    }
+    Ok(())
 }
 
 fn run(command: Command) -> Result<()> {
@@ -461,12 +694,17 @@ fn run(command: Command) -> Result<()> {
             };
             let bank = PointBank::new();
             let started = Instant::now();
-            let conversion = pool(threads)?.install(|| {
-                legacy::convert_grid(family, &grid, inventory.as_deref(), &options, &bank)
-            })?;
+            let conversion = legacy::convert_grid_with_threads(
+                family,
+                &grid,
+                inventory.as_deref(),
+                &options,
+                &bank,
+                threads,
+            )?;
             let convert_seconds = started.elapsed().as_secs_f64();
             let saved = bank.save(family, &output)?;
-            println!(
+            say!(
                 "{}: {} grid files, {} converted, {} skipped, in {:.1} s",
                 legacy::legacy_family_name(family),
                 conversion.files,
@@ -475,33 +713,33 @@ fn run(command: Command) -> Result<()> {
                 convert_seconds
             );
             for (listing, count) in &conversion.by_listing {
-                println!("  {listing:?}: {count}");
+                say!("  {listing:?}: {count}");
             }
             for (file, reason) in &conversion.skipped {
-                println!("  skipped {file}: {reason}");
+                say!("  skipped {file}: {reason}");
             }
             for (list, points) in &conversion.exists_points {
-                println!(
+                say!(
                     "  Exists list {list}: {points} points, {} glued lines",
                     conversion.glued_lines.get(list).copied().unwrap_or(0)
                 );
             }
-            println!(
+            say!(
                 "  points listed in Exists without a converted file: {}",
                 conversion.listed_without_file.len()
             );
-            println!(
+            say!(
                 "  grid files not in the inventory: {}",
                 conversion.files_not_in_inventory.len()
             );
-            println!(
+            say!(
                 "  delta range {:e} .. {:e}; largest |part| {:e}; precision histogram {:?}",
                 conversion.delta_range.0,
                 conversion.delta_range.1,
                 conversion.largest_part,
                 conversion.by_bits
             );
-            println!(
+            say!(
                 "wrote {}: {} records, {} bytes",
                 output.display(),
                 saved.records,
@@ -546,6 +784,25 @@ fn run(command: Command) -> Result<()> {
                 let started = Instant::now();
                 let load = bank.load(file)?;
                 let load_seconds = started.elapsed().as_secs_f64();
+                warn_damage(&load);
+                if load.empty {
+                    if json {
+                        documents.push(serde_json::json!({
+                            "file": file.display().to_string(),
+                            "empty": true,
+                            "family": null,
+                            "file_bytes": 0,
+                            "record_frames": 0,
+                            "sealed": false,
+                            "unlocked": load.unlocked,
+                            "load_seconds": load_seconds,
+                        }));
+                    } else {
+                        say!("{}", file.display());
+                        say!("  empty file (0 bytes): no records, no family");
+                    }
+                    continue;
+                }
                 let stats = bank.stats(load.family);
                 if json {
                     documents.push(serde_json::json!({
@@ -554,32 +811,31 @@ fn run(command: Command) -> Result<()> {
                         "fingerprint": cache::fingerprint(load.family),
                         "file_bytes": load.file_bytes,
                         "record_frames": load.records_in_file,
+                        "sealed": load.damage.is_none(),
+                        "empty": false,
+                        "unlocked": load.unlocked,
                         "load_seconds": load_seconds,
                         "stats": stats_json(&stats),
                     }));
                 } else {
-                    println!("{}", file.display());
-                    println!(
+                    say!("{}", file.display());
+                    say!(
                         "  family {} (schema version {}, fingerprint {})",
                         family_name(load.family),
                         cache::SCHEMA_VERSION,
                         cache::fingerprint(load.family)
                     );
-                    println!(
+                    say!(
                         "  {} bytes, {} record frames, index loaded in {:.1} ms",
                         load.file_bytes,
                         load.records_in_file,
                         1.0e3 * load_seconds
                     );
-                    print_stats(&stats);
+                    print_stats(&stats)?;
                 }
             }
             if json {
-                println!(
-                    "{}",
-                    serde_json::to_string_pretty(&documents)
-                        .map_err(|error| Error::Io(std::io::Error::other(error)))?
-                );
+                print_json(&serde_json::Value::Array(documents))?;
             }
             Ok(())
         }
@@ -590,9 +846,10 @@ fn run(command: Command) -> Result<()> {
             prefix,
         } => {
             let bank = PointBank::new();
-            for input in &inputs {
-                let report = bank.load(input)?;
-                println!(
+            for input in expand_inputs(&inputs)? {
+                let report = bank.load(&input)?;
+                warn_damage(&report);
+                say!(
                     "{}: {} added, {} replaced, {} not better",
                     input.display(),
                     report.added,
@@ -610,7 +867,7 @@ fn run(command: Command) -> Result<()> {
                         ));
                     };
                     let report = bank.save(family, &path)?;
-                    println!(
+                    say!(
                         "wrote {}: {} records, {} bytes",
                         path.display(),
                         report.records,
@@ -627,15 +884,20 @@ fn run(command: Command) -> Result<()> {
             Ok(())
         }
         Command::Append { to, family, inputs } => {
-            let bank = load_all(&inputs)?;
+            let inputs = expand_inputs(&inputs)?;
             let family = match family {
                 Some(name) => parse_family(&name)?,
                 None if to.is_file() && std::fs::metadata(&to)?.len() > 0 => {
-                    PointBank::verify_file(&to, false)?.family
+                    PointBank::family_of_file(&to)?
                 }
                 None => {
-                    let present: Vec<Family> =
-                        FAMILIES.into_iter().filter(|&f| bank.len(f) > 0).collect();
+                    let mut present = Vec::new();
+                    for input in &inputs {
+                        let family = PointBank::family_of_file(input)?;
+                        if !present.contains(&family) {
+                            present.push(family);
+                        }
+                    }
                     let [family] = present[..] else {
                         return Err(Error::InvalidInput(
                             "the inputs hold both families; say which with --family".into(),
@@ -644,8 +906,17 @@ fn run(command: Command) -> Result<()> {
                     family
                 }
             };
+            // Every input must be of the target's family: a file of the other family is
+            // an error, not an empty contribution.
+            let bank = PointBank::new();
+            for input in &inputs {
+                warn_damage(&bank.load_family(input, family)?);
+            }
             let report = bank.append(family, &to)?;
-            println!(
+            if let Some(repaired) = &report.repaired {
+                say!("{}: repaired before appending: {repaired}", to.display());
+            }
+            say!(
                 "{}: appended {} records; the file now has {} record frames and {} bytes",
                 to.display(),
                 report.appended,
@@ -654,12 +925,50 @@ fn run(command: Command) -> Result<()> {
             );
             Ok(())
         }
+        Command::Compact { files } => {
+            for file in &files {
+                let report = PointBank::compact_file(file)?;
+                if let Some(damage) = &report.damage {
+                    say!("{}: {damage}", file.display());
+                }
+                say!(
+                    "{}: {} {} records from {} record frames; {} -> {} bytes",
+                    file.display(),
+                    family_name(report.family),
+                    report.records,
+                    report.frames_before,
+                    report.bytes.0,
+                    report.bytes.1
+                );
+            }
+            Ok(())
+        }
+        Command::Clean { paths } => {
+            for path in &paths {
+                let report = PointBank::clean_temporaries(path)?;
+                for (file, bytes) in &report.removed {
+                    say!("removed {} ({bytes} bytes)", file.display());
+                }
+                for (file, reason) in &report.kept {
+                    say!("kept {}: {reason}", file.display());
+                }
+                say!(
+                    "{}: {} stale temporary files removed ({} bytes), {} kept",
+                    path.display(),
+                    report.removed.len(),
+                    report.removed.iter().map(|(_, bytes)| bytes).sum::<u64>(),
+                    report.kept.len()
+                );
+            }
+            Ok(())
+        }
         Command::Thin {
             input,
             seeds,
             max_bytes,
             max_groups,
             radius,
+            allow_uncovered,
             output_dir,
             prefix,
             threads,
@@ -682,9 +991,10 @@ fn run(command: Command) -> Result<()> {
                 max_bytes: max_bytes.map(|limit| limit.saturating_sub(seed_bytes)),
                 radius,
                 forced_points,
+                allow_uncovered,
             };
             let plan = thin::plan(&bank, &options)?;
-            println!(
+            say!(
                 "{} complete crossing groups in {} cells ({} incomplete groups are never selected); selected {} ({} forced by seeds)",
                 plan.complete_groups,
                 plan.cells,
@@ -692,7 +1002,7 @@ fn run(command: Command) -> Result<()> {
                 plan.selected.len(),
                 plan.forced_groups
             );
-            println!(
+            say!(
                 "covering radius in (ln|t|, ln|u|) after the selection: {:.3}",
                 plan.covering_radius
                     .last()
@@ -701,20 +1011,35 @@ fn run(command: Command) -> Result<()> {
             );
             let thinned = thin::apply(&bank, &plan)?;
             let merged = thinned.extend(&seed_bank)?;
-            println!(
+            say!(
                 "seed records: {} added, {} replaced a selected record, {} not better",
-                merged.added, merged.replaced, merged.kept
+                merged.added,
+                merged.replaced,
+                merged.kept
             );
-            let written = save_families(&thinned, &output_dir, &prefix)?;
-            let total: u64 = written.iter().map(|(_, bytes)| bytes).sum();
-            println!("total size {total} bytes");
-            if max_bytes.is_some_and(|limit| total > limit) {
+            // The size of the output is known exactly enough before anything is written.
+            let estimate: u64 = FAMILIES
+                .iter()
+                .filter(|&&family| thinned.len(family) > 0)
+                .map(|&family| PointBank::file_size_estimate(&thinned.infos(family)))
+                .sum();
+            if let Some(limit) = max_bytes
+                && estimate > limit
+            {
                 return Err(Error::InvalidInput(format!(
-                    "the output ({total} bytes) exceeds --max-bytes"
+                    "the output would take up to {estimate} bytes, more than --max-bytes {limit}; nothing was written"
                 )));
             }
-            let coverage = pool(threads)?.install(|| thin::coverage(&bank, &thinned));
-            print_coverage(&coverage);
+            let written = save_families(&thinned, &output_dir, &prefix)?;
+            let total: u64 = written.iter().map(|(_, bytes)| bytes).sum();
+            say!("total size {total} bytes (estimated {estimate})");
+            if max_bytes.is_some_and(|limit| total > limit) {
+                return Err(Error::InvalidInput(format!(
+                    "the output ({total} bytes) exceeds --max-bytes although its estimate did not"
+                )));
+            }
+            let coverage = thin::coverage_with_threads(&bank, &thinned, threads)?;
+            print_coverage(&coverage)?;
             if let Some(path) = manifest {
                 let name = |path: &PathBuf| {
                     path.file_name()
@@ -732,7 +1057,7 @@ fn run(command: Command) -> Result<()> {
                         "bytes": bytes,
                         "records": thinned.len(family),
                         "blake3": blake3::hash(&content).to_hex().to_string(),
-                        "sha256": sha2::Sha256::digest(&content).iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+                        "sha256": hex(&sha2::Sha256::digest(&content)),
                     }));
                 }
                 write_json(
@@ -801,8 +1126,8 @@ fn run(command: Command) -> Result<()> {
         } => {
             let full = load_all(&full)?;
             let thinned = load_all(&thinned)?;
-            let coverage = pool(threads)?.install(|| thin::coverage(&full, &thinned));
-            print_coverage(&coverage);
+            let coverage = thin::coverage_with_threads(&full, &thinned, threads)?;
+            print_coverage(&coverage)?;
             if let Some(path) = report {
                 write_json(&path, &coverage_json(&coverage))?;
             }
@@ -825,7 +1150,7 @@ fn run(command: Command) -> Result<()> {
             });
             let summary =
                 json::write_bundle_file(&output, records, &description, manifest.as_deref())?;
-            println!(
+            say!(
                 "wrote {}: {} records, {} complex coefficients",
                 output.display(),
                 summary.records,
@@ -848,7 +1173,7 @@ fn run(command: Command) -> Result<()> {
             for record in &records {
                 bank.insert_record(record)?;
             }
-            println!("{}: {} records", bundle.display(), records.len());
+            say!("{}: {} records", bundle.display(), records.len());
             if append {
                 std::fs::create_dir_all(&output_dir)?;
                 for family in FAMILIES {
@@ -857,7 +1182,7 @@ fn run(command: Command) -> Result<()> {
                     }
                     let path = family_path(&output_dir, &prefix, family);
                     let report = bank.append(family, &path)?;
-                    println!(
+                    say!(
                         "{}: appended {} records ({} bytes)",
                         path.display(),
                         report.appended,
@@ -869,33 +1194,208 @@ fn run(command: Command) -> Result<()> {
             }
             Ok(())
         }
-        Command::Verify { files, shallow } => {
+        Command::Verify {
+            files,
+            shallow,
+            manifest,
+        } => {
+            match manifest {
+                Some(manifest_path) => {
+                    let manifest: DownloadManifest = manifest::read_manifest(&manifest_path)?;
+                    for file in &files {
+                        let started = Instant::now();
+                        let verified = manifest::verify_download(&manifest, file, !shallow)?;
+                        say!(
+                            "{}: ok, matches {} of {} ({:.1} s)",
+                            file.display(),
+                            verified.entry,
+                            manifest_path.display(),
+                            started.elapsed().as_secs_f64()
+                        );
+                        for check in &verified.checks {
+                            say!("  {check}");
+                        }
+                    }
+                }
+                None => {
+                    for file in &files {
+                        let started = Instant::now();
+                        let report = PointBank::verify_file(file, !shallow)?;
+                        if let Some(unlocked) = &report.unlocked {
+                            eprintln!("warning: {}: {unlocked}", file.display());
+                        }
+                        say!(
+                            "{}: ok ({}, {} record frames, {} distinct points, {} provenance texts, {} bytes, {} check in {:.2} s)",
+                            file.display(),
+                            family_name(report.family),
+                            report.record_frames,
+                            report.live_records,
+                            report.provenance_texts,
+                            report.file_bytes,
+                            if report.deep { "full" } else { "shallow" },
+                            started.elapsed().as_secs_f64()
+                        );
+                    }
+                }
+            }
+            Ok(())
+        }
+        Command::Manifest {
+            bank,
+            compressed,
+            conversion,
+            description,
+            output,
+        } => {
+            if bank.len() != compressed.len()
+                || (!conversion.is_empty() && conversion.len() != bank.len())
+            {
+                return Err(Error::InvalidInput(
+                    "give one --compressed (and, if any, one --conversion) per --bank".into(),
+                ));
+            }
+            let mut files = Vec::new();
+            for (index, (bank, compressed)) in bank.iter().zip(&compressed).enumerate() {
+                let provenance = match conversion.get(index) {
+                    Some(path) => {
+                        serde_json::from_str(&std::fs::read_to_string(path)?).map_err(|error| {
+                            Error::InvalidInput(format!("{}: not JSON: {error}", path.display()))
+                        })?
+                    }
+                    None => serde_json::Value::Null,
+                };
+                let entry = manifest::describe(bank, compressed, provenance)?;
+                say!(
+                    "{}: {} records, {} bytes ({} bytes compressed)",
+                    entry.name,
+                    entry.records,
+                    entry.bytes,
+                    entry.compressed_bytes
+                );
+                files.push(entry);
+            }
+            manifest::write_manifest(
+                &output,
+                &DownloadManifest {
+                    schema: manifest::MANIFEST_SCHEMA.into(),
+                    format_version: cache::SCHEMA_VERSION,
+                    description,
+                    compression: manifest::COMPRESSION.into(),
+                    files,
+                },
+            )?;
+            say!("wrote {}", output.display());
+            Ok(())
+        }
+        Command::Unpack {
+            manifest,
+            files,
+            output_dir,
+        } => {
+            let manifest = manifest::read_manifest(&manifest)?;
             for file in &files {
                 let started = Instant::now();
-                let report = PointBank::verify_file(file, !shallow)?;
-                println!(
-                    "{}: ok ({}, {} record frames, {} distinct points, {} provenance texts, {} bytes, {} check in {:.2} s)",
+                let bank = manifest::unpack(&manifest, file, &output_dir)?;
+                say!(
+                    "{} -> {}: checked and unpacked in {:.1} s",
                     file.display(),
-                    family_name(report.family),
-                    report.record_frames,
-                    report.live_records,
-                    report.provenance_texts,
-                    report.file_bytes,
-                    if report.deep { "full" } else { "shallow" },
+                    bank.display(),
                     started.elapsed().as_secs_f64()
                 );
+            }
+            Ok(())
+        }
+        Command::Defaults { paths, json } => {
+            let started = Instant::now();
+            let defaults = cache::default_banks(&paths)?;
+            let seconds = started.elapsed().as_secs_f64();
+            for report in &defaults.sources {
+                warn_damage(report);
+            }
+            let embedded: Vec<serde_json::Value> = cache::embedded_files()
+                .iter()
+                .map(|(name, bytes)| {
+                    serde_json::json!({
+                        "file": name,
+                        "bytes": bytes.len(),
+                        "sha256": hex(&sha2::Sha256::digest(bytes)),
+                    })
+                })
+                .collect();
+            let families: Vec<serde_json::Value> = FAMILIES
+                .iter()
+                .map(|&family| {
+                    serde_json::json!({
+                        "family": family_name(family),
+                        "records": defaults.bank.len(family),
+                        "content_digest": content_digest(&defaults.bank, family),
+                    })
+                })
+                .collect();
+            if json {
+                print_json(&serde_json::json!({
+                    "load_seconds": seconds,
+                    "cache_dir_variable": cache::BANK_DIR_VARIABLE,
+                    "cache_dir": std::env::var_os(cache::BANK_DIR_VARIABLE).map(|v| v.to_string_lossy().into_owned()),
+                    "embedded_bank": cache::EMBEDDED_BANK,
+                    "embedded_files": embedded,
+                    "sources": defaults.sources.iter().map(load_report_json).collect::<Vec<_>>(),
+                    "families": families,
+                }))?;
+            } else {
+                say!(
+                    "default banks loaded in {:.1} ms (embedded shipped bank: {})",
+                    1.0e3 * seconds,
+                    if cache::EMBEDDED_BANK { "yes" } else { "no" }
+                );
+                for report in &defaults.sources {
+                    say!(
+                        "  {}: {} {} record frames, {} added, {} replaced, {} not better{}{}",
+                        report.path.display(),
+                        report.records_in_file,
+                        report_family(report),
+                        report.added,
+                        report.replaced,
+                        report.kept,
+                        if report.empty {
+                            " (empty file)"
+                        } else if report.damage.is_some() {
+                            " (not sealed, read by scanning)"
+                        } else {
+                            ""
+                        },
+                        if report.unlocked.is_some() {
+                            " (read without a lock)"
+                        } else {
+                            ""
+                        }
+                    );
+                }
+                for family in FAMILIES {
+                    say!(
+                        "  {}: {} records",
+                        family_name(family),
+                        defaults.bank.len(family)
+                    );
+                }
             }
             Ok(())
         }
         Command::Recover { input, output } => {
             let bank = PointBank::new();
             let report = bank.recover(&input)?;
+            if report.empty {
+                return Err(Error::InvalidInput(format!(
+                    "{} is empty (0 bytes): there is nothing to recover",
+                    input.display()
+                )));
+            }
             match &report.damage {
-                Some(damage) => println!("{}: scan stopped early: {damage}", input.display()),
-                None => println!("{}: all frames are intact", input.display()),
+                Some(damage) => say!("{}: scan stopped early: {damage}", input.display()),
+                None => say!("{}: all frames are intact", input.display()),
             }
             let saved = bank.save(report.family, &output)?;
-            println!(
+            say!(
                 "wrote {}: {} records, {} bytes",
                 output.display(),
                 saved.records,
@@ -908,6 +1408,7 @@ fn run(command: Command) -> Result<()> {
             point,
             family,
             limit,
+            euclidean,
         } => {
             let bank = load_all(&files)?;
             let target = parse_point(&point)?;
@@ -915,15 +1416,19 @@ fn run(command: Command) -> Result<()> {
                 Some(name) => vec![parse_family(&name)?],
                 None => FAMILIES.into_iter().filter(|&f| bank.len(f) > 0).collect(),
             };
+            let query = if euclidean {
+                SourceQuery::euclidean(limit)
+            } else {
+                SourceQuery::mass_ratio_first(limit)
+            };
             for family in families {
-                println!(
+                say!(
                     "{}: chamber {}",
                     family_name(family),
                     cache::Chamber::of(family, &target)
                 );
-                for (distance2, info) in bank.nearest_info(family, &target, &Query::nearest(limit))
-                {
-                    println!(
+                for (distance2, info) in bank.nearest_ranked_info(family, &target, &query) {
+                    say!(
                         "  distance {:.6e}  s = {}  t = {}  b = {}  digits {}  bits {}  {} bytes",
                         distance2.to_f64().sqrt(),
                         format_rational(&info.point[0]),
@@ -939,9 +1444,15 @@ fn run(command: Command) -> Result<()> {
         }
         Command::Bench {
             files,
+            embedded,
             queries,
             limit,
         } => {
+            if files.is_empty() && !embedded {
+                return Err(Error::InvalidInput(
+                    "give bank files, --embedded, or both".into(),
+                ));
+            }
             for file in &files {
                 let started = Instant::now();
                 let bank = PointBank::open(file)?;
@@ -951,60 +1462,35 @@ fn run(command: Command) -> Result<()> {
                 let load = eager.load_eager(file)?;
                 let eager_seconds = started.elapsed().as_secs_f64();
                 let family = load.family;
-                println!(
+                say!(
                     "{}: {} records; lazy load {:.1} ms; eager load (all payloads read and checked) {:.2} s",
                     file.display(),
                     bank.len(family),
                     1.0e3 * lazy,
                     eager_seconds
                 );
-                let infos = bank.infos(family);
-                if infos.is_empty() || queries == 0 {
-                    continue;
+                bench_queries(&bank, family, queries, limit)?;
+            }
+            if embedded {
+                if !cache::EMBEDDED_BANK {
+                    return Err(Error::Unsupported(
+                        "this program was built without the embedded-bank feature".into(),
+                    ));
                 }
-                // Targets: stored points displaced by a few per mille, which keeps them in
-                // the chamber of the point for all but a negligible fraction.
-                let step = (infos.len() / queries).max(1);
-                let targets: Vec<[Rational; 3]> = (0..queries)
-                    .map(|k| {
-                        let point = &infos[(k * step) % infos.len()].point;
-                        let shift = |x: &Rational, per_mille: i64| {
-                            x * &Rational::from((1000 + per_mille, 1000i64))
-                        };
-                        [
-                            shift(&point[0], 1 + (k % 7) as i64),
-                            shift(&point[1], -2 - (k % 5) as i64),
-                            point[2].clone(),
-                        ]
-                    })
-                    .collect();
-                let query = Query::nearest(limit);
                 let started = Instant::now();
-                let mut found = 0usize;
-                for target in &targets {
-                    found += bank.nearest_info(family, target, &query).len();
-                }
-                let search = started.elapsed().as_secs_f64();
-                let started = Instant::now();
-                let mut decoded = 0usize;
-                for target in &targets {
-                    decoded += bank.nearest_query(family, target, &query)?.len();
-                }
-                let fetch = started.elapsed().as_secs_f64();
-                println!(
-                    "  {} queries for the {} nearest: search only {:.1} us per query ({} hits); search, read from disk, verify and decode {:.2} ms per query ({} records, {:.2} ms per record)",
-                    targets.len(),
-                    limit,
-                    1.0e6 * search / targets.len() as f64,
-                    found,
-                    1.0e3 * fetch / targets.len() as f64,
-                    decoded,
-                    if decoded == 0 {
-                        0.0
-                    } else {
-                        1.0e3 * (fetch - search) / decoded as f64
-                    }
+                let bank = PointBank::new();
+                let reports = cache::load_embedded(&bank)?;
+                let seconds = started.elapsed().as_secs_f64();
+                say!(
+                    "embedded shipped bank: {} files, {} records; lazy load {:.2} ms",
+                    reports.len(),
+                    bank.total_len(),
+                    1.0e3 * seconds
                 );
+                for family in FAMILIES {
+                    say!("  {}:", family_name(family));
+                    bench_queries(&bank, family, queries, limit)?;
+                }
             }
             Ok(())
         }

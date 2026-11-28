@@ -7,22 +7,34 @@
 //! only on the mathematics of the canonical systems: a file states the family and the
 //! family's mathematical fingerprint, and stores every number as an exact binary rational.
 //!
+//! * [`default_banks`] assembles the bank every computation should use: explicit paths,
+//!   then every `*.pphj` file of `$PP_HJ_CACHE_DIR`, then the shipped bank embedded in
+//!   the library (cargo feature `embedded-bank`, on by default).
 //! * [`PointBank`] is the in-memory store. It implements
-//!   [`BoundarySource`](crate::ew::BoundarySource), answers concurrent nearest queries
-//!   through an `f64` k-d tree per kinematic [`Chamber`] with an exact rational final
-//!   ranking, and accepts concurrent inserts.
-//! * [`PointBank::load`], [`PointBank::save`] and [`PointBank::append`] read and write the
-//!   on-disk format, which is specified in `docs/cache-format.md`. Loading is lazy: only
-//!   the index is read, record payloads are fetched and verified when a query returns them.
+//!   [`BoundarySource`](crate::ew::BoundarySource), answers concurrent searches through an
+//!   `f64` k-d tree per kinematic [`Chamber`] and value of `b` with an exact rational final
+//!   ranking ([`SourceQuery`], [`Ranking`]; the trait method ranks by mass ratio first),
+//!   and accepts concurrent inserts.
+//! * [`PointBank::load`], [`PointBank::save`], [`PointBank::append`] and
+//!   [`PointBank::compact_file`] read and write the on-disk format, which is specified in
+//!   `docs/cache-format.md`; advisory file locks let several processes share a file
+//!   (where a file system has no locks, reads go ahead without them and say so, while
+//!   appends and compactions refuse). Files are created and replaced atomically, killed
+//!   writers never leave a file that later loads reject, and
+//!   [`PointBank::clean_temporaries`] removes their temporary files.
+//!   Loading is lazy: only the index is read, record payloads are fetched and verified
+//!   when a query returns them. Banks can also be loaded from memory
+//!   ([`PointBank::load_bytes`], [`PointBank::load_shared`], [`PointBank::load_static`]).
 //! * [`legacy`] parses the boundary grid of the old Mathematica implementation and converts
 //!   it into bank records.
 //! * [`thin`] selects a subset of a bank by farthest-point sampling of complete crossing
 //!   groups, which is how the bank shipped in `data/cache` is produced.
+//! * [`manifest`] describes and verifies downloadable banks (the full legacy cache).
 //! * [`json`] converts to and from the JSON seed bundle of `data/seeds`.
 //!
 //! # What a record is
 //!
-//! A record is a [`BoundaryRecord`](crate::ew::BoundaryRecord): the `5 x N` complex
+//! A record is a [`BoundaryRecord`]: the `5 x N` complex
 //! epsilon coefficients of all masters of one family at one exact rational point
 //! `(s, t, b)`, the sheet of every registered square root, absolute error estimates and
 //! a count of verified digits. Two records are *at the same point* when their coordinates
@@ -54,13 +66,23 @@ mod format;
 pub mod json;
 mod kdtree;
 pub mod legacy;
+mod lookup;
+pub mod manifest;
 pub mod thin;
 
 pub use bank::{
-    AppendReport, BankStats, InsertOutcome, LoadReport, MergeReport, PointBank, Query, RecordInfo,
-    SaveReport, VerifyReport,
+    AppendReport, BankStats, CleanReport, CompactReport, InsertOutcome, LoadReport, MergeReport,
+    PointBank, Query, Ranking, RecordInfo, SaveReport, SourceQuery, VerifyReport,
 };
 pub use format::{FILE_EXTENSION, SCHEMA_VERSION};
+pub use lookup::{DefaultBanks, EMBEDDED_BANK, default_banks, embedded_files, load_embedded};
+
+/// Largest number of verified digits a record may claim. A record that claims more is
+/// refused on insert ([`Error::InvalidInput`]) and treated as corrupt in a file
+/// ([`Error::Cache`]). The bound keeps the exact accuracy check cheap (it computes
+/// `10^digits`) and is far above what any computation of this crate produces (the
+/// native seeds carry 40 digits).
+pub const MAX_VERIFIED_DIGITS: u32 = codec::MAX_VERIFIED_DIGITS;
 
 /// Mathematical fingerprint of the planar canonical system (48 masters), as computed by
 /// RustFlow's `HiggsJetIntegralSystem::mathematical_fingerprint`.
@@ -77,14 +99,13 @@ pub const EPSILON_ORDERS: usize = 5;
 /// Name of the environment variable that overrides [`default_bank_dir`].
 pub const BANK_DIR_VARIABLE: &str = "PP_HJ_CACHE_DIR";
 
-/// The directory from which the default bank is loaded: the value of the environment
-/// variable `PP_HJ_CACHE_DIR` if it is set, otherwise `data/cache` of the source tree
-/// this crate was built from, which holds the thinned bank shipped with the repository.
+/// The directory named by the environment variable `PP_HJ_CACHE_DIR` if it is set,
+/// otherwise `data/cache` of the source tree this crate was built from, which holds the
+/// thinned bank shipped with the repository.
 ///
-/// The second path is fixed at compile time and exists only where the source tree does;
-/// an installed binary without its source tree needs the variable. Larger banks, such as
-/// the converted grid of the old implementation, can be put into the same directory:
-/// [`PointBank::load_dir`] merges every `*.pphj` file it finds.
+/// The second path is fixed at compile time and exists only where the source tree does.
+/// Use [`default_banks`] to obtain the banks every computation should use: it also finds
+/// the shipped bank embedded in the library, so it works without the source tree.
 pub fn default_bank_dir() -> std::path::PathBuf {
     match std::env::var_os(BANK_DIR_VARIABLE) {
         Some(directory) => directory.into(),
@@ -125,6 +146,20 @@ pub fn parse_family(name: &str) -> Result<Family> {
 
 /// Both families, in the order used for per-family arrays.
 pub const FAMILIES: [Family; 2] = [Family::Planar, Family::Nonplanar];
+
+/// A private pool of `threads` rayon worker threads; zero threads is an
+/// [`Error::InvalidInput`].
+pub(crate) fn worker_pool(threads: usize) -> Result<rayon::ThreadPool> {
+    if threads == 0 {
+        return Err(Error::InvalidInput(
+            "at least one worker thread is needed".into(),
+        ));
+    }
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .map_err(|error| Error::InvalidInput(format!("cannot start worker threads: {error}")))
+}
 
 pub(crate) fn family_index(family: Family) -> usize {
     match family {
@@ -236,6 +271,26 @@ impl Chamber {
         self.0
     }
 
+    /// The key ([`Chamber::key`]) of the chamber of `point = (s, t, b)` for `family`:
+    /// bits `2k, 2k+1` hold `sign + 1` of the `k`-th of `(s, t, u, b, 4 - b, 4 - b + s)`
+    /// (`0` negative, `1` zero, `2` positive), and `3` in the last position for the
+    /// planar family, which has no sixth sign. Code that groups points by chamber should
+    /// use this function (or [`Chamber::of`]) so that it agrees with the bank.
+    pub fn key_of(family: Family, point: &[Rational; 3]) -> u16 {
+        Chamber::of(family, point).key()
+    }
+
+    /// The chamber with the given key, or `None` if no point of either family lies in a
+    /// chamber with this key: a key beyond 12 bits, a sign code `3` in one of the first
+    /// five positions, or a sign pattern that no point has, such as `b < 0` with
+    /// `4 - b < 0`, `s, t, u > 0` with `b <= 0` (since `s + t + u = b`), or a planar key
+    /// with a sixth sign. `from_key(k)` is `Some` exactly for the keys
+    /// [`Chamber::key_of`] returns.
+    pub fn from_key(key: u16) -> Option<Chamber> {
+        (usize::from(key) < CHAMBER_KEYS && realizable_keys()[usize::from(key)])
+            .then_some(Chamber(key))
+    }
+
     /// Whether this is one of the three chambers reached by the crossings of a physical
     /// `g g -> H g` point with `0 < b < 4`: exactly one of `s`, `t`, `u` positive.
     pub fn is_physical(self) -> bool {
@@ -244,6 +299,54 @@ impl Chamber {
         let negative = signs[..3].iter().filter(|&&x| x < 0).count();
         positive == 1 && negative == 2 && signs[3] > 0 && signs[4] > 0
     }
+}
+
+/// Number of 12-bit chamber keys.
+const CHAMBER_KEYS: usize = 1 << 12;
+
+/// Which 12-bit keys are the key of the chamber of some point of some family.
+///
+/// The six linear forms `s, t, u = b - s - t, b, 4 - b, 4 - b + s` cut `(s, t, b)` space
+/// into cells of constant sign pattern. They are enumerated exactly, one sample point per
+/// cell, by deciding `b` first, then `s`, then `t`: the sign pattern depends on `b` only
+/// through the signs of `b` and `4 - b` (five cells: `b < 0, b = 0, 0 < b < 4, b = 4,
+/// b > 4`, sampled by `-1, 0, 2, 4, 5`); for fixed `b`, it depends on `s` only through
+/// its position relative to the break points `0`, `b - 4` (the zero of `4 - b + s`) and
+/// `b` (where `b - s`, the zero of `u` in `t`, changes sign); for fixed `b` and `s`, it
+/// depends on `t` only through its position relative to `0` and `b - s`. Each set of
+/// break points is sampled at the points themselves, between neighbours and beyond both
+/// ends.
+fn realizable_keys() -> &'static [bool; CHAMBER_KEYS] {
+    static TABLE: std::sync::OnceLock<Box<[bool; CHAMBER_KEYS]>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let samples = |mut breaks: Vec<Rational>| -> Vec<Rational> {
+            breaks.sort();
+            breaks.dedup();
+            let mut out = Vec::new();
+            out.push(&breaks[0] - &Rational::one());
+            for (index, point) in breaks.iter().enumerate() {
+                out.push(point.clone());
+                if let Some(next) = breaks.get(index + 1) {
+                    out.push(&(point + next) / &Rational::from(2));
+                }
+            }
+            out.push(&breaks[breaks.len() - 1] + &Rational::one());
+            out
+        };
+        let mut table = Box::new([false; CHAMBER_KEYS]);
+        for b in [-1i64, 0, 2, 4, 5].map(Rational::from) {
+            let four = Rational::from(4);
+            for s in samples(vec![Rational::zero(), &b - &four, b.clone()]) {
+                for t in samples(vec![Rational::zero(), &b - &s]) {
+                    let point = [s.clone(), t, b.clone()];
+                    for family in FAMILIES {
+                        table[usize::from(Chamber::of(family, &point).key())] = true;
+                    }
+                }
+            }
+        }
+        table
+    })
 }
 
 impl fmt::Display for Chamber {

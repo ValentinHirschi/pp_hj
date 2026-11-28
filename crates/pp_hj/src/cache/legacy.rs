@@ -29,7 +29,7 @@
 //! # Conversion
 //!
 //! [`legacy_record`] turns one parsed file into a
-//! [`BoundaryRecord`](crate::ew::BoundaryRecord):
+//! [`BoundaryRecord`]:
 //!
 //! * values are rounded to the binary grid `2^-q` with
 //!   `q = guard_bits - floor(log2(delta))`, i.e. [`LegacyOptions::guard_bits`] (default
@@ -674,17 +674,9 @@ impl<'a> Parser<'a> {
     }
 }
 
-/// Parse the text of a `BClist` file.
-///
-/// A file whose entries are not plain numbers (the symbolic boundary condition at the
-/// origin, which contains logarithms and multiple polylogarithms) gives
-/// [`Error::Unsupported`]; any other deviation from the format gives
-/// [`Error::InvalidInput`].
-pub fn parse_bclist(text: &str) -> Result<LegacyBoundary> {
-    let joined = join_continuations(text);
-    let mut parser = Parser::new(&joined)?;
-    parser.expect(Token::Open, "'{'")?;
-
+/// Parse the coordinate rules `{vv[1] -> s, vv[2] -> t, vv[3] -> b, vv[4] -> u}` at the
+/// start of a `BClist` file (after its opening brace) and check `u = b - s - t`.
+fn coordinate_rules(parser: &mut Parser<'_>) -> Result<(Rational, Rational, Rational, Rational)> {
     parser.expect(Token::Open, "'{'")?;
     let mut coordinates: [Option<Rational>; 4] = [None, None, None, None];
     loop {
@@ -721,6 +713,30 @@ pub fn parse_bclist(text: &str) -> Result<LegacyBoundary> {
             .lexer
             .error("stored vv[4] differs from vv[3] - vv[1] - vv[2]"));
     }
+    Ok((s, t, b, u))
+}
+
+/// The point `(s, t, b)` of a `BClist` file, read from its coordinate rules only; the
+/// values that follow are not parsed.
+pub fn parse_bclist_point(text: &str) -> Result<[Rational; 3]> {
+    let joined = join_continuations(text);
+    let mut parser = Parser::new(&joined)?;
+    parser.expect(Token::Open, "'{'")?;
+    let (s, t, b, _) = coordinate_rules(&mut parser)?;
+    Ok([s, t, b])
+}
+
+/// Parse the text of a `BClist` file.
+///
+/// A file whose entries are not plain numbers (the symbolic boundary condition at the
+/// origin, which contains logarithms and multiple polylogarithms) gives
+/// [`Error::Unsupported`]; any other deviation from the format gives
+/// [`Error::InvalidInput`].
+pub fn parse_bclist(text: &str) -> Result<LegacyBoundary> {
+    let joined = join_continuations(text);
+    let mut parser = Parser::new(&joined)?;
+    parser.expect(Token::Open, "'{'")?;
+    let (s, t, b, u) = coordinate_rules(&mut parser)?;
     parser.expect(Token::Comma, "','")?;
 
     parser.expect(Token::Open, "'{'")?;
@@ -832,251 +848,87 @@ pub fn parse_hash_inventory(text: &str) -> Result<Vec<([Rational; 3], String)>> 
     Ok(entries)
 }
 
-/// A polynomial in `(s, t, b)` with rational coefficients, keyed by exponents.
-type Polynomial = BTreeMap<[u32; 3], Rational>;
-
-fn polynomial_add(a: &Polynomial, b: &Polynomial, sign_b: i64) -> Polynomial {
-    let mut out = a.clone();
-    let factor = Rational::from(sign_b);
-    for (exponents, coefficient) in b {
-        let term = coefficient * &factor;
-        let entry = out.entry(*exponents).or_insert_with(Rational::zero);
-        *entry += &term;
-    }
-    out.retain(|_, coefficient| !coefficient.is_zero());
-    out
-}
-
-fn polynomial_mul(a: &Polynomial, b: &Polynomial) -> Polynomial {
-    let mut out = Polynomial::new();
-    for (ea, ca) in a {
-        for (eb, cb) in b {
-            let exponents = [ea[0] + eb[0], ea[1] + eb[1], ea[2] + eb[2]];
-            let term = ca * cb;
-            let entry = out.entry(exponents).or_insert_with(Rational::zero);
-            *entry += &term;
-        }
-    }
-    out.retain(|_, coefficient| !coefficient.is_zero());
-    out
-}
-
-fn polynomial_constant(value: Rational) -> Polynomial {
-    let mut out = Polynomial::new();
-    if !value.is_zero() {
-        out.insert([0, 0, 0], value);
-    }
-    out
-}
-
-fn polynomial_variable(index: usize) -> Polynomial {
-    let mut exponents = [0u32; 3];
-    exponents[index] = 1;
-    Polynomial::from([(exponents, Rational::one())])
-}
-
-/// Recursive-descent parser for polynomial expressions in `s`, `t`, `b` with integer
-/// coefficients, as found in the `radicand` fields of `integral-systems.json`.
-struct PolynomialParser<'a> {
-    bytes: &'a [u8],
-    position: usize,
-}
-
-impl PolynomialParser<'_> {
-    fn error(&self) -> Error {
-        Error::InvalidInput(format!(
-            "cannot parse radicand '{}' at byte {}",
-            String::from_utf8_lossy(self.bytes),
-            self.position
-        ))
-    }
-
-    fn peek(&mut self) -> Option<u8> {
-        while self
-            .bytes
-            .get(self.position)
-            .is_some_and(|c| c.is_ascii_whitespace())
-        {
-            self.position += 1;
-        }
-        self.bytes.get(self.position).copied()
-    }
-
-    fn unsigned(&mut self) -> Result<u64> {
-        self.peek();
-        let start = self.position;
-        while self
-            .bytes
-            .get(self.position)
-            .is_some_and(|c| c.is_ascii_digit())
-        {
-            self.position += 1;
-        }
-        std::str::from_utf8(&self.bytes[start..self.position])
-            .ok()
-            .and_then(|digits| digits.parse().ok())
-            .ok_or_else(|| self.error())
-    }
-
-    fn expression(&mut self) -> Result<Polynomial> {
-        let mut value = self.term()?;
-        loop {
-            match self.peek() {
-                Some(b'+') => {
-                    self.position += 1;
-                    value = polynomial_add(&value, &self.term()?, 1);
-                }
-                Some(b'-') => {
-                    self.position += 1;
-                    value = polynomial_add(&value, &self.term()?, -1);
-                }
-                _ => return Ok(value),
-            }
-        }
-    }
-
-    fn term(&mut self) -> Result<Polynomial> {
-        let mut value = self.factor()?;
-        while self.peek() == Some(b'*') {
-            self.position += 1;
-            value = polynomial_mul(&value, &self.factor()?);
-        }
-        Ok(value)
-    }
-
-    fn factor(&mut self) -> Result<Polynomial> {
-        let base = match self.peek() {
-            Some(b'-') => {
-                self.position += 1;
-                return Ok(polynomial_add(&Polynomial::new(), &self.factor()?, -1));
-            }
-            Some(b'(') => {
-                self.position += 1;
-                let inner = self.expression()?;
-                if self.peek() != Some(b')') {
-                    return Err(self.error());
-                }
-                self.position += 1;
-                inner
-            }
-            Some(b's') => {
-                self.position += 1;
-                polynomial_variable(0)
-            }
-            Some(b't') => {
-                self.position += 1;
-                polynomial_variable(1)
-            }
-            Some(b'b') => {
-                self.position += 1;
-                polynomial_variable(2)
-            }
-            Some(c) if c.is_ascii_digit() => {
-                polynomial_constant(Rational::from(Integer::from(self.unsigned()?)))
-            }
-            _ => return Err(self.error()),
-        };
-        if self.peek() == Some(b'^') {
-            self.position += 1;
-            let power = self.unsigned()?;
-            if power > 64 {
-                return Err(self.error());
-            }
-            let mut value = polynomial_constant(Rational::one());
-            for _ in 0..power {
-                value = polynomial_mul(&value, &base);
-            }
-            return Ok(value);
-        }
-        Ok(base)
-    }
-}
-
-fn parse_polynomial(text: &str) -> Result<Polynomial> {
-    let mut parser = PolynomialParser {
-        bytes: text.as_bytes(),
-        position: 0,
-    };
-    let value = parser.expression()?;
-    if parser.peek().is_some() {
-        return Err(parser.error());
-    }
-    Ok(value)
-}
-
 /// How the sheet of a root follows from the position of the point.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SheetRule {
     /// The radicand is not of the form threshold minus variable: principal sheet.
     Principal,
     /// The radicand is `threshold - variable`, with the variable `s`, `t`, `b` or `u`
     /// (index 0..=3): opposite sheet when the variable exceeds the threshold.
-    Threshold {
-        variable: usize,
-        threshold: Rational,
-    },
+    Threshold { variable: usize, threshold: i64 },
 }
 
-fn sheet_rules(family: Family) -> &'static [SheetRule] {
-    static RULES: OnceLock<[Vec<SheetRule>; 2]> = OnceLock::new();
-    let rules = RULES.get_or_init(|| {
-        let document: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../data/gg_hg/integral-systems.json"))
-                .expect("embedded integral-systems.json is valid JSON");
-        let build = |family: Family| -> Vec<SheetRule> {
-            let system = document["systems"]
-                .as_array()
-                .and_then(|systems| {
-                    systems
-                        .iter()
-                        .find(|system| system["family"] == legacy_family_name(family))
-                })
-                .expect("embedded integral-systems.json lists both families");
-            let roots = system["roots"]
-                .as_array()
-                .expect("embedded integral-systems.json lists the roots of a family");
-            assert_eq!(roots.len(), family.roots(), "number of registered roots");
-            // The thresholds of the old solver: {0, 1} for s and t, {0, 1, 4} for b and u.
-            let s = polynomial_variable(0);
-            let t = polynomial_variable(1);
-            let b = polynomial_variable(2);
-            let u = polynomial_add(&polynomial_add(&b, &s, -1), &t, -1);
-            let candidates: [(&Polynomial, &[i64]); 4] = [
-                (&s, &[0, 1][..]),
-                (&t, &[0, 1][..]),
-                (&b, &[0, 1, 4][..]),
-                (&u, &[0, 1, 4][..]),
-            ];
-            roots
-                .iter()
-                .map(|root| {
-                    let radicand = parse_polynomial(
-                        root["radicand"].as_str().expect("a radicand is a string"),
-                    )
-                    .expect("embedded radicands are polynomials in s, t, b");
-                    for (variable, (polynomial, thresholds)) in candidates.iter().enumerate() {
-                        for &threshold in *thresholds {
-                            let candidate = polynomial_add(
-                                &polynomial_constant(Rational::from(threshold)),
-                                polynomial,
-                                -1,
-                            );
-                            if candidate == radicand {
-                                return SheetRule::Threshold {
-                                    variable,
-                                    threshold: Rational::from(threshold),
-                                };
-                            }
-                        }
-                    }
-                    SheetRule::Principal
-                })
-                .collect()
-        };
-        [build(Family::Planar), build(Family::Nonplanar)]
-    });
-    &rules[super::family_index(family)]
-}
+// Indices of the variables `t`, `b` and `u` in `(s, t, b, u)`.
+const T: usize = 1;
+const B: usize = 2;
+const U: usize = 3;
+
+/// The radicands of the registered roots of each family, in root order, spelled exactly
+/// as in `data/gg_hg/integral-systems.json` (which RustFlow authenticates against digests
+/// pinned in its sources), with the sheet rule each one implies. A unit test checks the
+/// spellings against that file, so a change of the systems cannot go unnoticed.
+///
+/// Only four radicands have the form `threshold - variable` for a threshold of the old
+/// solver (`{0, 1}` for `s` and `t`, `{0, 1, 4}` for `b` and `u`): `4 - b`, `-b`,
+/// `-b + s + t = 0 - u` and `-t`.
+const RADICANDS: [&[(&str, SheetRule)]; 2] = [
+    &[
+        (
+            "4 - b",
+            SheetRule::Threshold {
+                variable: B,
+                threshold: 4,
+            },
+        ),
+        (
+            "-b",
+            SheetRule::Threshold {
+                variable: B,
+                threshold: 0,
+            },
+        ),
+    ],
+    &[
+        (
+            "4 - b",
+            SheetRule::Threshold {
+                variable: B,
+                threshold: 4,
+            },
+        ),
+        (
+            "-b",
+            SheetRule::Threshold {
+                variable: B,
+                threshold: 0,
+            },
+        ),
+        (
+            "-b + s + t",
+            SheetRule::Threshold {
+                variable: U,
+                threshold: 0,
+            },
+        ),
+        (
+            "4*b^2 - b^3 - 4*b*s + b^2*s - 4*b*t + b^2*t + 4*s*t",
+            SheetRule::Principal,
+        ),
+        ("-b + s", SheetRule::Principal),
+        ("4 - b + s", SheetRule::Principal),
+        (
+            "-t",
+            SheetRule::Threshold {
+                variable: T,
+                threshold: 0,
+            },
+        ),
+        (
+            "4*b*s - 4*s^2 + 4*b*t - b^2*t - 4*s*t",
+            SheetRule::Principal,
+        ),
+    ],
+];
 
 /// The root sheets of the old solver's physical branch at `point = (s, t, b)`.
 ///
@@ -1085,19 +937,21 @@ fn sheet_rules(family: Family) -> &'static [SheetRule] {
 /// `b` and `u`), is on the sheet opposite to the principal square root when the variable
 /// exceeds the threshold, which is the `+i0` continuation
 /// `sqrt(threshold - variable - i0) = -i sqrt(variable - threshold)`. Every other root is
-/// on the principal sheet. The radicands are read from `data/gg_hg/integral-systems.json`.
+/// on the principal sheet. The radicands are those of `data/gg_hg/integral-systems.json`
+/// (planar `root1^2 = 4 - b`, `root2^2 = -b`; non-planar the same two, then
+/// `root3^2 = -b + s + t` and `root7^2 = -t` of this form).
 pub fn physical_root_sheets(family: Family, point: &[Rational; 3]) -> Vec<bool> {
     let [s, t, b] = point;
     let u = &(b - s) - t;
     let variables = [s, t, b, &u];
-    sheet_rules(family)
+    RADICANDS[super::family_index(family)]
         .iter()
-        .map(|rule| match rule {
+        .map(|(_, rule)| match rule {
             SheetRule::Principal => false,
             SheetRule::Threshold {
                 variable,
                 threshold,
-            } => variables[*variable] > threshold,
+            } => *variables[*variable] > Rational::from(*threshold),
         })
         .collect()
 }
@@ -1329,17 +1183,41 @@ struct Tally {
     points: Vec<[Rational; 3]>,
 }
 
+/// Whether `point` is the origin `(0, 0, 0)`.
+fn is_origin(point: &[Rational; 3]) -> bool {
+    point.iter().all(Rational::is_zero)
+}
+
+/// [`convert_grid`] on a private pool of `threads` worker threads (at least one).
+pub fn convert_grid_with_threads(
+    family: Family,
+    grid_dir: &Path,
+    inventory: Option<&Path>,
+    options: &LegacyOptions,
+    bank: &PointBank,
+    threads: usize,
+) -> Result<LegacyReport> {
+    super::worker_pool(threads)?
+        .install(|| convert_grid(family, grid_dir, inventory, options, bank))
+}
+
 /// Convert a legacy grid directory into records and insert them into `bank`.
 ///
 /// `grid_dir` is the directory of one family, containing `BClist/` and `Exists/`.
 /// With an `inventory` (see [`parse_hash_inventory`]) exactly the listed files are read,
 /// each must hold the listed point, and files of `BClist/` that the inventory does not
 /// mention are reported; without one, every `BClist_<family>_p<digits>.txt` of the
-/// directory is read. Files are processed in parallel on the current rayon pool.
+/// directory is read.
 ///
-/// Files with symbolic entries (the boundary condition at the origin) are skipped and
-/// reported; every other failure aborts the conversion. Points are classified by the
-/// `Exists` lists; files that no list mentions are converted as well.
+/// **Threads:** files are processed in parallel on the *current* rayon pool, which
+/// outside [`rayon::ThreadPool::install`] is the global pool with one thread per logical
+/// CPU. Use [`convert_grid_with_threads`] to bound the number of threads.
+///
+/// Only the file of the origin `(0, 0, 0)`, which holds the symbolic boundary condition
+/// there, is skipped (and reported); a file with symbolic or otherwise unsupported
+/// entries at any other point, like every other failure, aborts the conversion. Points
+/// are classified by the `Exists` lists; files that no list mentions are converted as
+/// well.
 pub fn convert_grid(
     family: Family,
     grid_dir: &Path,
@@ -1429,10 +1307,22 @@ pub fn convert_grid(
             })?;
             let boundary = match parse_bclist(&text) {
                 Ok(boundary) => boundary,
-                Err(Error::Unsupported(reason)) => {
+                // The one file of the old grid that is expected to have symbolic entries:
+                // the boundary condition at the origin. It must be listed (if there is an
+                // inventory) and stored at the origin; any other unsupported content is
+                // damage and stops the conversion.
+                Err(Error::Unsupported(reason))
+                    if expected.as_ref().is_none_or(is_origin)
+                        && parse_bclist_point(&text).is_ok_and(|point| is_origin(&point)) =>
+                {
                     let mut tally = tally.lock().unwrap_or_else(|e| e.into_inner());
                     tally.skipped.push((file_name.clone(), reason));
                     return Ok(());
+                }
+                Err(Error::Unsupported(reason)) => {
+                    return Err(Error::InvalidInput(format!(
+                        "{file_name}: {reason}; only the file of the origin (0,0,0) may hold symbolic entries"
+                    )));
                 }
                 Err(error) => return Err(context(error)),
             };
@@ -1672,5 +1562,35 @@ mod tests {
             physical_root_sheets(Family::Nonplanar, &anchor),
             vec![false; 8]
         );
+    }
+
+    /// The fixed radicand table is the one of the integral systems this crate embeds for
+    /// RustFlow: same roots, same order, same spelling. (Read from the source tree in
+    /// this test only, so the library does not embed the document a second time.)
+    #[test]
+    fn radicand_table_matches_the_integral_systems() {
+        let document: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../data/gg_hg/integral-systems.json"))
+                .unwrap();
+        for family in [Family::Planar, Family::Nonplanar] {
+            let system = document["systems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|system| system["family"] == legacy_family_name(family))
+                .unwrap();
+            let spelled: Vec<&str> = system["roots"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|root| root["radicand"].as_str().unwrap())
+                .collect();
+            let table: Vec<&str> = RADICANDS[crate::cache::family_index(family)]
+                .iter()
+                .map(|(spelling, _)| *spelling)
+                .collect();
+            assert_eq!(spelled, table, "{family:?}");
+            assert_eq!(table.len(), family.roots());
+        }
     }
 }
