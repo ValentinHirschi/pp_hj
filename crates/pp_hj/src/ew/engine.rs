@@ -194,6 +194,10 @@ pub struct EngineOptions {
     pub projection_bits: u32,
     /// Use RustFlow's checked transport as the last rung.
     pub checked_fallback: bool,
+    /// Wall time after which a point stops escalating and returns its best value with
+    /// its estimate (`met = false` if that misses the tolerance), so that a hard point
+    /// at a tight tolerance cannot hold a batch for many minutes.
+    pub escalation_budget: std::time::Duration,
     /// Options of the checked transport (its `threads` is ignored: it runs inside the
     /// engine's task).
     pub checked: EwOptions,
@@ -235,6 +239,7 @@ impl Default for EngineOptions {
             trust_stored_errors: true,
             projection_bits: 128,
             checked_fallback: true,
+            escalation_budget: std::time::Duration::from_secs(120),
             checked: EwOptions {
                 insert_results: false,
                 max_steps: 300,
@@ -1561,6 +1566,7 @@ impl EwEngine {
         let mut projection_time = StageTime::default();
         let mut projections = 0usize;
         let mut exhausted = [false; SLOTS];
+        let started = std::time::Instant::now();
         let projected = loop {
             let watch = Stopwatch::start();
             let projected = self.project(point, &slots, arithmetic)?;
@@ -1587,6 +1593,13 @@ impl EwEngine {
                 }
             }
             if projected.master_relative_error <= tolerance / 2.0 {
+                break projected;
+            }
+            if started.elapsed() > self.options.escalation_budget {
+                escalations.push(format!(
+                    "escalation budget of {:?} exhausted",
+                    self.options.escalation_budget
+                ));
                 break projected;
             }
             // Escalate the vector with the largest contribution that can still escalate.
