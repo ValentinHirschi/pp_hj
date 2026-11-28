@@ -411,7 +411,9 @@ pub fn verify_download(
 /// compressed file is checked first, the output is written to a temporary file
 /// (`<name>.unpack-<pid>`, locked while it is written; a killed unpack leaves it for
 /// [`PointBank::clean_temporaries`]), checked against the manifest's size and SHA-256 and
-/// renamed into place. Returns the path of the bank.
+/// renamed into place. Returns the path of the bank in `directory`. If that name is a
+/// symbolic link, the file it points to is written and the link stays (as for
+/// [`PointBank::save`]); an existing entry that is not a regular file is an error.
 pub fn unpack(
     manifest: &DownloadManifest,
     compressed: impl AsRef<Path>,
@@ -435,10 +437,16 @@ pub fn unpack(
         .find(|entry| entry.name == verified.entry)
         .expect("verify_download returns an entry of the manifest");
     std::fs::create_dir_all(directory.as_ref())?;
-    let target = directory.as_ref().join(&entry.name);
-    let mut temporary_name = entry.name.clone();
-    temporary_name.push_str(&format!(".unpack-{}", std::process::id()));
-    let temporary = directory.as_ref().join(temporary_name);
+    let named = directory.as_ref().join(&entry.name);
+    // A symbolic link in the output directory stands for the file it points to, as for
+    // every writer of bank files; anything but a regular file there is an error.
+    let target = super::bank::bank_target(&named)?;
+    let mut temporary_name = target
+        .file_name()
+        .map(|name| name.to_os_string())
+        .unwrap_or_else(|| entry.name.clone().into());
+    temporary_name.push(format!(".unpack-{}", std::process::id()));
+    let temporary = target.with_file_name(temporary_name);
     let result = (|| -> Result<()> {
         let mut decoder = flate2::read::GzDecoder::new(BufReader::new(File::open(compressed)?));
         let output = File::create(&temporary)?;
@@ -467,7 +475,7 @@ pub fn unpack(
         // The caller needs the error of the unpacking; the partial output is useless.
         let _ = std::fs::remove_file(&temporary);
     }
-    result.map(|()| target)
+    result.map(|()| named)
 }
 
 /// Compress `input` with gzip into `output` (used by tests and for local bundles; the
