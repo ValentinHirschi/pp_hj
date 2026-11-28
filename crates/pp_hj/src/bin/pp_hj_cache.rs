@@ -94,7 +94,8 @@ enum Command {
         /// Bank files, or directories whose *.pphj files are all merged.
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
-        /// Output file; allowed when all inputs belong to one family.
+        /// Output file; allowed when all inputs belong to one family (empty files belong
+        /// to none; if every input is empty, nothing is written).
         #[arg(long, conflicts_with = "output_dir")]
         output: Option<PathBuf>,
         /// Output directory; writes `<prefix><family>.pphj` for every family present.
@@ -111,12 +112,13 @@ enum Command {
         /// The bank file to extend (created if missing: complete, or not at all).
         #[arg(long)]
         to: PathBuf,
-        /// Family of the target file; needed only when it does not exist yet and the
-        /// inputs hold both families.
+        /// Family of the target file; needed only when it does not exist yet (or is empty)
+        /// and the inputs hold both families. When every input is empty, nothing is
+        /// appended and a missing target is created only with --family.
         #[arg(long)]
         family: Option<String>,
         /// Bank files (or directories of bank files) providing the records; all must be
-        /// of the target's family.
+        /// of the target's family. Empty files (0 bytes) add nothing.
         #[arg(required = true)]
         inputs: Vec<PathBuf>,
     },
@@ -378,6 +380,19 @@ fn warn_damage(report: &LoadReport) {
     if let Some(unlocked) = &report.unlocked {
         eprintln!("warning: {}: {unlocked}", report.path.display());
     }
+}
+
+/// Whether `path` is an empty regular file (0 bytes), which declares no family and holds
+/// no records. Errors name the file.
+fn is_empty_file(path: &Path) -> Result<bool> {
+    std::fs::metadata(path)
+        .map(|metadata| metadata.is_file() && metadata.len() == 0)
+        .map_err(|error| {
+            Error::Io(std::io::Error::new(
+                error.kind(),
+                format!("{}: {error}", path.display()),
+            ))
+        })
 }
 
 /// The family of a load report for printing: `empty` for an empty file, which declares
@@ -846,9 +861,14 @@ fn run(command: Command) -> Result<()> {
             prefix,
         } => {
             let bank = PointBank::new();
+            // The families declared by the non-empty inputs (an empty file declares none).
+            let mut declared: Vec<Family> = Vec::new();
             for input in expand_inputs(&inputs)? {
                 let report = bank.load(&input)?;
                 warn_damage(&report);
+                if !report.empty && !declared.contains(&report.family) {
+                    declared.push(report.family);
+                }
                 say!(
                     "{}: {} added, {} replaced, {} not better",
                     input.display(),
@@ -859,8 +879,25 @@ fn run(command: Command) -> Result<()> {
             }
             match (output, output_dir) {
                 (Some(path), _) => {
-                    let present: Vec<Family> =
+                    let mut present: Vec<Family> =
                         FAMILIES.into_iter().filter(|&f| bank.len(f) > 0).collect();
+                    if present.is_empty() {
+                        match declared[..] {
+                            // Files of one family without records: an empty bank of it.
+                            [family] => present.push(family),
+                            // Only empty files (or none), like --output-dir: nothing to
+                            // write, and no family to write it in.
+                            [] => {
+                                say!(
+                                    "nothing to merge: no input declares a family (every \
+                                     input is empty, or there is none); {} was not written",
+                                    path.display()
+                                );
+                                return Ok(());
+                            }
+                            _ => {}
+                        }
+                    }
                     let [family] = present[..] else {
                         return Err(Error::InvalidInput(
                             "--output needs inputs of exactly one family; use --output-dir".into(),
@@ -893,17 +930,42 @@ fn run(command: Command) -> Result<()> {
                 None => {
                     let mut present = Vec::new();
                     for input in &inputs {
+                        // An empty file declares no family and adds nothing, as for
+                        // merge, info and load_dir.
+                        if is_empty_file(input)? {
+                            continue;
+                        }
                         let family = PointBank::family_of_file(input)?;
                         if !present.contains(&family) {
                             present.push(family);
                         }
                     }
-                    let [family] = present[..] else {
-                        return Err(Error::InvalidInput(
-                            "the inputs hold both families; say which with --family".into(),
-                        ));
-                    };
-                    family
+                    match present[..] {
+                        [family] => family,
+                        [] => {
+                            // Nothing to append, and no family for a new file: the
+                            // target stays as it is (missing or empty).
+                            for input in &inputs {
+                                warn_damage(&PointBank::new().load(input)?);
+                            }
+                            say!(
+                                "{}: nothing to append: {}; the file was left as it is \
+                                 (give --family to create an empty bank file)",
+                                to.display(),
+                                if inputs.is_empty() {
+                                    "no input files"
+                                } else {
+                                    "every input is empty (0 bytes)"
+                                }
+                            );
+                            return Ok(());
+                        }
+                        _ => {
+                            return Err(Error::InvalidInput(
+                                "the inputs hold both families; say which with --family".into(),
+                            ));
+                        }
+                    }
                 }
             };
             // Every input must be of the target's family: a file of the other family is
@@ -1384,6 +1446,9 @@ fn run(command: Command) -> Result<()> {
         Command::Recover { input, output } => {
             let bank = PointBank::new();
             let report = bank.recover(&input)?;
+            if let Some(unlocked) = &report.unlocked {
+                eprintln!("warning: {}: {unlocked}", input.display());
+            }
             if report.empty {
                 return Err(Error::InvalidInput(format!(
                     "{} is empty (0 bytes): there is nothing to recover",

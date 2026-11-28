@@ -855,7 +855,7 @@ fn create_temporary(path: &Path) -> Result<(PathBuf, File)> {
             Ok(file) => return Ok((temporary, file)),
             // A leftover of an earlier process with the same id: take the next number.
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(io_error_at(&temporary, error)),
         }
     }
 }
@@ -906,6 +906,14 @@ pub(crate) fn lock_unsupported(error: &std::io::Error) -> bool {
         || error
             .raw_os_error()
             .is_some_and(|code| NO_LOCK_CODES.contains(&code))
+}
+
+/// Whether a failed lock means that the descriptor's access mode does not allow it
+/// (`EBADF`: NFS clients emulate `flock` with `fcntl` locks, whose exclusive form needs a
+/// descriptor open for writing).
+fn bad_descriptor(error: &std::io::Error) -> bool {
+    // EBADF is 9 on every Unix this crate builds on.
+    cfg!(unix) && error.raw_os_error() == Some(9)
 }
 
 /// Whether a failed hard link means that the file system has no hard links (`EPERM` on
@@ -1065,8 +1073,23 @@ fn remove_if_stale(path: &Path, pid: u32, report: &mut CleanReport) {
         }
         Some(false) => {}
     }
-    let file = match File::open(path) {
-        Ok(file) => file,
+    // Opened for writing where allowed: NFS clients emulate `flock` with whole-file
+    // `fcntl` locks, and an exclusive one needs a descriptor open for writing (on a
+    // read-only descriptor the probe fails with `EBADF`). Removing the file needs only
+    // the directory, so a file this user may not write is probed read-only.
+    let opened = match OpenOptions::new().read(true).write(true).open(path) {
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
+            File::open(path).map(|file| (file, false))
+        }
+        opened => opened.map(|file| (file, true)),
+    };
+    let (file, writable) = match opened {
+        Ok(opened) => opened,
         // Renamed into place or removed since the directory was listed.
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
         Err(error) => return keep(report, format!("cannot open it: {error}")),
@@ -1081,6 +1104,15 @@ fn remove_if_stale(path: &Path, pid: u32, report: &mut CleanReport) {
         }
         // Without locks the dead process id is the only evidence.
         Err(std::fs::TryLockError::Error(error)) if lock_unsupported(&error) => {}
+        Err(std::fs::TryLockError::Error(error)) if !writable && bad_descriptor(&error) => {
+            return keep(
+                report,
+                format!(
+                    "its lock cannot be tested without write access to it ({error}; NFS \
+                     emulates flock with fcntl locks, which need it)"
+                ),
+            );
+        }
         Err(std::fs::TryLockError::Error(error)) => {
             return keep(report, format!("cannot lock it: {error}"));
         }
@@ -1122,19 +1154,188 @@ fn copy_permissions(from: &Path, to: &File) -> Result<()> {
     Ok(())
 }
 
+/// The directory that holds `path` (`.` for a bare file name).
+fn directory_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    }
+}
+
 /// Make a rename in the directory of `path` durable.
 fn sync_directory(path: &Path) -> Result<()> {
     #[cfg(unix)]
-    {
-        let directory = match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent,
-            _ => Path::new("."),
-        };
-        File::open(directory)?.sync_all()?;
-    }
+    File::open(directory_of(path))?.sync_all()?;
     #[cfg(not(unix))]
     let _ = path;
     Ok(())
+}
+
+/// Longest chain of symbolic links that [`follow_links`] follows (the limit of Linux).
+const MAX_SYMBOLIC_LINKS: usize = 40;
+
+/// `path` with symbolic links in its last component followed, link by link, as far as
+/// they go: `path` itself when it is not a link, otherwise the file the chain of links
+/// ends at, which need not exist (a dangling link). A relative link target is relative to
+/// the directory of the link. Links in the directories of the path are left to the
+/// kernel, which follows them alike for every operation.
+fn follow_links(path: &Path) -> Result<PathBuf> {
+    // Let the kernel decide first whether the chain of links may be followed at all.
+    // Resolving links by hand with read_link would bypass the kernel's checks, notably
+    // fs.protected_symlinks, which refuses to follow a link that another user planted in a
+    // sticky world-writable directory such as /tmp. stat follows the chain with those
+    // checks: it fails with PermissionDenied for a refused link (existing or dangling
+    // target), with NotFound for a dangling link this user may follow, and with
+    // FilesystemLoop for a loop (reported below with the same check by hand).
+    if matches!(std::fs::symlink_metadata(path), Ok(metadata) if metadata.file_type().is_symlink())
+    {
+        if let Err(error) = std::fs::metadata(path) {
+            if error.kind() == std::io::ErrorKind::PermissionDenied {
+                return Err(Error::Io(std::io::Error::new(
+                    error.kind(),
+                    format!(
+                        "{}: the system refuses to follow this symbolic link ({error}); \
+                         for example fs.protected_symlinks refuses links owned by another \
+                         user in a sticky, world-writable directory",
+                        path.display()
+                    ),
+                )));
+            }
+        }
+    }
+    let mut current = path.to_path_buf();
+    for _ in 0..=MAX_SYMBOLIC_LINKS {
+        match std::fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                let link = std::fs::read_link(&current)?;
+                // An absolute link target replaces the directory.
+                current = match current.parent() {
+                    Some(parent) => parent.join(link),
+                    None => link,
+                };
+            }
+            _ => return Ok(current),
+        }
+    }
+    Err(Error::InvalidInput(format!(
+        "{}: more than {MAX_SYMBOLIC_LINKS} levels of symbolic links (a loop?)",
+        path.display()
+    )))
+}
+
+/// What a file of type `kind` is, for messages.
+fn kind_name(kind: std::fs::FileType) -> &'static str {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        if kind.is_fifo() {
+            return "a FIFO (named pipe)";
+        }
+        if kind.is_socket() {
+            return "a socket";
+        }
+        if kind.is_block_device() || kind.is_char_device() {
+            return "a device";
+        }
+    }
+    if kind.is_dir() {
+        "a directory"
+    } else if kind.is_symlink() {
+        "a symbolic link"
+    } else {
+        "a special file"
+    }
+}
+
+/// The error for the bank path `path`, which names (through symbolic links, if `target`
+/// differs) the existing file `target` of type `kind`, when that is not a regular file.
+fn not_regular(path: &Path, target: &Path, kind: std::fs::FileType) -> Error {
+    let what = if path == target {
+        String::new()
+    } else {
+        format!(" (symbolic link to {})", target.display())
+    };
+    Error::InvalidInput(format!(
+        "{}{what} is {}, not a regular file; a bank file must be a regular file or a \
+         symbolic link to one",
+        path.display(),
+        kind_name(kind)
+    ))
+}
+
+/// The file that writers ([`PointBank::append`], [`PointBank::save`],
+/// [`PointBank::compact_file`], [`manifest::unpack`](super::manifest::unpack)) act on for
+/// the bank path `path`: `path` itself, or, when it is a symbolic link, the file the link
+/// points to ([`follow_links`]), which they extend, create or replace while the link
+/// stays a link. Readers open `path` and so follow the link as well, and the lock of the
+/// file is the lock of that file whichever name is used.
+///
+/// Errors, at once: the file exists but is not a regular file (a directory, FIFO, socket
+/// or device), the chain of links is too long (a loop), or the file does not exist and
+/// neither does its directory (for a dangling link: the directory of the link's target).
+pub(crate) fn bank_target(path: &Path) -> Result<PathBuf> {
+    let target = follow_links(path)?;
+    match std::fs::symlink_metadata(&target) {
+        Ok(metadata) if metadata.is_file() => Ok(target),
+        Ok(metadata) => Err(not_regular(path, &target, metadata.file_type())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let directory = directory_of(&target);
+            match std::fs::metadata(directory) {
+                Ok(metadata) if metadata.is_dir() => Ok(target),
+                Ok(metadata) => Err(not_regular(directory, directory, metadata.file_type())),
+                Err(error) => {
+                    let link = if target == path {
+                        String::new()
+                    } else {
+                        format!(" (symbolic link to {})", target.display())
+                    };
+                    Err(Error::Io(std::io::Error::new(
+                        error.kind(),
+                        format!(
+                            "{}{link}: the directory {} cannot be used: {error}",
+                            path.display(),
+                            directory.display()
+                        ),
+                    )))
+                }
+            }
+        }
+        Err(error) => Err(io_error_at(path, error)),
+    }
+}
+
+/// The I/O error `error` of an operation on `path`, with the path in its message (the
+/// kind is kept).
+fn io_error_at(path: &Path, error: std::io::Error) -> Error {
+    Error::Io(std::io::Error::new(
+        error.kind(),
+        format!("{}: {error}", path.display()),
+    ))
+}
+
+/// Open the bank file `path` for reading. Anything but a regular file (or a symbolic link
+/// to one) is refused at once with [`Error::InvalidInput`], before it is opened, so that
+/// a FIFO cannot block the reader. A missing file is an [`Error::Io`] that names it.
+fn open_regular(path: &Path) -> Result<File> {
+    let metadata = std::fs::metadata(path).map_err(|error| io_error_at(path, error))?;
+    if !metadata.is_file() {
+        return Err(not_regular(
+            path,
+            &follow_links(path)?,
+            metadata.file_type(),
+        ));
+    }
+    Ok(File::open(path)?)
+}
+
+/// Check that the open `file`, which `path` names, is a regular file.
+fn check_regular(file: &File, path: &Path) -> Result<()> {
+    let metadata = file.metadata()?;
+    if metadata.is_file() {
+        Ok(())
+    } else {
+        Err(not_regular(path, path, metadata.file_type()))
+    }
 }
 
 /// Whether the open `file` is still the file that `path` names (it is not when another
@@ -1160,7 +1361,8 @@ fn names_file(file: &File, path: &Path) -> Result<bool> {
 /// Open `path` for reading and writing and lock it exclusively. If the file is replaced
 /// by a rename while waiting for the lock (a concurrent [`PointBank::save`] or
 /// [`PointBank::compact_file`]), the replacement is opened and locked instead. On a file
-/// system without locks this is an [`Error::Unsupported`] that says so.
+/// system without locks this is an [`Error::Unsupported`] that says so; a file that is
+/// not a regular file is an [`Error::InvalidInput`].
 fn open_exclusive(path: &Path, create: bool) -> Result<File> {
     for _ in 0..1000 {
         let file = OpenOptions::new()
@@ -1169,6 +1371,7 @@ fn open_exclusive(path: &Path, create: bool) -> Result<File> {
             .create(create)
             .truncate(false)
             .open(path)?;
+        check_regular(&file, path)?;
         lock_exclusive(&file, path)?;
         if names_file(&file, path)? {
             return Ok(file);
@@ -1183,11 +1386,13 @@ fn open_exclusive(path: &Path, create: bool) -> Result<File> {
 /// Lock the existing file `path` exclusively, so that a rename over it waits for the
 /// appends in progress. `None` when there is no such file, when it is not writable (then
 /// nobody can append to it), or when the file system does not support locks (then
-/// nobody can append to it either, since appends need the lock).
+/// nobody can append to it either, since appends need the lock). A file that is not a
+/// regular file is an [`Error::InvalidInput`]: it is not replaced.
 fn lock_existing(path: &Path) -> Result<Option<File>> {
     for _ in 0..1000 {
         match OpenOptions::new().read(true).write(true).open(path) {
             Ok(file) => {
+                check_regular(&file, path)?;
                 match file.lock() {
                     Ok(()) => {}
                     Err(error) if lock_unsupported(&error) => return Ok(None),
@@ -1284,57 +1489,82 @@ fn write_snapshot(
     })
 }
 
-/// Write the first version of the bank file `path`, which did not exist, from
-/// `snapshot`: every payload is read and checked before anything is created, the file is
-/// written under a temporary name and then hard-linked into place, so that `path` is
-/// either missing or a complete sealed file at every moment, even if the process is
-/// killed. `None` when another process created `path` in the meantime (the caller then
-/// appends to that file).
-///
-/// On a file system without hard links, `path` is created empty, locked, and the
-/// temporary file is renamed over it; a process killed in between leaves an empty
-/// file, which loads as a bank without records and is replaced by the next append.
-fn create_first_version(
-    family: Family,
-    snapshot: &[SnapshotItem],
-    path: &Path,
-) -> Result<Option<AppendReport>> {
-    for item in snapshot {
-        item.blob.fetch(&item.check)?;
+/// The first version of the bank file `target`, which did not exist, written completely
+/// under a temporary name next to it and kept locked until it is linked into place or
+/// dropped. Dropping it removes the temporary name (after a link it is a second name of
+/// the new bank file; after a lost race or an error it is a useless file) and only then
+/// releases the lock.
+struct FirstVersion {
+    /// The bank file it is meant for (no symbolic link; see [`bank_target`]).
+    target: PathBuf,
+    temporary: PathBuf,
+    /// Holds the lock of the new file.
+    file: Option<File>,
+    records: usize,
+    file_bytes: u64,
+}
+
+impl FirstVersion {
+    /// Write the first version of `target` from `snapshot`: every payload is read and
+    /// checked before anything is created (a damaged source creates nothing), stale
+    /// temporary files of `target` are removed, and the file is written and synced under
+    /// a temporary name. On a file system without locks this is the error of
+    /// [`locks_required`], as for an existing file.
+    fn write(family: Family, snapshot: &[SnapshotItem], target: &Path) -> Result<Self> {
+        for item in snapshot {
+            item.blob.fetch(&item.check)?;
+        }
+        let _ = PointBank::clean_temporaries(target);
+        let (temporary, file, records, file_bytes) =
+            write_temporary(family, snapshot, target, lock_exclusive)?;
+        Ok(FirstVersion {
+            target: target.to_owned(),
+            temporary,
+            file: Some(file),
+            records,
+            file_bytes,
+        })
     }
-    let _ = PointBank::clean_temporaries(path);
-    // Appends need locks; refusing here keeps the behaviour the same for new and
-    // existing files.
-    let (temporary, file, records, file_bytes) =
-        write_temporary(family, snapshot, path, lock_exclusive)?;
-    let result = (|| -> Result<Option<AppendReport>> {
-        match std::fs::hard_link(&temporary, path) {
+
+    /// Give the first version the name `target` by a hard link, so that `target` is
+    /// either missing or a complete sealed file at every moment, even if the process is
+    /// killed. `None` when `target` exists (another process created it in the meantime;
+    /// the caller then appends to that file). The temporary file stays, so a further
+    /// attempt costs a link, not a rewrite.
+    ///
+    /// On a file system without hard links, `target` is created empty, locked, and the
+    /// temporary file is renamed over it; a process killed in between leaves an empty
+    /// file, which loads as a bank without records and is replaced by the next append.
+    fn link(&self) -> Result<Option<AppendReport>> {
+        match std::fs::hard_link(&self.temporary, &self.target) {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(None),
             Err(error) if link_unsupported(&error) => {
-                let target = open_exclusive(path, true)?;
-                if target.metadata()?.len() != 0 {
+                let existing = open_exclusive(&self.target, true)?;
+                if existing.metadata()?.len() != 0 {
                     return Ok(None);
                 }
-                std::fs::rename(&temporary, path)?;
-                drop(target);
+                std::fs::rename(&self.temporary, &self.target)
+                    .map_err(|error| io_error_at(&self.target, error))?;
+                drop(existing);
             }
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(io_error_at(&self.target, error)),
         }
-        sync_directory(path)?;
+        sync_directory(&self.target)?;
         Ok(Some(AppendReport {
-            appended: records,
-            records_in_file: records,
-            file_bytes,
+            appended: self.records,
+            records_in_file: self.records,
+            file_bytes: self.file_bytes,
             repaired: None,
         }))
-    })();
-    // After the link the temporary name is a second name of the new bank file; after a
-    // lost race or an error it is a useless file. Either way it goes, and only then is
-    // the lock of the new file released.
-    let _ = std::fs::remove_file(&temporary);
-    drop(file);
-    result
+    }
+}
+
+impl Drop for FirstVersion {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.temporary);
+        drop(self.file.take());
+    }
 }
 
 /// A thread-safe store of boundary records of both families.
@@ -1394,10 +1624,11 @@ impl PointBank {
     }
 
     /// The family declared by the header of the bank file `path` (only the header is read
-    /// and checked).
+    /// and checked). An empty file declares no family and is an [`Error::Cache`]; callers
+    /// that treat it as a bank without records check its length first.
     pub fn family_of_file(path: impl AsRef<Path>) -> Result<Family> {
         let path = path.as_ref();
-        let file = File::open(path)?;
+        let file = open_regular(path)?;
         format::read_header(&file)
             .map(|(_, family)| family)
             .map_err(|e| with_label(path, e))
@@ -1421,7 +1652,8 @@ impl PointBank {
     /// was found. An empty file (0 bytes) is a bank without records
     /// ([`LoadReport::empty`]). A file that is not a point bank, is damaged, has another
     /// schema version, or whose mathematical fingerprint differs from this build's is
-    /// rejected with [`Error::Cache`].
+    /// rejected with [`Error::Cache`]; a path that names no regular file (a directory,
+    /// FIFO, socket or device) with [`Error::InvalidInput`], before it is opened.
     pub fn load(&self, path: impl AsRef<Path>) -> Result<LoadReport> {
         self.load_file(path.as_ref(), None, false)
     }
@@ -1506,7 +1738,7 @@ impl PointBank {
     }
 
     fn load_file(&self, path: &Path, expected: Option<Family>, eager: bool) -> Result<LoadReport> {
-        let file = File::open(path)?;
+        let file = open_regular(path)?;
         // Readers share the lock; an append holds it exclusively from before it reads the
         // index until the new footer is synced.
         let ((contents, file_bytes), unlocked) = read_shared(
@@ -1621,7 +1853,7 @@ impl PointBank {
     /// empty file gives an empty report ([`LoadReport::empty`]).
     pub fn recover(&self, path: impl AsRef<Path>) -> Result<LoadReport> {
         let path = path.as_ref();
-        let file = File::open(path)?;
+        let file = open_regular(path)?;
         let (scanned, unlocked) = read_shared(
             &file,
             || {
@@ -1710,7 +1942,7 @@ impl PointBank {
     /// check is then repeated as for [`PointBank::load`] ([`VerifyReport::unlocked`]).
     pub fn verify_file(path: impl AsRef<Path>, deep: bool) -> Result<VerifyReport> {
         let path = path.as_ref();
-        let file = File::open(path)?;
+        let file = open_regular(path)?;
         let report = read_shared(
             &file,
             || Self::verify_source(&file, deep),
@@ -1826,14 +2058,20 @@ impl PointBank {
     /// Temporary files of this name that killed writers left behind are removed first
     /// ([`PointBank::clean_temporaries`]).
     ///
+    /// When `path` is a symbolic link, the file it points to is written (created, if the
+    /// link dangles) and the link stays, as for [`PointBank::append`] and
+    /// [`PointBank::compact_file`]. An existing `path` that is not a regular file (a
+    /// directory, FIFO, socket or device) is an [`Error::InvalidInput`], and is not
+    /// replaced.
+    ///
     /// The output is deterministic: records are ordered by point and root sheets and
     /// provenance texts by first use, so two banks holding the same records produce
     /// byte-identical files irrespective of how they were filled.
     pub fn save(&self, family: Family, path: impl AsRef<Path>) -> Result<SaveReport> {
-        let path = path.as_ref();
+        let path = bank_target(path.as_ref())?;
         let snapshot = self.snapshot(family);
-        let _ = Self::clean_temporaries(path);
-        write_snapshot(family, &snapshot, path, false)
+        let _ = Self::clean_temporaries(&path);
+        write_snapshot(family, &snapshot, &path, false)
     }
 
     /// Append to the file `path` every record of `family` that the file lacks or holds
@@ -1853,19 +2091,40 @@ impl PointBank {
     /// is written under a temporary name and linked into place. An empty file (0 bytes)
     /// is replaced by a complete first version in the same way, under its lock.
     ///
+    /// When `path` is a symbolic link, the file it points to is the bank file: it is
+    /// extended, created (a dangling link) or replaced (an empty file) next to the file
+    /// the link points to, and the link stays a link. An existing `path` that is not a
+    /// regular file (a directory, FIFO, socket or device), a loop of symbolic links and a
+    /// missing directory are [`Error::InvalidInput`] or [`Error::Io`] errors at once,
+    /// before anything is written.
+    ///
     /// Appending needs file locks. On a file system without them this is an
     /// [`Error::Unsupported`] that says so, and nothing is written; write one file per
     /// job there and merge the files afterwards.
     pub fn append(&self, family: Family, path: impl AsRef<Path>) -> Result<AppendReport> {
         let path = path.as_ref();
         let snapshot = self.snapshot(family);
+        // The first version, once written, for the file it was written for: a lost race
+        // followed by the removal of the winner's file costs a link, not a rewrite.
+        let mut first: Option<FirstVersion> = None;
         for _ in 0..1000 {
-            match open_exclusive(path, false) {
-                Ok(file) => return Self::append_locked(family, &snapshot, path, file),
+            // Resolved again in every round: a symbolic link (also a dangling one) stands
+            // for the file it points to, and an entry that is not a regular file is an
+            // error at once.
+            let target = bank_target(path)?;
+            match open_exclusive(&target, false) {
+                Ok(file) => {
+                    drop(first.take());
+                    return Self::append_locked(family, &snapshot, &target, file);
+                }
                 Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error),
             }
-            if let Some(report) = create_first_version(family, &snapshot, path)? {
+            if first.as_ref().is_none_or(|first| first.target != target) {
+                drop(first.take());
+                first = Some(FirstVersion::write(family, &snapshot, &target)?);
+            }
+            if let Some(report) = first.as_ref().expect("written above").link()? {
                 return Ok(report);
             }
             // Another process created the file in the meantime: append to it.
@@ -1980,11 +2239,21 @@ impl PointBank {
     /// empty file is an [`Error::Cache`] (there is nothing to compact; the next append
     /// replaces it). Stale temporary files of `path` are removed first
     /// ([`PointBank::clean_temporaries`]). Compaction needs file locks, like
-    /// [`PointBank::append`]. The bank `self` is not involved.
+    /// [`PointBank::append`]. When `path` is a symbolic link, the file it points to is
+    /// replaced and the link stays; a `path` that is not a regular file is an
+    /// [`Error::InvalidInput`]. The bank `self` is not involved.
     pub fn compact_file(path: impl AsRef<Path>) -> Result<CompactReport> {
-        let path = path.as_ref();
+        let named = path.as_ref();
+        let target = bank_target(named)?;
+        let path = target.as_path();
         let _ = Self::clean_temporaries(path);
-        let file = open_exclusive(path, false)?;
+        let file = open_exclusive(path, false).map_err(|error| match error {
+            // Name the path as given (not its link target) for a missing file.
+            Error::Io(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                io_error_at(named, error)
+            }
+            other => other,
+        })?;
         let bytes_before = file.metadata()?.len();
         if bytes_before == 0 {
             return Err(Error::Cache(format!(
@@ -2036,37 +2305,46 @@ impl PointBank {
     /// liveness of a process cannot be told (no `/proc`), nothing is removed.
     /// [`PointBank::save`] and [`PointBank::compact_file`] call this for their file before
     /// they write; `pp_hj_cache clean` calls it on request.
+    ///
+    /// For a bank file that is a symbolic link, the temporary files of the file it points
+    /// to are considered (writers put them there) as well as those of the link's own name.
     pub fn clean_temporaries(path: impl AsRef<Path>) -> Result<CleanReport> {
         let path = path.as_ref();
-        let (directory, base) = if path.is_dir() {
-            (path.to_owned(), None)
-        } else {
-            let base = path
-                .file_name()
+        let file_name = |path: &Path| {
+            path.file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .ok_or_else(|| {
                     Error::InvalidInput(format!("{} is not a file name", path.display()))
-                })?;
-            let directory = match path.parent() {
-                Some(parent) if !parent.as_os_str().is_empty() => parent.to_owned(),
-                _ => PathBuf::from("."),
-            };
-            (directory, Some(base))
+                })
         };
+        // (directory, the bank name whose temporary files count, or every bank name).
+        let mut places: Vec<(PathBuf, Option<String>)> = Vec::new();
+        if path.is_dir() {
+            places.push((path.to_owned(), None));
+        } else {
+            places.push((directory_of(path).to_owned(), Some(file_name(path)?)));
+            let target = follow_links(path)?;
+            if target != path {
+                places.push((directory_of(&target).to_owned(), Some(file_name(&target)?)));
+            }
+        }
         let mut candidates = Vec::new();
-        for entry in std::fs::read_dir(&directory)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            let Some(name) = name.to_str() else {
-                continue;
-            };
-            if let Some(pid) = temporary_pid(name, base.as_deref())
-                && entry.file_type().is_ok_and(|kind| kind.is_file())
-            {
-                candidates.push((entry.path(), pid));
+        for (directory, base) in &places {
+            for entry in std::fs::read_dir(directory)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let Some(name) = name.to_str() else {
+                    continue;
+                };
+                if let Some(pid) = temporary_pid(name, base.as_deref())
+                    && entry.file_type().is_ok_and(|kind| kind.is_file())
+                {
+                    candidates.push((entry.path(), pid));
+                }
             }
         }
         candidates.sort();
+        candidates.dedup();
         let mut report = CleanReport::default();
         for (candidate, pid) in candidates {
             remove_if_stale(&candidate, pid, &mut report);
