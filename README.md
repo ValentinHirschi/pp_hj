@@ -5,7 +5,7 @@
 > checkout of its canonical-kernel branch, which is under review upstream
 > ([alphal00p/RustFlow#33](https://github.com/alphal00p/RustFlow/pull/33), #34, #35).
 > The patch will be replaced by a pinned GitHub revision shortly. The numbers in
-> `docs/benchmark.pdf`, once added, are provisional until the final benchmark campaign.
+> [`docs/benchmark.pdf`](docs/benchmark.pdf) are provisional until the final benchmark campaign.
 
 `pp_hj` computes, for Monte Carlo use, the squared matrix elements of `g g > H g` and
 `g g > H` that the old MadGraph plugin `higgsew` exposed:
