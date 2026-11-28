@@ -290,7 +290,7 @@ fn append_refuses_inputs_of_the_other_family() {
         "append with an explicit family",
         "expected a nonplanar bank",
     );
-    assert!(!fresh.exists() || std::fs::metadata(&fresh).unwrap().len() == 0);
+    assert!(!fresh.exists());
 }
 
 /// `thin` refuses a selection that leaves cells empty, and checks the size of its output
@@ -564,10 +564,30 @@ fn appends_killed_at_any_moment_leave_a_usable_file() {
     );
 }
 
+/// Whether `unshare -rm` can mount an empty tmpfs over `root` in a private mount
+/// namespace, so that nothing below `root` is visible to a program run inside it.
+fn unshare_hides(root: &Path) -> bool {
+    let script = format!(
+        "mount -t tmpfs none '{}' && test -z \"$(ls -A '{}')\"",
+        root.display(),
+        root.display()
+    );
+    Command::new("unshare")
+        .args(["-rm", "sh", "-c", &script])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
 /// The embedded shipped bank: a copy of the program in another directory, with
 /// `PP_HJ_CACHE_DIR` pointing to an empty directory, loads exactly the records of
-/// `data/cache`, embedded byte for byte. Under `strace` (when available) the program is
-/// also seen not to touch any file of the source tree.
+/// `data/cache`, embedded byte for byte, while the source tree is unavailable.
+///
+/// The tree is hidden physically where `unshare -rm` works: the program runs in a
+/// private mount namespace with an empty tmpfs mounted over the repository root. Where
+/// it does not, `strace` (if available) checks that the program opens no path inside the
+/// repository. The test output says which method ran.
 #[test]
 fn the_embedded_bank_works_without_the_source_tree() {
     let scratch = Scratch::new("embedded");
@@ -575,12 +595,34 @@ fn the_embedded_bank_works_without_the_source_tree() {
     std::fs::copy(program(), &copy).unwrap();
     let empty = scratch.file("empty");
     std::fs::create_dir_all(&empty).unwrap();
-    let output = Command::new(&copy)
-        .args(["defaults", "--json"])
-        .current_dir(&scratch.0)
-        .env(pp_hj::cache::BANK_DIR_VARIABLE, &empty)
-        .output()
-        .unwrap();
+    let root = repository("").canonicalize().unwrap();
+    assert!(
+        !scratch.0.starts_with(&root),
+        "the scratch directory must lie outside the repository"
+    );
+    let hidden = unshare_hides(&root);
+    let output = if hidden {
+        // The tmpfs hides the repository from the program and from nothing else; the
+        // check inside the namespace proves that the repository is empty there.
+        let script = format!(
+            "mount -t tmpfs none '{root}' && test -z \"$(ls -A '{root}')\" && exec '{program}' defaults --json",
+            root = root.display(),
+            program = copy.display()
+        );
+        Command::new("unshare")
+            .args(["-rm", "sh", "-c", &script])
+            .current_dir(&scratch.0)
+            .env(pp_hj::cache::BANK_DIR_VARIABLE, &empty)
+            .output()
+            .unwrap()
+    } else {
+        Command::new(&copy)
+            .args(["defaults", "--json"])
+            .current_dir(&scratch.0)
+            .env(pp_hj::cache::BANK_DIR_VARIABLE, &empty)
+            .output()
+            .unwrap()
+    };
     assert_success(&output, "defaults from a copied program");
     let document: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(document["embedded_bank"], true);
@@ -621,6 +663,13 @@ fn the_embedded_bank_works_without_the_source_tree() {
         assert_eq!(entry["bytes"], bytes.len());
         assert_eq!(entry["sha256"], hex(&sha2::Sha256::digest(&bytes)).as_str());
     }
+    if hidden {
+        eprintln!(
+            "method: unshare -rm with an empty tmpfs over {} (the source tree was physically hidden)",
+            root.display()
+        );
+        return;
+    }
 
     let strace_works = Command::new("strace")
         .arg("-V")
@@ -629,9 +678,15 @@ fn the_embedded_bank_works_without_the_source_tree() {
         .status()
         .is_ok_and(|status| status.success());
     if !strace_works {
-        eprintln!("strace is not available: the check of file accesses is skipped");
+        eprintln!(
+            "method: copied program only; neither unshare nor strace works here, so the source \
+             tree could not be hidden and file accesses were not checked"
+        );
         return;
     }
+    eprintln!(
+        "method: strace (unshare -rm is not available): no path inside the repository may be opened"
+    );
     let trace = scratch.file("trace.txt");
     let output = Command::new("strace")
         .args(["-f", "-e", "trace=%file", "-o"])
@@ -643,7 +698,6 @@ fn the_embedded_bank_works_without_the_source_tree() {
         .output()
         .unwrap();
     assert_success(&output, "defaults under strace");
-    let root = repository("").canonicalize().unwrap();
     let root = root.to_string_lossy();
     let text = std::fs::read_to_string(&trace).unwrap();
     assert!(text.lines().count() > 10, "the trace is empty");
