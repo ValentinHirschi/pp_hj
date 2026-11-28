@@ -7,6 +7,7 @@ private ``SYMBOLICA_LOCK_DIR``; the tests pass with and without a licence in the
 """
 
 import json
+import os
 
 from conftest import EW2, HEFT2, run_python, unlicensed_environment
 
@@ -45,6 +46,7 @@ def other():
     result["thread_form_factors"] = outcome(lambda: calc.form_factors("w", s=S, t=T))
     result["thread_calculator"] = outcome(lambda: pp_hj.Calculator())
     result["thread_parameters"] = outcome(lambda: pp_hj.Parameters())
+    result["thread_legacy_param_card"] = outcome(lambda: pp_hj.Parameters.legacy_param_card())
     derived = pp_hj.Calculator(calc.parameters, threads=2)
     result["thread_derived_heft2"] = outcome(lambda: heft2(derived))
     result["thread_derived_ew2"] = outcome(lambda: ew2(derived))
@@ -101,8 +103,25 @@ print("RESULT " + json.dumps(result))
 """
 
 
-def run(code):
-    result = run_python(code, unlicensed_environment())
+LOCK_DIRECTORY_NOT_PRIVATE = PRELUDE + r"""
+import os
+result = {"mode": oct(os.stat(os.environ["SYMBOLICA_LOCK_DIR"]).st_mode & 0o777)}
+try:
+    pp_hj.Calculator()
+    result["calculator"] = "ok"
+except pp_hj.LicenceError as error:
+    result["calculator"] = "LicenceError"
+    result["message"] = str(error)
+result["usable_here"] = pp_hj.licence_status()["usable_here"]
+# HEFT needs no Symbolica: a calculator from derived parameters is impossible here (none
+# can be derived), but the module stays usable.
+result["terms"] = len(pp_hj.terms()) > 0
+print("RESULT " + json.dumps(result))
+"""
+
+
+def run(code, env=None):
+    result = run_python(code, env or unlicensed_environment())
     lines = [l for l in result.stdout.splitlines() if l.startswith("RESULT ")]
     assert result.returncode == 0 and lines, (
         f"child failed with {result.returncode} (no abort expected):\n"
@@ -123,7 +142,7 @@ def test_calculator_used_in_a_thread():
     assert r["thread_usable"] is False and r["main_usable"] is True
     assert close(r["thread_heft2"], HEFT2, 1e-12)
     for key in ("thread_ew2", "thread_form_factors", "thread_calculator", "thread_parameters",
-                "thread_derived_ew2"):
+                "thread_legacy_param_card", "thread_derived_ew2"):
         assert r[key] == "LicenceError", key
     assert close(r["thread_derived_heft2"], HEFT2, 1e-12)
     assert close(r["main_ew2_again"], EW2)
@@ -138,6 +157,18 @@ def test_thread_pool_executor():
     assert close(r["main_after_shutdown"], EW2)
     assert all(close(v, HEFT2, 1e-12) for v in r["pool_heft2"])
     assert r["pool_ew2"] == ["LicenceError"] * 8
+
+
+def test_lock_directory_that_others_can_access():
+    """Symbolica refuses (and aborts on) a SYMBOLICA_LOCK_DIR that group or others can
+    access; pp_hj raises LicenceError naming it instead."""
+    env = unlicensed_environment()
+    os.chmod(env["SYMBOLICA_LOCK_DIR"], 0o755)
+    r = run(LOCK_DIRECTORY_NOT_PRIVATE, env)
+    assert r["mode"] == "0o755"
+    assert r["calculator"] == "LicenceError"
+    assert "SYMBOLICA_LOCK_DIR" in r["message"] and "700" in r["message"], r["message"]
+    assert r["usable_here"] is False and r["terms"] is True
 
 
 def test_owner_thread_exit_hands_over():

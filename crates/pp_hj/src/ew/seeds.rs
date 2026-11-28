@@ -339,7 +339,8 @@ pub fn parse_bundle(
     Ok(records)
 }
 
-/// Load the shipped seed bundle for the two systems of the running build.
+/// Load the shipped seed bundle for the two systems of the running build. It uses no
+/// restricted Symbolica state: without a licence it works on any thread.
 ///
 /// # Errors
 /// [`Error::InvalidInput`] when the systems are not the planar and the non-planar one in

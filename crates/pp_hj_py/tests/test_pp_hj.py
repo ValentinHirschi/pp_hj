@@ -210,6 +210,13 @@ def test_errors(default):
         pp_hj.Calculator(snap_convention="other")
     assert pp_hj.Calculator(default.parameters, snap_convention="exact").snap_convention == "exact"
     assert default.snap_convention == "exact"
+    # The deterministic work budget of the electroweak points.
+    with pytest.raises(ValueError, match="work budget"):
+        pp_hj.Calculator(default.parameters, work_budget=0)
+    with pytest.raises(OverflowError):
+        pp_hj.Calculator(default.parameters, work_budget=-1)
+    assert default.work_budget == 15000
+    assert pp_hj.Calculator(default.parameters, work_budget=2000).work_budget == 2000
     # The electroweak quantities need a bank.
     no_bank = pp_hj.Calculator(default_banks=False)
     with pytest.raises(ValueError):

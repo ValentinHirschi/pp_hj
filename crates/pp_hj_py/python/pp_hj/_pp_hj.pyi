@@ -70,7 +70,10 @@ class Parameters:
     ) -> None: ...
     @staticmethod
     def legacy_param_card() -> Parameters:
-        """The old plugin's param_card.dat (aEWM1 = 132.2319, MW = 80.38499404477372)."""
+        """The old plugin's param_card.dat (aEWM1 = 132.2319, MW = 80.38499404477372).
+
+        Raises LicenceError like ``Parameters()`` on a thread that may not use Symbolica.
+        """
     @staticmethod
     def from_param_card(path: _Path) -> Parameters:
         """Read a MadGraph param_card.dat; inputs it lacks keep the pp_hj defaults."""
@@ -129,6 +132,11 @@ class Calculator:
     snapped mass ratio: that point is the target of the error estimates (so legacy mode
     meets tight precision targets and reproduces the old numbers), and the shift to the
     requested masses is reported by ``form_factors`` as ``snapping_shifts``.
+    ``work_budget``: the deterministic work budget of every electroweak point in
+    kernel-chart units (about 10 ms of one core each; None: the engine's default, 15000).
+    It is counted from what the transports do, not from time, so results do not depend on
+    the machine, its load or the number of threads; a point that uses it up returns its
+    best value, flagged when it misses the target. Must be at least 1.
 
     Without a Symbolica licence, building a calculator (unless it is given derived
     Parameters) and every electroweak evaluation must happen on the thread that owns
@@ -149,6 +157,7 @@ class Calculator:
         grow_bank: bool = False,
         momentum_tolerance: float = 1e-6,
         snap_convention: Literal["exact", "keep_tu", "keep_st"] | None = None,
+        work_budget: int | None = None,
     ) -> None: ...
     def evaluate(
         self,
@@ -258,6 +267,9 @@ class Calculator:
     @property
     def snap_convention(self) -> Literal["exact", "keep_tu", "keep_st"]:
         """The electroweak snapping convention."""
+    @property
+    def work_budget(self) -> int:
+        """The deterministic work budget of every electroweak point (kernel-chart units)."""
     @property
     def ew_ready(self) -> bool:
         """Whether the electroweak engine has been built."""

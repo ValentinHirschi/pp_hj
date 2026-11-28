@@ -12,9 +12,19 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::mpsc;
 
+use pp_hj::cache::{PointBank, default_bank_dir};
 use pp_hj::calculator::{Calculator, NamedTerm, licence_status};
-use pp_hj::ew::engine::EngineOptions;
+use pp_hj::ew::Family;
+use pp_hj::ew::cell::SingularSet;
+use pp_hj::ew::engine::{EngineOptions, EwEngine};
+use pp_hj::ew::germ::{physical_root_sheets, root_germ};
+use pp_hj::ew::projection::Projection;
 use pp_hj::ew::provider::EwProvider;
+use pp_hj::ew::seeds::{MemoryBoundarySource, load_seeds};
+use pp_hj::ew::transport::{
+    EwEvaluator, EwOptions, EwPoint, boundary_record, cached_boundary, cached_boundary_unchecked,
+    coordinates,
+};
 use pp_hj::matrix_element::{AlphaS, FormFactorProvider, HelicitySelection};
 use pp_hj::params::Parameters;
 use pp_hj::symbolic_guard;
@@ -384,6 +394,207 @@ fn child_another_process_second() {
     assert!(!symbolic_guard::usable_here());
     println!("second process: {message}");
     println!("CASE OK {case}");
+}
+
+/// The lower-level public functions of the electroweak module that use Symbolica's
+/// restricted state return the licence error on a thread that is not the owner (each of
+/// them aborted the process before); the helpers that use none work there.
+#[test]
+fn low_level_functions_on_another_thread() {
+    run_case("low_level_functions_on_another_thread");
+}
+
+#[test]
+#[ignore = "child process of low_level_functions_on_another_thread"]
+fn child_low_level_functions_on_another_thread() {
+    let case = "low_level_functions_on_another_thread";
+    if !is_child(case) {
+        return;
+    }
+    let ((engine, evaluator), release, handle) = spawn_holder(|| {
+        let bank = PointBank::new();
+        bank.load_dir(default_bank_dir()).expect("shipped bank");
+        let engine = EwEngine::new(Arc::new(bank), EngineOptions::default()).expect("engine");
+        let evaluator = EwEvaluator::with_seeds(EwOptions::default()).expect("evaluator");
+        (Arc::new(engine), Arc::new(evaluator))
+    });
+    let (planar, nonplanar) = (
+        engine.system(Family::Planar),
+        engine.system(Family::Nonplanar),
+    );
+    let info = engine.bank().infos(Family::Planar)[0].clone();
+    let record = engine
+        .bank()
+        .record(&info)
+        .unwrap()
+        .expect("a stored record");
+    // MadGraph's check point at the stored W mass ratio, which the shipped seeds serve.
+    let mh2 = 125.09f64.powi(2);
+    let check = EwPoint::from_invariants(S, T, mh2 - S - T, mh2, 80.385f64.powi(2), 1e-6).unwrap();
+    let target = check.crossings()[1].clone();
+    let messages = [
+        refused("Projection::new", Projection::new(1).map(|_| ())),
+        refused(
+            "Projection::with_cache",
+            Projection::with_cache(1, None).map(|_| ()),
+        ),
+        refused(
+            "EwEvaluator::new",
+            EwEvaluator::new(Arc::new(MemoryBoundarySource::new()), EwOptions::default())
+                .map(|_| ()),
+        ),
+        refused(
+            "EwEvaluator::with_seeds",
+            EwEvaluator::with_seeds(EwOptions::default()).map(|_| ()),
+        ),
+        refused("cached_boundary", cached_boundary(planar, &record)),
+        refused(
+            "EwEvaluator::masters",
+            evaluator.masters(Family::Planar, &target),
+        ),
+        refused("EwEvaluator::evaluate", evaluator.evaluate(&check)),
+    ];
+    println!(
+        "refused low-level calls on another thread: {}",
+        messages.len()
+    );
+    // The shared projection exists (the engine built it): fetching it needs nothing.
+    Projection::shared().expect("the shared projection, built already");
+    // No restricted Symbolica state: exact arithmetic, symbol copies, conversions, and
+    // work on the atoms of the loaded systems.
+    assert_eq!(SingularSet::of_system(planar).unwrap().len(), 17);
+    assert_eq!(load_seeds(planar, nonplanar).unwrap().len(), 16);
+    let sheets = physical_root_sheets(Family::Planar, &info.point).unwrap();
+    root_germ(planar, &sheets).unwrap();
+    assert_eq!(coordinates(planar, &info.point).len(), 3);
+    let boundary = cached_boundary_unchecked(planar, &record).unwrap();
+    assert_eq!(
+        boundary_record(planar, &boundary).unwrap().point,
+        record.point
+    );
+    engine.singular(Family::Planar).cell(&info.point).unwrap();
+    release.send(()).unwrap();
+    handle.join().unwrap();
+    // The owner has exited: this thread takes over, also the evaluator built there.
+    cached_boundary(planar, &record).expect("on the new owner");
+    evaluator
+        .masters(Family::Planar, &target)
+        .expect("the evaluator on the new owner");
+    println!("CASE OK {case}");
+}
+
+/// A thread that asks while the owner thread is exiting waits for it (up to
+/// `symbolic_guard::OWNER_EXIT_WAIT`) and takes over, instead of being refused; a thread
+/// that asks while the owner lives on is refused after that wait.
+#[test]
+fn owner_exiting_hands_over() {
+    run_case("owner_exiting_hands_over");
+}
+
+#[test]
+#[ignore = "child process of owner_exiting_hands_over"]
+fn child_owner_exiting_hands_over() {
+    let case = "owner_exiting_hands_over";
+    if !is_child(case) {
+        return;
+    }
+    for round in 0..20 {
+        let (parameters, release, holder) = spawn_holder(Parameters::legacy_param_card);
+        // A second thread asks while the owner lives (refused after the wait), then
+        // releases the owner and asks at once, without joining it: the owner's exit is
+        // under way, and the second thread takes over. It exits in turn, so that the
+        // next round's holder becomes the owner again.
+        let taker = std::thread::spawn(move || {
+            let started = std::time::Instant::now();
+            refused(
+                "Parameters::new while the owner lives",
+                Parameters::new(parameters.inputs().clone()),
+            );
+            let waited = started.elapsed();
+            release.send(()).unwrap();
+            let taken = Parameters::new(parameters.inputs().clone()).map(|_| ());
+            let owner = symbolic_guard::owner() == Some(std::thread::current().id());
+            (waited, format!("{taken:?}"), taken.is_ok() && owner)
+        });
+        let (waited, taken, took_over) = taker.join().unwrap();
+        holder.join().unwrap();
+        assert!(waited >= symbolic_guard::OWNER_EXIT_WAIT, "{waited:?}");
+        assert!(took_over, "round {round}: {taken}");
+    }
+    println!("CASE OK {case}");
+}
+
+/// A `SYMBOLICA_LOCK_DIR` that Symbolica refuses (accessible by group or others, not a
+/// directory, or holding a lock path that is not a regular file) gives the licence error
+/// naming it, instead of Symbolica's abort at the owner's first symbolic operation.
+#[test]
+fn unusable_lock_directory() {
+    let base = lock_directory("unusable_lock_directory");
+    let open = base.join("open");
+    std::fs::create_dir_all(&open).unwrap();
+    let file = base.join("file");
+    std::fs::write(&file, b"not a directory").unwrap();
+    let odd_lock = base.join("odd_lock");
+    std::fs::create_dir_all(odd_lock.join(symbolic_guard::LOCK_FILE_NAME)).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(&odd_lock, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut cases = vec![
+        (file, "is not a directory"),
+        (odd_lock, "not a regular file"),
+    ];
+    if cfg!(unix) {
+        cases.push((open, "has mode 755"));
+    }
+    for (directory, expected) in cases {
+        let output = child_command("unusable_lock_directory", &directory)
+            .env("PPHJ_EXPECTED", expected)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        println!("{stdout}");
+        assert!(
+            output.status.success() && stdout.contains("CASE OK unusable_lock_directory"),
+            "{} ({:?}):\n{stdout}\n{}",
+            directory.display(),
+            output.status,
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+#[ignore = "child process of unusable_lock_directory"]
+fn child_unusable_lock_directory() {
+    let case = "unusable_lock_directory";
+    if !is_child(case) {
+        return;
+    }
+    let expected = std::env::var("PPHJ_EXPECTED").unwrap();
+    assert!(!symbolic_guard::usable_here());
+    let message = refused_by_lock_directory(Calculator::new());
+    assert!(message.contains(&expected), "{message}");
+    println!("refused: {message}");
+    println!("CASE OK {case}");
+}
+
+/// `outcome` must be the licence error about Symbolica's lock directory.
+fn refused_by_lock_directory<T: std::fmt::Debug>(outcome: Result<T>) -> String {
+    match outcome {
+        Err(error) if symbolic_guard::is_licence_error(&error) => {
+            let message = error.to_string();
+            assert!(
+                message.contains("SYMBOLICA_LICENSE") && message.contains("SYMBOLICA_LOCK_DIR"),
+                "{message}"
+            );
+            message
+        }
+        other => panic!("expected the licence error, got {other:?}"),
+    }
 }
 
 /// The guard's own bookkeeping with a licence: nothing is restricted.

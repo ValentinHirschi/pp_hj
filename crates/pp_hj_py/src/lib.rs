@@ -131,6 +131,13 @@ fn decimal_of(value: &Bound<'_, PyAny>, name: &str) -> PyResult<symbolica_ration
     decimal_from_f64(number).py_err()
 }
 
+/// Derive parameters (the fallible path: `LicenceError` on a thread that may not use
+/// Symbolica, never a panic), without the GIL: the guard may wait briefly for an exiting
+/// owner thread.
+fn derive(inputs: SmInputs) -> PyResult<Parameters> {
+    Python::attach(|py| py.detach(|| Parameters::new(inputs))).py_err()
+}
+
 /// The rational type of the inputs.
 mod symbolica_rational {
     pub use pp_hj::symbolica::domains::rational::Rational;
@@ -186,17 +193,18 @@ impl PyParameters {
             }
         }
         Ok(Self {
-            inner: Parameters::new(inputs).py_err()?,
+            inner: derive(inputs)?,
         })
     }
 
     /// The old plugin's param_card.dat (aEWM1 = 132.2319, MW = 80.38499404477372); the
-    /// old reference numbers were produced with it.
+    /// old reference numbers were produced with it. Raises ``LicenceError`` like
+    /// ``Parameters()``.
     #[staticmethod]
-    fn legacy_param_card() -> Self {
-        Self {
-            inner: Parameters::legacy_param_card(),
-        }
+    fn legacy_param_card() -> PyResult<Self> {
+        Ok(Self {
+            inner: derive(SmInputs::legacy_param_card())?,
+        })
     }
 
     /// Read a MadGraph param_card.dat (Block SMINPUTS 1-3, MASS 6/23/25, YUKAWA 6);
@@ -207,7 +215,7 @@ impl PyParameters {
             .map_err(|e| PyOSError::new_err(format!("cannot read {}: {e}", path.display())))?;
         let card = parse_param_card(&text, &SmInputs::pp_hj_default()).py_err()?;
         Ok(Self {
-            inner: Parameters::new(card.inputs).py_err()?,
+            inner: derive(card.inputs)?,
         })
     }
 
@@ -542,6 +550,12 @@ fn verify_report<'py>(py: Python<'py>, report: &VerifyReport) -> PyResult<Bound<
 /// The electroweak engine (about 7 s to build once per process) and the point bank are
 /// created on the first evaluation that needs an electroweak amplitude.
 ///
+/// ``work_budget``: the deterministic work budget of every electroweak point in
+/// kernel-chart units (about 10 ms of one core each; None: 15000). It is counted from
+/// what the transports do, not from time, so results do not depend on the machine's
+/// load; a point that uses it up returns its best value, flagged when it misses the
+/// target. Must be at least 1 (ValueError otherwise).
+///
 /// Without a Symbolica licence, building a calculator (unless it is given derived
 /// Parameters) and every electroweak evaluation must happen on the one thread that owns
 /// Symbolica in this process: the first thread that needed it, until that thread exits.
@@ -561,7 +575,7 @@ impl PyCalculator {
 #[pymethods]
 impl PyCalculator {
     #[new]
-    #[pyo3(signature = (parameters=None, *, legacy=false, precision_target=1e-5, threads=1, banks=None, default_banks=true, grow_bank=false, momentum_tolerance=1e-6, snap_convention=None))]
+    #[pyo3(signature = (parameters=None, *, legacy=false, precision_target=1e-5, threads=1, banks=None, default_banks=true, grow_bank=false, momentum_tolerance=1e-6, snap_convention=None, work_budget=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         parameters: Option<&PyParameters>,
@@ -573,6 +587,7 @@ impl PyCalculator {
         grow_bank: bool,
         momentum_tolerance: f64,
         snap_convention: Option<&str>,
+        work_budget: Option<u64>,
     ) -> PyResult<Self> {
         let mut builder = Calculator::builder();
         if legacy {
@@ -590,6 +605,9 @@ impl PyCalculator {
         for path in banks.unwrap_or_default() {
             builder = builder.bank(path);
         }
+        if let Some(units) = work_budget {
+            builder = builder.work_budget(units);
+        }
         match snap_convention {
             None => {}
             Some("exact") => builder = builder.snap_convention(SnapConvention::Exact),
@@ -602,8 +620,9 @@ impl PyCalculator {
             }
         }
         // Parameters are derived symbolically on this thread (without a licence it must
-        // be the thread that owns Symbolica in this process; LicenceError otherwise).
-        let calculator = builder.build().py_err()?;
+        // be the thread that owns Symbolica in this process; LicenceError otherwise),
+        // without the GIL: the guard may wait briefly for an exiting owner thread.
+        let calculator = Python::attach(|py| py.detach(|| builder.build())).py_err()?;
         Ok(Self {
             inner: RwLock::new(calculator),
         })
@@ -977,6 +996,12 @@ impl PyCalculator {
             SnapConvention::KeepTU => "keep_tu",
             SnapConvention::KeepST => "keep_st",
         }
+    }
+
+    /// The deterministic work budget of every electroweak point, in kernel-chart units.
+    #[getter]
+    fn work_budget(&self) -> u64 {
+        self.read().work_budget()
     }
 
     /// Whether the electroweak engine has been built.

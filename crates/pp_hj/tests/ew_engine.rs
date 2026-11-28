@@ -191,7 +191,10 @@ fn check_sa_from_the_shipped_bank() {
         assert!(estimate.projection.relative_error <= 1e-13);
         assert!(!estimate.displacement.counted && !estimate.displacement.evaluated);
         assert!(estimate.displacement.relative > 1e-10);
-        assert_eq!(estimate.relative_error(), estimate.projection.relative_error);
+        assert_eq!(
+            estimate.relative_error(),
+            estimate.projection.relative_error
+        );
         assert!(estimate.met);
         assert!(estimate.rung <= Rung::KernelEscalated);
     }
@@ -1377,8 +1380,11 @@ fn hard_points_return_within_the_budget() {
     // Collinear u = -1e-4 GeV^2 at s = 4e6 GeV^2 (556-662 s in round 2).
     let (s, u) = (4.0e6, -1.0e-4);
     let collinear = EwPoint::from_invariants(s, mh2 - s - u, u, mh2, mw2, 0.0).unwrap();
+    // Built before the stopwatch starts (the first use builds the shared engine), so that
+    // the timing does not depend on the order of the tests.
+    let engine = shipped_engine();
     let started = Instant::now();
-    let refused = shipped_engine()
+    let refused = engine
         .evaluate(std::slice::from_ref(&collinear), &[1e-6])
         .unwrap()
         .pop()
@@ -1610,6 +1616,47 @@ fn work_budget_makes_hard_points_reproducible() {
     assert_eq!(first, single);
 }
 
+/// A transport whose steps were cut by the point's remaining work and that reaches that
+/// cut is a step-limit failure, not the end of the budget: the rung goes on with nearer
+/// sources and then escalates while work remains (it used to stop the vector at once,
+/// skipping the higher rungs with most of the budget left).
+#[test]
+fn capped_steps_do_not_end_the_rung() {
+    let _threads = take_threads(threads());
+    let mh2 = MH * MH;
+    let mw2 = MW_DEFAULT * MW_DEFAULT;
+    let budget = 1500;
+    let engine = EwEngine::new(
+        Arc::new(shipped_bank()),
+        EngineOptions {
+            threads: threads(),
+            work_budget: budget,
+            supported_region: None,
+            ..EngineOptions::default()
+        },
+    )
+    .unwrap();
+    // Collinear, y = 2e-10 at s = 1e8 GeV^2: the production rung's transports need more
+    // than the 33 steps a budget of 1,500 units pays for at RustFlow's MPFR fallback.
+    let (s, t) = (1.0e8, -1.999687049838e-2);
+    let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mw2, 0.0).unwrap();
+    let outcome = engine
+        .evaluate_outcomes(std::slice::from_ref(&point), &[1e-6])
+        .unwrap()
+        .pop()
+        .unwrap();
+    let history = match &outcome.result {
+        Ok(estimate) => estimate.escalations.join("; "),
+        Err(error) => error.to_string(),
+    };
+    println!("work {} of {budget} per phase: {history}", outcome.work);
+    assert!(history.contains("all that the point's remaining work allowed"));
+    assert!(!history.contains("the end of the point's"), "{history}");
+    // The higher rung was tried.
+    assert!(history.contains("KernelEscalated"), "{history}");
+    assert!(outcome.work <= 7 * budget, "{}", outcome.work);
+}
+
 /// A point that fails still reports the time and work it took, and a served point
 /// reports the same through [`EwEngine::evaluate_outcomes`] as through its estimate.
 #[test]
@@ -1746,7 +1793,13 @@ fn snapping_shift_is_part_of_the_estimate() {
                 exact_estimate.transports.iter().all(|r| r.same_mass_ratio),
                 "{card} ({s}, {t})"
             );
-            for (name, point) in [("KeepTU", &keep_tu), ("KeepST", &keep_st)] {
+            // The Bose mirror of a KeepST point keeps s and u: snapped on purpose too.
+            let keep_st_mirrored = keep_st.mirrored();
+            for (name, point) in [
+                ("KeepTU", &keep_tu),
+                ("KeepST", &keep_st),
+                ("KeepST mirrored", &keep_st_mirrored),
+            ] {
                 let described = point.described().unwrap();
                 let truth = evaluate(&engine, &described, 1e-12);
                 for tolerance in [1e-8, 1e-6] {
@@ -1840,11 +1893,29 @@ fn inconsistent_closure_is_reported() {
     let u = mh2 - s - t;
     let consistent = EwPoint::from_invariants(s, t, u, mh2, mw2, 0.0).unwrap();
     let off = EwPoint::from_invariants(s * (1.0 + 1e-8), t, u, mh2, mw2, 0.0).unwrap();
-    let results = engine.evaluate(&[consistent, off], &[1e-6, 1e-6]).unwrap();
+    // The same inconsistency with a snapped mass ratio, and mirrored: still an input
+    // defect (one invariant shared with the described point), counted in the estimate.
+    let off_snapped = EwPoint::from_invariants(s * (1.0 + 1e-8), t, u, mh2, mw2, 1e-6).unwrap();
+    let points = [
+        consistent,
+        off.clone(),
+        off.mirrored(),
+        off_snapped.clone(),
+        off_snapped.mirrored(),
+    ];
+    let results = engine.evaluate(&points, &[1e-6; 5]).unwrap();
     let (a, b) = (results[0].as_ref().unwrap(), results[1].as_ref().unwrap());
     assert_eq!(a.displacement, Default::default());
     assert!(b.displacement.cost > 0.0 && b.displacement.relative > 0.0);
     assert_eq!(a.form_factors, b.form_factors);
+    for (index, result) in results.iter().enumerate().skip(1) {
+        let estimate = result.as_ref().unwrap();
+        assert!(estimate.displacement.counted, "point {index}");
+        assert!(
+            estimate.relative_error() >= estimate.displacement.relative,
+            "point {index}"
+        );
+    }
     println!(
         "closure off by 1e-8 s: displacement {:.2e} ({}), cost {:.2e}",
         b.displacement.relative,

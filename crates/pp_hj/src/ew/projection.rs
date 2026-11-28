@@ -53,7 +53,10 @@
 //! reproduces, bit for bit, the binary64 values of all coefficients at a fixed test point
 //! recorded when it was built; otherwise (or when the directory cannot be read or
 //! written) the evaluator is rebuilt. `PP_HJ_EVALUATOR_CACHE=off` disables the cache.
-//! Files of other keys are left in place (about 4 MB each).
+//! A loaded file is touched (its modification time set to now); when a new evaluator is
+//! stored, files of other keys (other versions or recipes, about 4 MB each) that no
+//! process has loaded for [`STALE_EVALUATOR_AGE`], and temporary files of interrupted
+//! writers older than a day, are removed.
 //!
 //! # Memory
 //!
@@ -381,6 +384,56 @@ fn load_template(
     Ok(Some(template))
 }
 
+/// Cache files of other keys that were not loaded (touched) for this long are removed
+/// when a new evaluator is stored: 30 days.
+pub const STALE_EVALUATOR_AGE: Duration = Duration::from_secs(30 * 24 * 3600);
+
+/// Mark a cache file as in use (its modification time is what [`prune_stale`] reads);
+/// failures (a read-only directory) are ignored.
+fn touch(path: &Path) {
+    if let Ok(file) = std::fs::OpenOptions::new().append(true).open(path) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
+}
+
+/// Remove the cache files of `directory` other than `current` that were not touched for
+/// `age` (`projection-*.bin`), and temporary files of interrupted writers older than a
+/// day. Returns the removed paths; errors are ignored (another process may remove the
+/// same file).
+fn prune_stale(directory: &Path, current: &Path, age: Duration) -> Vec<PathBuf> {
+    let now = std::time::SystemTime::now();
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut removed = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let limit = if name.starts_with("projection-") && name.ends_with(".bin") {
+            age
+        } else if name.starts_with(".projection-") && name.ends_with(".tmp") {
+            Duration::from_secs(24 * 3600)
+        } else {
+            continue;
+        };
+        if path == current {
+            continue;
+        }
+        let stale = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|elapsed| elapsed > limit);
+        if stale && std::fs::remove_file(&path).is_ok() {
+            removed.push(path);
+        }
+    }
+    removed
+}
+
 /// Write a cache file atomically (temporary file, then rename).
 fn store_template(
     directory: &Path,
@@ -479,25 +532,63 @@ impl<E> Pool<E> {
     }
 
     fn take(&self, limit: usize, make: impl FnOnce() -> E) -> Pooled<'_, E> {
-        let evaluator = match self.state.lock() {
+        let (evaluator, reserved) = match self.state.lock() {
             Ok(mut state) => loop {
                 if let Some(evaluator) = state.idle.pop() {
-                    break Some(evaluator);
+                    break (Some(evaluator), false);
                 }
                 if state.created < limit.max(1) {
                     state.created += 1;
-                    break None;
+                    break (None, true);
                 }
                 state = match self.returned.wait(state) {
                     Ok(state) => state,
-                    Err(_) => break None,
+                    Err(_) => break (None, false),
                 };
             },
-            Err(_) => None,
+            Err(_) => (None, false),
+        };
+        let evaluator = match evaluator {
+            Some(evaluator) => evaluator,
+            None => {
+                // A slot reserved for `make` is given back if it panics.
+                let reservation = Reservation {
+                    release: reserved.then_some(|| {
+                        if let Ok(mut state) = self.state.lock() {
+                            state.created -= 1;
+                            self.returned.notify_one();
+                        }
+                    }),
+                };
+                let evaluator = make();
+                reservation.keep();
+                evaluator
+            }
         };
         Pooled {
             pool: self,
-            evaluator: Some(evaluator.unwrap_or_else(make)),
+            evaluator: Some(evaluator),
+        }
+    }
+}
+
+/// A slot of a pool counted for an evaluator that is being made: `release` runs (giving
+/// the slot back) unless the evaluator was made ([`Reservation::keep`]), i.e. when `make`
+/// panics, so that the pool's limit does not shrink.
+struct Reservation<F: FnOnce()> {
+    release: Option<F>,
+}
+
+impl<F: FnOnce()> Reservation<F> {
+    fn keep(mut self) {
+        self.release = None;
+    }
+}
+
+impl<F: FnOnce()> Drop for Reservation<F> {
+    fn drop(&mut self) {
+        if let Some(release) = self.release.take() {
+            release();
         }
     }
 }
@@ -563,37 +654,55 @@ impl<E> WidthPool<E> {
     }
 
     fn take(&self, bits: u32, limit: usize, make: impl FnOnce() -> E) -> WidthPooled<'_, E> {
-        let found = match self.state.lock() {
+        let (found, reserved) = match self.state.lock() {
             Ok(mut state) => loop {
                 if let Some(position) = state.idle.iter().position(|(b, _)| *b == bits) {
-                    break Some(state.idle.swap_remove(position).1);
+                    break (Some(state.idle.swap_remove(position).1), false);
                 }
                 if state.alive < limit.max(1) {
                     state.alive += 1;
                     state.peak = state.peak.max(state.alive);
                     state.created += 1;
-                    break None;
+                    break (None, true);
                 }
                 if !state.idle.is_empty() {
-                    // Replace an idle evaluator of another width; it is dropped outside
-                    // the lock.
+                    // Replace an idle evaluator of another width (its slot passes to the
+                    // new one); it is dropped outside the lock.
                     let replaced = state.idle.swap_remove(0);
                     state.created += 1;
                     drop(state);
                     drop(replaced);
-                    break None;
+                    break (None, true);
                 }
                 state = match self.returned.wait(state) {
                     Ok(state) => state,
-                    Err(_) => break None,
+                    Err(_) => break (None, false),
                 };
             },
-            Err(_) => None,
+            Err(_) => (None, false),
+        };
+        let evaluator = match found {
+            Some(evaluator) => evaluator,
+            None => {
+                // A slot reserved for `make` is given back if it panics.
+                let reservation = Reservation {
+                    release: reserved.then_some(|| {
+                        if let Ok(mut state) = self.state.lock() {
+                            state.alive -= 1;
+                            state.created -= 1;
+                            self.returned.notify_one();
+                        }
+                    }),
+                };
+                let evaluator = make();
+                reservation.keep();
+                evaluator
+            }
         };
         WidthPooled {
             pool: self,
             bits,
-            evaluator: Some(found.unwrap_or_else(make)),
+            evaluator: Some(evaluator),
         }
     }
 }
@@ -646,8 +755,12 @@ impl Projection {
     /// module documentation) on first use by the calling thread.
     ///
     /// # Errors
-    /// As [`Projection::new`]; a failed construction is remembered.
+    /// As [`Projection::new`]; a failed construction is remembered (a refusal of
+    /// [`crate::symbolic_guard`] is not: it happens before the construction).
     pub fn shared() -> Result<Arc<Projection>> {
+        if SHARED.get().is_none() {
+            crate::symbolic_guard::enter("building the compiled projection")?;
+        }
         SHARED
             .get_or_init(|| {
                 Projection::with_cache(HORNER_ITERATIONS, evaluator_cache_dir().as_deref())
@@ -661,10 +774,15 @@ impl Projection {
     /// Parse and compile the projection with the given number of Horner iterations,
     /// without the evaluator cache.
     ///
+    /// Building (and loading) the evaluator uses Symbolica's symbolic kernel: without a
+    /// licence only on the owner thread of [`crate::symbolic_guard`]. Evaluating a built
+    /// projection ([`Projection::evaluate`]) does not, and works on any thread.
+    ///
     /// # Errors
     /// [`Error::Unsupported`] when the embedded document does not have the expected
     /// schema, coordinates, normalisation or crossings, refers to the first non-planar
-    /// crossing (whose masters are not computed), or cannot be compiled.
+    /// crossing (whose masters are not computed), or cannot be compiled; also without a
+    /// Symbolica licence on a thread that may not use it ([`crate::symbolic_guard::enter`]).
     pub fn new(horner_iterations: usize) -> Result<Self> {
         Self::with_cache(horner_iterations, None)
     }
@@ -677,6 +795,7 @@ impl Projection {
     /// # Errors
     /// As [`Projection::new`].
     pub fn with_cache(horner_iterations: usize, cache: Option<&Path>) -> Result<Self> {
+        crate::symbolic_guard::enter("building the compiled projection")?;
         let watch = Instant::now();
         let document: Document = serde_json::from_str(DOCUMENT)
             .map_err(|e| Error::Unsupported(format!("form-factor document: {e}")))?;
@@ -797,10 +916,11 @@ impl Projection {
             None => None,
         };
         let (template, origin) = match loaded {
-            Some(template) => (
-                template,
-                EvaluatorOrigin::Loaded(file.clone().expect("loaded from a file")),
-            ),
+            Some(template) => {
+                let path = file.clone().expect("loaded from a file");
+                touch(&path);
+                (template, EvaluatorOrigin::Loaded(path))
+            }
             None => {
                 let imaginary = parse("imaginary_unit")?;
                 let mut coefficients = Vec::with_capacity(n);
@@ -819,7 +939,10 @@ impl Projection {
                 let stored = match (&file, cache) {
                     (Some(path), Some(directory)) => {
                         match store_template(directory, path, &key, &template, n) {
-                            Ok(()) => Some(path.clone()),
+                            Ok(()) => {
+                                prune_stale(directory, path, STALE_EVALUATOR_AGE);
+                                Some(path.clone())
+                            }
                             Err(problem) => {
                                 note = Some(match note {
                                     Some(earlier) => {
@@ -1366,5 +1489,67 @@ mod tests {
         assert_eq!(single.statistics(), (1, 1));
         assert_eq!(multiple_limit(DEFAULT_EVALUATOR_LIMIT), 3);
         assert_eq!(multiple_limit(1), 1);
+    }
+
+    /// Cache files of other keys are removed once they were not loaded for the stale age;
+    /// recent ones, the current one and unrelated files stay.
+    #[test]
+    fn stale_cache_files_are_pruned() {
+        let directory = std::env::temp_dir().join(format!("pp_hj_prune_{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let write = |name: &str, days: u64| {
+            let path = directory.join(name);
+            std::fs::write(&path, b"x").unwrap();
+            let file = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap();
+            let when = std::time::SystemTime::now() - Duration::from_secs(days * 24 * 3600);
+            file.set_modified(when).unwrap();
+            path
+        };
+        let current = write("projection-current.bin", 90);
+        let old = write("projection-old.bin", 40);
+        let recent = write("projection-recent.bin", 5);
+        let interrupted = write(".projection-x.bin.1.2.tmp", 2);
+        let unrelated = write("notes.txt", 400);
+        let mut removed = prune_stale(&directory, &current, STALE_EVALUATOR_AGE);
+        removed.sort();
+        let mut expected = vec![old, interrupted];
+        expected.sort();
+        assert_eq!(removed, expected);
+        assert!(current.exists() && recent.exists() && unrelated.exists());
+        // A touched file is in use again.
+        touch(&current);
+        let age = std::fs::metadata(&current).unwrap().modified().unwrap();
+        assert!(age.elapsed().unwrap() < Duration::from_secs(3600));
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// A slot reserved for an evaluator whose construction panics is given back: the
+    /// pools' limits do not shrink (at limit 1 the next request would otherwise wait
+    /// forever).
+    #[test]
+    fn a_panicking_construction_keeps_the_pool_limit() {
+        let pool: WidthPool<u32> = WidthPool::new();
+        // A new slot (none alive), then the replacement of the idle evaluator of another
+        // width that the first round leaves.
+        for bits in [128, 256] {
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                pool.take(bits, 1, || panic!("construction fails"));
+            }));
+            assert!(outcome.is_err());
+            assert_eq!(pool.state.lock().unwrap().alive, 0, "{bits}");
+            assert_eq!(*pool.take(bits, 1, || bits).get(), bits);
+            assert_eq!(pool.state.lock().unwrap().alive, 1, "{bits}");
+        }
+        assert_eq!(pool.statistics(), (2, 1));
+        let plain: Pool<u32> = Pool::new();
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            plain.take(1, || panic!("construction fails"));
+        }));
+        assert!(outcome.is_err());
+        assert_eq!(plain.created(), 0);
+        assert_eq!(*plain.take(1, || 3).get(), 3);
     }
 }

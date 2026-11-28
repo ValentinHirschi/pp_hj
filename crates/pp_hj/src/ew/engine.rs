@@ -46,10 +46,12 @@
 //! host's load: each of the seven vectors may spend it on its first rung, and the
 //! escalation continues while the point's total stays below it. A transport is given at
 //! most the steps that the remaining work allows. A wall-time cap
-//! ([`EngineOptions::escalation_budget`], far above what the work budget takes on a
-//! normally loaded host) guards against pathological slowness: transports run with a
-//! deadline that RustFlow checks between charts (a watchdog thread cancels them), so a
-//! point returns within the cap plus one chart. Only that cap depends on the host.
+//! ([`EngineOptions::escalation_budget`], above what a point that uses up its work budget
+//! takes on a normally loaded host, but not above the worst case of seven vectors that
+//! each use it up, see [`DEFAULT_WORK_BUDGET`]) guards against pathological slowness:
+//! transports run with a deadline that RustFlow checks between charts (a watchdog thread
+//! cancels them), so a point returns within the cap plus one chart. Only that cap depends
+//! on the host.
 //!
 //! A point whose evaluated invariants differ from those the input describes reports the
 //! difference in [`EwEstimate::displacement`]:
@@ -90,6 +92,7 @@
 //! stored records and of results for write-back, the target preparation and the
 //! projection use no restricted Symbolica state.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock, Weak};
@@ -133,12 +136,14 @@ pub const STORED_ERROR_LIFT_MARGIN: u32 = 4;
 
 /// Bound on the relative change of the amplitude per unit of [`transport_cost`] between
 /// the evaluated point and the point the input describes, used for small displacements
-/// (mass-ratio snapping, an `s + t + u` closure absorbed into `s`). On 1,600 snapped
-/// evaluations of the old table (200 rows, W and Z, KeepTU and KeepST, legacy and
-/// default cards; `displacement_bound_calibration` in `tests/ew_calibration.rs`) the
-/// evaluated change over the cost has median 0.33, 99th percentile 1.02 and maximum
-/// 1.45; the factor keeps a margin of 4 above the maximum. Displacements whose bound
-/// exceeds a tenth of the tolerance are evaluated instead of bounded.
+/// (mass-ratio snapping, an `s + t + u` closure absorbed into `s`). On 2,400 snapped
+/// points of the old table (300 rows, W and Z, KeepTU and KeepST, legacy and default
+/// cards), each evaluated together with the point it describes at tolerance `1e-10`
+/// (`displacement_bound_calibration` in `tests/ew_calibration.rs`), the change of the
+/// amplitude plus both error estimates, over the cost, has median 0.33, 99th percentile
+/// 1.02 and maximum 1.45; the factor keeps a margin of 4 above the maximum. Counted
+/// displacements whose bound exceeds a tenth of the tolerance are evaluated instead of
+/// bounded.
 pub const DISPLACEMENT_SENSITIVITY: f64 = 6.0;
 
 /// A displacement whose bound exceeds this share of the tolerance is evaluated (the
@@ -160,11 +165,14 @@ pub const CLOSURE_ROUNDING: f64 = 64.0 * f64::EPSILON / 2.0;
 /// * a kernel transport counts [`TRANSPORT_WORK`] for its preparation (once more for
 ///   every arithmetic it abandoned for insufficient precision) plus [`chart_work`] of its
 ///   working precision and largest Taylor order for each accepted or rejected chart; one
-///   that fails counts its whole step allowance at the rung's precision and order (one
-///   that fails before its first chart, on a singular point of the path, only its
-///   preparation). Its step allowance is what the remaining work pays for at RustFlow's
-///   first MPFR precision, so that a transport ends within the remaining work unless it
-///   refines its precision beyond that;
+///   that fails counts its whole step allowance at the rung's precision and order, or at
+///   RustFlow's first MPFR precision when it ran out of precision there (one that fails
+///   before its first chart, on a singular point of the path, only its preparation). Its
+///   step allowance is what the remaining work pays for at RustFlow's first MPFR
+///   precision, so that a transport ends within the remaining work unless it refines its
+///   precision beyond that. A transport whose allowance was cut by the remaining work
+///   and that reaches it is a step-limit failure like any other: the rung goes on with
+///   nearer sources, and then the next rung, while the remaining work pays for a step;
 /// * a checked transport counts [`CHECKED_TRANSPORT_WORK`] plus [`CHECKED_STEP_WORK`]
 ///   per accepted or rejected step of its final profile; one that fails counts its whole
 ///   step allowance for each candidate it may try;
@@ -178,6 +186,19 @@ pub type WorkUnits = u64;
 /// units for W and Z together and 74 at the 99th percentile; the hardest rows the engine
 /// serves, soft ones with `(s - mH^2) / s` near `1e-6`, need up to 4,700 units (56 CPU-s)
 /// per point, and the dearest point of the region scan 11,400.
+///
+/// The budget bounds each phase of a point, not the point's total: the first round gives
+/// each of the seven vectors up to the whole budget (counted separately, so that the
+/// outcome does not depend on the order in which they run), and the escalations and the
+/// described point then share what is left of it. The worst case of one point is
+/// therefore about seven budgets, 105,000 units or about 20 core-minutes at the default,
+/// plus, per vector, the overrun of a transport that refines its precision beyond
+/// RustFlow's first MPFR arithmetic. The points measured that use up the budget stayed
+/// near one budget (15,000 units, 115 to 176 CPU-s: row 6634 of the old table, and
+/// `u = -1e-4` GeV^2 at `s = 4e6` GeV^2 without the region check). On one thread (as
+/// without a Symbolica licence) the seven vectors run one after the other, so a point near
+/// the worst case would reach the wall-time cap ([`EngineOptions::escalation_budget`],
+/// 15 minutes) first, and its result would then depend on the host's load.
 pub const DEFAULT_WORK_BUDGET: WorkUnits = 15_000;
 
 /// [`WorkUnits`] of the preparation of one kernel transport (the segment, its singular
@@ -258,17 +279,20 @@ pub fn chart_work(bits: u32, order: usize) -> WorkUnits {
 /// Points near the soft edge are expensive: at `x < 1e-5` a point takes 3,000 to 9,000
 /// work units (40 to 150 CPU-s), against a median of about 15 units per point on the old
 /// table.
-#[derive(Clone, Copy, Debug, PartialEq)]
+///
+/// A region with other bounds can be built at run time, e.g.
+/// `SupportedRegion { t_bound: vec![(1.0, 1e-6), (1e8, 1e-9)].into(), ..Default::default() }`.
+#[derive(Clone, Debug, PartialEq)]
 pub struct SupportedRegion {
     /// Smallest admitted `x = (s - mH^2) / s`.
     pub min_softness: f64,
     /// Smallest admitted `y = |t| / (s - mH^2)` when `|t| <= |u|`, as a function of
     /// `e = s - mH^2` in GeV^2: nodes `(e, y)` with increasing `e`, interpolated linearly in
     /// `(log e, log y)` and constant beyond the first and the last node. Empty: no bound.
-    pub t_bound: &'static [(f64, f64)],
+    pub t_bound: Cow<'static, [(f64, f64)]>,
     /// Smallest admitted `y = |u| / (s - mH^2)` when `|u| < |t|`, as
     /// [`SupportedRegion::t_bound`].
-    pub u_bound: &'static [(f64, f64)],
+    pub u_bound: Cow<'static, [(f64, f64)]>,
 }
 
 /// Default [`SupportedRegion::t_bound`]: nodes `(e, y_min)`, `e = s - mH^2` in GeV^2. Each
@@ -307,8 +331,8 @@ impl Default for SupportedRegion {
     fn default() -> Self {
         Self {
             min_softness: 1e-6,
-            t_bound: DEFAULT_T_BOUND,
-            u_bound: DEFAULT_U_BOUND,
+            t_bound: Cow::Borrowed(DEFAULT_T_BOUND),
+            u_bound: Cow::Borrowed(DEFAULT_U_BOUND),
         }
     }
 }
@@ -334,7 +358,12 @@ impl SupportedRegion {
     /// The smallest admitted `y` at `e = s - mH^2` (GeV^2) when the small invariant is `t`
     /// (`small_t`) or `u`.
     pub fn min_collinearity(&self, e: f64, small_t: bool) -> f64 {
-        interpolate_bound(if small_t { self.t_bound } else { self.u_bound }, e)
+        let nodes = if small_t {
+            &self.t_bound
+        } else {
+            &self.u_bound
+        };
+        interpolate_bound(nodes, e)
     }
 
     /// Whether the bounds are usable: a non-negative softness and collinear nodes with
@@ -346,7 +375,7 @@ impl SupportedRegion {
                 .all(|&(e, y)| e > 0.0 && y > 0.0 && e.is_finite() && y.is_finite())
                 && nodes.windows(2).all(|pair| pair[0].0 < pair[1].0)
         };
-        self.min_softness >= 0.0 && nodes_valid(self.t_bound) && nodes_valid(self.u_bound)
+        self.min_softness >= 0.0 && nodes_valid(&self.t_bound) && nodes_valid(&self.u_bound)
     }
 
     /// Check `point` (invariants in units of `mV^2`).
@@ -537,24 +566,28 @@ pub struct EngineOptions {
     /// source holds the digits it needs.
     pub checked_fallback: bool,
     /// Deterministic limit on the work spent on one point, in [`WorkUnits`] (kernel
-    /// charts; the default [`DEFAULT_WORK_BUDGET`]). Each of the seven vectors may spend
-    /// up to this on its first rungs (they run in parallel and are counted separately, so
-    /// that the result does not depend on their order); escalation rounds and the
-    /// described point ([`EwEstimate::displacement`]) then run while the point's total
-    /// stays below it, and every transport is given at most the steps that the remaining
-    /// work allows. When it runs out the point returns its best value and estimate
-    /// (`met = false` if that misses the tolerance) when every vector was obtained,
-    /// otherwise [`Error::Cache`]. The outcome depends only on the inputs, the bank and
-    /// the options, not on the host's load (unless [`EngineOptions::escalation_budget`]
-    /// binds first, or [`EngineOptions::write_back`] changes the bank during a batch).
+    /// charts; the default [`DEFAULT_WORK_BUDGET`]), at least 1. Each of the seven vectors
+    /// may spend up to this on its first rungs (they run in parallel and are counted
+    /// separately, so that the result does not depend on their order); escalation rounds
+    /// and the described point ([`EwEstimate::displacement`]) then run while the point's
+    /// total stays below it, and every transport is given at most the steps that the
+    /// remaining work allows. A point can thus count up to about seven times this
+    /// ([`DEFAULT_WORK_BUDGET`] has the worst case). When it runs out the point returns its
+    /// best value and estimate (`met = false` if that misses the tolerance) when every
+    /// vector was obtained, otherwise [`Error::Cache`]. The outcome depends only on the
+    /// inputs, the bank and the options, not on the host's load or the number of threads
+    /// (unless [`EngineOptions::escalation_budget`] binds first, or
+    /// [`EngineOptions::write_back`] changes the bank during a batch).
     pub work_budget: WorkUnits,
     /// Wall-time cap of one point, a safety net behind [`EngineOptions::work_budget`]
-    /// (default 15 minutes, far above the time the work budget takes on a normally loaded
-    /// host). Every transport of the point runs with a deadline at the end of this cap
-    /// (RustFlow checks it between charts) and the cap is checked between candidates and
-    /// rungs, so a point returns within it plus one kernel chart, with the same outcomes
-    /// as for an exhausted work budget. A result cut off by this cap depends on the host's
-    /// load.
+    /// (default 15 minutes: above the 2 to 3 core-minutes of a point that uses up its
+    /// work budget, but below the worst case of about 20 core-minutes when all seven
+    /// vectors use it up in their first round, see [`DEFAULT_WORK_BUDGET`]; on one thread
+    /// such a point would be cut by this cap). Every transport of the point runs with a
+    /// deadline at the end of this cap (RustFlow checks it between charts) and the cap is
+    /// checked between candidates and rungs, so a point returns within it plus one kernel
+    /// chart, with the same outcomes as for an exhausted work budget. A result cut off by
+    /// this cap depends on the host's load.
     pub escalation_budget: std::time::Duration,
     /// Options of the checked transport (its `threads` is ignored: it runs inside the
     /// engine's task).
@@ -794,15 +827,19 @@ impl EwEstimate {
 }
 
 /// Whether `point` differs from the point its input describes only by a mass ratio
-/// snapped on purpose: it is snapped, and the described point keeps its `s` and `t`
-/// ([`SnapConvention::KeepST`]) or its `t` and `u` ([`SnapConvention::KeepTU`]). An
-/// `s + t + u` inconsistency of the input (alone or together with snapping) is not.
+/// snapped on purpose: it is snapped, and the described point shares two of its three
+/// invariants `s`, `t`, `u` (one absorbs the shift of `b`): `s` and `t`
+/// ([`SnapConvention::KeepST`]), `t` and `u` ([`SnapConvention::KeepTU`]), or `s` and `u`
+/// (the Bose mirror of a KeepST point, [`EwPoint::mirrored`]). An `s + t + u`
+/// inconsistency of the input, alone or together with snapping (also mirrored), leaves at
+/// most one invariant shared, and is not.
 fn snapped_on_purpose(point: &EwPoint, described: &EwPoint) -> bool {
     if point.snapped().is_none() {
         return false;
     }
     let (p, d) = (point.point(), described.point());
-    p[1] == d[1] && (p[0] == d[0] || point.u() == described.u())
+    let shared = [p[0] == d[0], p[1] == d[1], point.u() == described.u()];
+    shared.iter().filter(|&&same| same).count() >= 2
 }
 
 /// `||A_a - A_b|| / ||A_b||` in the helicity-summed Gram norm at `point = (s, t, b)`
@@ -1377,10 +1414,16 @@ fn mpfr_bits(settings: &KernelSettings) -> u32 {
     (digits * 3322 + 999) / 1000 + 16
 }
 
-/// [`WorkUnits`] of one kernel transport given `allowance` steps at `chart` units each
-/// (see [`WorkUnits`]): its preparation, plus its charts at the precision it used when
-/// it succeeded, nothing more when it failed before its first chart, and its whole
-/// allowance otherwise.
+/// [`WorkUnits`] of one kernel transport given `allowance` steps, `chart` units per
+/// chart of the rung's own arithmetic and `fallback` units per chart of RustFlow's first
+/// MPFR arithmetic (see [`WorkUnits`]): its preparation, plus its charts at the precision
+/// it used when it succeeded; when it failed, nothing more if it failed before its first
+/// chart, otherwise its whole allowance at the arithmetic it failed in as far as the
+/// error tells: [`symbolica_amflow::Error::InsufficientPrecision`] reaches the engine only
+/// after RustFlow's MPFR attempts (`fallback`), every other failure is counted at the
+/// rung's own arithmetic (`chart`; a double-double transport fails there unless it ran
+/// out of precision first, in which case its MPFR steps are counted at the double-double
+/// price, which the error cannot tell apart).
 fn kernel_work(
     outcome: &std::result::Result<
         symbolica_amflow::physical_transport::KernelTransport,
@@ -1388,6 +1431,7 @@ fn kernel_work(
     >,
     allowance: WorkUnits,
     chart: WorkUnits,
+    fallback: WorkUnits,
 ) -> WorkUnits {
     use symbolica_amflow::Error as Flow;
     match outcome {
@@ -1401,6 +1445,7 @@ fn kernel_work(
         },
         Err(error) => match error {
             Flow::Unsupported(_) | Flow::InvalidInput(_) => TRANSPORT_WORK,
+            Flow::InsufficientPrecision { .. } => TRANSPORT_WORK + allowance * fallback,
             _ => TRANSPORT_WORK + allowance * chart,
         },
     }
@@ -1426,7 +1471,8 @@ impl EwEngine {
     /// none.
     ///
     /// # Errors
-    /// [`Error::InvalidInput`] for inconsistent options, [`Error::RustFlow`] or
+    /// [`Error::InvalidInput`] for inconsistent options (including a zero
+    /// [`EngineOptions::work_budget`]), [`Error::RustFlow`] or
     /// [`Error::Unsupported`] when a system, a kernel or the projection cannot be built,
     /// or when Symbolica is not licensed and the calling thread may not use it (another
     /// thread of this process owns the restricted state, or another process of the user
@@ -1444,7 +1490,14 @@ impl EwEngine {
                     .into(),
             ));
         }
-        if let Some(region) = options.supported_region
+        if options.work_budget == 0 {
+            return Err(Error::InvalidInput(
+                "the work budget must be at least one unit (with none, every point that is \
+                 not stored in the bank fails)"
+                    .into(),
+            ));
+        }
+        if let Some(region) = &options.supported_region
             && !region.is_valid()
         {
             return Err(Error::InvalidInput(
@@ -1990,13 +2043,18 @@ impl EwEngine {
         let mut limit_cost = f64::INFINITY;
         let chart = chart_work(requested_bits(settings), settings.series_order);
         // A transport is counted at the precision it ends with: its steps are limited so
-        // that even in RustFlow's MPFR fallback they stay within the remaining work.
+        // that even in RustFlow's MPFR fallback they stay within the remaining work (at
+        // the default budget a fresh double-double rung at order 48 keeps its 300 steps,
+        // one at order 64 gets about 187 of its 400).
         let fallback_chart = chart_work(mpfr_bits(settings), settings.series_order);
+        // The steps the remaining work allows, at most the rung's own limit.
+        let allowance_of = |meter: &Meter| {
+            (meter.remaining().saturating_sub(TRANSPORT_WORK) / fallback_chart)
+                .min(settings.max_steps as WorkUnits)
+        };
         for candidate in &candidates {
             let label = approximate(&candidate.info.point);
-            // The steps the remaining work allows, at most the rung's own limit.
-            let allowance = (meter.remaining().saturating_sub(TRANSPORT_WORK) / fallback_chart)
-                .min(settings.max_steps as WorkUnits);
+            let allowance = allowance_of(meter);
             if budget.expired() || allowance == 0 {
                 failure.expired = true;
                 history.push(format!(
@@ -2037,7 +2095,7 @@ impl EwEngine {
             );
             transport_time = transport_time.plus(watch.stop());
             attempted += 1;
-            meter.charge(kernel_work(&outcome, allowance, chart));
+            meter.charge(kernel_work(&outcome, allowance, chart, fallback_chart));
             match outcome {
                 Ok(result) => {
                     let boundary = Arc::new(result.boundary);
@@ -2075,17 +2133,6 @@ impl EwEngine {
                         ));
                         break;
                     }
-                    if capped && matches!(error, Flow::Limit(_)) {
-                        // The steps were cut by the point's remaining work.
-                        failure.expired = true;
-                        history.push(format!(
-                            "{rung:?} source {label} (cost {:.3}): stopped after {allowance} \
-                             steps, the end of the point's {}",
-                            candidate.cost,
-                            self.budget_text()
-                        ));
-                        break;
-                    }
                     let recoverable = matches!(
                         error,
                         Flow::Unsupported(_)
@@ -2096,11 +2143,33 @@ impl EwEngine {
                             | Flow::InvalidInput(_)
                     );
                     if matches!(error, Flow::Limit(_)) {
+                        // A step-limit failure, also when the steps were cut by the
+                        // point's remaining work: farther sources would need more steps
+                        // than this one had.
                         limits += 1;
                         limit_cost = limit_cost.min(candidate.cost);
                     }
                     if matches!(error, Flow::Accuracy(_)) {
                         failure.accuracy = true;
+                    }
+                    if capped && matches!(error, Flow::Limit(_)) {
+                        // The rung goes on (nearer candidates, then the next rung) while
+                        // the remaining work pays for a step; its end is the budget's.
+                        let left = allowance_of(meter) == 0;
+                        history.push(format!(
+                            "{rung:?} source {label} (cost {:.3}): stopped after {allowance} \
+                             steps, all that the point's remaining work allowed ({} units \
+                             left of its {}{})",
+                            candidate.cost,
+                            meter.remaining(),
+                            self.budget_text(),
+                            if left { "; exhausted" } else { "" }
+                        ));
+                        if left {
+                            failure.expired = true;
+                            break;
+                        }
+                        continue;
                     }
                     history.push(format!(
                         "{rung:?} source {label} (cost {:.3}): {error}",
@@ -2568,6 +2637,7 @@ impl EwEngine {
                         &outcome,
                         kernel.max_steps as WorkUnits,
                         chart_work(requested_bits(&kernel), kernel.series_order),
+                        chart_work(mpfr_bits(&kernel), kernel.series_order),
                     ),
                 });
             }
@@ -2590,7 +2660,11 @@ impl EwEngine {
     /// Points are independent tasks of the worker pool, and the seven vectors of a point
     /// are nested tasks, so one expensive point does not hold up the others (rayon's
     /// work stealing) and a single point still uses up to seven threads. Only the points
-    /// in flight hold transported vectors (about 50 kB each).
+    /// in flight hold transported vectors (about 50 kB each), but the estimates of the
+    /// whole batch are returned together, several kB each (mostly the reports of the
+    /// seven vectors): on the full old Monte Carlo table at 12 threads one batch of 29,175
+    /// points per boson peaks at about 1.6 GB, batches of 2,000 points at about 1.1 GB.
+    /// Split very large batches.
     ///
     /// # Errors
     /// Per point: [`Error::InvalidInput`] for a tolerance that is not positive,
@@ -2924,7 +2998,8 @@ impl EwEngine {
 
     /// Project and escalate until the tolerance is met, the ladder ends or the point's
     /// budget runs out. The escalations run one after the other and count their work on
-    /// one meter, committed to the point at the end.
+    /// one meter, committed to the point at the end. When a projection fails, the time of
+    /// this phase (projections and escalations) is recorded as failed time in `budget`.
     fn finish(
         &self,
         point: &EwPoint,
@@ -2939,6 +3014,8 @@ impl EwEngine {
         let mut projections = 0usize;
         let mut exhausted = [false; SLOTS];
         let mut discarded = StageTime::default();
+        // Time of this phase's escalations (what is not in the first rounds' times).
+        let mut escalation_time = StageTime::default();
         let mut meter = budget.meter();
         let projected = loop {
             let watch = Stopwatch::start();
@@ -2946,6 +3023,7 @@ impl EwEngine {
                 Ok(projected) => projected,
                 Err(error) => {
                     budget.commit(meter.used);
+                    budget.record_failure(projection_time.plus(watch.stop()).plus(escalation_time));
                     return Err(error);
                 }
             };
@@ -3030,8 +3108,10 @@ impl EwEngine {
                 _ => Err(Error::Cache("no further rung".into())),
             };
             discarded = discarded.plus(spent);
+            escalation_time = escalation_time.plus(spent);
             match outcome {
                 Ok(better) => {
+                    escalation_time = escalation_time.plus(better.report.spent());
                     escalations.push(format!(
                         "vector {slot} ({:?}): relative contribution {:.2e}, {:?} at {} digits -> {:?} with {} digits",
                         targets[slot].family,
@@ -3140,10 +3220,12 @@ mod tests {
     /// beyond them; the work of a chart grows with its order and precision.
     #[test]
     fn region_bound_and_chart_work() {
+        // Bounds built at run time (owned), without leaking them.
+        let nodes: Vec<(f64, f64)> = [(1.0, 1e-4), (100.0, 1e-8)].to_vec();
         let region = SupportedRegion {
             min_softness: 1e-6,
-            t_bound: &[(1.0, 1e-4), (100.0, 1e-8)],
-            u_bound: &[(1.0, 1e-2)],
+            t_bound: nodes.into(),
+            u_bound: Cow::Borrowed(&[(1.0, 1e-2)]),
         };
         assert!(region.is_valid());
         assert_eq!(region.min_collinearity(0.01, true), 1e-4);
@@ -3152,15 +3234,15 @@ mod tests {
         assert_eq!(region.min_collinearity(10.0, false), 1e-2);
         assert_eq!(
             SupportedRegion {
-                t_bound: &[],
-                ..region
+                t_bound: Vec::new().into(),
+                ..region.clone()
             }
             .min_collinearity(5.0, true),
             0.0
         );
         assert!(
             !SupportedRegion {
-                t_bound: &[(100.0, 1e-8), (1.0, 1e-4)],
+                t_bound: vec![(100.0, 1e-8), (1.0, 1e-4)].into(),
                 ..region
             }
             .is_valid()

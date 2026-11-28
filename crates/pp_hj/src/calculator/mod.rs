@@ -48,8 +48,9 @@
 //! [`SnapConvention::KeepST`] or [`SnapConvention::KeepTU`]) is a deliberate choice to
 //! evaluate at the snapped point: that point **is** the target, so the error estimates,
 //! [`Evaluation::term_met`] and tight precision targets refer to it, and legacy mode
-//! reproduces the old numbers (to `1e-12` at MadGraph's check point) with estimates that
-//! meet a target of `1e-12`. The shift between the snapped point and the requested masses
+//! reproduces the old numbers to about `1e-15` at MadGraph's check point (largest
+//! deviation measured `1.2e-15`; the tests assert `1e-12`), with estimates below `1e-14`
+//! that meet a target of `1e-12`. The shift between the snapped point and the requested masses
 //! is not an error of the evaluation; it is reported for information as
 //! [`FormFactorEvaluation::snapping_shifts`]: a bound on the relative change of the
 //! amplitude, [`crate::ew::engine::DISPLACEMENT_SENSITIVITY`] times the transport cost
@@ -410,7 +411,8 @@ impl CalculatorBuilder {
     }
 
     /// Options of the electroweak engine (its thread count and, in legacy mode, its
-    /// snapping convention are set by the calculator).
+    /// snapping convention are set by the calculator). They replace what
+    /// [`CalculatorBuilder::work_budget`] and [`CalculatorBuilder::grow_bank`] set before.
     pub fn engine_options(mut self, options: EngineOptions) -> Self {
         self.engine_options = options;
         self
@@ -423,6 +425,21 @@ impl CalculatorBuilder {
     /// mode and snapping*).
     pub fn snap_convention(mut self, convention: SnapConvention) -> Self {
         self.snap_convention = Some(convention);
+        self
+    }
+
+    /// The deterministic work budget of every electroweak point, in kernel-chart units
+    /// ([`EngineOptions::work_budget`]; default
+    /// [`crate::ew::engine::DEFAULT_WORK_BUDGET`] = 15,000, about 3 core-minutes): the
+    /// most each phase of a point may count before it returns its best value (flagged when
+    /// it misses the target) or fails with [`Error::Cache`]. Counted from what the
+    /// transports do, not from time, so results do not depend on the machine, its load or
+    /// the number of threads; a wall-time cap ([`EngineOptions::escalation_budget`],
+    /// 15 minutes) remains as a safety net. Points that need more than the budget are
+    /// rare: the old Monte Carlo table needs a median of 30 units per row and at most
+    /// 9,242. Must be at least 1 ([`CalculatorBuilder::build`] fails otherwise).
+    pub fn work_budget(mut self, units: u64) -> Self {
+        self.engine_options.work_budget = units;
         self
     }
 
@@ -445,7 +462,8 @@ impl CalculatorBuilder {
     ///
     /// # Errors
     /// [`Error::InvalidInput`] for invalid inputs, a precision target or tolerance that
-    /// is not positive and finite, or zero threads; [`Error::Unsupported`] when the
+    /// is not positive and finite, zero threads or a zero work budget;
+    /// [`Error::Unsupported`] when the
     /// thread pool cannot be started, or without a Symbolica licence when the parameters
     /// must be derived on a thread that may not use Symbolica (module documentation;
     /// derived [`CalculatorBuilder::parameters`] need no Symbolica).
@@ -453,6 +471,11 @@ impl CalculatorBuilder {
         if self.threads == 0 {
             return Err(Error::InvalidInput(
                 "the calculator needs at least one thread".into(),
+            ));
+        }
+        if self.engine_options.work_budget == 0 {
+            return Err(Error::InvalidInput(
+                "the electroweak work budget must be at least one unit".into(),
             ));
         }
         if !(self.momentum_tolerance > 0.0 && self.momentum_tolerance.is_finite()) {
@@ -692,6 +715,12 @@ impl Calculator {
     /// Whether Symbolica was licensed when the calculator was built.
     pub fn licensed(&self) -> bool {
         self.licensed
+    }
+
+    /// The deterministic work budget of every electroweak point
+    /// ([`CalculatorBuilder::work_budget`]).
+    pub fn work_budget(&self) -> u64 {
+        self.engine_options.work_budget
     }
 
     /// The relative tolerance of the momentum checks.
