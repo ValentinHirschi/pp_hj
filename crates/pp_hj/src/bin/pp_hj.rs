@@ -34,7 +34,6 @@ use pp_hj::ew::engine::SnapConvention;
 use pp_hj::ggh::{EpsOrder, EwLoops};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
 use pp_hj::params::{SmInputs, decimal};
-use pp_hj::symbolica::license::LicenseManager;
 use pp_hj::tensor::HelicityConfiguration;
 use pp_hj::{Contribution, Error};
 
@@ -153,6 +152,12 @@ struct Global {
     /// keep-tu the snapped point is the point evaluated
     #[arg(long, global = true, value_enum, value_name = "CONVENTION")]
     snap_convention: Option<SnapArg>,
+    /// Deterministic work budget of every electroweak point, in kernel-chart units
+    /// (about 10 ms of one core each) [default: 15000]: counted from what the transports
+    /// do, so results do not depend on the machine's load; a point that uses it up
+    /// returns its best value, flagged when it misses the target
+    #[arg(long, global = true, value_name = "UNITS")]
+    work_budget: Option<u64>,
 }
 
 #[derive(Clone, Copy, ValueEnum, PartialEq, Eq)]
@@ -226,7 +231,8 @@ struct EvalArgs {
     /// {"s": [...], "t": [...], "u": [...]}, optional "alpha_s" and "mu_r" arrays with
     /// one value per point. CSV: a header, then at least one row; columns s, t (and u)
     /// for invariants (other columns are ignored), otherwise exactly 16 momentum columns
-    /// in MadGraph order; optional columns alpha_s, mu_r, index and id
+    /// in MadGraph order; optional columns alpha_s and mu_r, and labels index and id
+    /// (any text, ignored)
     input: PathBuf,
     /// Quantities to evaluate (repeatable): names (|EW|^2, 2Re(EW HEFT*)), identifiers
     /// (ew2, ew_heft) or old coupling orders (GGGHEW^2==1 GGGHEFT^2==1)
@@ -379,6 +385,9 @@ impl Global {
         }
         if let Some(convention) = self.snap_convention {
             builder = builder.snap_convention(convention.into());
+        }
+        if let Some(units) = self.work_budget {
+            builder = builder.work_budget(units);
         }
         Ok((builder, card))
     }
@@ -611,6 +620,9 @@ impl Batch {
 /// CSV columns that are not momenta.
 const RESERVED_COLUMNS: [&str; 4] = ["alpha_s", "mu_r", "index", "id"];
 
+/// CSV columns that label a point: any text, not parsed and not used.
+const LABEL_COLUMNS: [&str; 2] = ["index", "id"];
+
 /// A CSV column name: a letter or `_`, then letters, digits, `_`, `.` or `-`.
 fn plain_column_name(name: &str) -> bool {
     let mut chars = name.chars();
@@ -634,6 +646,8 @@ fn numbers(value: &Value, what: &str) -> Outcome<Vec<f64>> {
 }
 
 fn read_json(text: &str, calculator: &Calculator) -> Outcome<Batch> {
+    // A UTF-8 byte-order mark (as some editors write) is not JSON.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let value: Value =
         serde_json::from_str(text).map_err(|e| Failure(format!("invalid JSON: {e}")))?;
     let Some(object) = value.as_object() else {
@@ -686,6 +700,8 @@ fn read_json(text: &str, calculator: &Calculator) -> Outcome<Batch> {
 }
 
 fn read_csv(text: &str, calculator: &Calculator) -> Outcome<Batch> {
+    // Spreadsheet programs write "CSV UTF-8" with a byte-order mark before the header.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let mut lines = text
         .lines()
         .map(str::trim)
@@ -724,10 +740,15 @@ fn read_csv(text: &str, calculator: &Calculator) -> Outcome<Batch> {
                 names.len()
             ));
         }
-        for (column, field) in columns.iter_mut().zip(fields) {
+        for ((column, field), name) in columns.iter_mut().zip(fields).zip(&names) {
+            if LABEL_COLUMNS.contains(&name.as_str()) {
+                // An opaque label (any text), not used.
+                column.push(f64::NAN);
+                continue;
+            }
             column.push(field.trim().parse::<f64>().map_err(|_| {
                 Failure(format!(
-                    "CSV row {}: '{}' is not a number",
+                    "CSV row {}: '{}' in column '{name}' is not a number",
                     row + 1,
                     field.trim()
                 ))
@@ -1002,6 +1023,9 @@ fn form_factors(global: &Global, args: &FormFactorArgs) -> Outcome<()> {
                 "im": values.iter().map(|v| v.im).collect::<Vec<_>>(),
                 "relative_error": evaluation.relative_errors[0],
                 "tolerance": evaluation.tolerance,
+                // With a snapping convention: a bound on the change from the snapped
+                // point (the target) to the requested masses, for information.
+                "snapping_shift": evaluation.snapping_shifts[0],
             }));
         } else if args.old_layout {
             if contributions.len() > 1 {
@@ -1017,9 +1041,17 @@ fn form_factors(global: &Global, args: &FormFactorArgs) -> Outcome<()> {
             text.push_str("END_OUTPUT_STREAM\n");
         } else {
             text.push_str(&format!(
-                "{contribution:?}: relative error {:.2e} (tolerance {:.2e})\n",
+                "{contribution:?}: relative error {:.2e} (tolerance {:.2e})",
                 evaluation.relative_errors[0], evaluation.tolerance
             ));
+            let shift = evaluation.snapping_shifts[0];
+            if shift > 0.0 {
+                text.push_str(&format!(
+                    "; snapped mass ratio: the requested masses differ by at most {shift:.2e} \
+                     (not in the error)"
+                ));
+            }
+            text.push('\n');
             for (i, value) in values.iter().enumerate() {
                 text.push_str(&format!(
                     "  F{} = {:+.17e} {:+.17e} i\n",
@@ -1103,10 +1135,20 @@ fn run(cli: &Cli) -> Outcome<()> {
 }
 
 fn main() -> ExitCode {
-    let cli = Cli::parse();
     // Without a licence Symbolica prints a banner on standard output, which would corrupt
-    // the JSON and CSV output; print the same information on standard error instead.
-    if std::env::var_os("SYMBOLICA_HIDE_BANNER").is_none() && !LicenseManager::is_licensed() {
+    // the JSON and CSV output; it is hidden, and the same information goes to standard
+    // error below. The variable is set first thing: asking Symbolica for the licence
+    // state starts a thread that contacts its licence server (and may read the
+    // environment), so nothing may run before this point.
+    let banner_hidden_by_user = std::env::var_os("SYMBOLICA_HIDE_BANNER").is_some();
+    if !banner_hidden_by_user {
+        // SAFETY: this is the first statement of main: neither the Rust runtime nor any
+        // library has started another thread yet, so nothing reads the environment
+        // concurrently.
+        unsafe { std::env::set_var("SYMBOLICA_HIDE_BANNER", "1") };
+    }
+    let cli = Cli::parse();
+    if !banner_hidden_by_user && !pp_hj::symbolic_guard::is_licensed() {
         eprintln!(
             "pp_hj: Symbolica runs unlicensed: one thread per user may use it at a time, \
              across all processes (the electroweak engine uses one thread, and a second \
@@ -1115,8 +1157,6 @@ fn main() -> ExitCode {
              for multicore use, at {} and set SYMBOLICA_LICENSE.",
             pp_hj::calculator::SYMBOLICA_WEBSITE
         );
-        // SAFETY: no other thread exists yet; the variable is read by Symbolica later.
-        unsafe { std::env::set_var("SYMBOLICA_HIDE_BANNER", "1") };
     }
     match run(&cli) {
         Ok(()) => ExitCode::SUCCESS,

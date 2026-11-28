@@ -585,7 +585,54 @@ fn eval_rejects_malformed_input_before_evaluating() {
     let output = run(&["eval", &weights, "--term", "heft2", "--legacy-card"]);
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("weight are ignored"));
+    // "CSV UTF-8" from a spreadsheet: a byte-order mark before the header; the label
+    // columns id and index take any text; JSON with a byte-order mark.
+    let labelled = file(
+        "labelled.csv",
+        "\u{feff}id,s,t,index\nevt7,1e6,-2.95745822106593405e5,run 3/a\n",
+    );
+    let text = stdout(&run(&[
+        "eval",
+        &labelled,
+        "--term",
+        "heft2",
+        "--format",
+        "csv",
+        "--legacy-card",
+    ]));
+    let header: Vec<&str> = text.lines().next().unwrap().split(',').collect();
+    let values: Vec<&str> = text.lines().nth(1).unwrap().split(',').collect();
+    let column = header.iter().position(|&name| name == "heft2").unwrap();
+    assert!(relative(values[column].parse().unwrap(), 2.1754014903880943e-3) < 1e-12);
+    let marked = file(
+        "marked.json",
+        "\u{feff}{\"s\": [1e6], \"t\": [-2.95745822106593405e5]}",
+    );
+    assert!(run(&["eval", &marked, "--term", "heft2"]).status.success());
+    // A non-numeric value elsewhere names its column.
+    let bad_value = file("bad_value.csv", "s,t\n1e6,minus\n");
+    fails_with(
+        &["eval", &bad_value, "--term", "heft2"],
+        "'minus' in column 't' is not a number",
+    );
     std::fs::remove_dir_all(&directory).unwrap();
+}
+
+/// `--work-budget`: a zero budget is refused before anything is evaluated, and an
+/// explicit budget gives the default's numbers at a point that needs far less.
+#[test]
+fn work_budget_option() {
+    fails_with(
+        &["--work-budget", "0", "check", "--legacy-card"],
+        "work budget must be at least one unit",
+    );
+    let check = |extra: &[&str]| {
+        let mut arguments = vec!["check", "--legacy-card"];
+        arguments.extend_from_slice(extra);
+        let text = stdout(&run(&arguments));
+        matrix_element(&text, "QCD=6 GGGHEW=1 GGGHEFT=1")
+    };
+    assert_eq!(check(&[]), check(&["--work-budget", "2000"]));
 }
 
 #[test]
@@ -681,6 +728,29 @@ fn snap_convention_option() {
     assert!(distance(&legacy, &keep_st) < 1e-12);
     let shift = distance(&legacy, &exact);
     assert!(shift > 1e-10 && shift < 1e-5, "{shift}");
+    // The JSON output reports the snapping shift (a bound on the change from the snapped
+    // point to the requested masses), zero without snapping.
+    let snapping_shift = |extra: &[&str]| -> f64 {
+        let mut arguments = vec![
+            "form-factors",
+            "--legacy-card",
+            "--s",
+            "1e6",
+            "--t",
+            "-2.95745822106593405e5",
+            "--contribution",
+            "w",
+            "--json",
+        ];
+        arguments.extend_from_slice(extra);
+        let document: Value = serde_json::from_str(&stdout(&run(&arguments))).unwrap();
+        document["form_factors"][0]["snapping_shift"]
+            .as_f64()
+            .unwrap()
+    };
+    let bound = snapping_shift(&[]);
+    assert!(bound >= shift && bound < 1e-5, "{bound} against {shift}");
+    assert_eq!(snapping_shift(&["--snap-convention", "exact"]), 0.0);
     let output = run(&["terms", "--snap-convention", "sideways"]);
     assert_eq!(output.status.code(), Some(2));
 }
