@@ -15,7 +15,9 @@ The call is safe to run next to other oracle calls on the same run tree: an excl
 channel) prevents two kernels from sharing the old code's temporary boundary files, the one-loop script
 gets a private copy of its growing grid, and the kernel is pinned to a reserved CPU. (A benchmark run does
 not take these locks: do not ask for a point of a benchmark set while that set is being run.)
-A W or Z call takes 20 s to several minutes depending on the kinematics, a top call about 10 s.
+A W or Z call takes 20 s to several minutes depending on the kinematics (median about 30 s, up to 10 min
+near the collinear limit at multi-TeV energies); a top call starts from the shipped grid every time and
+takes 8 s to 2.5 min (median about 1 min; see SUMMARY.md).
 Only the Python standard library is used.
 """
 
