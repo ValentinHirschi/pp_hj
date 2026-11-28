@@ -196,11 +196,11 @@ pub fn projection_work(arithmetic: Arithmetic) -> WorkUnits {
 }
 
 /// Taylor order of the reference chart of [`WorkUnits`].
-const REFERENCE_ORDER: f64 = 35.0;
+pub const REFERENCE_ORDER: f64 = 35.0;
 
 /// CPU time of an MPFR chart (up to three 64-bit limbs) over a double-double chart of
 /// the same order: 24 (measured at 149 and 183 bits, orders 48 and 62).
-const MPFR_CHART_RATIO: f64 = 24.0;
+pub const MPFR_CHART_RATIO: f64 = 24.0;
 
 /// [`WorkUnits`] of one accepted or rejected kernel chart in arithmetic of `bits` bits
 /// (106 or fewer: double-double) and largest Taylor order `order`: the chart's cost grows
