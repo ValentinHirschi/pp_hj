@@ -328,11 +328,13 @@ fn main() {
                     .collect();
                 point_cpu.sort_by(f64::total_cmp);
                 point_work.sort_by(f64::total_cmp);
+                // `+ 0.0` turns the empty sum's -0.0 into 0.0.
                 let failed_cpu: f64 = outcomes
                     .iter()
                     .filter(|o| o.result.is_err())
                     .map(|o| o.cpu_seconds())
-                    .sum();
+                    .sum::<f64>()
+                    + 0.0;
                 let unmet = outcomes
                     .iter()
                     .filter(|o| o.result.as_ref().is_ok_and(|e| !e.met))
