@@ -291,10 +291,16 @@ impl FormFactorProvider<f64> for TopLoopProvider {
         points: &KinematicsBatch<f64>,
         tolerance: &[f64],
     ) -> Result<Vec<Result<EstimatedFormFactors<f64>>>> {
+        Self::check(contribution)?;
         Ok(self
-            .form_factors_bounded_per_point(contribution, points, tolerance)?
+            .evaluate(points, tolerance)?
             .into_iter()
-            .map(|result| result.map(|bounded| bounded.estimated))
+            .map(|result| {
+                result.map(|evaluation| EstimatedFormFactors {
+                    form_factors: evaluation.form_factors,
+                    relative_error: evaluation.relative_error,
+                })
+            })
             .collect())
     }
 
@@ -305,20 +311,23 @@ impl FormFactorProvider<f64> for TopLoopProvider {
         contribution: Contribution,
         points: &KinematicsBatch<f64>,
         tolerance: &[f64],
-    ) -> Result<Vec<Result<BoundedFormFactors<f64>>>> {
-        Self::check(contribution)?;
-        Ok(self
-            .evaluate(points, tolerance)?
-            .into_iter()
-            .map(|result| {
-                result.map(|evaluation| BoundedFormFactors {
-                    estimated: EstimatedFormFactors {
-                        form_factors: evaluation.form_factors,
-                        relative_error: evaluation.relative_error,
-                    },
-                    absolute_errors: Some(evaluation.form_factor_errors),
+    ) -> Option<Result<Vec<Result<BoundedFormFactors<f64>>>>> {
+        let evaluate = || -> Result<_> {
+            Self::check(contribution)?;
+            Ok(self
+                .evaluate(points, tolerance)?
+                .into_iter()
+                .map(|result| {
+                    result.map(|evaluation| BoundedFormFactors {
+                        estimated: EstimatedFormFactors {
+                            form_factors: evaluation.form_factors,
+                            relative_error: evaluation.relative_error,
+                        },
+                        absolute_errors: Some(evaluation.form_factor_errors),
+                    })
                 })
-            })
-            .collect())
+                .collect())
+        };
+        Some(evaluate())
     }
 }

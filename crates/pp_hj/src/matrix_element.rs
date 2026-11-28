@@ -417,8 +417,9 @@ pub trait FormFactorProvider<T: FloatLike = f64>: Send + Sync {
     }
 
     /// [`FormFactorProvider::form_factors_estimated_per_point`] together with bounds on the
-    /// absolute errors of the single form factors, where the provider has them
-    /// ([`BoundedFormFactors::absolute_errors`]). This is what [`MatrixElement`] calls.
+    /// absolute errors of the single form factors ([`BoundedFormFactors::absolute_errors`]),
+    /// or `None` if the provider has no such bounds. [`MatrixElement`] calls this first and
+    /// falls back to [`FormFactorProvider::form_factors_estimated_per_point`] on `None`.
     ///
     /// The Gram-norm estimate bounds every helicity amplitude, but where the selected
     /// amplitude is much smaller than the norm (soft and collinear regions) that bound is
@@ -429,9 +430,8 @@ pub trait FormFactorProvider<T: FloatLike = f64>: Send + Sync {
     /// keep the Gram-norm estimate. Bounds of a point that has a class combination
     /// ([`FormFactorProvider::outgoing_opposite_combination`]) are not used for that class.
     ///
-    /// The default returns [`FormFactorProvider::form_factors_estimated_per_point`] without
-    /// bounds. The top-loop provider overrides it with
-    /// [`crate::top_loop::Evaluation::form_factor_errors`].
+    /// The default returns `None` (no bounds, nothing evaluated). The top-loop provider
+    /// overrides it with [`crate::top_loop::Evaluation::form_factor_errors`].
     ///
     /// Note for the electroweak provider ([`crate::ew::provider::EwProvider`]), which does
     /// not override it yet and so keeps the Gram-norm bound for single helicities: every
@@ -441,20 +441,11 @@ pub trait FormFactorProvider<T: FloatLike = f64>: Send + Sync {
     /// to binary64 (`2^-53 |F_i|`) gives the `absolute_errors` of this method.
     fn form_factors_bounded_per_point(
         &self,
-        contribution: Contribution,
-        points: &KinematicsBatch<T>,
-        tolerance: &[f64],
-    ) -> Result<Vec<Result<BoundedFormFactors<T>>>> {
-        Ok(self
-            .form_factors_estimated_per_point(contribution, points, tolerance)?
-            .into_iter()
-            .map(|result| {
-                result.map(|estimated| BoundedFormFactors {
-                    estimated,
-                    absolute_errors: None,
-                })
-            })
-            .collect())
+        _contribution: Contribution,
+        _points: &KinematicsBatch<T>,
+        _tolerance: &[f64],
+    ) -> Option<Result<Vec<Result<BoundedFormFactors<T>>>>> {
+        None
     }
 
     /// The coefficient of the helicity class `l1 = l2 = -l4` in terms of the form factors,
@@ -524,6 +515,45 @@ where
     }
 }
 
+/// One provider answer at one point: the estimated form factors and the provider's
+/// per-form-factor bounds, if any.
+type Answer = Result<(EstimatedFormFactors<f64>, Option<[f64; 4]>)>;
+
+/// Ask a provider for the points of a (sub-)batch: through
+/// [`FormFactorProvider::form_factors_bounded_per_point`] if it has bounds, else through
+/// [`FormFactorProvider::form_factors_estimated_per_point`]. The answers are converted
+/// lazily (a batch of 400k points would otherwise allocate tens of megabytes more), and
+/// their number is checked.
+fn ask(
+    provider: &dyn FormFactorProvider,
+    contribution: Contribution,
+    points: &KinematicsBatch<f64>,
+    tolerance: &[f64],
+) -> Result<Box<dyn ExactSizeIterator<Item = Answer>>> {
+    let answers: Box<dyn ExactSizeIterator<Item = Answer>> =
+        match provider.form_factors_bounded_per_point(contribution, points, tolerance) {
+            Some(results) => {
+                Box::new(results?.into_iter().map(|result| {
+                    result.map(|bounded| (bounded.estimated, bounded.absolute_errors))
+                }))
+            }
+            None => Box::new(
+                provider
+                    .form_factors_estimated_per_point(contribution, points, tolerance)?
+                    .into_iter()
+                    .map(|result| result.map(|estimated| (estimated, None))),
+            ),
+        };
+    if answers.len() != points.len() {
+        return Err(Error::InvalidInput(format!(
+            "the provider of {contribution:?} returned {} results for {} points",
+            answers.len(),
+            points.len()
+        )));
+    }
+    Ok(answers)
+}
+
 /// Form factors together with the provider's estimate of their accuracy, see
 /// [`FormFactorProvider::form_factors_estimated`].
 #[derive(Clone, Debug)]
@@ -543,7 +573,7 @@ pub struct BoundedFormFactors<T: FloatLike = f64> {
     pub estimated: EstimatedFormFactors<T>,
     /// Bounds `e_i` on the absolute errors `|delta F_i|` of `F1..F4`, in the units of the
     /// form factors (non-negative; infinity for a form factor without a bound), or `None`
-    /// if the provider has no such bounds.
+    /// at a point without such bounds.
     pub absolute_errors: Option<[f64; 4]>,
 }
 
@@ -1219,7 +1249,8 @@ impl AmplitudeBatch {
         let sides = self.sides(term)?;
         let parallel = rayon::current_thread_index().is_some();
         let points = map_indices(self.len(), MIN_PARALLEL_CHUNK, parallel, |index| {
-            self.term_point(&sides, index, helicity, control.interference_floor)
+            let point = self.term_point(&sides, index, helicity, control.interference_floor);
+            (point.value, point.error, point.scale)
         });
         Ok(TermEvaluation::from_points(&points, control.target))
     }
@@ -1414,12 +1445,14 @@ pub struct TermEvaluation {
 }
 
 impl TermEvaluation {
-    fn from_points(points: &[TermPoint], target: f64) -> Self {
+    /// From `(value, error, scale)` per point (the parts of a [`TermPoint`] that are kept;
+    /// collecting whole term points would move several times the memory).
+    fn from_points(points: &[(f64, f64, f64)], target: f64) -> Self {
         Self {
-            values: points.iter().map(|p| p.value).collect(),
-            errors: points.iter().map(|p| p.error).collect(),
-            scales: points.iter().map(|p| p.scale).collect(),
-            target_met: points.iter().map(|p| p.error <= target * p.scale).collect(),
+            values: points.iter().map(|p| p.0).collect(),
+            errors: points.iter().map(|p| p.1).collect(),
+            scales: points.iter().map(|p| p.2).collect(),
+            target_met: points.iter().map(|p| p.1 <= target * p.2).collect(),
         }
     }
 
@@ -2171,30 +2204,23 @@ impl<'a> Run<'a> {
         for &contribution in contributions {
             let provider = engine.provider_of(contribution)?;
             let tolerance = vec![initial; n];
-            let results =
-                provider.form_factors_bounded_per_point(contribution, &points, &tolerance)?;
-            if results.len() != n {
-                return Err(Error::InvalidInput(format!(
-                    "the provider of {contribution:?} returned {} results for {n} points",
-                    results.len()
-                )));
-            }
+            let results = ask(provider.as_ref(), contribution, &points, &tolerance)?;
             let mut combination = engine.combinations(contribution, &points)?;
             let zero = Complex::new(0.0, 0.0);
             let mut values = Vec::with_capacity(n);
             let mut estimates = Vec::with_capacity(n);
             let mut column_failed = vec![false; n];
             let mut column_bounds: Option<Vec<[f64; 4]>> = None;
-            for (index, result) in results.into_iter().enumerate() {
-                let checked = result.and_then(|bounded| {
-                    validate_estimate(&bounded, combination.as_ref().map(|c| &c[index]))
-                        .map(|()| bounded)
+            for (index, result) in results.enumerate() {
+                let checked = result.and_then(|answer| {
+                    validate_estimate(&answer, combination.as_ref().map(|c| &c[index]))
+                        .map(|()| answer)
                 });
                 match checked {
-                    Ok(bounded) => {
-                        estimates.push(bounded.estimated.relative_error);
-                        values.push(bounded.estimated.form_factors);
-                        if let Some(absolute) = bounded.absolute_errors {
+                    Ok((estimated, bounds)) => {
+                        estimates.push(estimated.relative_error);
+                        values.push(estimated.form_factors);
+                        if let Some(absolute) = bounds {
                             column_bounds.get_or_insert_with(|| vec![[f64::INFINITY; 4]; n])
                                 [index] = absolute;
                         }
@@ -2364,7 +2390,8 @@ impl<'a> Run<'a> {
             .iter()
             .map(|term| {
                 let points = map_indices(n, MIN_PARALLEL_CHUNK, self.parallel, |index| {
-                    self.term_point(term, index, helicity)
+                    let point = self.term_point(term, index, helicity);
+                    (point.value, point.error, point.scale)
                 });
                 TermEvaluation::from_points(&points, control.target)
             })
@@ -2419,20 +2446,7 @@ impl<'a> Run<'a> {
         let results = self
             .engine
             .provider_of(contribution)
-            .and_then(|provider| {
-                provider.form_factors_bounded_per_point(contribution, &sub, &tolerances)
-            })
-            .and_then(|results| {
-                if results.len() == indices.len() {
-                    Ok(results)
-                } else {
-                    Err(Error::InvalidInput(format!(
-                        "the provider of {contribution:?} returned {} results for {} points",
-                        results.len(),
-                        indices.len()
-                    )))
-                }
-            });
+            .and_then(|provider| ask(provider.as_ref(), contribution, &sub, &tolerances));
         let combinations = match results {
             Ok(_) => self.engine.combinations(contribution, &sub),
             Err(_) => Ok(None),
@@ -2465,40 +2479,36 @@ impl<'a> Run<'a> {
         };
         let reference = self.engine.parameters.alpha_s();
         let stripped = self.engine.parameters.stripped_prefactor(contribution);
-        for (k, result) in results.into_iter().enumerate() {
+        for (k, result) in results.enumerate() {
             let index = indices[k];
             self.rerequests[column][index] += 1;
             self.tolerance[column][index] = tolerances[k];
             let combination = combinations.as_ref().map(|c| &c[k]);
-            let checked = result
-                .and_then(|bounded| validate_estimate(&bounded, combination).map(|()| bounded));
+            let checked =
+                result.and_then(|answer| validate_estimate(&answer, combination).map(|()| answer));
             match checked {
-                Ok(bounded) => {
+                Ok((estimated, bounds)) => {
                     let old = self.batch.errors[column][index];
-                    let new = bounded.estimated.relative_error;
+                    let new = estimated.relative_error;
                     if new <= old {
                         let power = self.alpha_s.power(reference, index);
                         let prefactor = Complex::new(stripped.re * power, stripped.im * power);
                         let point = self.points.get(index);
-                        let (h, r) = helicity_data(
-                            &prefactor,
-                            &bounded.estimated.form_factors,
-                            combination,
-                            &point,
-                        );
+                        let (h, r) =
+                            helicity_data(&prefactor, &estimated.form_factors, combination, &point);
                         self.batch.coefficients[column][index] = h;
                         self.batch.rounding[column][index] = r;
                         self.batch.errors[column][index] = new;
                         let n = self.points.len();
                         let column_bounds = &mut self.batch.class_errors[column];
-                        if let Some(absolute) = bounded.absolute_errors {
+                        if let Some(absolute) = bounds {
                             column_bounds.get_or_insert_with(|| vec![[f64::INFINITY; 4]; n])
                                 [index] =
                                 class_errors(&prefactor, &absolute, combination.is_some(), &point);
                         } else if let Some(bounds) = column_bounds.as_mut() {
                             bounds[index] = [f64::INFINITY; 4];
                         }
-                        self.form_factors[column][index] = bounded.estimated.form_factors;
+                        self.form_factors[column][index] = estimated.form_factors;
                     }
                     if !(new < STAGNATION * old) {
                         self.exhausted[column][index] = true;
@@ -2597,10 +2607,9 @@ impl<'a> Run<'a> {
 /// Check one provider result: finite form factors (and combination), an estimate and
 /// form-factor bounds that are non-negative (infinity allowed).
 fn validate_estimate(
-    bounded: &BoundedFormFactors<f64>,
+    (estimated, bounds): &(EstimatedFormFactors<f64>, Option<[f64; 4]>),
     combination: Option<&Complex<f64>>,
 ) -> Result<()> {
-    let estimated = &bounded.estimated;
     if let Some(message) = non_finite(&estimated.form_factors, combination) {
         return Err(Error::Accuracy(format!("the provider returned {message}")));
     }
@@ -2610,7 +2619,7 @@ fn validate_estimate(
             estimated.relative_error
         )));
     }
-    if let Some(absolute) = &bounded.absolute_errors
+    if let Some(absolute) = bounds
         && !absolute.iter().all(|&e| e >= 0.0)
     {
         return Err(Error::Accuracy(format!(
