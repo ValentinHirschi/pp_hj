@@ -808,13 +808,18 @@ pub fn coordinates(
 /// The verified digits are capped by what the stored precision can carry in RustFlow's
 /// convention.
 ///
+/// RustFlow's domain test uses Symbolica's symbolic kernel: without a licence only on the
+/// owner thread of [`crate::symbolic_guard`] ([`cached_boundary_unchecked`] does not).
+///
 /// # Errors
 /// [`Error::InvalidInput`] for a malformed record or one of another family,
-/// [`Error::RustFlow`] when RustFlow rejects the point or the claimed accuracy.
+/// [`Error::RustFlow`] when RustFlow rejects the point or the claimed accuracy,
+/// [`Error::Unsupported`] without a Symbolica licence on a thread that may not use it.
 pub fn cached_boundary(
     system: &HiggsJetIntegralSystem,
     record: &BoundaryRecord,
 ) -> Result<CachedBoundary> {
+    crate::symbolic_guard::enter("validating a boundary record with RustFlow")?;
     let boundary = cached_boundary_unchecked(system, record)?;
     boundary.validate()?;
     Ok(boundary)
@@ -913,10 +918,17 @@ impl EwEvaluator {
     /// Load the two canonical systems and the projector and attach a boundary source.
     /// [`crate::data::install`] is called first.
     ///
+    /// Building the evaluator and every transport and projection it runs use Symbolica's
+    /// symbolic kernel: without a licence only on the owner thread of
+    /// [`crate::symbolic_guard`], where it runs on one thread whatever
+    /// [`EwOptions::threads`] asks for; on other threads these calls return the licence
+    /// error instead of letting Symbolica abort the process.
+    ///
     /// # Errors
     /// [`Error::InvalidInput`] for inconsistent options, [`Error::RustFlow`] when RustFlow
     /// cannot build a system, [`Error::Unsupported`] when the pinned RustFlow data give
-    /// weight to the first non-planar crossing, which this evaluator does not compute.
+    /// weight to the first non-planar crossing, which this evaluator does not compute, or
+    /// without a Symbolica licence on a thread that may not use it.
     pub fn new(source: Arc<dyn BoundarySource>, options: EwOptions) -> Result<Self> {
         if options.max_candidates == 0 || options.threads == 0 || options.projection_digits == 0 {
             return Err(Error::InvalidInput(
@@ -930,6 +942,7 @@ impl EwEvaluator {
         }
         let flow = options.flow_options();
         flow.validate()?;
+        crate::symbolic_guard::enter("building the checked electroweak evaluator")?;
         crate::data::install();
         let mut load = LoadTimings::default();
         let watch = Stopwatch::start();
@@ -945,7 +958,8 @@ impl EwEvaluator {
             SingularSet::of_system(&planar)?,
             SingularSet::of_system(&nonplanar)?,
         ];
-        let pool = if options.threads > 1 {
+        // Without a licence a second thread may not use Symbolica: no pool.
+        let pool = if options.threads > 1 && crate::symbolic_guard::is_licensed() {
             Some(
                 rayon::ThreadPoolBuilder::new()
                     .num_threads(options.threads)
@@ -1152,6 +1166,7 @@ impl EwEvaluator {
     /// when no stored boundary can reach it (none in its chamber, or every candidate
     /// path was rejected), [`Error::RustFlow`] for failures unrelated to the path.
     pub fn masters(&self, family: Family, target: &[Rational; 3]) -> Result<Masters> {
+        crate::symbolic_guard::enter("a checked electroweak transport")?;
         let plan = self.plan(family, target)?;
         self.transport(family, target, &plan)
     }
@@ -1206,6 +1221,7 @@ impl EwEvaluator {
         if max_steps == 0 {
             return Err(Error::InvalidInput("zero steps allowed".into()));
         }
+        crate::symbolic_guard::enter("a checked electroweak transport")?;
         let plan = self.plan_with(family, target, digits)?;
         let flow = FlowOptions {
             digits,
@@ -1227,6 +1243,7 @@ impl EwEvaluator {
         flow: &FlowOptions,
         context: &RunContext,
     ) -> Result<Masters> {
+        crate::symbolic_guard::enter("a checked electroweak transport")?;
         let system = self.system(family);
         let mut report = TransportReport {
             family,
@@ -1555,6 +1572,7 @@ impl EwEvaluator {
         point: &EwPoint,
         masters: [&Masters; 7],
     ) -> Result<(FormFactors<Float>, [Float; 4], [Option<u32>; 4], StageTime)> {
+        crate::symbolic_guard::enter("a checked electroweak projection")?;
         let watch = Stopwatch::start();
         let crossed = point.crossings();
         let placeholder_digits = masters
@@ -1625,6 +1643,9 @@ impl EwEvaluator {
     /// with its own RustFlow cache; the projections follow on the same pool. The result
     /// has one entry per input point, in order.
     pub fn evaluate_batch(&self, points: &[EwPoint]) -> Vec<Result<EwResult>> {
+        if let Err(error) = crate::symbolic_guard::enter("a checked electroweak evaluation") {
+            return points.iter().map(|_| Err(duplicate(&error))).collect();
+        }
         let mut index: HashMap<(Family, [Rational; 3]), usize> = HashMap::new();
         let mut tasks: Vec<(Family, [Rational; 3])> = Vec::new();
         let mut wiring: Vec<[usize; 7]> = Vec::with_capacity(points.len());

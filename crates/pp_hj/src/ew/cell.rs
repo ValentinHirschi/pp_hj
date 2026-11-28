@@ -193,6 +193,10 @@ impl SingularSet {
     /// the numerators and denominators of its nonzero conditions, normalised to a
     /// positive first coefficient.
     ///
+    /// It works on the atoms the loaded system holds and uses no restricted Symbolica
+    /// state: without a licence it works on any thread (measured: no abort on a thread
+    /// that is not the owner of [`crate::symbolic_guard`]).
+    ///
     /// # Errors
     /// [`Error::Unsupported`] when a condition is not a rational function of the three
     /// coordinates, or when there are more than 64 factors.

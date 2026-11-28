@@ -21,6 +21,28 @@
 //!   transport ([`transport::EwEvaluator`], the escalation's last rung).
 //! * [`germ`], [`seeds`], [`timing`]: physical root sheets and chambers, the shipped
 //!   native seeds, stage timing.
+//!
+//! # Without a Symbolica licence
+//!
+//! Without `SYMBOLICA_LICENSE` only one thread per user may use Symbolica's symbolic
+//! kernel ([`crate::symbolic_guard`]). Every public function of this module that uses it
+//! passes [`crate::symbolic_guard::enter`] first and returns [`crate::Error::Unsupported`]
+//! (the licence error) on any other thread than the owner, instead of letting Symbolica
+//! abort the process: building an engine, a provider, a checked evaluator
+//! ([`transport::EwEvaluator::new`], [`transport::EwEvaluator::with_seeds`]) or a
+//! projection ([`projection::Projection::new`], [`projection::Projection::with_cache`],
+//! [`projection::Projection::shared`] before the shared one exists), every evaluation of
+//! the engine and of the checked evaluator (its transports and projections), and
+//! [`transport::cached_boundary`] (RustFlow's domain test). Each of these aborted the
+//! process when called on another thread without the guard. The other helpers work on
+//! the data of systems that are already loaded, with exact rational arithmetic, symbol
+//! copies or compiled code, and work on any thread (checked without a licence on a
+//! thread that is not the owner): [`transport::EwPoint`], [`transport::coordinates`],
+//! [`transport::cached_boundary_unchecked`], [`transport::boundary_record`], the
+//! root-sheet and chamber functions of [`germ`], [`cell::SingularSet::of_system`] and the
+//! cells and costs of [`cell`], [`seeds::load_seeds`] and [`seeds::parse_bundle`], and
+//! [`projection::Projection::evaluate`] (`examples/ew_unlicensed_probe.rs` lists the
+//! restricted calls of the per-point work).
 
 use std::sync::Arc;
 

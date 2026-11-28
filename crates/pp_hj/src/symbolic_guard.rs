@@ -22,11 +22,21 @@
 //!   the Python module raises `pp_hj.LicenceError`), instead of an abort;
 //! * ownership ends when the owner thread exits (a thread-local guard clears the record,
 //!   as Symbolica releases its own permit then): the next thread that enters becomes the
-//!   owner, also of engines and calculators built by the previous one;
+//!   owner, also of engines and calculators built by the previous one. A thread that
+//!   enters while the owner is still recorded waits up to [`OWNER_EXIT_WAIT`] for that
+//!   record to clear before it is refused, so that a handover right after the owner was
+//!   joined succeeds even when the join returns before the exiting thread has run its
+//!   thread-local destructors (CPython before 3.13 does this for `Thread.join()` and
+//!   `ThreadPoolExecutor.shutdown()`);
 //! * on Linux, before a thread becomes the owner, the lock file is probed without
 //!   taking it (by reading `/proc/locks`, so the probe never disturbs another process):
 //!   if another process of the same user holds it, [`enter`] returns the same error
-//!   instead of letting Symbolica abort.
+//!   instead of letting Symbolica abort;
+//! * before a thread becomes the owner, Symbolica's lock directory is checked as Symbolica
+//!   will check it at its first use: `SYMBOLICA_LOCK_DIR` must be a directory that only
+//!   its owner can access (mode `0700`, e.g. made by `mktemp -d`), and the lock file in it
+//!   a regular file this user can open. Otherwise [`enter`] returns the same kind of
+//!   error, naming the directory, instead of letting Symbolica abort.
 //!
 //! Symbolica used outside `pp_hj` is not tracked: `pp_hj` cannot tell which thread holds
 //! a permit taken that way. Code that uses Symbolica directly (through
@@ -72,6 +82,12 @@ const WEBSITE: &str = "https://symbolica.io";
 /// entering `pp_hj` drops pp_hj's record before Symbolica's permit when it exits. After
 /// the wait the thread proceeds (the permit may be its own, taken by direct use).
 const RELEASE_WAIT: Duration = Duration::from_millis(50);
+
+/// How long a thread that is refused because another thread of this process is the
+/// recorded owner first waits for that record to clear (the owner may be exiting: some
+/// runtimes, such as CPython before 3.13, return from joining a thread before its
+/// thread-local destructors, which clear the record, have run). Only refusals pay it.
+pub const OWNER_EXIT_WAIT: Duration = Duration::from_millis(50);
 
 /// The licence state, decided at the first call of [`is_licensed`]: 0 not yet known,
 /// 1 licensed, 2 not licensed.
@@ -148,8 +164,10 @@ fn holds_token() -> bool {
 ///
 /// # Errors
 /// [`Error::Unsupported`] (recognised by [`is_licence_error`]) without a licence when
-/// another thread of this process is the owner, or when another process of the same user
-/// holds Symbolica's lock (Linux).
+/// another thread of this process is the owner (after waiting up to
+/// [`OWNER_EXIT_WAIT`] for it to exit), when another process of the same user holds
+/// Symbolica's lock (Linux), or when Symbolica could not take its lock file
+/// (`SYMBOLICA_LOCK_DIR` accessible by others, not a directory, or not writable).
 pub fn enter(what: &str) -> Result<()> {
     if is_licensed() || holds_token() {
         return Ok(());
@@ -165,8 +183,8 @@ pub fn enter(what: &str) -> Result<()> {
 /// only the caller knows). Returns at once with a licence.
 ///
 /// # Errors
-/// As [`enter`] when another live thread of this process is the owner or another
-/// process holds the lock.
+/// As [`enter`] when another live thread of this process is the owner, another process
+/// holds the lock, or the lock directory is unusable.
 pub fn claim() -> Result<()> {
     if is_licensed() || holds_token() {
         return Ok(());
@@ -196,7 +214,10 @@ pub fn usable_here() -> bool {
     let owner = OWNER.lock().unwrap_or_else(|e| e.into_inner());
     match owner.as_ref().filter(|o| o.pid == std::process::id()) {
         Some(_) => false,
-        None => !matches!(probe::holder(), probe::Holder::Other(..)),
+        None => {
+            !matches!(probe::holder(), probe::Holder::Other(..))
+                && lock_directory_problem(false).is_none()
+        }
     }
 }
 
@@ -249,18 +270,43 @@ fn refusal_process(pid: u32, path: &std::path::Path, what: &str) -> Error {
     ))
 }
 
+fn refusal_lock_directory(problem: &str, what: &str) -> Error {
+    Error::Unsupported(format!(
+        "{LICENCE_MARKER}: without a licence Symbolica takes a per-user lock file at its first \
+         use and aborts the process when it cannot: {problem}. So {what} is refused. Point \
+         SYMBOLICA_LOCK_DIR at a directory only you can access (e.g. `mktemp -d`, or `chmod \
+         700` it) or unset it, {}",
+        remedy()
+    ))
+}
+
 fn acquire(what: &str, explicit: bool) -> Result<()> {
     let pid = std::process::id();
     let thread = std::thread::current();
-    let mut owner = OWNER.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(record) = owner.as_ref() {
-        if record.pid == pid {
-            // A live owner (its token clears the record when the thread exits). The
-            // calling thread is not it: holds_token was false.
-            return Err(refusal_owner(record, what));
+    let owner_deadline = Instant::now() + OWNER_EXIT_WAIT;
+    let mut owner = loop {
+        let mut owner = OWNER.lock().unwrap_or_else(|e| e.into_inner());
+        match owner.as_ref() {
+            Some(record) if record.pid == pid => {
+                // A live owner (its token clears the record when the thread exits; the
+                // calling thread is not it: holds_token was false). It may be exiting:
+                // wait a little, without the lock that its token's destructor takes.
+                if Instant::now() >= owner_deadline {
+                    return Err(refusal_owner(record, what));
+                }
+                drop(owner);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Some(_) => {
+                // Recorded by the parent of a forked child: stale here.
+                *owner = None;
+                break owner;
+            }
+            None => break owner,
         }
-        // Recorded by the parent of a forked child: stale here.
-        *owner = None;
+    };
+    if let Some(problem) = lock_directory_problem(true) {
+        return Err(refusal_lock_directory(&problem, what));
     }
     let deadline = Instant::now() + RELEASE_WAIT;
     loop {
@@ -297,6 +343,100 @@ fn acquire(what: &str, explicit: bool) -> Result<()> {
     drop(owner);
     drop(previous);
     Ok(())
+}
+
+/// What Symbolica would refuse about its lock directory or lock file, checked as Symbolica
+/// checks them at its first restricted use (after which it aborts the process): `None`
+/// when they are usable or cannot be located (Symbolica then decides). An explicit
+/// `SYMBOLICA_LOCK_DIR` must be a directory with no permissions for group and others
+/// (Symbolica repairs the mode of its default directory itself); the lock file in it, if
+/// it exists, a regular file. With `create`, a missing directory is created as Symbolica
+/// creates it (recursively, mode `0700`) and the lock file is opened as Symbolica opens it
+/// (read and write, created with mode `0600` if missing) without being locked, which
+/// leaves every lock on it untouched.
+fn lock_directory_problem(create: bool) -> Option<String> {
+    let explicit = std::env::var_os("SYMBOLICA_LOCK_DIR").map(PathBuf::from);
+    let (directory, name) = match explicit {
+        Some(directory) => (directory, "SYMBOLICA_LOCK_DIR"),
+        None => (
+            probe::default_lock_directory()?,
+            "Symbolica's lock directory",
+        ),
+    };
+    let explicit = name == "SYMBOLICA_LOCK_DIR";
+    let shown = directory.display();
+    let mut metadata = std::fs::symlink_metadata(&directory);
+    if let Err(error) = &metadata
+        && error.kind() == std::io::ErrorKind::NotFound
+    {
+        if !create {
+            return None;
+        }
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            builder.mode(0o700);
+        }
+        if let Err(error) = builder.create(&directory) {
+            return Some(format!("{name} '{shown}' cannot be created: {error}"));
+        }
+        metadata = std::fs::symlink_metadata(&directory);
+    }
+    let metadata = match metadata {
+        Ok(metadata) => metadata,
+        Err(error) => return Some(format!("{name} '{shown}' cannot be inspected: {error}")),
+    };
+    if !metadata.file_type().is_dir() {
+        return Some(format!("{name} '{shown}' is not a directory"));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = metadata.permissions().mode() & 0o777;
+        if explicit && mode & 0o077 != 0 {
+            return Some(format!(
+                "{name} '{shown}' has mode {mode:03o}, but Symbolica requires that only its \
+                 owner can access it (mode 700)"
+            ));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = explicit;
+    let file = directory.join(LOCK_FILE_NAME);
+    match std::fs::symlink_metadata(&file) {
+        Ok(metadata) if !metadata.file_type().is_file() => {
+            return Some(format!(
+                "the lock path '{}' is not a regular file",
+                file.display()
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Some(format!(
+                "the lock file '{}' cannot be inspected: {error}",
+                file.display()
+            ));
+        }
+    }
+    if create {
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true).write(true).create(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        if let Err(error) = options.open(&file) {
+            return Some(format!(
+                "the lock file '{}' cannot be opened: {error}",
+                file.display()
+            ));
+        }
+    }
+    None
 }
 
 /// Symbolica's lock file, as Symbolica locates it (`SYMBOLICA_LOCK_DIR`, else the
