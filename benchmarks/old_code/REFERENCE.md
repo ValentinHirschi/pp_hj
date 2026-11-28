@@ -12,7 +12,8 @@ with the measurements taken while producing them). Everything in `benchmarks/ref
 | `reference/check_sa.json` | check_sa: W, Z and top form factors in both modes, with repetitions |
 | `reference/mc200.json` | the 200 Monte Carlo points: W, Z and top in both modes |
 | `reference/scan.json` | the scan (persistent mode only) |
-| `reference/kernel_startup.json` | cost of a bare kernel start in three runtime configurations (`measure_startup.py`) |
+| `reference/kernel_startup.json` | cost of a bare kernel start in several runtime configurations (`measure_startup.py`) |
+| `reference/extra_measurements.json` | paired comparisons between runs: preloading, cache clearing, growing one-loop grid, system-call overhead (`collect_extra.py`) |
 | `reference/summary.json` | the statistics behind `SUMMARY.md`, per point set (`summarize.py`) |
 
 ## Schema `pp_hj.points.v1` (point sets)
@@ -53,8 +54,25 @@ One JSON object per point set:
   kernels and the chosen CPUs with their idle fraction, host description with the load average at the
   start, Mathematica version, runtime environment, time limit, start time, total wall time, and for
   persistent runs the kernel statistics (start-up time, start-up plus one-off loading, peak memory at exit).
-- `summary`: timing statistics, failure counts, agreement between the modes and transport statistics
-  (the numbers behind `SUMMARY.md`).
+- `summary`: the numbers behind `SUMMARY.md`. Every statistics block holds `n`, `median`, `mean`, `p10`,
+  `p90`, `min`, `max`.
+  - `timing.<mode>.<channel>` for the channels `W`, `Z`, `top`: `n_evaluations`, `n_ok`, `wall_s`, `cpu_s`
+    (user plus system), `max_rss_mb`, `wall_s_all_including_failures`; syscall also `kernel_boot_s` and
+    `script_wall_s`; persistent also `wall_s_excluding_first_request_of_each_kernel` and
+    `peak_bytes_during_request_mb`. Statistics are over successful evaluations.
+  - `timing.<mode>.W+Z` and `timing.<mode>.W+Z+top`: `n_points`, `wall_s`, `cpu_s` of the sum over the
+    channels at one point, for the points where all of them succeeded.
+  - `failures.<mode>.<channel>`: `n_evaluations`, `n_failed`, `failure_rate`, `by_reason` (counts per
+    short failure label).
+  - `agreement.<channel>`: `n_points_with_both_modes`, `n_ok_in_both`, `n_identical_printed_digits`,
+    `n_same_status`, and with repetitions `n_repetitions`, `n_repetitions_identical`.
+  - `transports.<channel>` (persistent mode): `n_transports`, `n_already_on_grid`, and statistics of
+    `segments`, `distance` and `wall_s` per transport (`by_family_wall_s` per integral family).
+  - mc200 only, `w_plus_z_by_stratum` and `top_by_stratum`: `channels`, `strata.<name>` with
+    `share_of_table` (fraction of the old table's rows in the stratum), `definition`, and per mode
+    `n_points`, `n_failed`, `wall_s`, `cpu_s` (per point, summed over the channels) and `max_rss_mb`;
+    `population_weighted_mean.<mode>` with `wall_s` and `cpu_s`: the stratum means weighted with the
+    strata's shares, i.e. the expected cost of an average point of the old Monte Carlo table.
 - `results`: one entry per point, in the order of the point set:
   - `id`, `s`, `t`, `mH`, `alpha_s`, `old_code_args`, `tags` (and `stratum`, `table_me`, `sqrt_s`, `pt`
     when the point set has them): copied from the point set.
@@ -97,6 +115,36 @@ autoloading), `kernel_generation`, `time_to_transports_done_s`, `time_to_form_fa
 0 if the point was already on the grid), `distance` and `start` / `end` (Euclidean distance and the
 points in (s, t, mH^2)/mV^2), `delta_start` / `delta_end` (the old code's accumulated error estimate),
 `wall_s`.
+
+## Schema `pp_hj.old_code_extra.v1` (`extra_measurements.json`)
+
+`comparisons` holds up to four kinds of paired comparison, each over the evaluations (point and channel)
+that succeeded in both runs of a pair: `runs` (the two run names under their labels), `n_common_ok`,
+statistics of the time per evaluation in each run (`<label>_s`) and of the difference
+(`<label_a>_minus_<label_b>_s`), `sum_ratio` (ratio of the summed times), `n_identical_printed_digits`,
+`max_relative_difference_of_values` (component by component), `max_difference_relative_to_largest_value`
+(max_i |a_i - b_i| / max_i |a_i| per evaluation, maximised over the evaluations), `note`.
+
+- `preload` (labels `per_request`, `once`): static data reloaded per request as in the original fifo script
+  versus loaded once.
+- `clear_cache.<cleared run>` (labels `as_is`, `cleared`): persistent kernels as the old code leaves them
+  versus `ClearSystemCache[]` after each request; also `channels`, `memory_as_is` / `memory_cleared`
+  (statistics of the memory in use after the request and of `VmHWM`, MB), `growth_per_request_as_is_mb` /
+  `growth_per_request_cleared_mb` (increase of the memory in use from one request of a kernel to the next,
+  over all evaluations of the run), and `time_ratio_as_is_over_cleared_by_memory_in_use` (median time
+  ratio binned by the memory the as-is kernel had in use, in GB).
+- `hj1l_grow` (labels `reset`, `grow`): one-loop script in system-call mode with the grid reset before
+  each call versus growing as in the old production.
+- `syscall_overhead.<syscall run>` (labels `syscall_script`, `persistent`): time of the old script inside
+  the system-call kernel (without the kernel start-up) versus the persistent request; also
+  `syscall_script_minus_persistent_excluding_first_requests_s`, `syscall_kernel_boot_s` and
+  `n_left_out_slow_kernel_start` (evaluations whose kernel start-up exceeded 3 s, see `README.md`).
+
+## Schema `pp_hj.old_code_summary.v1` (`summary.json`)
+
+`point_sets.<set>`: `runs` and `summary` copied from the reference document of the set (above);
+`comparisons`: the `comparisons` of `extra_measurements.json`; `kernel_startup.<configuration>`:
+`empty_script_median` and the main numbers of `check_sa_W_call` from `kernel_startup.json`.
 
 ## Schema `pp_hj.old_code_kernel_startup.v1`
 

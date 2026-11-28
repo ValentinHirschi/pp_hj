@@ -1,7 +1,8 @@
 # The runs behind the committed reference files
 
 All runs were made on 2026-11-27/28 (UTC) on host itphlies (2 x AMD EPYC 9754, 384 logical CPUs, shared;
-1-minute load average between 210 and 310 throughout) with Mathematica 15.0.1, after
+1-minute load average between 160 and 300 at the starts of the runs; each run's value is stored in the
+reference files) with Mathematica 15.0.1, after
 `source SCRATCHPAD/ops/env.sh`, from the directory `benchmarks`, with the run tree built by
 `python3 old_code/setup_runtree.py`. `R` stands for `python3 old_code/run_benchmark.py`; every run used the
 default time limit of 700 s per evaluation and at most 8 kernels, each pinned to its own CPU. The raw
@@ -11,7 +12,7 @@ output (`results.jsonl` per run, kernel logs) is under
 | run | command | used for |
 | --- | --- | --- |
 | `mc200_sys` | `R --points points/mc200.json --mode syscall --channels Z,W --name mc200_sys --workers 8 --clean-view` | mc200 W, Z system-call (57 evaluations started before the paclet cache existed; kept as repetitions) |
-| `mc200_sys2` | `R --points points/mc200.json --mode syscall --channels Z,W --name mc200_sys2 --workers 8 --ids <40 ids>` | reference for the 29 points whose first evaluation had the slow kernel start, plus the 16 pilot points (repetition) |
+| `mc200_sys2` | `R --points points/mc200.json --mode syscall --channels Z,W --name mc200_sys2 --workers 8 --ids <40 ids>` | system-call reference for 40 points: the 29 points with a slow kernel start in `mc200_sys` and the 11 further pilot points (5 pilot points are among the 29); `mc200_sys` then serves as their repetition |
 | `mc200_per` | `R --points points/mc200.json --mode persistent --channels Z,W --name mc200_per --workers 8` | mc200 W, Z persistent |
 | `pilot_per` | `R --points points/mc200.json --mode persistent --channels Z,W --name pilot_per --workers 8 --keep-logs --clean-view --ids <16 ids>` | repetition (16 points taken from all strata) |
 | `mc200_top_sys` | `R --points points/mc200.json --mode syscall --channels top --name mc200_top_sys --workers 5` | mc200 top system-call |
@@ -23,11 +24,13 @@ output (`results.jsonl` per run, kernel logs) is under
 | `bulk_per_clearcache` | `R --points points/mc200.json --mode persistent --channels Z,W --workers 8 --clear-cache --ids <80 bulk ids>` | memory with `ClearSystemCache[]` (`extra_measurements.json`); repetition |
 | `mc200_top_sys_grow` | `R --points points/mc200.json --mode syscall --channels top --workers 8 --hj1l-grow` | one-loop script with a growing grid, as in the old production (`extra_measurements.json`) |
 | `scan_per`, `scan_top_per` | `R --points points/scan.json --mode persistent --channels Z,W --name scan_per --workers 8`; `... --channels top --name scan_top_per --clear-cache` | scan (persistent mode only) |
+| (start-up) | `python3 old_code/measure_startup.py --call` (01:24 UTC) | `kernel_startup.json`, configurations `default_unpinned`, `quiet_unpinned`, `quiet_pinned` |
 
 The id lists: the 16 pilot points are `mc200-03929, 07889, 17199, 02607, 18535, 22508, 00056, 09315, 18592,
-00142, 06714, 18628, 00613, 09657, 18938, 01141` (three per stratum, one bulk point); the 29 points of
-`mc200_sys2` beyond them are those whose evaluation in `mc200_sys` reports `kernel_boot_s` > 3; the bulk
-ids are the points of stratum `bulk` in file order (the first 16 for the `ab_*` runs).
+00142, 06714, 18628, 00613, 09657, 18938, 01141` (three per stratum, one bulk point); the 29 slow-start
+points of `mc200_sys2` are those with an evaluation in `mc200_sys` that reports `kernel_boot_s` > 3 (57
+evaluations, all started before 22:15 UTC, see `README.md`); the bulk ids are the points of stratum `bulk`
+in file order (the first 16 for the `ab_*` runs).
 
 Collection:
 
@@ -35,15 +38,18 @@ Collection:
 W=/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs
 python3 old_code/collect_reference.py --points points/check_sa.json --runs $W/cs_sys $W/cs_per $W/cs_top_sys $W/cs_top_per
 python3 old_code/collect_reference.py --points points/mc200.json \
-    --runs $W/mc200_sys2 $W/mc200_sys $W/mc200_per $W/mc200_top_sys $W/mc200_top_per $W/pilot_per $W/bulk_per_clearcache $W/ab_preload $W/ab_nopreload
+    --runs $W/mc200_sys2 $W/mc200_sys $W/mc200_per $W/mc200_top_sys $W/mc200_top_per $W/pilot_per $W/bulk_per_clearcache \
+           $W/ab_preload $W/ab_nopreload $W/mc200_top_per_asis
 python3 old_code/collect_reference.py --points points/scan.json --runs $W/scan_per $W/scan_top_per
 python3 old_code/collect_extra.py --preload $W/ab_preload $W/ab_nopreload \
     --clear-cache $W/mc200_per $W/bulk_per_clearcache --clear-cache $W/mc200_top_per_asis $W/mc200_top_per \
     --hj1l-grow $W/mc200_top_sys $W/mc200_top_sys_grow \
     --syscall-overhead $W/mc200_sys $W/mc200_per --syscall-overhead $W/mc200_top_sys $W/mc200_top_per
-python3 old_code/measure_startup.py --call
 python3 old_code/summarize.py
 ```
+
+(`measure_startup.py` writes `kernel_startup.json` directly, see the table above.) In the collection the
+first run listed for a channel and mode provides the reference entry and every later one is a repetition.
 
 Deviations from a clean protocol, for the record:
 

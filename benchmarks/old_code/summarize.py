@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Write SUMMARY.md (next to this script) and benchmarks/reference/summary.json from the reference documents.
+"""Write SUMMARY.md (next to this script) and benchmarks/reference/summary.json from the reference documents,
+extra_measurements.json and kernel_startup.json.
 
 The tables give, per point set, mode and channel: the number of successful evaluations, the wall time
 (median, mean, 10th and 90th percentile, maximum), the CPU time and the peak resident memory, followed by
@@ -29,7 +30,7 @@ def timing_table(summary):
         row(["---"] * 12),
     ]
     for mode in ("syscall", "persistent"):
-        for channel in ("W", "Z", "W+Z", "top"):
+        for channel in ("W", "Z", "W+Z", "top", "W+Z+top"):
             block = summary["timing"].get(mode, {}).get(channel)
             if not block:
                 continue
@@ -80,24 +81,27 @@ def section(document):
                 f"{fmt(kernels['final_max_rss_mb'].get('max'), 0)} MB")
     if extra:
         lines += [""] + extra
-    strata = summary.get("w_plus_z_by_stratum")
-    if strata:
-        lines += ["", "W + Z per point by stratum (seconds; the sample over-represents the expensive regions, the "
-                  "last row weights the stratum means with the strata's shares of the old Monte Carlo table):", "",
+    for key, title in (("w_plus_z_by_stratum", "W + Z"), ("top_by_stratum", "Top loop")):
+        strata = summary.get(key)
+        if not strata or not strata["strata"]:
+            continue
+        lines += ["", f"{title} per point by stratum (seconds; the sample over-represents the expensive regions, "
+                  "the last row weights the stratum means with the strata's shares of the old Monte Carlo table; "
+                  "RSS is the largest peak resident memory of the point's evaluations):", "",
                   row(["stratum", "share of table", "points", "syscall wall median", "mean", "max", "syscall CPU mean",
-                       "persistent wall median", "mean", "max", "persistent CPU mean"]),
-                  row(["---"] * 11)]
+                       "syscall RSS max (MB)", "persistent wall median", "mean", "max", "persistent CPU mean"]),
+                  row(["---"] * 12)]
         for name, block in strata["strata"].items():
             a, b = block.get("syscall"), block.get("persistent")
             lines.append(row([
                 name, f"{100 * block['share_of_table']:.2f} %", (a or b)["n_points"],
                 fmt(a and a["wall_s"]["median"]), fmt(a and a["wall_s"]["mean"]), fmt(a and a["wall_s"]["max"]),
-                fmt(a and a["cpu_s"]["mean"]),
+                fmt(a and a["cpu_s"]["mean"]), fmt(a and a["max_rss_mb"]["max"], 0),
                 fmt(b and b["wall_s"]["median"]), fmt(b and b["wall_s"]["mean"]), fmt(b and b["wall_s"]["max"]),
                 fmt(b and b["cpu_s"]["mean"])]))
         a, b = strata["population_weighted_mean"].get("syscall"), strata["population_weighted_mean"].get("persistent")
         lines.append(row(["**table-weighted mean**", "100 %", "", "", fmt(a and a["wall_s"]), "", fmt(a and a["cpu_s"]),
-                          "", fmt(b and b["wall_s"]), "", fmt(b and b["cpu_s"])]))
+                          "", "", fmt(b and b["wall_s"]), "", fmt(b and b["cpu_s"])]))
     lines += ["", "Failures:", ""]
     any_failure = False
     for mode in ("syscall", "persistent"):
@@ -170,7 +174,10 @@ def extra_section(document):
     for name, block in (comparisons.get("syscall_overhead") or {}).items():
         lines.append(
             f"- **Per-call overhead of system-call mode** (`{block['runs']['syscall_script']}` vs "
-            f"`{block['runs']['persistent']}`, {block['n_common_ok']} evaluations): script proper minus persistent "
+            f"`{block['runs']['persistent']}`, {block['n_common_ok']} evaluations"
+            + (f", {block['n_left_out_slow_kernel_start']} with a slow kernel start left out"
+               if block.get("n_left_out_slow_kernel_start") else "")
+            + "): script proper minus persistent "
             f"request, in seconds: {spread(block['syscall_script_minus_persistent_s'])}; ratio of the summed times "
             f"{block['sum_ratio']:.3f}; kernel start-up in addition: median "
             f"{fmt(block['syscall_kernel_boot_s'].get('median'), 2)} s. Identical printed digits in "
@@ -208,8 +215,10 @@ def extra_section(document):
             f"before each call: {spread(block['reset_s'])}; with the grid growing as in the old production: "
             f"{spread(block['grow_s'])}; "
             f"ratio of the summed times {block['sum_ratio']:.2f}. Identical printed digits in "
-            f"{block['n_identical_printed_digits']} of {block['n_common_ok']}; largest relative difference of a printed "
-            f"number {block['max_relative_difference_of_values']:.1e}.")
+            f"{block['n_identical_printed_digits']} of {block['n_common_ok']}; largest difference of a printed number "
+            f"relative to the largest printed number of its point {block['max_difference_relative_to_largest_value']:.1e} "
+            f"(component by component up to {block['max_relative_difference_of_values']:.1e}, in components that "
+            f"nearly cancel).")
     return lines + [""]
 
 
@@ -229,15 +238,23 @@ def main():
             document = json.loads(path.read_text())
             lines += section(document)
             machine[name] = {"runs": document["runs"], "summary": document["summary"]}
+    output = {"schema": "pp_hj.old_code_summary.v1", "point_sets": machine}
     extra = args.reference / "extra_measurements.json"
     if extra.exists():
-        lines += extra_section(json.loads(extra.read_text()))
+        comparisons = json.loads(extra.read_text())
+        lines += extra_section(comparisons)
+        output["comparisons"] = comparisons["comparisons"]
     startup = args.reference / "kernel_startup.json"
     if startup.exists():
-        lines += startup_section(json.loads(startup.read_text()))
+        startup_document = json.loads(startup.read_text())
+        lines += startup_section(startup_document)
+        output["kernel_startup"] = {
+            name: {"empty_script_median": block["empty_script"]["median"],
+                   "check_sa_W_call": {key: (block.get("check_sa_W_call") or {}).get(key) for key in
+                                       ("wall_s", "user_s", "sys_s", "max_rss_kb", "reproduces_email")}}
+            for name, block in startup_document["configurations"].items()}
     (HERE / "SUMMARY.md").write_text("\n".join(lines))
-    (args.reference / "summary.json").write_text(json.dumps(
-        {"schema": "pp_hj.old_code_summary.v1", "point_sets": machine}, indent=1) + "\n")
+    (args.reference / "summary.json").write_text(json.dumps(output, indent=1) + "\n")
     print("\n".join(lines))
 
 

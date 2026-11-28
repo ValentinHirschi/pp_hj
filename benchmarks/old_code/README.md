@@ -157,13 +157,16 @@ to request (see "Behaviour of the old code").
   boundary file and appends the point to the index, without locking. A result therefore depends on which
   points were evaluated before, and concurrent calls race on the index. For the benchmark every worker
   gets a private copy of the grid, and the copy is reset to its pristine content before each evaluation
-  (`--hj1l-grow` disables the reset). Within one call the four crossings still see each other's results,
-  as in the original. With the reset the two modes agree to all printed digits and repeated runs are
-  identical.
+  (`--hj1l-grow` disables the reset: each worker's copy then keeps everything its earlier calls added, as
+  the old production's single grid did). Within one call the four crossings still see each other's
+  results, as in the original. With the reset the two modes agree to all printed digits and repeated runs
+  are identical.
 - Persistent mode: `exphj1l_persistent.wls` and `HJ1L/HJ1L_persistent.m` are derived by the edits `hj-1`
   to `hj-6` and `hm-1` to `hm-6` (request loop, load once, probes, and `PrintAndSaveErrorAbort` redefined
   to abort the request instead of `Quit[]`, exactly as `expew_fifo.wls` does for the two-loop code). One
-  missing semicolon had to be added (`hj-5`) because the statement now sits inside a loop.
+  missing semicolon had to be added (`hj-5`) because the statement now sits inside a loop. The old code
+  has no persistent mode for this script, so this mode is a construction of the benchmark; its reference
+  runs use `--clear-cache` (see "Persistent mode grows in memory" below for why).
 
 ## CPU time versus wall time, and the cost of a kernel start
 
@@ -213,7 +216,16 @@ runs never share a CPU. The idle fraction of each chosen CPU and the load averag
 - **Certified accuracy.** The transport stops when its own error estimate on the master integrals is below
   1e-16 (absolute, on quantities of order 1 to 1e3); the form factors are printed as doubles after
   `Rationalize[..., 1e-32]`. Digits beyond that are not meaningful, although the code is deterministic and
-  reproduces them.
+  reproduces them. How far the printed digits can be trusted shows when the start point of a transport
+  changes: with the one-loop grid growing as in the old production (`--hj1l-grow`), 137 of the 200 mc200
+  points differ in some printed digit from the reference, by at most 4.9e-13 of the largest printed
+  number of the point, and the squared matrix element by at most 1.3e-15 relative; single components that
+  nearly cancel can differ completely (relative differences of order 1 on numbers 1e-13 times smaller than
+  the largest). The old Monte Carlo table agrees with the 2 Re(EW HEFT^*) assembled from the reference
+  form factors to 5.8e-15 relative in the median and 7.1e-10 at most (collinear and deep-threshold
+  points); the table was made in the old production, whose grid state is not known. A comparison should
+  therefore use a tolerance relative to the size of the amplitude (for instance the helicity-summed norm
+  of the form factors), not component by component.
 - **Cost depends on the kinematics.** Each evaluation performs eight transports (two families at four
   crossings; the non-planar (s,u) crossing is computed but never used by the form factors), each from the
   nearest of about 4000 grid points per crossing region. Their number of expansion segments varies with the
@@ -227,14 +239,26 @@ runs never share a CPU. The idle fraction of each chosen CPU and the load averag
   bridge discards; the bridge then finds no numbers in the output file. The benchmark records the abort
   reason from the old code's error log instead. The old grid filler allowed 700 s per matrix element (W
   plus Z) and three attempts; here the limit is 700 s per boson and there is one attempt.
-- **Persistent mode grows in memory.** The kernel's memory in use grows with every new point (see
-  `SUMMARY.md`: tens of MB per request in the median, several GB after 50 requests). It is not a leak in
-  the old code's definitions: Mathematica keeps results of symbolic and numerical operations in internal
-  caches, and these fill up with the ever-changing kinematics. Repeating the same point does not grow the
-  kernel, and `ClearSystemCache[]` after each request keeps it at the size of a single call without a
-  measurable cost in time (`--clear-cache`; not what the old code did, whose production restarted its
-  listeners every 30 minutes). The benchmark's persistent reference runs are done as the old code was,
-  without clearing, and record the growth.
+- **Persistent mode grows in memory, and a grown kernel is slower.** The kernel's memory in use grows with
+  every new point: for the two-loop code by 23 MB per request in the median (mean 63 MB), to a peak
+  resident size of 3.4 GB in the median (4.2 GB at most) after the 50 requests of a kernel; for the
+  one-loop script by 140 MB per request in the median (mean 345 MB). It is not a leak in the old code's
+  definitions: Mathematica keeps results of symbolic and numerical operations in internal caches, and
+  these fill up with the ever-changing kinematics. Repeating the same point does not grow the kernel, and
+  `ClearSystemCache[]` after each request (`--clear-cache`, called after the request's measurements; not
+  something the old code did) keeps the kernel at the size of a single call. Two-loop requests served by
+  kernels with 2 to 3 GB (3 to 4 GB) in use took 1.06 (1.10) times as long as the same requests in kernels
+  that clear their caches; over the 80 bulk points the summed time ratio is 1.085, an upper bound on the
+  effect, because the two runs were made at different host load (1-minute load average 293 and 184).
+  One-loop requests took 1.03 times as long below 1 GB in use, 1.25 times at 1 to 2 GB, 1.6 at 2 to 3 GB
+  and 1.7 at 3 to 4 GB, i.e. within ten requests. Hence: the two-loop persistent reference (`mc200_per`,
+  `scan_per`) is run exactly as the old code ran, without clearing (the old production restarted its
+  listeners every 30 minutes, i.e. after a few tens of requests, which is the regime measured here, and
+  the effect of ageing is at most 8.5 %); the one-loop persistent reference (`mc200_top_per`,
+  `scan_top_per`) is run with `--clear-cache`, because the old code had no persistent mode for this script
+  at all and without clearing the baseline would be unfairly slow. The partial run without clearing is
+  kept (`mc200_top_per_asis`, 68 evaluations, identical digits). With `--clear-cache` the recorded memory
+  in use is that before the clearing.
 - **Two processes must not evaluate the same point at the same time.** The temporary boundary files are
   named after the point, so two kernels working on the same point and boson share them; the one that
   finishes first deletes them and the other then fails or, worse, prints an unevaluated symbolic
@@ -242,28 +266,57 @@ runs never share a CPU. The idle fraction of each chosen CPU and the load averag
   point and channel in two kernels at once.
 - **One-loop script.** Its grid grows with every call (see above), most of the shipped grid points are at
   the unphysical mH^2/mT^2 = 1/2, and it works at 200 digits. From the shipped grid a call is far from
-  cheap away from the few points the authors had evaluated (the check_sa point is in the grid, which is
-  why that call takes a second): see the top rows of the tables in `SUMMARY.md`, and the comparison of the
-  reset and growing grids there.
+  cheap away from the few points the authors had evaluated: 63 s per system call in the median over the
+  mc200 points (about 6 expansion segments per transport), whereas the check_sa point, which is on the
+  grid up to the rationalisation (distance 5e-18), takes 7 to 9 s as a system call and 1.1 s in persistent
+  mode (4.3 s as the first request of a kernel, which carries about 3 s of one-off autoloading).
+  With the grid growing as in the old production (`--hj1l-grow`; 8 workers, so each worker's grid gained
+  the points of about 25 earlier calls) the same 200 calls took 2.5 times less in total (median 21 s
+  instead of 63 s), and the results then depend on the order of the calls (see "Certified accuracy"). In
+  a long Monte Carlo run the old one-loop code therefore becomes cheaper with time, and its cost per point
+  is not a fixed number; the reference values are those with the reset grid.
 
 ## Recommended comparison protocol
 
-The numbers behind these recommendations are in `SUMMARY.md`.
+The figures quoted here are from `SUMMARY.md` (mc200 set unless stated otherwise). "Table-weighted" means
+the stratum means weighted with the strata's shares of the old Monte Carlo table, i.e. the expected cost
+of an average point of that table; the plain median and mean over the mc200 sample are dominated by the
+deliberately over-sampled expensive strata.
 
-- **Throughput in a Monte Carlo run** (the use case of pp_hj): compare with **persistent mode with
-  preloading**, per-request CPU time, W and Z summed per point. It is the most favourable configuration
-  the old code offers: no kernel start-up, no reloading, no pipe latency. Quote the median and the mean
-  (the distribution has a long tail) and the 90th percentile, per kinematic stratum where relevant.
-- **Out-of-the-box cost of one matrix element** (what a user of the old plugin experienced, and the
-  "about 47 core-seconds per point" of the old production logs): compare with **system-call mode**, whole
-  process, W plus Z. State the kernel start-up share separately, because it is a property of Mathematica
-  and of this host rather than of the old algorithm.
-- **Memory:** peak resident set size of one system-call process for the per-call figure; for persistent
-  mode quote the growth per request and the value after a stated number of requests.
-- **Accuracy and robustness:** compare numbers on the reference sets with a tolerance that respects the
-  old code's certified accuracy and the snapped mass ratio, and compare failure rates on the same points.
-- Run both codes pinned to one CPU each, on cores without an active hyper-thread sibling, and record the
-  host load; prefer CPU time to wall time when the host is shared.
+- **Throughput in a Monte Carlo run** (the use case of pp_hj, and the primary metric: core-seconds per
+  phase-space point for W and Z together): compare with **persistent mode with preloading**, per-request
+  CPU time (user plus system), W and Z summed per point. It is the most favourable configuration the old
+  code offers: no kernel start-up, no reloading, no pipe latency. Reference: **44.0 core-seconds per point
+  table-weighted** (44.9 s wall); per stratum (mean core-seconds) bulk 39.1, threshold 41.8, TeV 70.4,
+  multi-TeV 148.6, deep threshold 228.1, collinear 273.4; over the sample median 45.9, mean 112.3,
+  10th/90th percentile 25.9/268.8, maximum 754.9. This is consistent with the "about 47 core-seconds per
+  point" of the old production, which ran fifo listeners (these also reloaded the static data for every
+  request, which costs 1 % more, and aged for up to 30 minutes). The old code is single-threaded, so with
+  N kernels on N free cores the wall time per point is this figure divided by N, at 2 to 4 GB of memory
+  per kernel (below).
+- **Out-of-the-box cost of one matrix element** (a user of the old plugin calling it from MadGraph):
+  **system-call mode**, whole process, W plus Z: 53.0 core-seconds per point table-weighted (54.7 s wall).
+  Of the difference to persistent mode, 2 x 1.3 s is the kernel start-up (a property of Mathematica and of
+  this host) and about 3.5 s per call the loading of the package and data and first-use autoloading inside
+  the script.
+- **Top loop:** the reference values come from the reset grid. Persistent mode (with `--clear-cache`):
+  49.1 core-seconds per point table-weighted; system-call mode: 56.1. With the grid growing as in the old
+  production the same calls cost 2.5 times less after about 25 calls per grid, and less still later, so
+  quote the reset-grid figure as the reference and the growing-grid figure as the old production's
+  behaviour.
+- **Memory:** peak resident set size of one system-call process: two-loop median 340 MB (maximum 966 MB),
+  one-loop median 649 MB (maximum 1222 MB). Persistent two-loop kernels grow by 23 MB per request in the
+  median, to 3.4 GB (maximum 4.2 GB) after 50 requests; with `ClearSystemCache[]` they stay at 0.4 GB
+  (maximum 0.5 GB). Quote the growth per request and the value after a stated number of requests.
+- **Accuracy and robustness:** compare with a tolerance relative to the size of the amplitude (see
+  "Certified accuracy") that also covers the snapped mass ratio (1.5e-7 relative for the W boson with the
+  legacy card), and compare failure rates on the same points (`SUMMARY.md`, "Failures").
+- **Conditions:** run both codes pinned to one CPU each, on cores without an active hyper-thread sibling,
+  and record the host load; prefer CPU time to wall time when the host is shared (pinned, CPU time is 96
+  to 99 % of the wall time here). Timings on this host depend on its load (1-minute load average 160 to
+  300 during these runs): the same evaluations repeated in another run took a median 0.92 to 1.02 times
+  as long, with 10th/90th percentiles 0.84 and 1.14. Compare medians of repeated runs, or runs made at
+  the same time.
 
 ## The oracle for single points
 
@@ -289,7 +342,7 @@ for set in check_sa mc200; do
   python3 old_code/run_benchmark.py --points points/$set.json --mode syscall    --channels Z,W --name ${set}_sys
   python3 old_code/run_benchmark.py --points points/$set.json --mode persistent --channels Z,W --name ${set}_per
   python3 old_code/run_benchmark.py --points points/$set.json --mode syscall    --channels top --name ${set}_top_sys
-  python3 old_code/run_benchmark.py --points points/$set.json --mode persistent --channels top --name ${set}_top_per
+  python3 old_code/run_benchmark.py --points points/$set.json --mode persistent --channels top --name ${set}_top_per --clear-cache
   python3 old_code/collect_reference.py --points points/$set.json \
       --runs $W/${set}_sys $W/${set}_per $W/${set}_top_sys $W/${set}_top_per
 done
@@ -297,10 +350,12 @@ python3 old_code/measure_startup.py --call
 python3 old_code/summarize.py
 ```
 
-The committed files were made with the runs listed in their `runs` entries (names as in
-`RUNS.md`, which also gives the exact command lines). Repetitions for the determinism check are further
-runs appended to `--runs` (for check_sa: `--repeat 3`). Two two-loop runs must not use the same run tree
-at the same time (they would share temporary boundary files); a two-loop run and a top run can.
+This is the shape of the procedure. The committed files were made with the runs listed in their `runs`
+entries; `RUNS.md` gives the exact command line of every run (with the repetitions and the extra runs
+behind `extra_measurements.json`) and the exact collection commands. Repetitions for the determinism check
+are further runs appended to `--runs` (for check_sa: `--repeat 3`). Two two-loop runs should not use the
+same run tree at the same time (the runner keeps one point and channel out of two kernels only within a
+run, and `--clean-view` would delete the other run's temporary files); a two-loop run and a top run can.
 
 Options of `run_benchmark.py` worth knowing: `--preload none` (reload static data per request, the
 original fifo behaviour), `--clear-cache` (bounded memory in persistent mode), `--hj1l-grow` (let the

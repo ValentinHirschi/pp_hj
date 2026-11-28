@@ -98,27 +98,30 @@ def reason_class(entry):
     return f"{entry['status']}: {text[:60]}" if text else entry["status"]
 
 
-def by_stratum(results, strata):
-    """W + Z cost per point for each stratum, and the mean weighted with the strata's shares of the old table.
+def by_stratum(results, strata, channels):
+    """Cost per point of `channels` (summed) for each stratum, and the mean weighted with the strata's shares
+    of the old table.
 
     The sample over-represents the expensive regions on purpose; the weighted mean estimates what an average
-    point of the old Monte Carlo table costs.
+    point of the old Monte Carlo table costs. A point counts when all of `channels` succeeded in the mode;
+    `max_rss_mb` is the largest peak resident memory among its evaluations.
     """
     total = sum(stratum["n_in_table"] for stratum in strata)
-    out = {"strata": {}, "population_weighted_mean": {}}
+    out = {"channels": list(channels), "strata": {}, "population_weighted_mean": {}}
     for mode in MODES:
         weighted_wall, weighted_cpu, complete = 0.0, 0.0, True
         for stratum in strata:
-            walls, cpus, failed = [], [], 0
+            walls, cpus, rss, failed = [], [], [], 0
             for r in results:
                 if r.get("stratum") != stratum["name"]:
                     continue
-                pair = [r[c][mode] for c in ("W", "Z") if r.get(c) and mode in r[c]]
-                if len(pair) != 2:
+                group = [r[c][mode] for c in channels if r.get(c) and mode in r[c]]
+                if len(group) != len(channels):
                     continue
-                if all(e["status"] == "ok" for e in pair):
-                    walls.append(pair[0]["wall_s"] + pair[1]["wall_s"])
-                    cpus.append(sum(e["user_s"] + e["sys_s"] for e in pair))
+                if all(e["status"] == "ok" for e in group):
+                    walls.append(sum(e["wall_s"] for e in group))
+                    cpus.append(sum(e["user_s"] + e["sys_s"] for e in group))
+                    rss.append(max(e["max_rss_kb"] for e in group) / 1024.0)
                 else:
                     failed += 1
             if not walls:
@@ -126,7 +129,8 @@ def by_stratum(results, strata):
                 continue
             share = stratum["n_in_table"] / total
             out["strata"].setdefault(stratum["name"], {"share_of_table": share, "definition": stratum["definition"]})[mode] = {
-                "n_points": len(walls), "n_failed": failed, "wall_s": stats(walls), "cpu_s": stats(cpus)}
+                "n_points": len(walls), "n_failed": failed, "wall_s": stats(walls), "cpu_s": stats(cpus),
+                "max_rss_mb": stats(rss)}
             weighted_wall += share * statistics.fmean(walls)
             weighted_cpu += share * statistics.fmean(cpus)
         if complete:
@@ -166,16 +170,18 @@ def summarise(results):
             summary["failures"].setdefault(mode, {})[channel] = {
                 "n_evaluations": len(entries), "n_failed": len(entries) - len(ok),
                 "failure_rate": (len(entries) - len(ok)) / len(entries), "by_reason": failures}
-        # W + Z per point: what one phase-space point costs for the EW amplitude.
-        combined_wall, combined_cpu = [], []
-        for r in results:
-            pair = [r[c][mode] for c in ("W", "Z") if r.get(c) and mode in r[c]]
-            if len(pair) == 2 and all(e["status"] == "ok" for e in pair):
-                combined_wall.append(pair[0]["wall_s"] + pair[1]["wall_s"])
-                combined_cpu.append(sum(e["user_s"] + e["sys_s"] for e in pair))
-        if combined_wall:
-            summary["timing"].setdefault(mode, {})["W+Z"] = {
-                "n_points": len(combined_wall), "wall_s": stats(combined_wall), "cpu_s": stats(combined_cpu)}
+        # W + Z per point: what one phase-space point costs for the EW amplitude; W + Z + top: all form
+        # factors of the old plugin at one point.
+        for label, group_channels in (("W+Z", ("W", "Z")), ("W+Z+top", ("W", "Z", "top"))):
+            combined_wall, combined_cpu = [], []
+            for r in results:
+                group = [r[c][mode] for c in group_channels if r.get(c) and mode in r[c]]
+                if len(group) == len(group_channels) and all(e["status"] == "ok" for e in group):
+                    combined_wall.append(sum(e["wall_s"] for e in group))
+                    combined_cpu.append(sum(e["user_s"] + e["sys_s"] for e in group))
+            if combined_wall:
+                summary["timing"].setdefault(mode, {})[label] = {
+                    "n_points": len(combined_wall), "wall_s": stats(combined_wall), "cpu_s": stats(combined_cpu)}
     for channel in CHANNELS:
         both = [r[channel] for r in results if r.get(channel) and all(m in r[channel] for m in MODES)]
         if not both:
@@ -310,7 +316,8 @@ def main():
         "results": results,
     }
     if points_doc.get("strata"):
-        document["summary"]["w_plus_z_by_stratum"] = by_stratum(results, points_doc["strata"])
+        document["summary"]["w_plus_z_by_stratum"] = by_stratum(results, points_doc["strata"], ("W", "Z"))
+        document["summary"]["top_by_stratum"] = by_stratum(results, points_doc["strata"], ("top",))
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(document, indent=None, separators=(",", ":")) + "\n")
     print(f"wrote {out} ({out.stat().st_size / 1e6:.2f} MB, {len(results)} points)")

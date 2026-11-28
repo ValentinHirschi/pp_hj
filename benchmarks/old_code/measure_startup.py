@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
 """Measure what a Wolfram kernel start costs on this host, and why its CPU time can exceed its wall time.
 
-On a many-core host the kernel creates one OpenMP worker thread per logical CPU while it starts, and these
-workers spin-wait (libiomp5, KMP_BLOCKTIME = 200 ms) after the parallel regions of the start-up. With 384
-logical CPUs this burns tens of CPU-seconds that have nothing to do with the old code, and it happens before
-any SetSystemOptions call of a script can take effect. Three configurations are compared:
+When the kernel has to build its paclet index at start-up (every start of a fresh installation until the
+index is written to the user base directory), it runs parallel regions with one OpenMP worker thread per
+logical CPU, and these workers spin-wait (libiomp5, KMP_BLOCKTIME = 200 ms) afterwards. With 384 logical
+CPUs this burns tens of CPU-seconds that have nothing to do with the old code, before any SetSystemOptions
+call of a script can take effect. The configurations (all by default; choose with --configurations):
 
-  default_unpinned   the environment of SCRATCHPAD/ops/env.sh as is (OMP_NUM_THREADS=1, MKL_NUM_THREADS=1)
-  quiet_unpinned     plus OMP_THREAD_LIMIT=1 and KMP_BLOCKTIME=0 (no worker pool, no spinning)
-  quiet_pinned       the same, pinned to one logical CPU with taskset: the benchmark configuration
+  default_unpinned        the environment of SCRATCHPAD/ops/env.sh as is (OMP_NUM_THREADS=1, MKL_NUM_THREADS=1)
+  quiet_unpinned          plus OMP_THREAD_LIMIT=1 and KMP_BLOCKTIME=0 (no worker pool, no spinning)
+  quiet_pinned            the same, pinned to one logical CPU with taskset: the benchmark configuration
+  fresh_userbase_default  as default_unpinned, but every start gets a new, empty user base directory
+                          (MATHEMATICA_USERBASE), i.e. it is the first start of a fresh installation
+                          (empty script only; not in the default list)
 
 For each, an empty script is run --repeat times and, with --call, the check_sa W point is evaluated once
 through run_syscall.wl. Wall time, user and system CPU time, peak resident memory and the number of threads
-are written to a JSON document. Only the Python standard library is used.
+are written to a JSON document (--merge adds the measured configurations to an existing document). Only the
+Python standard library is used.
 """
 
 import argparse
@@ -30,10 +35,20 @@ HERE = pathlib.Path(__file__).resolve().parent
 PROBE = (
     'Print["THREADS ", Length[FileNames["*", "/proc/" <> ToString[$ProcessID] <> "/task"]]];\n'
     'Print["BOOT ", SessionTime[]];\n'
+    'Print["USERBASE ", $UserBaseDirectory];\n'
 )
 CHECK_SA_W = ["1.00000000000000000e+06", "-2.95745822106593405e+05", "1.25090000000000003e+02", "8.03849940447737197e+01"]
 EMAIL_W = ["1.4975814776786e-14", "8.165537650467662e-15", "-2.0295037707602994e-14", "2.337502335716104e-14",
            "-6.85770425950888e-14", "-1.6960500322174485e-14", "1.1779994961757748e-14", "-7.28554176367769e-14"]
+
+
+# name: (quiet environment, pinned, fresh user base directory per start)
+CONFIGURATIONS = {
+    "default_unpinned": (False, False, False),
+    "quiet_unpinned": (True, False, False),
+    "quiet_pinned": (True, True, False),
+    "fresh_userbase_default": (False, False, True),
+}
 
 
 def environment(quiet, extra=None):
@@ -55,6 +70,8 @@ def measure(command, env, log_path):
             result["threads"] = int(line.split()[1])
         if line.startswith("BOOT "):
             result["kernel_boot_s"] = float(line.split()[1].split("`")[0])
+        if line.startswith("USERBASE "):
+            result["user_base_directory"] = line.split(" ", 1)[1].strip()
     return result
 
 
@@ -67,6 +84,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--repeat", type=int, default=5)
     parser.add_argument("--call", action="store_true", help="also evaluate the check_sa W point once per configuration")
+    parser.add_argument("--configurations", default="default_unpinned,quiet_unpinned,quiet_pinned",
+                        help="comma list out of " + ", ".join(CONFIGURATIONS))
+    parser.add_argument("--merge", action="store_true",
+                        help="add the measured configurations to the existing --out document instead of replacing it")
     parser.add_argument("--runtree", type=pathlib.Path, default=run_benchmark.RUNTREE_DEFAULT)
     parser.add_argument("--work", type=pathlib.Path, default=run_benchmark.WORK_DEFAULT)
     parser.add_argument("--kernel", default=os.environ.get("WOLFRAM_KERNEL"))
@@ -92,12 +113,18 @@ def main():
             probe = scratch / "probe.wl"
             probe.write_text(PROBE)
             base = [args.kernel, "-noinit", "-noprompt", "-script"]
-            for name, quiet, pinned in (("default_unpinned", False, False), ("quiet_unpinned", True, False),
-                                        ("quiet_pinned", True, True)):
+            for name in args.configurations.split(","):
+                quiet, pinned, fresh = CONFIGURATIONS[name]
                 prefix = ["taskset", "-c", str(cpu)] if pinned else []
                 empty = []
                 for index in range(args.repeat):
-                    record = measure(prefix + base + [str(probe)], environment(quiet), scratch / f"{name}_{index}.log")
+                    extra = {}
+                    if fresh:
+                        userbase = scratch / f"{name}_userbase_{index}"
+                        userbase.mkdir()
+                        extra = {"MATHEMATICA_USERBASE": str(userbase)}
+                    record = measure(prefix + base + [str(probe)], environment(quiet, extra),
+                                     scratch / f"{name}_{index}.log")
                     record["loadavg"] = list(os.getloadavg())
                     empty.append(record)
                     print(name, "empty script", {k: round(v, 2) if isinstance(v, float) else v for k, v in record.items()
@@ -107,6 +134,7 @@ def main():
                                     "MKL_NUM_THREADS": os.environ.get("MKL_NUM_THREADS"),
                                     "OMP_THREAD_LIMIT": "1" if quiet else None, "KMP_BLOCKTIME": "0" if quiet else None},
                     "pinned": pinned,
+                    "fresh_user_base_directory": fresh,
                     "empty_script": {
                         "runs": empty,
                         "median": {key: median_of(empty, key) for key in
@@ -114,7 +142,7 @@ def main():
                                     "involuntary_context_switches")},
                     },
                 }
-                if args.call:
+                if args.call and not fresh:
                     out_file = scratch / f"{name}.tmp"
                     extra = {
                         "PPHJ_OLD_SCRIPT": str(args.runtree / "ew" / "expew.wls"),
@@ -137,6 +165,12 @@ def main():
     finally:
         for lock in locks:
             lock.unlink(missing_ok=True)
+    if args.merge and args.out.exists():
+        previous = json.loads(args.out.read_text())
+        previous["configurations"].update(document["configurations"])
+        previous.setdefault("additional_measurements", []).append(
+            {key: document[key] for key in ("host", "pinned_cpu", "started_utc")} | {"configurations": sorted(document["configurations"])})
+        document = previous
     args.out.write_text(json.dumps(document, indent=1) + "\n")
     print(f"wrote {args.out}")
 
