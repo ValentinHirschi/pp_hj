@@ -416,19 +416,19 @@ fn gg_to_h_values_of_the_old_interface() {
         ),
         (
             "EW x HEFT, LO (QCD^2==4)",
-            ggh::ew_heft_born(&parameters, mu_r, EwBosons::Both).unwrap(),
+            ggh::ew_heft_born(&parameters, mu_r, EwBosons::Both, EwLoops::Both).unwrap(),
             5.1508192663885107E-004,
         ),
         // The old interface log printed the two splits with the labels LO and NLO
         // exchanged; the assignment below is the one that adds up to the totals.
         (
             "EW x HEFT, LO, Z only",
-            ggh::ew_heft_born(&parameters, mu_r, EwBosons::Z).unwrap(),
+            ggh::ew_heft_born(&parameters, mu_r, EwBosons::Z, EwLoops::Both).unwrap(),
             1.6048383476430626E-004,
         ),
         (
             "EW x HEFT, LO, W only",
-            ggh::ew_heft_born(&parameters, mu_r, EwBosons::W).unwrap(),
+            ggh::ew_heft_born(&parameters, mu_r, EwBosons::W, EwLoops::Both).unwrap(),
             3.5459809187454478E-004,
         ),
         (
@@ -481,7 +481,7 @@ fn gg_to_h_values_of_the_old_interface() {
     // With the pp_hj default inputs (aEWM1 not truncated) the electroweak values move by
     // a few 1e-7, the HEFT ones not at all (the vev depends on Gf only).
     let defaults = Parameters::default();
-    let lo = ggh::ew_heft_born(&defaults, defaults.mh(), EwBosons::Both).unwrap();
+    let lo = ggh::ew_heft_born(&defaults, defaults.mh(), EwBosons::Both, EwLoops::Both).unwrap();
     assert!(
         relative(lo, 5.1508192663885107E-004) > 1e-7
             && relative(lo, 5.1508192663885107E-004) < 1e-6

@@ -46,6 +46,16 @@ impl<T: Real + RealLike + PartialOrd> Scalar for T {}
 /// squared masses and of `sqrt(s)` for momentum conservation.
 pub const DEFAULT_TOLERANCE: f64 = 1e-6;
 
+/// Whether a scalar is finite. Exact types (Symbolica's `Rational`) have no
+/// floating-point classification and are always finite.
+#[inline]
+pub(crate) fn is_finite_value<T: FloatLike>(x: &T) -> bool {
+    !matches!(
+        x.real_classify(),
+        Some(std::num::FpCategory::Nan | std::num::FpCategory::Infinite)
+    )
+}
+
 /// `(a * conj(b)).re` for two complex numbers, without forming the product.
 #[inline(always)]
 pub(crate) fn re_mul_conj<T: FloatLike>(a: &Complex<T>, b: &Complex<T>) -> T {
@@ -175,9 +185,21 @@ impl<T: FloatLike + PartialOrd> Mandelstam<T> {
     /// Check the physical region of `g g -> H g`: `s > mh2 > 0`, `t < 0`, `u < 0`.
     ///
     /// The boundaries are excluded because the amplitude is singular there (soft and
-    /// collinear limits). Non-finite numbers fail the comparisons and are rejected too.
+    /// collinear limits). Non-finite numbers (NaN and infinities) are rejected first.
     pub fn check_physical(&self) -> Result<()> {
         let zero = self.s.zero();
+        for (name, value) in [
+            ("s", &self.s),
+            ("t", &self.t),
+            ("u", &self.u),
+            ("mh2", &self.mh2),
+        ] {
+            if !is_finite_value(value) {
+                return Err(Error::Kinematics(format!(
+                    "the invariant {name} must be finite, got {value}"
+                )));
+            }
+        }
         if !(self.mh2 > zero) {
             return Err(Error::Kinematics(format!(
                 "the squared Higgs mass must be positive, got {}",
@@ -593,6 +615,19 @@ impl<T: FloatLike> KinematicsBatch<T> {
             mh2: self.mh2.clone(),
         }
     }
+
+    /// The points at the given indices, in that order (indices may repeat).
+    ///
+    /// # Panics
+    /// Panics if an index is out of range.
+    pub fn select(&self, indices: &[usize]) -> Self {
+        Self {
+            s: indices.iter().map(|&i| self.s[i].clone()).collect(),
+            t: indices.iter().map(|&i| self.t[i].clone()).collect(),
+            u: indices.iter().map(|&i| self.u[i].clone()).collect(),
+            mh2: self.mh2.clone(),
+        }
+    }
 }
 
 impl<T: FloatLike + PartialOrd> KinematicsBatch<T> {
@@ -610,6 +645,17 @@ impl<T: FloatLike + PartialOrd> KinematicsBatch<T> {
         for index in 0..self.len() {
             self.get(index)
                 .check_physical()
+                .map_err(|error| at_point(index, error))?;
+        }
+        Ok(())
+    }
+
+    /// [`Mandelstam::check_closure`] on every point: `|s + t + u - mh2| <= tolerance * s`;
+    /// the error names the first offending point.
+    pub fn check_closure(&self, tolerance: &T) -> Result<()> {
+        for index in 0..self.len() {
+            self.get(index)
+                .check_closure(tolerance)
                 .map_err(|error| at_point(index, error))?;
         }
         Ok(())
@@ -717,6 +763,36 @@ mod tests {
             ..good.clone()
         };
         assert!(nan.check_physical().is_err());
+        // Infinities used to pass the comparisons (verifier defect): s = +inf, t = -inf.
+        for infinite in [
+            Mandelstam {
+                s: f64::INFINITY,
+                ..good.clone()
+            },
+            Mandelstam {
+                t: f64::NEG_INFINITY,
+                ..good.clone()
+            },
+            Mandelstam {
+                mh2: f64::INFINITY,
+                ..good.clone()
+            },
+        ] {
+            assert!(
+                matches!(infinite.check_physical(), Err(Error::Kinematics(m)) if m.contains("finite")),
+                "{infinite:?}"
+            );
+        }
+        // Exact rationals are always finite.
+        let r = |n: i64, d: i64| symbolica::domains::rational::Rational::from((n, d));
+        Mandelstam {
+            s: r(10, 1),
+            t: r(-3, 1),
+            u: r(-4, 1),
+            mh2: r(3, 1),
+        }
+        .check_physical()
+        .unwrap();
         let open = Mandelstam {
             u: good.u * 1.01,
             ..good.clone()
@@ -786,6 +862,23 @@ mod tests {
                 .to_string()
                 .contains("point 0")
         );
+
+        // Closure over a batch names the point; selection keeps the order.
+        let mut batch =
+            KinematicsBatch::from_s_t(vec![1.0e6, 2.0e6, 3.0e6], vec![-3.0e5; 3], mh2).unwrap();
+        batch.check_closure(&1e-12).unwrap();
+        batch.u[2] *= 1.5;
+        assert!(
+            batch
+                .check_closure(&1e-6)
+                .unwrap_err()
+                .to_string()
+                .contains("point 2")
+        );
+        let picked = batch.select(&[2, 0]);
+        assert_eq!(picked.len(), 2);
+        assert_eq!(picked.get(0), batch.get(2));
+        assert_eq!(picked.get(1), batch.get(0));
     }
 
     #[test]

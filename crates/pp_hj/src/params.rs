@@ -58,8 +58,17 @@ use crate::{Contribution, Error, Result};
 /// Guard bits added to the requested precision when model expressions are evaluated.
 const GUARD_BITS: u32 = 64;
 
+/// Largest accepted `|exponent - number of fraction digits|` of a decimal: the power of
+/// ten that [`decimal`] builds. Every binary64 number, including the subnormals, has a
+/// shortest decimal well inside this range.
+pub const MAX_DECIMAL_SCALE: u64 = 400;
+
 /// Parse a decimal number such as `91.1876`, `-3`, `1.16639e-5` or `1E3` into the exact
 /// rational it denotes.
+///
+/// The power of ten implied by the exponent and the fraction digits is limited to
+/// [`MAX_DECIMAL_SCALE`] in absolute value, so that input such as `1e999999999999`
+/// is rejected with [`Error::InvalidInput`] instead of exhausting memory.
 pub fn decimal(text: &str) -> Result<Rational> {
     let invalid = || Error::InvalidInput(format!("'{text}' is not a decimal number"));
     let trimmed = text.trim();
@@ -83,11 +92,17 @@ pub fn decimal(text: &str) -> Result<Rational> {
     {
         return Err(invalid());
     }
+    let scale = i64::try_from(fraction.len())
+        .ok()
+        .and_then(|digits| exponent.checked_sub(digits))
+        .ok_or_else(invalid)?;
+    if scale.unsigned_abs() > MAX_DECIMAL_SCALE {
+        return Err(Error::InvalidInput(format!(
+            "'{text}' needs the power of ten 10^{scale}, beyond the accepted 10^(+-{MAX_DECIMAL_SCALE})"
+        )));
+    }
     let digits = format!("{integer}{fraction}");
     let numerator = Integer::from_str(&digits).map_err(|_| invalid())?;
-    let scale = exponent
-        .checked_sub(fraction.len() as i64)
-        .ok_or_else(invalid)?;
     let ten = Rational::from(10_i64);
     let power = ten.pow(scale.unsigned_abs());
     let mut value = Rational::from(&numerator);
@@ -681,6 +696,27 @@ mod tests {
             decimal("0.0000116639").unwrap()
         );
         assert!(decimal_from_f64(f64::NAN).is_err());
+        // Unbounded exponents used to build 10^(10^12) (verifier defect); now rejected
+        // quickly, while every binary64 number, subnormals included, still converts.
+        let start = std::time::Instant::now();
+        for huge in ["1e999999999999", "1e-999999999999", "1e401", "1.5e-400"] {
+            assert!(
+                matches!(decimal(huge), Err(Error::InvalidInput(m)) if m.contains("power of ten")),
+                "'{huge}' was accepted"
+            );
+        }
+        assert!(decimal("1e9223372036854775807").is_err());
+        assert!(start.elapsed().as_secs_f64() < 1.0);
+        assert_eq!(decimal("1e400").unwrap(), Rational::from(10_i64).pow(400));
+        for value in [
+            f64::MAX,
+            f64::MIN_POSITIVE,
+            5e-324,
+            -2.2250738585072009e-308,
+        ] {
+            let exact = decimal_from_f64(value).unwrap();
+            assert_eq!(exact.to_f64(), value);
+        }
         assert_eq!(
             SmInputs::from_f64([
                 132.2319487142026,

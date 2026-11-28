@@ -185,9 +185,12 @@ impl<T: Carrier> Scalars<T> {
             Complex::new(zero.clone(), zero.clone()),
             Complex::new(zero.clone(), zero.clone()),
         ];
+        // The input is finite and physical (checked before any kernel is called), so a
+        // rejection is a range or accuracy problem of this arithmetic: report it as such,
+        // and the caller moves on to the next precision (MPFR has a wide exponent range).
         evaluator
             .evaluate(input, &mut output)
-            .map_err(|e| Error::Kinematics(format!("OneLoopMaster rejected the {what}: {e}")))?;
+            .map_err(|e| Error::Accuracy(format!("OneLoopMaster rejected the {what}: {e}")))?;
         let [finite, _, _] = output;
         if finite.re.is_finite() && finite.im.is_finite() {
             Ok(finite)

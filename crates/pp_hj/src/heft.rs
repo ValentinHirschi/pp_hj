@@ -22,6 +22,17 @@
 //! ```
 //!
 //! ([`squared_closed_form`]), the textbook result.
+//!
+//! # The suppressed helicity class
+//!
+//! The coefficient of the class `l1 = l2 = -l4`,
+//! `K = (s/u) F1 - (u/t) F2 + (t/u) F3 + 2 F4 = -4 (s + t + u)^2 / (s t u)`, vanishes like
+//! `mh2^2 / s^2` relative to the others, and forming it from the four form factors cancels
+//! about `2 log10(s / mh2)` digits. [`outgoing_opposite_combination`] returns the closed
+//! form `-4 mh2^2 / (s t u)` instead, with the batch's `mh2` (the physical Higgs mass,
+//! equal to `s + t + u` up to the rounding of the invariants), and the provider passes it
+//! to the matrix-element assembly through
+//! [`FormFactorProvider::outgoing_opposite_combination`].
 
 use symbolica::domains::float::{Complex, FloatLike};
 
@@ -46,6 +57,16 @@ pub fn form_factors<T: FloatLike>(k: &Mandelstam<T>) -> FormFactors<T> {
             real(-(four * &(inv_s + &inv_t + &inv_u))),
         ],
     }
+}
+
+/// The coefficient `K = (s/u) F1 - (u/t) F2 + (t/u) F3 + 2 F4` of the helicity class
+/// `l1 = l2 = -l4` in closed form, `-4 mh2^2 / (s t u)`, free of the cancellation that
+/// forming it from [`form_factors`] suffers at `s >> mh2` (module documentation).
+#[inline]
+pub fn outgoing_opposite_combination<T: FloatLike>(k: &Mandelstam<T>) -> Complex<T> {
+    let mh4 = k.mh2.clone() * &k.mh2;
+    let value = -(k.s.from_usize(4) * &mh4) / &(k.s.clone() * &k.t * &k.u);
+    Complex::new(value, k.s.zero())
 }
 
 /// The HEFT form factors exactly as the old plugin wrote them, from `(s, t, mh2)` alone.
@@ -98,12 +119,27 @@ impl<T: FloatLike + Send + Sync> FormFactorProvider<T> for HeftFormFactors {
             .map(|index| form_factors(&points.get(index)))
             .collect())
     }
+
+    /// The closed form [`outgoing_opposite_combination`] at every point.
+    fn outgoing_opposite_combination(
+        &self,
+        contribution: Contribution,
+        points: &KinematicsBatch<T>,
+    ) -> Option<Result<Vec<Complex<T>>>> {
+        if contribution != Contribution::Heft {
+            return None;
+        }
+        Some(Ok((0..points.len())
+            .map(|index| outgoing_opposite_combination(&points.get(index)))
+            .collect()))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::tensor::{bose_image, helicity_coefficients};
+    use symbolica::domains::float::RealLike;
     use symbolica::domains::rational::Rational;
 
     fn rational_point() -> Mandelstam<Rational> {
@@ -135,6 +171,54 @@ mod tests {
             assert_eq!(value.re, expected);
             assert!(value.im.is_zero());
         }
+    }
+
+    #[test]
+    fn closed_form_of_the_suppressed_class_is_the_combination_of_the_form_factors() {
+        let k = rational_point();
+        let h = helicity_coefficients(&form_factors(&k).values, &k);
+        assert_eq!(outgoing_opposite_combination(&k), h[1]);
+        // In binary64 at 100 TeV the combination of the form factors has lost most digits
+        // while the closed form keeps them: compare both with a 300-bit evaluation.
+        let mh2 = 125.09_f64 * 125.09;
+        let (s, t) = (1.0e10_f64, -3.0e9_f64);
+        let k = Mandelstam::from_invariants(&Invariants { s, t, mh2 });
+        let bits = 300;
+        let f = |x: f64| symbolica::domains::float::Float::with_val(bits, x);
+        let exact = Mandelstam {
+            s: f(k.s),
+            t: f(k.t),
+            u: f(k.u),
+            mh2: f(k.mh2),
+        };
+        let reference = outgoing_opposite_combination(&exact).re.to_f64();
+        let closed = outgoing_opposite_combination(&k).re;
+        let combined = helicity_coefficients(&form_factors(&k).values, &k)[1].re;
+        assert!(
+            (closed / reference - 1.0).abs() < 1e-15,
+            "{closed} vs {reference}"
+        );
+        assert!(
+            (combined / reference - 1.0).abs() > 1e-10,
+            "the cancellation was expected to show: {combined} vs {reference}"
+        );
+        let batch = KinematicsBatch::from_s_t_u(vec![k.s], vec![k.t], vec![k.u], mh2).unwrap();
+        let provided = FormFactorProvider::<f64>::outgoing_opposite_combination(
+            &HeftFormFactors,
+            Contribution::Heft,
+            &batch,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(provided[0].re, closed);
+        assert!(
+            FormFactorProvider::<f64>::outgoing_opposite_combination(
+                &HeftFormFactors,
+                Contribution::EwW,
+                &batch
+            )
+            .is_none()
+        );
     }
 
     #[test]
