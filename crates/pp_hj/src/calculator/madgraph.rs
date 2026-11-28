@@ -10,7 +10,8 @@
 //! reproduces that generator operation by operation in binary64, so the momenta and the
 //! invariants the old code printed are recovered (tested: `t` agrees with the value the
 //! old code passed to its form-factor scripts, `-2.95745822106593405e+05`, in all 17
-//! printed digits).
+//! printed digits). [`try_check_point`] is the same for a user-given Higgs mass: it
+//! returns an error unless `0 <= mH < 1000` GeV.
 //!
 //! # Squared split orders
 //!
@@ -209,7 +210,34 @@ fn rambo_two(energy: f64, masses: [f64; 2], random: &mut Ranmar) -> [[f64; 4]; 2
 /// Higgs mass `mh`: incoming gluons along `+z` and `-z` with 500 GeV each, and the
 /// outgoing Higgs and gluon from RAMBO with RANMAR seeded `(1802, 9373)`, in MadGraph
 /// order `(p1, p2, pH, pg)`, each `(E, px, py, pz)`.
+///
+/// # Errors
+/// [`Error::InvalidInput`] unless `mh` is finite and `0 <= mh < CHECK_SQRT_S` (the
+/// Higgs must be producible at `sqrt(s) = 1000` GeV; RAMBO would return NaN momenta).
+pub fn try_check_point(mh: f64) -> Result<PhaseSpacePoint<f64>> {
+    if !(mh.is_finite() && (0.0..CHECK_SQRT_S).contains(&mh)) {
+        return Err(Error::InvalidInput(format!(
+            "the check point needs a Higgs mass 0 <= mH < {CHECK_SQRT_S} GeV (sqrt(s) of \
+             MadGraph's check driver), got {mh}"
+        )));
+    }
+    Ok(check_point_unchecked(mh))
+}
+
+/// [`try_check_point`] for a Higgs mass known to be valid (such as that of
+/// [`crate::params::Parameters`] in the physical range).
+///
+/// # Panics
+/// Unless `mh` is finite and `0 <= mh < CHECK_SQRT_S`; use [`try_check_point`] for
+/// user input.
 pub fn check_point(mh: f64) -> PhaseSpacePoint<f64> {
+    match try_check_point(mh) {
+        Ok(point) => point,
+        Err(error) => panic!("{error}"),
+    }
+}
+
+fn check_point_unchecked(mh: f64) -> PhaseSpacePoint<f64> {
     let energy = CHECK_SQRT_S;
     // GET_MOMENTA with massless incoming particles.
     let etot2 = energy * energy;
@@ -748,6 +776,18 @@ mod tests {
         assert!(table.contains(
             " 3   0.5078238E+03  0.1091886E+03  0.4378703E+03 -0.1964304E+03  0.1250900E+03"
         ));
+        // A Higgs mass at or above sqrt(s), or not finite, is an error, not NaN momenta.
+        assert_eq!(try_check_point(125.09).unwrap(), point);
+        for mh in [CHECK_SQRT_S, 2000.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert!(
+                matches!(try_check_point(mh), Err(Error::InvalidInput(_))),
+                "{mh}"
+            );
+        }
+        let massless = try_check_point(0.0).unwrap();
+        assert!(massless.momenta.iter().flatten().all(|x| x.is_finite()));
+        let heavy = try_check_point(999.0).unwrap();
+        assert!(heavy.momenta.iter().flatten().all(|x| x.is_finite()));
         assert!(table.contains(
             " 4   0.4921762E+03 -0.1091886E+03 -0.4378703E+03  0.1964304E+03  0.1078959E-04"
         ));

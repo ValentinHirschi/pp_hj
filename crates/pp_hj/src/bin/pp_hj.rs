@@ -4,12 +4,15 @@
 //! pp_hj check --legacy-card                       # the old MadGraph standalone check output
 //! pp_hj check --process "g g > H g GGGHQCD^2==2"  # another coupling-order selection
 //! pp_hj eval points.json --term heft2 --term top2 --output values.csv
+//! pp_hj --precision 1e-7 eval points.csv --term ew_heft  # another precision target
 //! pp_hj form-factors --s 1e6 --t -2.95745822106593405e5 --contribution w --old-layout
 //! pp_hj terms | pp_hj licence | pp_hj bank
 //! ```
 //!
 //! Run `pp_hj help <command>` for the options. Errors go to standard error with exit
-//! status 1; a closed output pipe ends the program with status 0.
+//! status 1; a closed output pipe ends the program with status 0. Input is checked before
+//! anything is evaluated: momenta (also with `--legacy-card`), the lengths of the
+//! `alpha_s` and `mu_r` columns, the CSV header and an input without points are errors.
 
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
@@ -20,13 +23,14 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
 use pp_hj::calculator::madgraph::{
-    self, GGHG_CONTRIBUTIONS, Process, check_point, check_point_ggh, matrix_element_line,
-    momentum_table, parse_param_card, parse_process, split_orders, total_lines,
+    self, GGHG_CONTRIBUTIONS, Process, check_point_ggh, matrix_element_line, momentum_table,
+    parse_param_card, parse_process, split_orders, total_lines, try_check_point,
 };
 use pp_hj::calculator::terms::Pair;
 use pp_hj::calculator::{
     Calculator, CalculatorBuilder, GgHOptions, NamedTerm, Points, licence_status,
 };
+use pp_hj::ew::engine::SnapConvention;
 use pp_hj::ggh::{EpsOrder, EwLoops};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
 use pp_hj::params::{SmInputs, decimal};
@@ -66,29 +70,64 @@ struct Global {
     #[arg(long, global = true)]
     legacy_card: bool,
     /// Inverse electromagnetic coupling
-    #[arg(long = "aEWM1", global = true, value_name = "DECIMAL")]
+    #[arg(
+        long = "aEWM1",
+        global = true,
+        value_name = "DECIMAL",
+        allow_hyphen_values = true
+    )]
     aewm1: Option<String>,
     /// Fermi constant in GeV^-2
-    #[arg(long = "Gf", global = true, value_name = "DECIMAL")]
+    #[arg(
+        long = "Gf",
+        global = true,
+        value_name = "DECIMAL",
+        allow_hyphen_values = true
+    )]
     gf: Option<String>,
     /// Z mass in GeV
-    #[arg(long = "MZ", global = true, value_name = "DECIMAL")]
+    #[arg(
+        long = "MZ",
+        global = true,
+        value_name = "DECIMAL",
+        allow_hyphen_values = true
+    )]
     mz: Option<String>,
     /// Higgs mass in GeV
-    #[arg(long = "MH", global = true, value_name = "DECIMAL")]
+    #[arg(
+        long = "MH",
+        global = true,
+        value_name = "DECIMAL",
+        allow_hyphen_values = true
+    )]
     mh: Option<String>,
     /// Top mass in the loop in GeV
-    #[arg(long = "MT", global = true, value_name = "DECIMAL")]
+    #[arg(
+        long = "MT",
+        global = true,
+        value_name = "DECIMAL",
+        allow_hyphen_values = true
+    )]
     mt: Option<String>,
     /// Top Yukawa mass in GeV
-    #[arg(long = "ymt", global = true, value_name = "DECIMAL")]
+    #[arg(
+        long = "ymt",
+        global = true,
+        value_name = "DECIMAL",
+        allow_hyphen_values = true
+    )]
     ymt: Option<String>,
     /// Reference strong coupling (used where no per-point value is given)
-    #[arg(long = "alpha-s", global = true, value_name = "DECIMAL")]
+    #[arg(
+        long = "alpha-s",
+        global = true,
+        value_name = "DECIMAL",
+        allow_hyphen_values = true
+    )]
     alpha_s: Option<String>,
     /// Relative precision target on every quantity [default: 1e-5; 1e-12 for check
     /// --legacy-card]
-    #[arg(long, global = true, value_name = "TARGET")]
+    #[arg(long, global = true, value_name = "TARGET", allow_hyphen_values = true)]
     precision: Option<f64>,
     /// Number of threads
     #[arg(long, global = true, default_value_t = 1)]
@@ -101,8 +140,36 @@ struct Global {
     #[arg(long, global = true)]
     no_default_banks: bool,
     /// Relative tolerance of the momentum checks [default: 1e-6]
-    #[arg(long, global = true, value_name = "TOLERANCE")]
+    #[arg(
+        long,
+        global = true,
+        value_name = "TOLERANCE",
+        allow_hyphen_values = true
+    )]
     momentum_tolerance: Option<f64>,
+    /// How the electroweak engine treats the ratios mH^2/mV^2 [default: exact; keep-st
+    /// with --legacy-card]: exact (no snapping), keep-st (the old code's: snap to the
+    /// stored ratio keeping s and t) or keep-tu (snap keeping t and u). With keep-st or
+    /// keep-tu the snapped point is the point evaluated
+    #[arg(long, global = true, value_enum, value_name = "CONVENTION")]
+    snap_convention: Option<SnapArg>,
+}
+
+#[derive(Clone, Copy, ValueEnum, PartialEq, Eq)]
+enum SnapArg {
+    Exact,
+    KeepSt,
+    KeepTu,
+}
+
+impl From<SnapArg> for SnapConvention {
+    fn from(value: SnapArg) -> Self {
+        match value {
+            SnapArg::Exact => SnapConvention::Exact,
+            SnapArg::KeepSt => SnapConvention::KeepST,
+            SnapArg::KeepTu => SnapConvention::KeepTU,
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -137,7 +204,7 @@ struct CheckArgs {
     #[arg(long, value_name = "MOMENTA", allow_hyphen_values = true)]
     point: Option<String>,
     /// g g > H: renormalisation scale (default MH; the old constants need MU_R = MH)
-    #[arg(long, value_name = "GEV")]
+    #[arg(long, value_name = "GEV", allow_hyphen_values = true)]
     mu_r: Option<f64>,
     /// g g > H: eps_order_HEFT (0, -1 or -2)
     #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
@@ -156,9 +223,10 @@ enum FileFormat {
 #[derive(Args)]
 struct EvalArgs {
     /// Input file ("-" for standard input). JSON: {"momenta": [[16 numbers], ...]} or
-    /// {"s": [...], "t": [...], "u": [...]}, optional "alpha_s" and "mu_r" arrays. CSV:
-    /// a header, then rows; columns s, t (and u) for invariants, otherwise the first 16
-    /// columns are the momenta; optional columns alpha_s and mu_r
+    /// {"s": [...], "t": [...], "u": [...]}, optional "alpha_s" and "mu_r" arrays with
+    /// one value per point. CSV: a header, then at least one row; columns s, t (and u)
+    /// for invariants (other columns are ignored), otherwise exactly 16 momentum columns
+    /// in MadGraph order; optional columns alpha_s, mu_r, index and id
     input: PathBuf,
     /// Quantities to evaluate (repeatable): names (|EW|^2, 2Re(EW HEFT*)), identifiers
     /// (ew2, ew_heft) or old coupling orders (GGGHEW^2==1 GGGHEFT^2==1)
@@ -210,7 +278,7 @@ struct FormFactorArgs {
     #[arg(long)]
     old_layout: bool,
     /// Relative tolerance on the amplitude [default: 0.25 x the precision target]
-    #[arg(long)]
+    #[arg(long, allow_hyphen_values = true)]
     tolerance: Option<f64>,
     /// Print JSON
     #[arg(long)]
@@ -308,6 +376,9 @@ impl Global {
         }
         if let Some(tolerance) = self.momentum_tolerance {
             builder = builder.momentum_tolerance(tolerance);
+        }
+        if let Some(convention) = self.snap_convention {
+            builder = builder.snap_convention(convention.into());
         }
         Ok((builder, card))
     }
@@ -412,13 +483,19 @@ fn check(global: &Global, args: &CheckArgs) -> Outcome<()> {
                     }
                     pp_hj::kinematics::PhaseSpacePoint::from_slice(&values)?
                 }
-                None => check_point(mh),
+                None => try_check_point(mh)?,
             };
+            // Validate the point in both modes (on-shell gluons, pH^2 = mH^2, momentum
+            // conservation, physical invariants) before anything is evaluated.
+            let mh2 = calculator.parameters().mh2();
+            point
+                .checked_mandelstam(&mh2, &calculator.momentum_tolerance())
+                .map_err(|error| Failure(format!("--point: {error}")))?;
             // The old code passed (p1 + p2)^2 and (p1 - pg)^2 to its form-factor scripts;
-            // the legacy mode uses exactly these, otherwise the momenta are validated and
-            // converted with stable products.
+            // the legacy mode uses exactly these, otherwise the momenta are converted with
+            // stable products.
             let points = if global.legacy_card {
-                let legacy = point.legacy_invariants(&calculator.parameters().mh2());
+                let legacy = point.legacy_invariants(&mh2);
                 calculator.invariants(vec![legacy.s], vec![legacy.t])?
             } else {
                 calculator.momenta(&point.momenta.concat())?
@@ -513,6 +590,36 @@ struct Batch {
     mu_r: Option<Vec<f64>>,
 }
 
+impl Batch {
+    /// At least one point, and one `alpha_s` and `mu_r` value per point.
+    fn check(self) -> Outcome<Self> {
+        let n = self.points.len();
+        if n == 0 {
+            return fail("the input has no points");
+        }
+        for (name, column) in [("alpha_s", &self.alpha_s), ("mu_r", &self.mu_r)] {
+            if let Some(values) = column
+                && values.len() != n
+            {
+                return fail(format!("{name} has {} values for {n} points", values.len()));
+            }
+        }
+        Ok(self)
+    }
+}
+
+/// CSV columns that are not momenta.
+const RESERVED_COLUMNS: [&str; 4] = ["alpha_s", "mu_r", "index", "id"];
+
+/// A CSV column name: a letter or `_`, then letters, digits, `_`, `.` or `-`.
+fn plain_column_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+}
+
 fn numbers(value: &Value, what: &str) -> Outcome<Vec<f64>> {
     let Some(list) = value.as_array() else {
         return fail(format!("\"{what}\" must be an array of numbers"));
@@ -570,11 +677,12 @@ fn read_json(text: &str, calculator: &Calculator) -> Outcome<Batch> {
     } else {
         return fail("the JSON input needs \"momenta\" or \"s\" and \"t\"");
     };
-    Ok(Batch {
+    Batch {
         points,
         alpha_s: optional("alpha_s")?,
         mu_r: optional("mu_r")?,
-    })
+    }
+    .check()
 }
 
 fn read_csv(text: &str, calculator: &Calculator) -> Outcome<Batch> {
@@ -593,6 +701,17 @@ fn read_csv(text: &str, calculator: &Calculator) -> Outcome<Batch> {
         return fail(
             "the CSV input needs a header row (columns s,t[,u] or 16 momentum columns, optional alpha_s and mu_r)",
         );
+    }
+    if let Some(bad) = names.iter().find(|name| !plain_column_name(name)) {
+        return fail(format!(
+            "the CSV header field '{bad}' is not a column name (a letter or _, then letters, \
+             digits, _, . or -); for JSON input use --input-format json"
+        ));
+    }
+    for (index, name) in names.iter().enumerate() {
+        if names[..index].contains(name) {
+            return fail(format!("the CSV header names the column '{name}' twice"));
+        }
     }
     let mut columns: Vec<Vec<f64>> = vec![Vec::new(); names.len()];
     for (row, line) in lines.enumerate() {
@@ -615,6 +734,9 @@ fn read_csv(text: &str, calculator: &Calculator) -> Outcome<Batch> {
             })?);
         }
     }
+    if columns[0].is_empty() {
+        return fail("the CSV input has a header but no data rows");
+    }
     let column = |name: &str| {
         names
             .iter()
@@ -622,34 +744,53 @@ fn read_csv(text: &str, calculator: &Calculator) -> Outcome<Batch> {
             .map(|i| columns[i].clone())
     };
     let points = if let (Some(s), Some(t)) = (column("s"), column("t")) {
+        let ignored: Vec<&str> = names
+            .iter()
+            .map(String::as_str)
+            .filter(|name| !["s", "t", "u"].contains(name) && !RESERVED_COLUMNS.contains(name))
+            .collect();
+        if !ignored.is_empty() {
+            eprintln!(
+                "pp_hj: the CSV columns {} are ignored (invariants s, t and u are used)",
+                ignored.join(", ")
+            );
+        }
         match column("u") {
             Some(u) => calculator.invariants_with_u(s, t, u)?,
             None => calculator.invariants(s, t)?,
         }
     } else {
         let momentum: Vec<usize> = (0..names.len())
-            .filter(|&i| !matches!(names[i].as_str(), "alpha_s" | "mu_r" | "index" | "id"))
+            .filter(|&i| !RESERVED_COLUMNS.contains(&names[i].as_str()))
             .collect();
-        if momentum.len() < 16 {
+        if momentum.len() != 16 {
             return fail(format!(
-                "the CSV input has neither columns s and t nor 16 momentum columns (found {})",
-                momentum.len()
+                "the CSV input has neither columns s and t nor 16 momentum columns (found {} \
+                 other than {}: {})",
+                momentum.len(),
+                RESERVED_COLUMNS.join(", "),
+                momentum
+                    .iter()
+                    .map(|&i| names[i].as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             ));
         }
         let n = columns[0].len();
         let mut flat = Vec::with_capacity(16 * n);
         for i in 0..n {
-            for &c in &momentum[..16] {
+            for &c in &momentum {
                 flat.push(columns[c][i]);
             }
         }
         calculator.momenta(&flat)?
     };
-    Ok(Batch {
+    Batch {
         points,
         alpha_s: column("alpha_s"),
         mu_r: column("mu_r"),
-    })
+    }
+    .check()
 }
 
 fn format_from(path: Option<&Path>, explicit: Option<FileFormat>) -> FileFormat {
@@ -967,10 +1108,11 @@ fn main() -> ExitCode {
     // the JSON and CSV output; print the same information on standard error instead.
     if std::env::var_os("SYMBOLICA_HIDE_BANNER").is_none() && !LicenseManager::is_licensed() {
         eprintln!(
-            "pp_hj: Symbolica runs unlicensed (single-core mode: the electroweak engine uses \
-             one thread, and only one process per user may use Symbolica at a time). A \
-             licence is free for one core; request one, or a trial licence for multicore \
-             use, at {} and set SYMBOLICA_LICENSE.",
+            "pp_hj: Symbolica runs unlicensed: one thread per user may use it at a time, \
+             across all processes (the electroweak engine uses one thread, and a second \
+             pp_hj process of the same user started meanwhile fails, so parallel jobs need \
+             a licence). A licence is free for one core; request one, or a trial licence \
+             for multicore use, at {} and set SYMBOLICA_LICENSE.",
             pp_hj::calculator::SYMBOLICA_WEBSITE
         );
         // SAFETY: no other thread exists yet; the variable is read by Symbolica later.

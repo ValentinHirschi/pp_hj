@@ -1,19 +1,61 @@
 //! The `pp_hj` command-line tool, run as a process: the old MadGraph check layout and
 //! numbers, batch evaluation from JSON and CSV, form factors in the old scripts' layout,
-//! parameter cards and error exits.
+//! parameter cards, input validation, error exits, and the command-line examples of
+//! README.md run as written.
+//!
+//! Without a Symbolica licence only one process per user may use Symbolica at a time, so
+//! the `pp_hj` processes of these tests then run one after the other (this test process
+//! itself never uses Symbolica). Run unlicensed with a private `SYMBOLICA_LOCK_DIR` when
+//! other Symbolica programs of the same user may be running.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use serde_json::Value;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_pp_hj");
 
+/// Whether the `pp_hj` binary runs with a Symbolica licence (asked once; `pp_hj licence`
+/// does not use Symbolica's restricted state).
+fn licensed() -> bool {
+    static LICENSED: OnceLock<bool> = OnceLock::new();
+    *LICENSED.get_or_init(|| {
+        let output = Command::new(BINARY)
+            .arg("licence")
+            .output()
+            .expect("the pp_hj binary runs");
+        String::from_utf8_lossy(&output.stdout).starts_with("licensed: true")
+    })
+}
+
+/// Held while a `pp_hj` process runs when Symbolica is not licensed.
+fn exclusive() -> Option<MutexGuard<'static, ()>> {
+    static SERIAL: Mutex<()> = Mutex::new(());
+    (!licensed()).then(|| SERIAL.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
 fn run(arguments: &[&str]) -> Output {
+    let _turn = exclusive();
     Command::new(BINARY)
         .args(arguments)
         .output()
         .expect("the pp_hj binary runs")
+}
+
+/// Exit status 1 with `pp_hj: error:` and `expected` on standard error.
+fn fails_with(arguments: &[&str], expected: &str) {
+    let output = run(arguments);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{arguments:?}: {stderr}");
+    assert!(
+        stderr.contains("pp_hj: error:") && stderr.contains(expected),
+        "{arguments:?}: expected '{expected}' in\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("panicked"),
+        "{arguments:?} panicked:\n{stderr}"
+    );
 }
 
 fn stdout(output: &Output) -> String {
@@ -296,6 +338,7 @@ fn eval_reads_json_and_csv_and_writes_both() {
     assert_eq!(lines.count(), 1);
 
     // Standard input and CSV output on standard output, one helicity configuration.
+    let turn = exclusive();
     let mut child = Command::new(BINARY)
         .args([
             "eval",
@@ -322,6 +365,7 @@ fn eval_reads_json_and_csv_and_writes_both() {
         .write_all(b"s,t\n1.0e6,-2.95745822106593405e5\n")
         .unwrap();
     let output = child.wait_with_output().unwrap();
+    drop(turn);
     let text = stdout(&output);
     assert!(text.starts_with("index,heft2,heft2_error,heft2_met,met,failure"));
     std::fs::remove_dir_all(&directory).unwrap();
@@ -449,5 +493,298 @@ fn listing_commands_and_error_exits() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("alpha_s"));
     let unknown = run(&["eval", bad.to_str().unwrap(), "--term", "|bottom|^2"]);
     assert_eq!(unknown.status.code(), Some(1));
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn eval_rejects_malformed_input_before_evaluating() {
+    let directory = scratch("malformed");
+    let file = |name: &str, text: &str| {
+        let path = directory.join(name);
+        write(&path, text);
+        path.to_str().unwrap().to_string()
+    };
+    // A mu_r or alpha_s column whose length differs from the number of points, with CSV
+    // and with JSON output (the CSV writer used to index past the end).
+    let mu_short = file(
+        "mu_short.json",
+        "{\"s\": [1e6, 4e5], \"t\": [-2.95745822106593405e5, -1e5], \"alpha_s\": [0.118, 0.13], \"mu_r\": [125.0]}",
+    );
+    for format in ["csv", "json"] {
+        fails_with(
+            &["eval", &mu_short, "--term", "heft2", "--format", format],
+            "mu_r has 1 values for 2 points",
+        );
+    }
+    let alpha_long = file(
+        "alpha_long.json",
+        "{\"s\": [1e6], \"t\": [-1e5], \"alpha_s\": [0.118, 0.13]}",
+    );
+    fails_with(
+        &["eval", &alpha_long, "--term", "heft2"],
+        "alpha_s has 2 values for 1 points",
+    );
+    // No points.
+    let empty = file("empty.json", "{\"s\": [], \"t\": []}");
+    fails_with(&["eval", &empty, "--term", "heft2"], "no points");
+    let no_momenta = file("no_momenta.json", "{\"momenta\": []}");
+    fails_with(&["eval", &no_momenta, "--term", "heft2"], "no points");
+    let header_only = file("header_only.csv", "s,t\n");
+    fails_with(&["eval", &header_only, "--term", "heft2"], "no data rows");
+    // JSON read as CSV: the header is not a list of column names.
+    let json = file(
+        "momenta.json",
+        "{\"momenta\": [[500,0,0,500,500,0,0,-500,600,0,0,0,400,0,0,0]]}",
+    );
+    fails_with(
+        &["eval", &json, "--input-format", "csv", "--term", "heft2"],
+        "is not a column name",
+    );
+    let duplicate = file("duplicate.csv", "s,t,s\n1e6,-1e5,1e6\n");
+    fails_with(&["eval", &duplicate, "--term", "heft2"], "twice");
+    // Momentum columns: exactly 16 (plus the reserved ones).
+    let p = pp_hj::calculator::madgraph::check_point(125.09)
+        .momenta
+        .concat();
+    let row: Vec<String> = p.iter().map(|x| format!("{x:e}")).collect();
+    let names: Vec<String> = (0..16)
+        .map(|i| format!("p{}_{}", i / 4 + 1, i % 4))
+        .collect();
+    let good = file(
+        "momenta16.csv",
+        &format!(
+            "id,{},alpha_s\n7,{},0.118\n",
+            names.join(","),
+            row.join(",")
+        ),
+    );
+    let text = stdout(&run(&[
+        "eval",
+        &good,
+        "--term",
+        "heft2",
+        "--format",
+        "csv",
+        "--legacy-card",
+    ]));
+    let values: Vec<&str> = text.lines().nth(1).unwrap().split(',').collect();
+    assert!(relative(values[2].parse().unwrap(), 2.1754014903880943e-3) < 1e-12);
+    let extra = file(
+        "momenta17.csv",
+        &format!("{},extra\n{},1\n", names.join(","), row.join(",")),
+    );
+    fails_with(
+        &["eval", &extra, "--term", "heft2"],
+        "16 momentum columns (found 17",
+    );
+    // Other columns next to s and t are ignored with a notice.
+    let weights = file(
+        "weights.csv",
+        "s,t,weight\n1e6,-2.95745822106593405e5,0.5\n",
+    );
+    let output = run(&["eval", &weights, "--term", "heft2", "--legacy-card"]);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("weight are ignored"));
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn check_validates_the_point_and_the_inputs() {
+    // An outgoing gluon of mass 400 GeV and a Higgs boson of 600 GeV: rejected in the
+    // legacy mode too, before its invariants are taken.
+    let bad = "500,0,0,500,500,0,0,-500,600,0,0,0,400,0,0,0";
+    for legacy in [true, false] {
+        let mut arguments = vec!["check", "--process", "GGGHQCD^2==2", "--point", bad];
+        if legacy {
+            arguments.push("--legacy-card");
+        }
+        fails_with(&arguments, "--point: kinematics");
+    }
+    // A valid user point gives the check-point value in both modes.
+    let p = pp_hj::calculator::madgraph::check_point(125.09)
+        .momenta
+        .concat();
+    let point: Vec<String> = p.iter().map(|x| format!("{x:e}")).collect();
+    let point = point.join(",");
+    for legacy in [true, false] {
+        let mut arguments = vec!["check", "--process", "GGGHQCD^2==2", "--point", &point];
+        if legacy {
+            arguments.push("--legacy-card");
+        }
+        let text = stdout(&run(&arguments));
+        assert!(relative(matrix_element(&text, "GGGHQCD=2"), 1.1756452683972119e-3) < 1e-9);
+    }
+    // The check point needs mH < sqrt(s) = 1000 GeV (RAMBO gave NaN momenta).
+    fails_with(
+        &["check", "--process", "GGGHQCD^2==2", "--MH", "2000"],
+        "0 <= mH < 1000",
+    );
+    // Negative numbers reach the validation instead of clap's 'unexpected argument'.
+    fails_with(
+        &["check", "--process", "GGGHQCD^2==2", "--precision", "-1e-5"],
+        "precision",
+    );
+    fails_with(
+        &[
+            "form-factors",
+            "--s",
+            "4e5",
+            "--t",
+            "-1e5",
+            "--contribution",
+            "top",
+            "--tolerance",
+            "-1e-3",
+        ],
+        "tolerance",
+    );
+}
+
+#[test]
+fn snap_convention_option() {
+    // W form factors at the check point with the legacy card: the exact mass ratio and
+    // the old code's snapping (keep s and t) differ by about the relative shift of
+    // mH^2/mW^2 (1.5e-7), and the legacy mode is the old code's convention.
+    let form_factors = |extra: &[&str]| -> Vec<f64> {
+        let mut arguments = vec![
+            "form-factors",
+            "--legacy-card",
+            "--s",
+            "1.00000000000000000e+06",
+            "--t",
+            "-2.95745822106593405e+05",
+            "--contribution",
+            "w",
+            "--json",
+            "--tolerance",
+            "1e-10",
+        ];
+        arguments.extend_from_slice(extra);
+        let document: Value = serde_json::from_str(&stdout(&run(&arguments))).unwrap();
+        let entry = &document["form_factors"][0];
+        ["re", "im"]
+            .iter()
+            .flat_map(|part| entry[part].as_array().unwrap().clone())
+            .map(|x| x.as_f64().unwrap())
+            .collect()
+    };
+    let legacy = form_factors(&[]);
+    let keep_st = form_factors(&["--snap-convention", "keep-st"]);
+    let exact = form_factors(&["--snap-convention", "exact"]);
+    let scale = legacy.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let distance = |a: &[f64], b: &[f64]| {
+        a.iter()
+            .zip(b)
+            .fold(0.0_f64, |m, (x, y)| m.max((x - y).abs()))
+            / scale
+    };
+    assert!(distance(&legacy, &keep_st) < 1e-12);
+    let shift = distance(&legacy, &exact);
+    assert!(shift > 1e-10 && shift < 1e-5, "{shift}");
+    let output = run(&["terms", "--snap-convention", "sideways"]);
+    assert_eq!(output.status.code(), Some(2));
+}
+
+/// The fenced blocks of `language` in the section of README.md that starts with the
+/// heading `heading`, up to the next heading of the same or a higher level.
+fn readme_blocks(heading: &str, language: &str) -> Vec<String> {
+    let readme =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"))
+            .expect("README.md at the repository root");
+    let level = heading.chars().take_while(|&c| c == '#').count();
+    let mut blocks = Vec::new();
+    let mut inside_section = false;
+    let mut block: Option<String> = None;
+    for line in readme.lines() {
+        if let Some(text) = block.as_mut() {
+            if line == "```" {
+                blocks.push(block.take().unwrap());
+            } else {
+                text.push_str(line);
+                text.push('\n');
+            }
+            continue;
+        }
+        if line.starts_with('#') {
+            let this = line.chars().take_while(|&c| c == '#').count();
+            if line == heading {
+                inside_section = true;
+            } else if inside_section && this <= level {
+                break;
+            }
+            continue;
+        }
+        if inside_section && line == format!("```{language}") {
+            block = Some(String::new());
+        }
+    }
+    assert!(!blocks.is_empty(), "no {language} block under '{heading}'");
+    blocks
+}
+
+#[test]
+fn readme_command_line_examples_run_as_written() {
+    let directory = scratch("readme");
+    let bin = Path::new(BINARY).parent().unwrap();
+    let path = std::env::join_paths(std::iter::once(bin.to_path_buf()).chain(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()),
+    ))
+    .unwrap();
+    let mut outputs = Vec::new();
+    for (index, block) in readme_blocks("### Command line", "sh").iter().enumerate() {
+        // Each block runs as one script, its commands one after the other.
+        let script = directory.join(format!("block{index}.sh"));
+        write(&script, block);
+        let turn = exclusive();
+        let output = Command::new("sh")
+            .arg("-e")
+            .arg(&script)
+            .current_dir(&directory)
+            .env("PATH", &path)
+            .output()
+            .expect("sh runs");
+        drop(turn);
+        let text = stdout(&output);
+        println!("--- block {index}:\n{block}{text}");
+        outputs.push(text);
+    }
+    // The files the eval examples write.
+    let values: Value =
+        serde_json::from_str(&std::fs::read_to_string(directory.join("values.json")).unwrap())
+            .unwrap();
+    assert_eq!(values["points"], 2);
+    let csv = std::fs::read_to_string(directory.join("values.csv")).unwrap();
+    assert!(csv.starts_with("index,heft2,heft2_error,heft2_met,top2,"));
+    // The printed output of `pp_hj check --legacy-card`: the README's text block is the
+    // beginning of the first block's output, lines without numbers verbatim and the
+    // matrix elements to 1e-12.
+    let printed = &readme_blocks("### Command line", "text")[0];
+    let actual: Vec<&str> = outputs[0].lines().collect();
+    for (index, line) in printed.lines().enumerate() {
+        let got = actual[index];
+        if line.contains("Matrix element") {
+            let number = |l: &str| -> f64 {
+                l.rsplit('=')
+                    .next()
+                    .unwrap()
+                    .split_whitespace()
+                    .next()
+                    .unwrap()
+                    .replace('E', "e")
+                    .parse()
+                    .unwrap()
+            };
+            assert_eq!(
+                line.rsplit_once('=').unwrap().0,
+                got.rsplit_once('=').unwrap().0
+            );
+            assert!(
+                relative(number(got), number(line)) < 1e-12,
+                "{line} vs {got}"
+            );
+        } else {
+            assert_eq!(line, got);
+        }
+    }
     std::fs::remove_dir_all(&directory).unwrap();
 }
