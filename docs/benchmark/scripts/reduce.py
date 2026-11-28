@@ -24,6 +24,12 @@ baseline and the VmRSS lines of ew_engine_bench in MiB (kB / 1024).
 
 Numbers that exist only as text in a report (no raw log) are transcribed in TRANSCRIBED
 below, each with its file and line. Everything else is parsed from raw files.
+
+Code versions: the EW table numbers attributed to the merged code (integration 8a2eea1, EW engine
+of agent/ew2 at 918a020) come from the verifier's reruns on the clean 918a020 tree. The
+implementer's earlier table runs were built from working trees before the last ew2 commits; they
+are kept under the *_premerge keys (same per-row deviations, asserted; different CPU, wall time and
+memory). RUNS below records the build of every run the document uses.
 """
 
 import csv
@@ -65,16 +71,26 @@ S = WS / "SCRATCHPAD"
 EW2 = S / "work/ew2"
 VEW2 = S / "work/verify-ew2"
 SRC = {
-    # EW2 table runs (code merged in integration 8a2eea1, branch agent/ew2 918a020)
-    "table_full": EW2 / "table/final_legacy.tsv",
-    "table_full_log": EW2 / "table/final_legacy.log",
-    "table_tight": EW2 / "table/tight_legacy.tsv",
-    "table_tight_log": EW2 / "table/tight_legacy.log",
-    "table_shipped": EW2 / "table/shipped_random.tsv",
-    "table_shipped_log": EW2 / "table/shipped_random.log",
+    # EW table runs of the merged code: the verifier's reruns on the clean agent/ew2 tree at
+    # 918a020 (the EW engine merged in integration 8a2eea1), worktree wt/ew, not rebuilt for the runs.
+    "table_full": VEW2 / "table/full.tsv",
+    "table_full_log": VEW2 / "table/full.log",
+    "table_shipped": VEW2 / "table/shipped6000.tsv",
+    "table_tight": VEW2 / "table/tight2000.tsv",
+    "table_shipped_tight_log": VEW2 / "table/shipped_tight.log",  # block 0: shipped 6000, block 1: 1e-10 2000
+    # The implementer's table runs (run_tables.sh), pre-merge builds: final_legacy compiled at 03:56 UTC
+    # from the agent/ew2 working tree between 829787d (03:23) and ea8f646 (04:13), with uncommitted
+    # changes; tight_legacy compiled at 04:25 (after ea8f646, before e223ede at 04:31); shipped_random
+    # reused that build. Per-row deviations are identical to the 918a020 runs (asserted below).
+    "premerge_full": EW2 / "table/final_legacy.tsv",
+    "premerge_full_log": EW2 / "table/final_legacy.log",
+    "premerge_tight": EW2 / "table/tight_legacy.tsv",
+    "premerge_tight_log": EW2 / "table/tight_legacy.log",
+    "premerge_shipped": EW2 / "table/shipped_random.tsv",
+    "premerge_shipped_log": EW2 / "table/shipped_random.log",
     "table_superseded_log": EW2 / "table/full_legacy.log",
     "worst_rows_log": EW2 / "table/worst_rows.log",
-    # EW2 benchmarks (ew_engine_bench, run_bench.sh)
+    # EW2 benchmarks (ew_engine_bench, run_bench.sh), 05:06-05:36 UTC, after 918a020 (04:48)
     "bench_t1": EW2 / "bench/threads1.json",
     "bench_t1_log": EW2 / "bench/threads1.log",
     "bench_threads": EW2 / "bench/threads.json",
@@ -86,13 +102,13 @@ SRC = {
     "bench_shipped": EW2 / "bench/shipped.json",
     "bench_shipped_log": EW2 / "bench/shipped.log",
     "cost_study": EW2 / "bench/cost_study.summary",
+    # 03:34-03:46 UTC, uncommitted working tree between 829787d and ea8f646 (see RUNS below)
     "calibration_log": EW2 / "calibration/cal300b.log",
+    "calibration_log_previous": EW2 / "calibration/cal300.log",
     "root6_log": EW2 / "oracle/compare_shipped.log",
-    # Independent EW2 verification runs
-    "v_table_full_log": VEW2 / "table/full.log",
+    # Independent EW2 verification runs (918a020)
     "v_table_tu": VEW2 / "table/tu3000.tsv",
     "v_table_tu_log": VEW2 / "table/tu3000.log",
-    "v_shipped_tight_log": VEW2 / "table/shipped_tight.log",
     "v_soft_log": VEW2 / "table/soft_1e-12.log",
     "v_soft_tsv": VEW2 / "table/soft_1e-12.tsv",
     "v_snapcheck": VEW2 / "probe_snapcheck2.log",
@@ -109,7 +125,10 @@ SRC = {
     "MadFKS/sampling_points/processed_v3_fm_grid_30k.dat",
     # Core, HEFT and top loop
     "core_tests": S / "work/core/alltests3.log",
+    # perf1: compiled 03:32 UTC from the agent/core2 working tree, before c7aae52 (03:40)
     "core2_perf": S / "work/core2/perf1.log",
+    # the CORE2 verifier's two runs of the same test at c7aae52, clean tree (04:14 UTC)
+    "core2_perf_verifier": S / "work/verify-core2/perf.log",
     "core2_stab": S / "work/core2/stabfull.log",
     "core2_all3": S / "work/core2/all3.log",
     "toploop_integ": S / "work/toploop/integ.log",
@@ -174,6 +193,72 @@ TRANSCRIBED = {
     "old_kernel_rss_gb_hi": {"value": 4, "source": f"{OLDC}/README.md:374-375"},
 }
 
+# ---------------------------------------------------------------------------------------------
+# The runs behind the numbers and the code each was built from. Times (UTC, 2026-11-28) are read
+# from the logs: the first and last `uptime` line, or else the log's modification time minus the
+# test's "finished in" duration. The code statements come from the branch reflogs and commit times
+# (`git reflog --date=iso agent/ew2`, `agent/core2`), the cargo lines of the logs ("Compiling" =
+# rebuilt for the run) and the verification reports; see SOURCES.md.
+# ---------------------------------------------------------------------------------------------
+RUNS = [
+    {"id": "full", "logs": ["table_full_log"],
+     "run": "EW, all 29,175 rows, legacy banks, 12 threads (verifier)",
+     "used": "headline EW CPU, wall clock and memory; every engine-CPU table and figure; validation",
+     "code": "agent/ew2 at 918a020, clean tree: the EW engine merged in 8a2eea1"},
+    {"id": "shipped_tight", "logs": ["table_shipped_tight_log"],
+     "run": "EW, 6000 random rows with the shipped bank; 2000 random rows at tolerance 10⁻¹⁰, 14 threads (verifier)",
+     "used": "shipped-bank CPU and memory; tolerance 10⁻¹⁰ on the table; validation",
+     "code": "918a020, as above"},
+    {"id": "verifier_other", "logs": ["v_soft_log", "v_cal100", "v_table_tu_log"],
+     "run": "EW, 18 hardest soft rows at 10⁻¹²; 100-row calibration; rows 0–2999 with KeepTU (verifier)",
+     "used": "Sections 3.3–3.5",
+     "code": "918a020, as above"},
+    {"id": "premerge_full", "logs": ["premerge_full_log"],
+     "run": "EW, all 29,175 rows, legacy banks, 14 threads (implementer, final_legacy)",
+     "used": "conservative pre-merge CPU figure; pre-merge rows of the thread and memory tables",
+     "code": "compiled at 03:56 from the agent/ew2 working tree between 829787d (03:23) and ea8f646 (04:13), "
+             "with uncommitted changes; without the windowed source search (ea8f646) and the per-point task "
+             "scheduling (e223ede, 04:31)"},
+    {"id": "premerge_tight_shipped", "logs": ["premerge_tight_log", "premerge_shipped_log"],
+     "run": "EW, the same 2000 rows at 10⁻¹⁰ and 6000 shipped-bank rows, 14 threads (implementer)",
+     "used": "pre-merge comparison only",
+     "code": "compiled at 04:25 from the working tree after ea8f646, before e223ede (04:31); "
+             "the shipped run reused this build"},
+    {"id": "bench", "logs": ["bench_t1_log", "bench_threads_log", "bench_tol_log", "bench_shipped_log"],
+     "run": "EW engine benchmark (ew_engine_bench): 400 rows on 1, 4, 16 threads; 1500 rows at three tolerances "
+            "and with the shipped bank",
+     "used": "thread scaling, tolerance cost, one-thread wall over CPU",
+     "code": "after 918a020 (04:48); the build time is not logged; the verifier reproduced the 1- and 16-thread "
+             "figures at 918a020 within 3 %"},
+    {"id": "worst", "logs": ["worst_rows_log"],
+     "run": "EW worst-row check against a 24-digit reference",
+     "used": "Section 3.3",
+     "code": "after 918a020, not rebuilt for the run"},
+    {"id": "root6", "logs": ["root6_log"],
+     "run": "EW, nine new points in the root-6 chamber against 18 old-code runs",
+     "used": "Section 3.3",
+     "code": "working tree after ea8f646, before 918a020; not rebuilt for the run"},
+    {"id": "cal", "logs": ["calibration_log"],
+     "run": "EW error-estimate calibration, 300 rows × 2 bosons (cal300b)",
+     "used": "Section 3.5",
+     "code": "uncommitted working tree between 829787d and ea8f646, which committed the 22/20-digit reference "
+             "fallback; this log already reports 0 reference failures (the run just before it, cal300, "
+             "skipped 83 of 600 points)"},
+    {"id": "perf1", "logs": ["core2_perf"],
+     "run": "HEFT + top loop through the matrix-element layer, 29,175 points (perf1)",
+     "used": "top-loop CPU per point",
+     "code": "compiled at 03:32 from the agent/core2 working tree after 32332df (03:17), before c7aae52 (03:40, "
+             "terms evaluated once, only re-requested points re-evaluated)"},
+    {"id": "perf_verifier", "logs": ["core2_perf_verifier"],
+     "run": "the same test, run twice by the CORE2 verifier",
+     "used": "top-loop CPU at c7aae52 (comparison)",
+     "code": "agent/core2 at c7aae52, clean tree (the top loop merged before 8a2eea1)"},
+    {"id": "stab", "logs": ["core2_stab"],
+     "run": "top loop over the 29,175 points against 512-bit MPFR (stabfull)",
+     "used": "top-loop accuracy, rescue rates and wall time per point",
+     "code": "compiled at 03:41 from the agent/core2 working tree, right after c7aae52 (03:40:50)"},
+]
+
 
 # ---------------------------------------------------------------------------------------------
 # Helpers
@@ -215,10 +300,46 @@ def num(pattern, string, cast=float, group=1, flags=0):
     return cast(m.group(group))
 
 
-def parse_table_log(path):
-    """Header and summary lines printed by tests/ew_table.rs."""
+UPTIME = re.compile(r"^\s*(\d\d:\d\d:\d\d) up .*load average: ([0-9.]+), ([0-9.]+), ([0-9.]+)$", re.M)
+
+
+def log_blocks(t):
+    """Split a log of several cargo runs (run_tables.sh style: uptime, cargo, uptime, ...) into
+    one text per run, each from the uptime line before its "Finished" line to the one after it."""
+    lines = t.splitlines()
+    ups = [i for i, line in enumerate(lines) if UPTIME.match(line)]
+    fins = [i for i, line in enumerate(lines) if "Finished `release`" in line]
+    if not fins:
+        return [t]
+    blocks = []
+    for f in fins:
+        start = max([u for u in ups if u < f], default=0)
+        end = min([u for u in ups if u > f], default=len(lines) - 1)
+        blocks.append("\n".join(lines[start:end + 1]))
+    return blocks
+
+
+def run_window(path):
+    """(start, end) as HH:MM UTC: first and last uptime line, or the modification time minus the
+    duration cargo test reports ("finished in N s")."""
+    t = text(path)
+    times = UPTIME.findall(t)
+    if times:
+        return times[0][0][:5], times[-1][0][:5]
+    import datetime
+    end = datetime.datetime.fromtimestamp(Path(path).stat().st_mtime, datetime.timezone.utc)
+    dur = max(float(x) for x in re.findall(r"finished in ([0-9.]+)s", t))
+    start = end - datetime.timedelta(seconds=dur)
+    return start.strftime("%H:%M"), end.strftime("%H:%M")
+
+
+def parse_table_log(path, block=None):
+    """Header and summary lines printed by tests/ew_table.rs (one block of a multi-run log if given)."""
     t = text(path)
     out = {"source": rel(path)}
+    if block is not None:
+        t = log_blocks(t)[block]
+        out["source"] += f" (run {block + 1})"
     m = re.search(r"bank (\w+), (\d+) rows, threads (\d+) \(effective (\d+)\), tolerance ([0-9.e+-]+); "
                   r"load ([0-9.]+) s wall, ([0-9.]+) s CPU", t)
     if m:
@@ -235,6 +356,7 @@ def parse_table_log(path):
     out.update(rows=int(m.group(1)), wall_s=float(m.group(2)), process_cpu_s=float(m.group(3)),
                cpu_per_row=float(m.group(4)), wall_per_row=float(m.group(5)), peak_mb=int(m.group(6)))
     out["peak_mib"] = out["peak_mb"] * MIB_PER_MB  # the log prints VmHWM / 1e6
+    out["cores_busy"] = out["process_cpu_s"] / out["wall_s"]
     m = re.search(r"engine CPU per row \(W\+Z\): median ([0-9.]+), mean ([0-9.]+), 90% ([0-9.]+), "
                   r"99% ([0-9.]+), max ([0-9.]+)", t)
     out["engine_cpu"] = dict(zip(("median", "mean", "p90", "p99", "max"), map(float, m.groups())))
@@ -270,6 +392,7 @@ def parse_bench_blocks(path):
         m = re.search(r"batch ([0-9.]+) s wall, ([0-9.]+) s process CPU: ([0-9.]+) wall-s and ([0-9.]+) core-s per point", chunk)
         b.update(wall_s=float(m.group(1)), process_cpu_s=float(m.group(2)),
                  wall_per_point=float(m.group(3)), core_s_per_point=float(m.group(4)))
+        b["cores_busy"] = b["process_cpu_s"] / b["wall_s"]
         m = re.search(r"engine CPU per point: median ([0-9.]+), mean ([0-9.]+), 90% ([0-9.]+), 99% ([0-9.]+), max ([0-9.]+)", chunk)
         b["engine_cpu"] = dict(zip(("median", "mean", "p90", "p99", "max"), map(float, m.groups())))
         m = re.search(r"stages per point \(CPU s\): selection ([0-9.e+-]+), conversion ([0-9.e+-]+), "
@@ -360,6 +483,14 @@ def main():
     N = {"provenance": {k: rel(v) for k, v in SRC.items()},
          "transcribed": {k: v for k, v in TRANSCRIBED.items()}}
 
+    # ----------------------------------------------------------------- runs and their code
+    N["runs"] = []
+    for r_ in RUNS:
+        windows = [run_window(SRC[k]) for k in r_["logs"]]
+        N["runs"].append({**{k: v for k, v in r_.items() if k != "logs"},
+                          "logs": [rel(SRC[k]) for k in r_["logs"]],
+                          "start": min(w[0] for w in windows), "end": max(w[1] for w in windows)})
+
     # ----------------------------------------------------------------- EW table runs
     full_rows = read_tsv(SRC["table_full"])
     full_log = parse_table_log(SRC["table_full_log"])
@@ -370,6 +501,32 @@ def main():
     assert abs(d["median"] - full_log["deviation"]["median"]) <= 0.01 * full_log["deviation"]["median"]
     assert abs(d["max"] - full_log["deviation"]["max"]) <= 0.01 * full_log["deviation"]["max"]
     assert abs(c["median"] - full_log["engine_cpu"]["median"]) < 1e-3
+    # the pre-merge run of the same rows: identical per-row deviations, different CPU
+    pm_rows = read_tsv(SRC["premerge_full"])
+    pm_log = parse_table_log(SRC["premerge_full_log"])
+    assert [r["row"] for r in pm_rows] == [r["row"] for r in full_rows]
+    assert all(a["deviation"] == b["deviation"] for a, b in zip(pm_rows, full_rows))
+    _, pm_cpu = tsv_stats(pm_rows)
+    assert abs(describe(pm_cpu)["median"] - pm_log["engine_cpu"]["median"]) < 1e-3
+    # Chunk model of the pre-merge scheduling (EwEngine::evaluate before e223ede: batches cut into
+    # chunks of 8 points per thread, the next chunk starting when the slowest point of the previous
+    # one is done; MatrixElement asks the W and the Z provider one after the other): each chunk
+    # lasts at least max(slowest row's engine CPU, the chunk's engine CPU / threads).
+    pm_threads = pm_log["threads"]
+    chunk = max(8 * pm_threads, 16)
+    by_row_pm = sorted(pm_rows, key=lambda r: int(r["row"]))
+    chunk_wall = 0.0
+    for col in ("cpu_w", "cpu_z"):
+        for i in range(0, len(by_row_pm), chunk):
+            ch = [float(r[col]) for r in by_row_pm[i:i + chunk]]
+            chunk_wall += max(max(ch), sum(ch) / pm_threads)
+    N["ew_table_full_premerge"] = {
+        "log": pm_log, "engine_cpu": describe(pm_cpu), "engine_cpu_sum_s": sum(pm_cpu),
+        "process_over_engine": pm_log["process_cpu_s"] / sum(pm_cpu),
+        "deviations_identical": True,
+        "chunk_rows": chunk, "chunk_model_wall_s": chunk_wall, "balanced_wall_s": sum(pm_cpu) / pm_threads,
+        "rows_over_10s": sum(1 for x in pm_cpu if x > 10.0),
+    }
     n = len(full_rows)
     esc_rows = sum(1 for r in full_rows if int(r["escalations"]) > 0)
     proj2 = sum(1 for r in full_rows if r["projections"] == "2")
@@ -440,21 +597,28 @@ def main():
 
     # tight and shipped runs
     tight_rows = read_tsv(SRC["table_tight"])
-    tight_log = parse_table_log(SRC["table_tight_log"])
+    tight_log = parse_table_log(SRC["table_shipped_tight_log"], block=1)
+    assert tight_log["bank"] == "legacy" and tight_log["tolerance"] == 1e-10 and tight_log["rows"] == 2000
     tdev, tcpu = tsv_stats(tight_rows)
     N["ew_table_tight"] = {"log": tight_log, "deviation": describe(tdev), "engine_cpu": describe(tcpu),
                            "unmet_rows": [int(r["row"]) for r in tight_rows if r["met"] != "1"],
                            "unmet_s_minus_mh2": [float(r["s"]) - MH * MH for r in tight_rows if r["met"] != "1"]}
     ship_rows = read_tsv(SRC["table_shipped"])
-    ship_log = parse_table_log(SRC["table_shipped_log"])
+    ship_log = parse_table_log(SRC["table_shipped_tight_log"], block=0)
+    assert ship_log["bank"] == "shipped" and ship_log["rows"] == 6000
     sdev, scpu = tsv_stats(ship_rows)
     N["ew_table_shipped"] = {"log": ship_log, "deviation": describe(sdev), "engine_cpu": describe(scpu),
                              "unmet": sum(1 for r in ship_rows if r["met"] != "1")}
+    for key, tsv_key, log_key, rows_now in (("ew_table_tight_premerge", "premerge_tight", "premerge_tight_log", tight_rows),
+                                            ("ew_table_shipped_premerge", "premerge_shipped", "premerge_shipped_log", ship_rows)):
+        rows_pm = read_tsv(SRC[tsv_key])
+        assert sorted((r["row"], r["deviation"], r["met"]) for r in rows_pm) == \
+            sorted((r["row"], r["deviation"], r["met"]) for r in rows_now), key
+        N[key] = {"log": parse_table_log(SRC[log_key]), "deviations_identical": True}
     N["ew_table_superseded"] = parse_table_log_lenient(SRC["table_superseded_log"])
     N["ew_table_superseded"]["peak_gib"] = N["ew_table_superseded"]["peak_mb"] * 1e6 / 2 ** 30
 
     # verifier runs
-    N["v_table_full"] = parse_table_log(SRC["v_table_full_log"])
     tu_rows = read_tsv(SRC["v_table_tu"])
     tu_log = parse_table_log_lenient(SRC["v_table_tu_log"])
     tudev, tucpu = tsv_stats(tu_rows)
@@ -466,9 +630,6 @@ def main():
                        "worst_row": int(max(tu_rows, key=lambda r: float(r["deviation"]))["row"]),
                        "keepst_same_rows": describe(st3000),
                        "keepst_same_rows_above_1e-5": sum(1 for x in st3000 if x > 1e-5)}
-    vt = text(SRC["v_shipped_tight_log"])
-    N["v_shipped_tight_text_rows"] = re.findall(r"evaluated (\d+) rows in ([0-9.]+) s wall, ([0-9.]+) s process CPU \(([0-9.]+) CPU-s", vt)
-    N["v_shipped"] = parse_table_log(SRC["v_shipped_tight_log"])  # first block: shipped 6000 rows
     snap = text(SRC["v_snapcheck"])
     snaps = re.findall(r"row (\d+) (W legacy|W default|Z): KeepTU vs unsnapped Gram ([0-9.e+-]+); KeepST vs unsnapped "
                        r"Gram ([0-9.e+-]+); estimates ([0-9.e+-]+)[^;]*; unsnapped rung (\w+) cpu ([0-9.]+)s", snap)
@@ -624,6 +785,8 @@ def main():
     N["bench"]["tol8_over_tol6"] = btol[1]["process_cpu_s"] / btol[0]["process_cpu_s"]
     N["bench"]["tol10_over_tol6"] = btol[2]["process_cpu_s"] / btol[0]["process_cpu_s"]
     N["ew_table_tight"]["over_full"] = tight_log["cpu_per_row"] / full_log["cpu_per_row"]
+    N["ew_table_tight_premerge"]["over_full"] = (N["ew_table_tight_premerge"]["log"]["cpu_per_row"]
+                                                 / pm_log["cpu_per_row"])
     cs = text(SRC["cost_study"])
     N["cost_study"] = {
         "transports": num(r"(\d+) transports", cs, int),
@@ -641,6 +804,9 @@ def main():
                          "true_max": float(b[4]), "ratio_median": float(b[5]), "ratio_p99": float(b[7]),
                          "ratio_max": float(b[8])} for b in blocks]
     N["calibration_reference_failed"] = num(r"reference failed at (\d+) of (\d+)", cal, int)
+    # the run just before cal300b (cal300) printed no failure count and skipped points instead
+    N["calibration_previous_skipped"] = num(r"tolerance 1e-6: \d+ points \((\d+) skipped",
+                                            text(SRC["calibration_log_previous"]), int)
     c100 = text(SRC["v_cal100"])
     N["v_calibration"] = re.findall(r"true / estimate: median ([0-9.e+-]+), 90% ([0-9.e+-]+), 99% ([0-9.e+-]+), "
                                     r"max ([0-9.e+-]+)", c100)
@@ -661,6 +827,23 @@ def main():
                   "t10_max_component": max(v["max_component"] for v in r6vals if v["s"] == 1e6 and v["t"] == -10.0),
                   "collinear_max_component": max(v["max_component"] for v in r6vals if v["s"] == 4e6),
                   "all_max": max(v["max_component"] for v in r6vals)}
+    # the points with a precise pp_hj reference, per boson: pp_hj's production value and the old code
+    # against that reference (largest relative component, and pp_hj's Gram-norm distance)
+    prec = re.findall(r"s=([0-9.e+-]+) t=([0-9.e+-]+) (W|Z): max \|value/old - 1\| = ([0-9.e+-]+);[^\n]*\n"
+                      r"(?:test [^\n]*running for over[^\n]*\n)?"  # cargo's progress line may intervene
+                      r"\s+precise pp_hj \(estimate [0-9.e+-]+\): pp_hj vs precise: Gram norm ([0-9.e+-]+), "
+                      r"largest component ([0-9.e+-]+); old code vs precise: largest component ([0-9.e+-]+)", r6)
+    names = {1.6e4: "soft", 4e6: "collinear"}
+    N["root6"]["precise"] = {}
+    for s_, t_, boson, vs_old, gram, ours, old_ in prec:
+        N["root6"]["precise"].setdefault(names[float(s_)], {})[boson] = {
+            "vs_old": float(vs_old), "ours_gram": float(gram), "ours_component": float(ours),
+            "old_component": float(old_)}
+    assert sorted(N["root6"]["precise"]) == ["collinear", "soft"]
+    assert all(sorted(v) == ["W", "Z"] for v in N["root6"]["precise"].values())
+    col = N["root6"]["precise"]["collinear"]
+    N["root6"]["collinear_old_over_ours"] = [min(col[b]["old_component"] / col[b]["ours_component"] for b in "WZ"),
+                                             max(col[b]["old_component"] / col[b]["ours_component"] for b in "WZ")]
     vo = text(SRC["v_oracle"])
     vpts = re.findall(r"(q\d) (w|z) \(s=([0-9.e+-]+), t=([0-9.e+-]+)\): max component \|ours/old-1\| ([0-9.e+-]+), "
                       r"Gram ([0-9.e+-]+)", vo)
@@ -855,6 +1038,12 @@ def main():
     }
     for k in ("t1", "t16", "t16_min"):
         N["toploop_perf"][f"peak_mib_{k}"] = N["toploop_perf"][f"peak_kb_{k}"] / 1024
+    pv = text(SRC["core2_perf_verifier"])
+    N["toploop_perf_verifier"] = {
+        "t1_cpu_us": [float(x) for x in re.findall(r"threads 1: median wall [0-9.]+ us/point, median CPU ([0-9.]+) core-us/point", pv)],
+        "load": [float(x) for x in re.findall(r"load average before: ([0-9.]+)", pv)],
+    }
+    assert len(N["toploop_perf_verifier"]["t1_cpu_us"]) == 2
     sb = text(SRC["core2_stab"])
     N["toploop_stab"] = {
         "default_median": num(r"default options \(tolerance 1e-10\): true error median ([0-9.e+-]+)", sb),
@@ -920,29 +1109,48 @@ def main():
     old_s = N["old"]["wz_weighted"]["syscall"]
     top_p = N["old"]["top_weighted"]["persistent"]
     top_s = N["old"]["top_weighted"]["syscall"]
+    # EW: process CPU per row of the full table, merged code (918a020 rerun); the pre-merge run is
+    # kept as a conservative figure.
     new_ew = full_log["cpu_per_row"]
+    new_ew_pm = pm_log["cpu_per_row"]
     # top loop: CPU of HEFT + top loop through the matrix-element layer (median of three runs, one thread).
     # The provider-alone figure is a single wall-clock run and is reported separately.
     new_top = N["toploop_perf"]["t1_cpu_us"] * 1e-6
     grow = N["old"]["comparisons"]["hj1l_grow"]["sum_ratio"]
+    # the W+Z persistent baseline is the ageing kernel as the old code runs it (no ClearSystemCache[]);
+    # on 160 common bulk evaluations it is this much slower in total than a cleared kernel
+    clear = N["old"]["comparisons"]["clear_cache"]["bulk_per_clearcache"]["sum_ratio"]
+    t1_ratio = N["bench"]["t1_wall_over_cpu"]
     N["headline"] = {
         "old_ew_persistent": old_p["cpu_s"], "old_ew_persistent_se": old_p["bootstrap"]["cpu_s"]["se"],
         "old_ew_syscall": old_s["cpu_s"], "old_ew_syscall_se": old_s["bootstrap"]["cpu_s"]["se"],
         "old_ew_persistent_wall": old_p["wall_s"], "old_ew_persistent_wall_se": old_p["bootstrap"]["wall_s"]["se"],
         "old_top_persistent": top_p["cpu_s"], "old_top_persistent_se": top_p["bootstrap"]["cpu_s"]["se"],
         "old_top_syscall": top_s["cpu_s"], "old_top_syscall_se": top_s["bootstrap"]["cpu_s"]["se"],
-        "new_ew_full": new_ew, "new_ew_full_verifier": N["v_table_full"]["cpu_per_row"],
-        "new_ew_shipped": ship_log["cpu_per_row"], "new_ew_t1": b1[0]["core_s_per_point"],
+        "old_ew_clearcache_ratio": clear,
+        "old_ew_persistent_cleared_estimate": old_p["cpu_s"] / clear,
+        "new_ew_full": new_ew, "new_ew_full_premerge": new_ew_pm,
+        "new_ew_full_threads": full_log["threads"], "new_ew_full_premerge_threads": pm_log["threads"],
+        "new_ew_shipped": ship_log["cpu_per_row"],
+        "new_ew_shipped_premerge": N["ew_table_shipped_premerge"]["log"]["cpu_per_row"],
+        "new_ew_t1": b1[0]["core_s_per_point"],
         "new_ew_t1_wall": b1[0]["wall_per_point"],
-        # one-core estimate for a table-representative point: the full-table process CPU per row
-        # (the one-thread bench sample of 400 rows contains none of the expensive tail)
-        "new_ew_one_core_estimate": new_ew,
+        # one-core wall-clock estimate for a table-representative point: the full-table process CPU per
+        # row times the wall-over-CPU excess of the one-thread run (the one-thread bench sample of 400
+        # rows contains none of the expensive tail, so its own per-point figure is not used)
+        "new_ew_one_core_estimate": new_ew * t1_ratio,
+        "new_ew_one_core_estimate_premerge": new_ew_pm * t1_ratio,
         "new_top": new_top,
         "new_top_provider_wall": N["toploop_perf"]["provider_alone_us"] * 1e-6,
         "speedup_ew_persistent": old_p["cpu_s"] / new_ew,
         "speedup_ew_syscall": old_s["cpu_s"] / new_ew,
+        "speedup_ew_persistent_premerge": old_p["cpu_s"] / new_ew_pm,
+        "speedup_ew_syscall_premerge": old_s["cpu_s"] / new_ew_pm,
         "speedup_ew_persistent_shipped": old_p["cpu_s"] / ship_log["cpu_per_row"],
+        "speedup_ew_syscall_shipped": old_s["cpu_s"] / ship_log["cpu_per_row"],
+        "speedup_ew_persistent_cleared_estimate": old_p["cpu_s"] / clear / new_ew,
         "speedup_top_persistent": top_p["cpu_s"] / new_top,
+        "speedup_top_syscall": top_s["cpu_s"] / new_top,
         "old_sum_persistent": old_p["cpu_s"] + top_p["cpu_s"],
         "new_sum": new_ew + new_top,
         # old top loop with the grid growing as in the old production: at least 2.5 times cheaper
@@ -955,13 +1163,15 @@ def main():
     N["headline"]["speedup_top_grow"] = N["headline"]["old_top_persistent_grow"] / new_top
 
     # ----------------------------------------------------------------- ranges over all new-code runs
-    logs = [full_log, tight_log, ship_log, N["v_table_full"], N["v_shipped"]]
+    logs = [full_log, tight_log, ship_log, pm_log, N["ew_table_tight_premerge"]["log"],
+            N["ew_table_shipped_premerge"]["log"]]
     blocks_all = [b1[0], bt[0], bt[1], btol[0], btol[1], btol[2], bsh[0]]
-    loads = []
-    for lg in logs:
-        loads += lg.get("load_1min_range", [])
-    for ls in N["bench"]["load_1min"].values():
-        loads += ls
+    # 1-minute load in every uptime line of the pp_hj EW logs that numbers are taken from
+    load_logs = ["table_full_log", "table_shipped_tight_log", "premerge_full_log", "premerge_tight_log",
+                 "premerge_shipped_log", "bench_t1_log", "bench_threads_log", "bench_tol_log", "bench_shipped_log",
+                 "v_soft_log", "v_table_tu_log", "v_cal100"]
+    loads = [float(m[1]) for k in load_logs for m in UPTIME.findall(text(SRC[k]))]
+    N["load_logs"] = [rel(SRC[k]) for k in load_logs]
     proj = [lg["projection_wall_s"] for lg in logs] + [b["projection_build_s"] for b in blocks_all
                                                          if b.get("projection_build_s", 0) > 1]
     systems = [lg["systems_wall_s"] for lg in logs] + [b["systems_wall_s"] for b in blocks_all]
