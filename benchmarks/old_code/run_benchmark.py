@@ -579,6 +579,12 @@ class Runner:
                 status, reason, values = "malformed", f"values: {check}", None
         elif status == "aborted":
             status = "error"
+        # The kernel records no error text when TimeConstrained stops a request or the request ends without
+        # form factors; name the reason as system-call mode does.
+        if status == "timeout" and not reason:
+            reason = f"time limit {self.args.timeout} s"
+        elif status == "incomplete" and not reason:
+            reason = "the request ended before the form factors were computed"
         if status != "ok":
             values = None
         return {
