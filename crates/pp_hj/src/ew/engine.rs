@@ -153,7 +153,9 @@ pub const CLOSURE_ROUNDING: f64 = 64.0 * f64::EPSILON / 2.0;
 ///   working precision and largest Taylor order for each accepted or rejected chart; one
 ///   that fails counts its whole step allowance at the rung's precision and order (one
 ///   that fails before its first chart, on a singular point of the path, only its
-///   preparation);
+///   preparation). Its step allowance is what the remaining work pays for at RustFlow's
+///   first MPFR precision, so that a transport ends within the remaining work unless it
+///   refines its precision beyond that;
 /// * a checked transport counts [`CHECKED_TRANSPORT_WORK`] plus [`CHECKED_STEP_WORK`]
 ///   per accepted or rejected step of its final profile; one that fails counts its whole
 ///   step allowance for each candidate it may try;
@@ -163,9 +165,10 @@ pub const CLOSURE_ROUNDING: f64 = 64.0 * f64::EPSILON / 2.0;
 pub type WorkUnits = u64;
 
 /// Default of [`EngineOptions::work_budget`]: 15,000 units, about 3 core-minutes. On
-/// the old Monte Carlo table a point (one boson) needs a median of about 30 units; the
-/// hardest rows the engine serves, soft ones with `(s - mH^2) / s` near `1e-6`, need up
-/// to 4,700 units (56 CPU-s) to meet `1e-6` with the legacy banks.
+/// the old Monte Carlo table (legacy banks, tolerance `1e-6`) a row needs a median of 30
+/// units for W and Z together and 74 at the 99th percentile; the hardest rows the engine
+/// serves, soft ones with `(s - mH^2) / s` near `1e-6`, need up to 4,700 units (56 CPU-s)
+/// per point, and the dearest point of the region scan 11,400.
 pub const DEFAULT_WORK_BUDGET: WorkUnits = 15_000;
 
 /// [`WorkUnits`] of the preparation of one kernel transport (the segment, its singular
@@ -244,7 +247,8 @@ pub fn chart_work(bits: u32, order: usize) -> WorkUnits {
 /// Inside the region a point can still fail when the bank has no source near it (for
 /// example within `1e-12` of the non-planar branch surface `4 - b + s = 0` of a crossing).
 /// Points near the soft edge are expensive: at `x < 1e-5` a point takes 3,000 to 9,000
-/// work units (40 to 150 CPU-s), against a median of about 30 units on the old table.
+/// work units (40 to 150 CPU-s), against a median of about 15 units per point on the old
+/// table.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SupportedRegion {
     /// Smallest admitted `x = (s - mH^2) / s`.
@@ -1345,9 +1349,15 @@ fn requested_bits(settings: &KernelSettings) -> u32 {
     if local <= DOUBLE_DOUBLE_DIGITS {
         106
     } else {
-        let digits = (local + 8).max(40);
-        (digits * 3322 + 999) / 1000 + 16
+        mpfr_bits(settings)
     }
+}
+
+/// Working bits of RustFlow's first MPFR arithmetic for `settings`, which a
+/// double-double transport falls back to when it lacks precision.
+fn mpfr_bits(settings: &KernelSettings) -> u32 {
+    let digits = (settings.digits + settings.guard_digits + 8).max(40);
+    (digits * 3322 + 999) / 1000 + 16
 }
 
 /// [`WorkUnits`] of one kernel transport given `allowance` steps at `chart` units each
@@ -1950,10 +1960,13 @@ impl EwEngine {
         // need even more steps: they are skipped.
         let mut limit_cost = f64::INFINITY;
         let chart = chart_work(requested_bits(settings), settings.series_order);
+        // A transport is counted at the precision it ends with: its steps are limited so
+        // that even in RustFlow's MPFR fallback they stay within the remaining work.
+        let fallback_chart = chart_work(mpfr_bits(settings), settings.series_order);
         for candidate in &candidates {
             let label = approximate(&candidate.info.point);
             // The steps the remaining work allows, at most the rung's own limit.
-            let allowance = (meter.remaining().saturating_sub(TRANSPORT_WORK) / chart)
+            let allowance = (meter.remaining().saturating_sub(TRANSPORT_WORK) / fallback_chart)
                 .min(settings.max_steps as WorkUnits);
             if budget.expired() || allowance == 0 {
                 failure.expired = true;

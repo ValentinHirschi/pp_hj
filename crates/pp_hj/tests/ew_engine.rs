@@ -1560,12 +1560,13 @@ fn failed_points_report_their_cost() {
     let mw2 = MW_DEFAULT * MW_DEFAULT;
     let (s, t) = (5.1e5, -1.7e5);
     let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mw2, 0.0).unwrap();
-    // Three work units: one chart per transport, not enough for this point.
+    // Fifty work units: one chart per transport (the allowance is priced at RustFlow's
+    // MPFR fallback, 45 units a chart), not enough for this point.
     let starved = EwEngine::new(
         Arc::new(shipped_bank()),
         EngineOptions {
             threads: threads(),
-            work_budget: 3,
+            work_budget: 50,
             ..EngineOptions::default()
         },
     )
@@ -1576,7 +1577,7 @@ fn failed_points_report_their_cost() {
         .pop()
         .unwrap();
     println!(
-        "work budget 3: {:.3} CPU-s, {} work units, {:?}",
+        "work budget 50: {:.3} CPU-s, {} work units, {:?}",
         outcome.cpu_seconds(),
         outcome.work,
         outcome.result.as_ref().map(|e| e.relative_error())
