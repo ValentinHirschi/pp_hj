@@ -7,22 +7,30 @@
 //! only on the mathematics of the canonical systems: a file states the family and the
 //! family's mathematical fingerprint, and stores every number as an exact binary rational.
 //!
+//! * [`default_banks`] assembles the bank every computation should use: explicit paths,
+//!   then every `*.pphj` file of `$PP_HJ_CACHE_DIR`, then the shipped bank embedded in
+//!   the library (cargo feature `embedded-bank`, on by default).
 //! * [`PointBank`] is the in-memory store. It implements
-//!   [`BoundarySource`](crate::ew::BoundarySource), answers concurrent nearest queries
-//!   through an `f64` k-d tree per kinematic [`Chamber`] with an exact rational final
-//!   ranking, and accepts concurrent inserts.
-//! * [`PointBank::load`], [`PointBank::save`] and [`PointBank::append`] read and write the
-//!   on-disk format, which is specified in `docs/cache-format.md`. Loading is lazy: only
-//!   the index is read, record payloads are fetched and verified when a query returns them.
+//!   [`BoundarySource`](crate::ew::BoundarySource), answers concurrent searches through an
+//!   `f64` k-d tree per kinematic [`Chamber`] and value of `b` with an exact rational final
+//!   ranking ([`SourceQuery`], [`Ranking`]; the trait method ranks by mass ratio first),
+//!   and accepts concurrent inserts.
+//! * [`PointBank::load`], [`PointBank::save`], [`PointBank::append`] and
+//!   [`PointBank::compact_file`] read and write the on-disk format, which is specified in
+//!   `docs/cache-format.md`; advisory file locks let several processes share a file.
+//!   Loading is lazy: only the index is read, record payloads are fetched and verified
+//!   when a query returns them. Banks can also be loaded from memory
+//!   ([`PointBank::load_bytes`], [`PointBank::load_shared`], [`PointBank::load_static`]).
 //! * [`legacy`] parses the boundary grid of the old Mathematica implementation and converts
 //!   it into bank records.
 //! * [`thin`] selects a subset of a bank by farthest-point sampling of complete crossing
 //!   groups, which is how the bank shipped in `data/cache` is produced.
+//! * [`manifest`] describes and verifies downloadable banks (the full legacy cache).
 //! * [`json`] converts to and from the JSON seed bundle of `data/seeds`.
 //!
 //! # What a record is
 //!
-//! A record is a [`BoundaryRecord`](crate::ew::BoundaryRecord): the `5 x N` complex
+//! A record is a [`BoundaryRecord`]: the `5 x N` complex
 //! epsilon coefficients of all masters of one family at one exact rational point
 //! `(s, t, b)`, the sheet of every registered square root, absolute error estimates and
 //! a count of verified digits. Two records are *at the same point* when their coordinates

@@ -29,7 +29,7 @@
 //! # Conversion
 //!
 //! [`legacy_record`] turns one parsed file into a
-//! [`BoundaryRecord`](crate::ew::BoundaryRecord):
+//! [`BoundaryRecord`]:
 //!
 //! * values are rounded to the binary grid `2^-q` with
 //!   `q = guard_bits - floor(log2(delta))`, i.e. [`LegacyOptions::guard_bits`] (default

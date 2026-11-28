@@ -7,7 +7,7 @@
 //! floating-point number it came from. Coordinates are exact rationals written `"a/b"`.
 //!
 //! A bundle record carries fields that a
-//! [`BoundaryRecord`](crate::ew::BoundaryRecord) has no place for: `label`, `mass`,
+//! [`BoundaryRecord`] has no place for: `label`, `mass`,
 //! `permutation`, `origin_identity` and the pair `verified_digits`,
 //! `input_verified_digits`. On import they are appended to the provenance text as
 //! ` [seed-bundle key=value; ...]`, and on export a provenance text with that suffix
