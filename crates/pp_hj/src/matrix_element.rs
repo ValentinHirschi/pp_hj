@@ -92,6 +92,19 @@
 //! `rounding_c` is the binary64 rounding of the helicity coefficients (in particular the
 //! cancellation of the suppressed class described above).
 //!
+//! The flags are honest, but some per-helicity misses cannot be cured by escalation. At
+//! collinear points (`|u/s|` or `|t/s|` below about `1e-8`) the configurations of the
+//! classes `l1 = l4 = -l2` (`+-+`, `-+-`) and `l2 = l4 = -l1` (`-++`, `+--`) are carried
+//! by a form factor (`F2` or `F3`) that is suppressed there, while the top-loop provider
+//! controls a tolerance on the helicity-summed Gram norm: it stops at its tolerance
+//! floor (`1e-15` in double-double) with that suppressed form factor still off by `1e-5`
+//! to `0.5` relative to itself, and is never asked for MPFR. Such points stay flagged
+//! ([`DetailedEvaluation::target_met`], no underestimates were found). Measured on 4,000
+//! random points at target `1e-5`: 139 of the 263 flagged `+-+` terms and 176 of the 278
+//! flagged `-++` terms truly miss the target (the others are false alarms of the bound).
+//! At `1e6` GeV and `t/s = 1e-12` these configurations can be off by orders of magnitude,
+//! again flagged. A per-form-factor target for the providers would cure this.
+//!
 //! ## Escalation
 //!
 //! 1. Every provider is asked once for the whole batch, with the tolerance
@@ -144,20 +157,28 @@
 //! its threads.
 //!
 //! With one thread (the default), and for batches of fewer than [`MIN_PARALLEL_BATCH`]
-//! points, an evaluation is serial: the assembly and the built-in providers run on the
-//! calling thread only, also when the caller is itself a worker of a rayon pool (for
-//! example when it evaluates one batch per task of its own `par_iter`). Providers learn
-//! this from [`provider_may_parallelise`], which the built-in top-loop provider checks
-//! and other providers that use rayon should check too. Outside any [`MatrixElement`]
+//! points, an evaluation is serial: the assembly and the HEFT and top-loop providers run
+//! on the calling thread only, also when the caller is itself a worker of a rayon pool
+//! (for example when it evaluates one batch per task of its own `par_iter`). Providers
+//! learn this from [`provider_may_parallelise`], which the top-loop provider checks and
+//! other providers that use rayon should check too. Outside any [`MatrixElement`]
 //! (called directly), the top-loop provider parallelises over the rayon pool it is called
-//! from, and runs serially outside any pool.
+//! from, and runs serially outside any pool. The electroweak provider
+//! ([`crate::ew::provider::EwProvider`], not registered by default) does not consult
+//! [`provider_may_parallelise`]: with a Symbolica licence its engine runs its own private
+//! pool of [`crate::ew::engine::EngineOptions::threads`] threads whatever the evaluator's
+//! setting.
 //!
 //! Symbolica without a licence (`SYMBOLICA_LICENSE`) allows one thread to use its
-//! symbolic kernel and aborts the process when a second one does. [`Parameters`] are
-//! derived symbolically: build them on the first thread that uses Symbolica (for example
-//! once at start-up) and clone them. The evaluation itself (this module, the HEFT and
-//! top-loop providers) does not use the symbolic kernel and runs on any number of
-//! threads without a licence.
+//! symbolic kernel and aborts the process when a second one does; `pp_hj` enforces this
+//! with errors instead ([`crate::symbolic_guard`]). [`Parameters`] are derived
+//! symbolically: derive them once (for example at start-up) and clone them. The HEFT and
+//! top-loop evaluation (this module and their providers) does not use the symbolic kernel
+//! and runs on any number of threads without a licence. A provider that needs the
+//! symbolic kernel (the electroweak one without a licence) says so through
+//! [`FormFactorProvider::claim_calling_thread`]: every evaluation that needs it then runs
+//! serially on the calling thread, whatever the number of threads (or fails with
+//! [`Error::Unsupported`] when that thread may not use Symbolica).
 //!
 //! # Input checks
 //!
@@ -326,6 +347,20 @@ fn map_indices<R: Send>(
 /// scalar type defaults to binary64, which is what [`MatrixElement`] consumes; providers
 /// may additionally implement the trait for higher-precision types.
 pub trait FormFactorProvider<T: FloatLike = f64>: Send + Sync {
+    /// Called by [`MatrixElement`] on the calling thread before an evaluation that needs
+    /// this provider. `Ok(true)` keeps the whole evaluation (every call of every provider,
+    /// including the re-requests) serially on the calling thread, whatever the number of
+    /// threads; `Err` refuses the evaluation on this thread. The default, `Ok(false)`, lets
+    /// the provider run on the evaluator's pool.
+    ///
+    /// The electroweak provider without a Symbolica licence returns `Ok(true)` after
+    /// making sure the calling thread may use Symbolica (it becomes the owner of the
+    /// restricted state if there is none), and the [`Error::Unsupported`] of
+    /// [`crate::symbolic_guard::enter`] otherwise.
+    fn claim_calling_thread(&self) -> Result<bool> {
+        Ok(false)
+    }
+
     /// The form factors `F1..F4` of `contribution` at every point of `points`.
     fn form_factors(
         &self,
@@ -1872,12 +1907,25 @@ impl MatrixElement {
         }
     }
 
-    /// Run `work` for a batch of `n` points: in the pool for large batches, else on the
-    /// calling thread, marked serial for the providers ([`provider_may_parallelise`]). The
-    /// flag tells `work` whether it runs in the pool.
-    fn install<R: Send>(&self, n: usize, work: impl FnOnce(bool) -> R + Send) -> Result<R> {
+    /// Run `work` for a batch of `n` points that calls the providers of `contributions`:
+    /// in the pool for large batches, else on the calling thread, marked serial for the
+    /// providers ([`provider_may_parallelise`]). A provider that claims the calling thread
+    /// ([`FormFactorProvider::claim_calling_thread`]) keeps the work on it (or refuses it
+    /// with its error). The flag tells `work` whether it runs in the pool.
+    fn install<R: Send>(
+        &self,
+        n: usize,
+        contributions: &[Contribution],
+        work: impl FnOnce(bool) -> R + Send,
+    ) -> Result<R> {
+        let mut pinned = false;
+        for contribution in contributions {
+            if let Some(provider) = self.providers.get(contribution) {
+                pinned |= provider.claim_calling_thread()?;
+            }
+        }
         let pool = match &self.threads {
-            _ if n < MIN_PARALLEL_BATCH => None,
+            _ if pinned || n < MIN_PARALLEL_BATCH => None,
             Threads::Calling => None,
             Threads::Private { count, pool } => Some(
                 pool.get_or_init(|| {
@@ -1918,13 +1966,20 @@ impl MatrixElement {
 
     /// The form factors of one contribution over a batch, from its provider's
     /// [`FormFactorProvider::form_factors`] (no precision control). They must be finite.
+    ///
+    /// The points are checked and closed as in [`Self::evaluate`] (module documentation):
+    /// the provider sees `(mh2, t, u)` with `s = mh2 - t - u`, the point that
+    /// [`AmplitudeBatch::from_form_factors`] and every other evaluation route use.
     pub fn form_factors(
         &self,
         contribution: Contribution,
         points: &KinematicsBatch<f64>,
     ) -> Result<Vec<FormFactors<f64>>> {
         let provider = self.provider_of(contribution)?;
-        let values = self.install(points.len(), |_| {
+        check_batch(&self.parameters, points, self.closure_tolerance)?;
+        let points = points.closed();
+        let points = points.as_ref();
+        let values = self.install(points.len(), &[contribution], |_| {
             provider.form_factors(contribution, points)
         })??;
         if values.len() != points.len() {
@@ -1986,7 +2041,7 @@ impl MatrixElement {
                 absolute_errors: None,
             })
             .collect();
-        self.install(points.len(), |parallel| {
+        self.install(points.len(), &[], |parallel| {
             AmplitudeBatch::build(&self.parameters, &points, alpha_s, &inputs, parallel)
         })?
     }
@@ -2039,7 +2094,7 @@ impl MatrixElement {
         let needed: Vec<Contribution> = needed.into_iter().collect();
         // One point for every provider and the assembly: (mh2, t, u).
         let points = points.closed();
-        self.install(points.len(), |parallel| -> Result<_> {
+        self.install(points.len(), &needed, |parallel| -> Result<_> {
             let mut run = Run::start(self, points, alpha_s, &needed, parallel)?;
             let sides: Vec<Sides> = terms
                 .iter()
@@ -2103,14 +2158,22 @@ impl MatrixElement {
     ///
     /// Like every evaluation, the amplitudes belong to the closed point `(mh2, t, u)`
     /// (module documentation): their moduli are `sqrt(s t u / 8) |H[class]|` there, so that
-    /// `(24/256) |A_h|^2` is the per-helicity value of [`Self::evaluate_momenta`] to
-    /// rounding, also for momenta whose invariants are closed only to the validation
-    /// tolerance. The phase of each amplitude is that of its tensor structure built from
-    /// the momenta.
+    /// `(24/256) |A_h|^2` equals the per-helicity value of [`Self::evaluate_momenta`] to
+    /// rounding when both use the same form factors, also for momenta whose invariants
+    /// are closed only to the validation tolerance. The phase of each amplitude is that of
+    /// its tensor structure built from the momenta.
     ///
     /// The form factors are those that meet the precision target on the helicity-summed
     /// `|sum A|^2` of the listed contributions; the suppressed class `l1 = l2 = -l4` uses
-    /// the providers' combination where available (module documentation). A point at
+    /// the providers' combination where available (module documentation). Since the
+    /// target applies to the helicity sum only, a suppressed configuration is accurate to
+    /// about the target times the summed value, not the target times itself; there
+    /// [`Self::evaluate_momenta`] with [`HelicitySelection::Configuration`], which
+    /// re-requests more precise form factors where that configuration needs them, can
+    /// differ from `(24/256) |A_h|^2` by much more than rounding relative to the
+    /// configuration's own value (measured: agreement to 7e-16 where a configuration
+    /// carries more than 1e-3 of the sum, but a relative difference of 4.7e2 for a strongly
+    /// suppressed `+--` at a collinear point, a negligible part of the sum). A point at
     /// which a provider fails is an error naming it.
     pub fn helicity_amplitudes(
         &self,
@@ -2140,7 +2203,7 @@ impl MatrixElement {
         let columns: Vec<usize> = (0..run.batch.contributions.len()).collect();
         // The closed point of the evaluation (module documentation).
         let points = &run.points;
-        self.install(points.len(), |parallel| {
+        self.install(points.len(), &[], |parallel| {
             map_indices(
                 points.len(),
                 MIN_PARALLEL_CHUNK_AMPLITUDES,

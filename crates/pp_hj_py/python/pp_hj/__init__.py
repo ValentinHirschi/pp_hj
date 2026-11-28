@@ -12,8 +12,11 @@ the Rust crate pp_hj; it reproduces the old MadGraph plugin ``higgsew``.
 array([0.0021754])
 
 The electroweak engine uses Symbolica. Without a licence (environment variable
-``SYMBOLICA_LICENSE``) Symbolica runs in single-core mode and the electroweak engine
-uses one thread; see ``licence_status()`` and the README.
+``SYMBOLICA_LICENSE``) Symbolica runs in single-core mode: deriving parameters,
+building a calculator and every electroweak evaluation must then happen on one thread
+of one process per user (the first thread that needs it, until it exits); other
+threads raise ``LicenceError`` instead of crashing the interpreter. HEFT and top-loop
+evaluations work on any thread. See ``licence_status()`` and the README.
 """
 
 from ._pp_hj import (
@@ -21,6 +24,7 @@ from ._pp_hj import (
     CacheError,
     Calculator,
     KinematicsError,
+    LicenceError,
     Parameters,
     PpHjError,
     UnsupportedError,
@@ -38,10 +42,12 @@ from ._pp_hj import licence_status_dict as _licence_status_dict
 def licence_status() -> dict:
     """Whether Symbolica runs licensed.
 
-    Returns ``{"licensed": bool, "max_threads": int | None, "summary": str}``, where
-    ``max_threads`` is the number of threads the electroweak engine may use (None: any
-    number). Without a licence Symbolica runs in single-core mode; a licence is free for
-    one core, and a trial licence for multicore use can be requested at
+    Returns ``{"licensed": bool, "max_threads": int | None, "summary": str,
+    "usable_here": bool}``, where ``max_threads`` is the number of threads the
+    electroweak engine may use (None: any number) and ``usable_here`` whether the calling
+    thread may do symbolic work now (deriving parameters, electroweak evaluations).
+    Without a licence Symbolica runs in single-core mode; a licence is free for one
+    core, and a trial licence for multicore use can be requested at
     https://symbolica.io.
     """
     return _licence_status_dict()
@@ -52,6 +58,7 @@ __all__ = [
     "CacheError",
     "Calculator",
     "KinematicsError",
+    "LicenceError",
     "Parameters",
     "PpHjError",
     "UnsupportedError",

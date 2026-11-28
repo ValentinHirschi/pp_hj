@@ -16,7 +16,8 @@
 //! # What it owns
 //!
 //! * [`Parameters`]: the pp_hj defaults (`MW = 80.385`), the old plugin's
-//!   `param_card.dat` ([`CalculatorBuilder::legacy_param_card`]) or any [`SmInputs`].
+//!   `param_card.dat` ([`CalculatorBuilder::legacy_param_card`], see *Legacy mode*) or
+//!   any [`SmInputs`].
 //! * A [`MatrixElement`] with the HEFT and top-loop providers, and, created on the first
 //!   evaluation that needs an electroweak amplitude, the electroweak provider
 //!   ([`EwProvider`]) with its engine (whose compiled projection takes about 7 s to build
@@ -35,27 +36,61 @@
 //! `GGGHEW^2==1 GGGHEFT^2==1`), every other square or interference of HEFT, top, W and
 //! Z, or a sum of them; see [`terms`].
 //!
+//! # Legacy mode and snapping
+//!
+//! The electroweak point bank stores boundary values at two mass ratios
+//! `b = mH^2 / mV^2`. By default ([`SnapConvention::Exact`]) every point is evaluated at
+//! the requested masses exactly. [`CalculatorBuilder::legacy_param_card`] selects the
+//! old plugin's `param_card.dat` together with the old code's convention
+//! [`SnapConvention::KeepST`]: the mass ratio is snapped to the stored one, keeping `s`
+//! and `t` (`u` absorbs the shift), exactly as the old code evaluated. An explicit
+//! snapping convention ([`CalculatorBuilder::snap_convention`] with
+//! [`SnapConvention::KeepST`] or [`SnapConvention::KeepTU`]) is a deliberate choice to
+//! evaluate at the snapped point: that point **is** the target, so the error estimates,
+//! [`Evaluation::term_met`] and tight precision targets refer to it, and legacy mode
+//! reproduces the old numbers (to `1e-12` at MadGraph's check point) with estimates that
+//! meet a target of `1e-12`. The shift between the snapped point and the requested masses
+//! is not an error of the evaluation; it is reported for information as
+//! [`FormFactorEvaluation::snapping_shifts`]: a bound on the relative change of the
+//! amplitude, [`crate::ew::engine::DISPLACEMENT_SENSITIVITY`] times the transport cost
+//! between the two points ([`crate::ew::engine::Displacement`]), so that snapping costs
+//! no extra evaluation. At MadGraph's check point with the legacy card the bound is
+//! `1.5e-6` for W and `4.2e-8` for Z (the actual changes are `8.6e-8` and `1.3e-9`); on
+//! the old Monte Carlo table the actual change of `2 Re(EW HEFT*)` exceeds `1e-5` at 240
+//! of 29,175 points (all with `|u|` or `|t|` below 100 GeV^2) and reaches `4.6e-2`. For
+//! physics at the requested masses use the default [`SnapConvention::Exact`]; to know the
+//! actual change at a point, evaluate it both ways.
+//!
 //! # Threads and the Symbolica licence
 //!
 //! With [`CalculatorBuilder::threads`] `n > 1` the calculator starts a private rayon pool
 //! of `n` threads for the HEFT and top-loop evaluation and gives the electroweak engine
-//! `n` threads of its own. The electroweak engine uses Symbolica's symbolic kernel, which
-//! without a licence (`SYMBOLICA_LICENSE`) may run on one thread only and aborts the
-//! process when a second one uses it. Without a licence the calculator therefore runs
-//! every evaluation that involves an electroweak amplitude on the calling thread, which
-//! must be the thread that built the calculator, and records a warning
-//! ([`Calculator::warnings`]); HEFT and top-loop evaluations still use the `n` threads,
-//! as they use no symbolic kernel. An unlicensed Symbolica also allows only one process
-//! per user at a time to use it (the parameters are derived with it, so this concerns
-//! every calculator): a second process aborts with a notice. [`licence_status`] reports
-//! the state.
+//! `n` threads of its own. With a Symbolica licence (`SYMBOLICA_LICENSE`) a calculator
+//! may be shared by any number of threads, and nothing below applies.
+//!
+//! Symbolica's symbolic kernel is used when the parameters are derived (in
+//! [`CalculatorBuilder::build`], unless [`CalculatorBuilder::parameters`] supplies
+//! derived ones) and by the electroweak engine (its construction on the first
+//! electroweak evaluation, and every electroweak evaluation). Without a licence Symbolica
+//! allows it on one thread per user and aborts the process when another thread uses it.
+//! `pp_hj` turns that into errors ([`crate::symbolic_guard`]): the first thread of the
+//! process that does such work becomes the owner, and on any other thread these calls
+//! return [`Error::Unsupported`] (recognised by [`crate::symbolic_guard::is_licence_error`];
+//! the Python module raises `pp_hj.LicenceError`) instead of aborting. Ownership passes
+//! to the next thread that asks once the owner thread has exited, so a calculator built
+//! by a worker thread that has finished can be used by another thread. Every evaluation
+//! with an electroweak amplitude runs on the calling thread, with one electroweak thread
+//! (a warning, [`Calculator::warnings`]). HEFT and top-loop evaluations use no symbolic
+//! kernel: they run on any thread, also from a calculator built on another thread, and
+//! with all `n` threads. On Linux, `pp_hj` also detects another process of the same user
+//! that holds Symbolica's lock and returns the same error; on other systems run one
+//! process per user at a time. [`licence_status`] reports the state.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use symbolica::domains::float::Complex;
-use symbolica::license::LicenseManager;
 
 use crate::cache::{
     AppendReport, BankStats, FAMILIES, LoadReport, PointBank, SaveReport, VerifyReport,
@@ -94,16 +129,18 @@ pub struct LicenceStatus {
 
 /// The licence state of Symbolica in this process.
 pub fn licence_status() -> LicenceStatus {
-    let licensed = LicenseManager::is_licensed();
+    let licensed = crate::symbolic_guard::is_licensed();
     let summary = if licensed {
         "Symbolica is licensed: the electroweak engine may use any number of threads.".into()
     } else {
         format!(
-            "Symbolica is not licensed: it runs in single-core mode, so the electroweak \
-             engine uses one thread (HEFT and top-loop evaluations are not affected) and \
-             only one process per user may use Symbolica at a time (a second one aborts). A \
-             licence is free for one core; for multicore use request a trial licence at \
-             {SYMBOLICA_WEBSITE} and set SYMBOLICA_LICENSE."
+            "Symbolica is not licensed: it runs in single-core mode. Deriving parameters and \
+             every electroweak computation must happen on one thread per user: the first \
+             thread of this process that does such work owns it until it exits, other \
+             threads get an error, and so does a second process of the same user (Linux; \
+             elsewhere it aborts). The electroweak engine uses one thread; HEFT and top-loop \
+             evaluations are not affected. A licence is free for one core; for multicore use \
+             request a trial licence at {SYMBOLICA_WEBSITE} and set SYMBOLICA_LICENSE."
         )
     };
     LicenceStatus {
@@ -139,7 +176,9 @@ impl Points {
 }
 
 /// The result of [`Calculator::evaluate_detailed`]: values, error estimates and flags of
-/// every quantity at every point.
+/// every quantity at every point. With a snapping convention (legacy mode) the estimates
+/// and flags refer to the snapped electroweak point (module documentation, *Legacy mode
+/// and snapping*).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Evaluation {
     /// The readable names of the quantities, in request order.
@@ -197,6 +236,12 @@ pub struct FormFactorEvaluation {
     pub relative_errors: Vec<f64>,
     /// The tolerance that was requested.
     pub tolerance: f64,
+    /// For an electroweak contribution evaluated with a snapping convention (legacy mode,
+    /// or [`CalculatorBuilder::snap_convention`]): a bound on the relative change of the
+    /// amplitude between the snapped point that was evaluated (the target, to which
+    /// `relative_errors` refer) and the requested masses, for information (module
+    /// documentation, *Legacy mode and snapping*). 0 without snapping, NaN at failures.
+    pub snapping_shifts: Vec<f64>,
     /// The failure at every point, if any.
     pub failures: Vec<Option<String>>,
 }
@@ -313,7 +358,9 @@ impl CalculatorBuilder {
 
     /// The old plugin's `param_card.dat` ([`SmInputs::legacy_param_card`],
     /// `aEWM1 = 132.2319`) and the old code's convention for snapping the electroweak
-    /// mass ratios ([`SnapConvention::KeepST`]): reproduces the old numbers.
+    /// mass ratios ([`SnapConvention::KeepST`]): reproduces the old numbers, with error
+    /// estimates that refer to the snapped point (module documentation, *Legacy mode and
+    /// snapping*).
     pub fn legacy_param_card(mut self) -> Self {
         self.inputs = SmInputs::legacy_param_card();
         self.parameters = None;
@@ -369,9 +416,11 @@ impl CalculatorBuilder {
         self
     }
 
-    /// The invariants an electroweak point keeps when its mass ratio is snapped to a
-    /// stored one (default [`SnapConvention::KeepTU`], legacy mode
-    /// [`SnapConvention::KeepST`]).
+    /// How electroweak points treat the mass ratio (default [`SnapConvention::Exact`]: the
+    /// requested masses; legacy mode [`SnapConvention::KeepST`]). [`SnapConvention::KeepST`]
+    /// and [`SnapConvention::KeepTU`] snap it to a stored ratio on purpose: the snapped
+    /// point is then the target of the precision control (module documentation, *Legacy
+    /// mode and snapping*).
     pub fn snap_convention(mut self, convention: SnapConvention) -> Self {
         self.snap_convention = Some(convention);
         self
@@ -397,7 +446,9 @@ impl CalculatorBuilder {
     /// # Errors
     /// [`Error::InvalidInput`] for invalid inputs, a precision target or tolerance that
     /// is not positive and finite, or zero threads; [`Error::Unsupported`] when the
-    /// thread pool cannot be started.
+    /// thread pool cannot be started, or without a Symbolica licence when the parameters
+    /// must be derived on a thread that may not use Symbolica (module documentation;
+    /// derived [`CalculatorBuilder::parameters`] need no Symbolica).
     pub fn build(self) -> Result<Calculator> {
         if self.threads == 0 {
             return Err(Error::InvalidInput(
@@ -414,7 +465,7 @@ impl CalculatorBuilder {
             Some(parameters) => parameters,
             None => Parameters::new(self.inputs)?,
         };
-        let licensed = LicenseManager::is_licensed();
+        let licensed = crate::symbolic_guard::is_licensed();
         let pool = if self.threads > 1 {
             Some(Arc::new(
                 rayon::ThreadPoolBuilder::new()
@@ -495,7 +546,9 @@ struct EwState {
 }
 
 /// The `pp_hj` calculator (module documentation). It is `Send` and `Sync`; clone the
-/// [`Parameters`] rather than the calculator to share inputs.
+/// [`Parameters`] rather than the calculator to share inputs. Without a Symbolica licence
+/// its electroweak work runs only on the owner thread of the restricted state (module
+/// documentation, *Threads and the Symbolica licence*).
 pub struct Calculator {
     parameters: Parameters,
     base: MatrixElement,
@@ -684,7 +737,8 @@ impl Calculator {
     ///
     /// # Errors
     /// [`Error::Cache`] or [`Error::Io`] when the bank cannot be loaded, and as
-    /// [`crate::ew::engine::EwEngine::new`].
+    /// [`crate::ew::engine::EwEngine::new`] (including [`Error::Unsupported`] without a
+    /// Symbolica licence on a thread that may not use it).
     pub fn ew_provider(&self) -> Result<Arc<EwProvider>> {
         Ok(self.ew_state()?.provider.clone())
     }
@@ -735,15 +789,13 @@ impl Calculator {
             bank.bank.clone(),
             self.engine_options.clone(),
         )?);
-        let mut matrix_element = self
+        // Without a licence the provider keeps every evaluation that needs it on the
+        // calling thread (FormFactorProvider::claim_calling_thread).
+        let matrix_element = self
             .base
             .clone()
             .with_provider(Contribution::EwW, provider.clone())
             .with_provider(Contribution::EwZ, provider.clone());
-        if !self.licensed {
-            // The electroweak provider must run on the calling thread.
-            matrix_element.set_threads(1)?;
-        }
         self.warnings
             .lock()
             .expect("warnings")
@@ -885,11 +937,15 @@ impl Calculator {
     /// The form factors of one contribution with error estimates, requested at relative
     /// tolerance `tolerance` on the amplitude (default: the share of the precision
     /// target the evaluator's first request uses, `0.25 * target`). Failures at single
-    /// points are reported per point.
+    /// points are reported per point. For an electroweak contribution with a snapping
+    /// convention the estimates refer to the snapped point and
+    /// [`FormFactorEvaluation::snapping_shifts`] bounds its shift from the requested
+    /// masses.
     ///
     /// # Errors
-    /// Invalid input (a point that fails validation is named) or an electroweak engine
-    /// that cannot be built.
+    /// Invalid input (a point that fails validation is named), an electroweak engine
+    /// that cannot be built, or without a Symbolica licence an electroweak contribution
+    /// on a thread that may not use Symbolica.
     pub fn form_factors(
         &self,
         contribution: Contribution,
@@ -906,18 +962,50 @@ impl Calculator {
         let batch = self.kinematics(points)?;
         batch.check_physical()?;
         let ew = matches!(contribution, Contribution::EwW | Contribution::EwZ);
-        let engine = self.matrix_element_for(ew)?;
-        let provider = engine
-            .provider(contribution)
-            .ok_or_else(|| {
-                Error::Unsupported(format!("no provider is registered for {contribution:?}"))
-            })?
-            .clone();
         let tolerances = vec![tolerance; batch.len()];
-        let call = || provider.form_factors_estimated_per_point(contribution, &batch, &tolerances);
-        let results = match &self.pool {
-            Some(pool) if self.licensed || !ew => pool.install(call)?,
-            _ => call()?,
+        // (form factors, relative error, snapping shift) per point.
+        let results: Vec<Result<(FormFactors<f64>, f64, f64)>> = if ew {
+            let provider = self.ew_provider()?;
+            let call = || provider.evaluate(contribution, &batch, &tolerances);
+            let estimates = match &self.pool {
+                Some(pool) if self.licensed => pool.install(call)?,
+                _ => call()?,
+            };
+            estimates
+                .into_iter()
+                .map(|result| {
+                    result.map(|estimate| {
+                        let displacement = estimate.displacement;
+                        let shift = if displacement.counted {
+                            0.0
+                        } else {
+                            displacement.relative
+                        };
+                        let relative_error = estimate.relative_error();
+                        (estimate.form_factors, relative_error, shift)
+                    })
+                })
+                .collect()
+        } else {
+            let provider = self
+                .base
+                .provider(contribution)
+                .ok_or_else(|| {
+                    Error::Unsupported(format!("no provider is registered for {contribution:?}"))
+                })?
+                .clone();
+            let call =
+                || provider.form_factors_estimated_per_point(contribution, &batch, &tolerances);
+            let estimates = match &self.pool {
+                Some(pool) => pool.install(call)?,
+                None => call()?,
+            };
+            estimates
+                .into_iter()
+                .map(|result| {
+                    result.map(|estimated| (estimated.form_factors, estimated.relative_error, 0.0))
+                })
+                .collect()
         };
         let nan = Complex::new(f64::NAN, f64::NAN);
         let mut evaluation = FormFactorEvaluation {
@@ -925,19 +1013,21 @@ impl Calculator {
             values: Vec::with_capacity(batch.len()),
             relative_errors: Vec::with_capacity(batch.len()),
             tolerance,
+            snapping_shifts: Vec::with_capacity(batch.len()),
             failures: Vec::with_capacity(batch.len()),
         };
         for (index, result) in results.into_iter().enumerate() {
             match result {
-                Ok(estimated) => {
-                    let FormFactors { values } = estimated.form_factors;
+                Ok((FormFactors { values }, relative_error, shift)) => {
                     evaluation.values.push(values);
-                    evaluation.relative_errors.push(estimated.relative_error);
+                    evaluation.relative_errors.push(relative_error);
+                    evaluation.snapping_shifts.push(shift);
                     evaluation.failures.push(None);
                 }
                 Err(error) => {
                     evaluation.values.push([nan; 4]);
                     evaluation.relative_errors.push(f64::INFINITY);
+                    evaluation.snapping_shifts.push(f64::NAN);
                     evaluation
                         .failures
                         .push(Some(format!("{contribution:?} at point {index}: {error}")));
@@ -950,9 +1040,14 @@ impl Calculator {
     /// The colour-stripped complex helicity amplitudes `A(l1, l2, l4)` of the coherent sum
     /// of `contributions` (full amplitude `f^{abc} A`), indexed by
     /// [`crate::tensor::HelicityConfiguration::index`] (MadGraph order `---, --+, ...,
-    /// +++`), with HELAS phases. `(24/256) |A_h|^2` is the per-helicity value of
-    /// [`Self::evaluate`] and the eight add up to the helicity sum. The form factors meet
-    /// the precision target on `|sum A|^2`.
+    /// +++`), with HELAS phases. The eight `(24/256) |A_h|^2` add up to the helicity sum.
+    /// The form factors meet the precision target on `|sum A|^2` only, so a configuration
+    /// is accurate to about the target times the summed value: `(24/256) |A_h|^2` equals
+    /// the per-helicity value of [`Self::evaluate`] to rounding where the configuration
+    /// carries a sizeable part of the sum, while a strongly suppressed configuration, for
+    /// which [`Self::evaluate`] re-requests more precise form factors, can differ much
+    /// more relative to its own value
+    /// ([`crate::matrix_element::MatrixElement::helicity_amplitudes`]).
     ///
     /// # Errors
     /// [`Error::InvalidInput`] for invariants (the phases depend on the momenta) or no

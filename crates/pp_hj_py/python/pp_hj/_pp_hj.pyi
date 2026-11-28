@@ -32,6 +32,19 @@ class AccuracyError(PpHjError):
 class UnsupportedError(PpHjError):
     """The feature or parameter range is not implemented."""
 
+class LicenceError(UnsupportedError, RuntimeError):
+    """Symbolica is not licensed (SYMBOLICA_LICENSE is not set) and this thread may not
+    use its symbolic kernel.
+
+    Without a licence one thread per user may use it; pp_hj refuses other threads (and,
+    on Linux, other processes of the same user) instead of letting Symbolica abort the
+    process. Deriving Parameters, building a Calculator (unless it is given derived
+    Parameters) and every electroweak evaluation need it; HEFT and top-loop evaluations
+    do not. The first thread that needs it owns it until that thread exits. A licence is
+    free for one core; for multicore use request a trial licence at
+    https://symbolica.io.
+    """
+
 class Parameters:
     """Standard Model inputs and derived parameters.
 
@@ -39,6 +52,8 @@ class Parameters:
     MW = 80.385 exactly; Gf = 1.16639e-5, MZ = 91.1876, MH = 125.09, MT = ymt = 173,
     alpha_s = 0.118). Keywords override single inputs (floats or decimal strings, which
     are kept exactly); ``base="legacy"`` starts from the old plugin's param_card.
+    Deriving them uses Symbolica (without a licence: LicenceError on a thread that does
+    not own it); a derived object can be passed to any thread.
     """
 
     def __init__(
@@ -94,6 +109,7 @@ class _Detailed(TypedDict):
 class _FormFactors(TypedDict):
     values: _ComplexArray
     relative_errors: _FloatArray
+    snapping_shifts: _FloatArray
     failures: list[str | None]
     tolerance: float
 
@@ -107,11 +123,18 @@ class Calculator:
     mass ratios (reproduces the old numbers). ``banks`` are searched before
     ``$PP_HJ_CACHE_DIR`` and the shipped bank (``default_banks=False``: only ``banks``).
     ``grow_bank=True`` lets the electroweak engine add its results to the bank (see
-    ``save_grown`` and ``append_grown``). ``snap_convention``: ``"keep_tu"`` (default) or
-    ``"keep_st"`` (the old code's).
+    ``save_grown`` and ``append_grown``). ``snap_convention``: ``"exact"`` (the default:
+    the requested masses), ``"keep_tu"`` or ``"keep_st"`` (the old code's, used by
+    ``legacy=True``). A snapping convention is a deliberate choice to evaluate at the
+    snapped mass ratio: that point is the target of the error estimates (so legacy mode
+    meets tight precision targets and reproduces the old numbers), and the shift to the
+    requested masses is reported by ``form_factors`` as ``snapping_shifts``.
 
-    Without a Symbolica licence, evaluations with electroweak amplitudes run on one
-    thread, and the calculator must be used from the thread that created it.
+    Without a Symbolica licence, building a calculator (unless it is given derived
+    Parameters) and every electroweak evaluation must happen on the thread that owns
+    Symbolica in this process (the first thread that needed it, until it exits; other
+    threads raise LicenceError), and electroweak evaluations use one thread. HEFT and
+    top-loop evaluations work on any thread with all ``threads``.
     """
 
     def __init__(
@@ -125,7 +148,7 @@ class Calculator:
         default_banks: bool = True,
         grow_bank: bool = False,
         momentum_tolerance: float = 1e-6,
-        snap_convention: Literal["keep_tu", "keep_st"] | None = None,
+        snap_convention: Literal["exact", "keep_tu", "keep_st"] | None = None,
     ) -> None: ...
     def evaluate(
         self,
@@ -166,7 +189,11 @@ class Calculator:
         tolerance: float | None = None,
     ) -> _FormFactors:
         """Form factors F1..F4 (complex, shape (n, 4)) in the old scripts' normalisation,
-        with the relative error of the amplitude in the helicity-summed Gram norm."""
+        with the relative error of the amplitude in the helicity-summed Gram norm.
+
+        ``snapping_shifts``: with a snapping convention, a bound on the relative change of
+        the amplitude between the snapped point (the target of ``relative_errors``) and
+        the requested masses, for information; 0 without snapping, NaN at failures."""
     def helicity_amplitudes(
         self,
         contributions: _Contribution | Sequence[_Contribution],
@@ -175,8 +202,10 @@ class Calculator:
         alpha_s: float | _ArrayLike | None = None,
     ) -> _ComplexArray:
         """Complex colour-stripped helicity amplitudes of the coherent sum, shape (n, 8),
-        MadGraph order (---, --+, ..., +++), HELAS phases; (24/256)|A|^2 is the
-        per-helicity value of ``evaluate``."""
+        MadGraph order (---, --+, ..., +++), HELAS phases. The eight (24/256)|A|^2 add up
+        to the helicity sum, which meets the precision target; a configuration is
+        accurate to about the target times that sum (``evaluate(helicity=...)`` gets
+        more precise form factors for a strongly suppressed one)."""
     def ggh(
         self,
         piece: Literal["heft_born", "heft_virtual", "ew_heft_born", "ew_heft_virtual"],
@@ -227,6 +256,9 @@ class Calculator:
     @property
     def licensed(self) -> bool: ...
     @property
+    def snap_convention(self) -> Literal["exact", "keep_tu", "keep_st"]:
+        """The electroweak snapping convention."""
+    @property
     def ew_ready(self) -> bool:
         """Whether the electroweak engine has been built."""
     @property
@@ -241,7 +273,8 @@ def terms() -> list[dict[str, str | None]]:
 def term_name(text: str) -> str:
     """The readable name of a term given in any spelling."""
 def check_momenta(mh: float = 125.09) -> _FloatArray:
-    """MadGraph's standalone check point, shape (4, 4)."""
+    """MadGraph's standalone check point, shape (4, 4); ValueError unless
+    0 <= mh < 1000."""
 def merge_banks(inputs: Sequence[_Path], directory: _Path, stem: str) -> list[dict[str, Any]]:
     """Merge banks into <directory>/<stem>_{planar,nonplanar}.pphj."""
 def verify_bank(path: _Path, deep: bool = False) -> dict[str, Any]:

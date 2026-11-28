@@ -29,7 +29,7 @@ use pp_hj::matrix_element::{
     MatrixElement, Term, product_from_helicity_coefficients, tensor_coefficients,
 };
 use pp_hj::params::Parameters;
-use pp_hj::symbolica::domains::float::{Complex, Float, RealLike};
+use pp_hj::symbolica::domains::float::{Complex, Float, Real, RealLike};
 use pp_hj::tensor::{HelicityConfiguration, helicity_coefficients};
 use pp_hj::top_loop::{Point, TopLoop, TopLoopProvider};
 use pp_hj::{Contribution, FormFactors, heft};
@@ -204,13 +204,26 @@ fn reference_terms(
     helicity: HelicitySelection,
 ) -> Vec<[f64; 4]> {
     let f = |x: f64| Float::with_val(BITS, x);
+    // The coupling factors divided by aS^(3/2) come from a symbolic evaluation, which an
+    // unlicensed Symbolica allows on one thread only: compute them here, on the calling
+    // thread, and only multiply by aS^(3/2) in the pool (prefactor_at does the same).
+    let stripped_top = parameters
+        .stripped_prefactor_at(Contribution::TopLoop, &f(1.0))
+        .unwrap();
+    let stripped_heft = parameters
+        .stripped_prefactor_at(Contribution::Heft, &f(1.0))
+        .unwrap();
+    let scaled = |stripped: &Complex<Float>, a: &Float| {
+        let power = a.clone() * &a.sqrt();
+        Complex::new(stripped.re.clone() * &power, stripped.im.clone() * &power)
+    };
     pool().install(|| {
         (0..points.len())
             .into_par_iter()
             .map(|i| {
                 let a = f(alpha_s[i]);
-                let top_prefactor = parameters.prefactor_at(Contribution::TopLoop, &a).unwrap();
-                let heft_prefactor = parameters.prefactor_at(Contribution::Heft, &a).unwrap();
+                let top_prefactor = scaled(&stripped_top, &a);
+                let heft_prefactor = scaled(&stripped_heft, &a);
                 let k = Mandelstam {
                     s: f(points.mh2) - &f(points.t[i]) - &f(points.u[i]),
                     t: f(points.t[i]),

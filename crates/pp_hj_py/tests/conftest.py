@@ -3,10 +3,13 @@
 Run from crates/pp_hj_py after installing the wheel:  python -m pytest tests -v -s
 """
 
+import atexit
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 import pytest
@@ -38,9 +41,10 @@ def default():
 def run_python(code: str, env: dict, attempts: int = 6) -> subprocess.CompletedProcess:
     """Run Python code in a child process.
 
-    An unlicensed Symbolica allows one Symbolica thread per user on the whole host; a
-    child that starts while another process of the same user holds that allowance
-    aborts with a notice. Such a child is retried after a pause.
+    An unlicensed Symbolica allows one Symbolica thread per user on the whole host. The
+    unlicensed children get a private lock directory (``unlicensed_environment``), so
+    they do not compete with this process or with other processes of the user; a child
+    that still finds the allowance busy is retried after a pause.
     """
     for attempt in range(attempts):
         result = subprocess.run(
@@ -58,6 +62,13 @@ def run_python(code: str, env: dict, attempts: int = 6) -> subprocess.CompletedP
 
 
 def unlicensed_environment() -> dict:
+    """The environment without ``SYMBOLICA_LICENSE`` and with a private, owner-only
+    ``SYMBOLICA_LOCK_DIR`` (removed when the tests end)."""
     env = dict(os.environ)
     env.pop("SYMBOLICA_LICENSE", None)
+    locks = tempfile.mkdtemp(prefix="pp_hj_locks_")
+    os.chmod(locks, 0o700)
+    atexit.register(shutil.rmtree, locks, True)
+    env["SYMBOLICA_LOCK_DIR"] = locks
+    env["SYMBOLICA_HIDE_BANNER"] = "1"
     return env

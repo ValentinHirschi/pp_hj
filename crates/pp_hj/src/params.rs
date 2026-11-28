@@ -408,12 +408,19 @@ fn convert<T: Scalar>(value: &Float, representative: &T) -> T {
 ///
 /// Construction ([`Parameters::new`], [`Parameters::default`],
 /// [`Parameters::legacy_param_card`]) and the higher-precision accessors
-/// ([`Parameters::values_at`], [`Parameters::prefactor_at`], ...) evaluate symbolic model
-/// expressions with Symbolica. Without a licence (`SYMBOLICA_LICENSE`) Symbolica allows a
-/// single thread to do so and aborts the process when a second thread tries: build the
-/// parameters on the first thread that uses Symbolica (for example once at start-up) and
-/// clone them. The binary64 accessors and everything [`crate::matrix_element`] evaluates
-/// use no symbolic kernel and are safe on any thread without a licence.
+/// ([`Parameters::values_at`], [`Parameters::stripped_prefactor_at`],
+/// [`Parameters::prefactor_at`], [`Parameters::prefactor_expression`],
+/// [`Parameters::prefactor_from_expression`]) evaluate symbolic model expressions with
+/// Symbolica. Without a licence (`SYMBOLICA_LICENSE`) Symbolica allows one thread to do
+/// so; these methods therefore pass [`crate::symbolic_guard::enter`] first and return
+/// [`Error::Unsupported`] on any other thread than the owner of the restricted state
+/// (the constructors that cannot fail panic with that message) instead of letting
+/// Symbolica abort the process. Derive the parameters once (for example at start-up)
+/// and clone them: a clone, the binary64 accessors ([`Parameters::prefactor`],
+/// [`Parameters::prefactor_with_alpha_s`], ...) and everything [`crate::matrix_element`]
+/// evaluates with the HEFT and top-loop providers use no symbolic kernel and work on any
+/// thread without a licence. For a higher-precision prefactor at many strong couplings,
+/// call [`Parameters::stripped_prefactor_at`] once and multiply by `aS^(3/2)`.
 #[derive(Clone, Debug)]
 pub struct Parameters {
     inputs: SmInputs,
@@ -428,6 +435,11 @@ impl Parameters {
     ///
     /// Fails if an input is not positive or if the inputs do not admit a real W mass
     /// below the Z mass.
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] as above; [`Error::Unsupported`] without a Symbolica
+    /// licence on a thread other than the owner of the restricted state
+    /// ([`crate::symbolic_guard`]).
     pub fn new(inputs: SmInputs) -> Result<Self> {
         for (name, value) in inputs.named() {
             if !(*value > Rational::zero()) {
@@ -436,6 +448,7 @@ impl Parameters {
                 )));
             }
         }
+        crate::symbolic_guard::enter("deriving the Standard Model parameters")?;
         let representative = 0.0_f64;
         let values = Self::derive(&inputs, &representative)?;
         let expressions = model_expressions()?;
@@ -454,8 +467,13 @@ impl Parameters {
     }
 
     /// The parameters of the old plugin's `param_card.dat` ([`SmInputs::legacy_param_card`]).
+    ///
+    /// # Panics
+    /// Without a Symbolica licence on a thread other than the owner of the restricted
+    /// state ([`crate::symbolic_guard`]); use [`Parameters::new`] to get the error instead.
     pub fn legacy_param_card() -> Self {
-        Self::new(SmInputs::legacy_param_card()).expect("the legacy parameter card is valid")
+        Self::new(SmInputs::legacy_param_card())
+            .unwrap_or_else(|error| panic!("Parameters::legacy_param_card: {error}"))
     }
 
     fn derive<T: Scalar>(inputs: &SmInputs, representative: &T) -> Result<DerivedParameters<T>> {
@@ -515,7 +533,12 @@ impl Parameters {
 
     /// Inputs and derived parameters at the precision of `representative` (any value of
     /// the target type; for Symbolica's `Float` its precision is the one used).
+    ///
+    /// # Errors
+    /// [`Error::Unsupported`] without a Symbolica licence on a thread other than the owner
+    /// of the restricted state ([`crate::symbolic_guard`]).
     pub fn values_at<T: Scalar>(&self, representative: &T) -> Result<DerivedParameters<T>> {
+        crate::symbolic_guard::enter("evaluating the parameters at higher precision")?;
         Self::derive(&self.inputs, representative)
     }
 
@@ -606,12 +629,17 @@ impl Parameters {
     }
 
     /// The coupling prefactor of a contribution divided by `aS^(3/2)`, at the precision
-    /// of `representative`.
+    /// of `representative` (its value does not matter).
+    ///
+    /// # Errors
+    /// [`Error::Unsupported`] without a Symbolica licence on a thread other than the owner
+    /// of the restricted state ([`crate::symbolic_guard`]).
     pub fn stripped_prefactor_at<T: Scalar>(
         &self,
         contribution: Contribution,
         representative: &T,
     ) -> Result<Complex<T>> {
+        crate::symbolic_guard::enter("evaluating a coupling prefactor at higher precision")?;
         let expressions = model_expressions()?;
         let bits = representative.get_precision() + GUARD_BITS;
         let value = evaluate(
@@ -626,7 +654,11 @@ impl Parameters {
     }
 
     /// The coupling prefactor of a contribution at the strong coupling `alpha_s`, at the
-    /// precision of `alpha_s`.
+    /// precision of `alpha_s`: [`Self::stripped_prefactor_at`] (a symbolic evaluation)
+    /// times `alpha_s^(3/2)`. For many couplings, call that once and multiply.
+    ///
+    /// # Errors
+    /// As [`Self::stripped_prefactor_at`].
     pub fn prefactor_at<T: Scalar>(
         &self,
         contribution: Contribution,
@@ -639,17 +671,25 @@ impl Parameters {
 
     /// The model's symbolic expression of a coupling prefactor in terms of the input
     /// symbols `UFO::aEWM1`, `UFO::Gf`, `UFO::MZ`, `UFO::ymt` and `UFO::aS`.
+    ///
+    /// # Errors
+    /// As [`Self::stripped_prefactor_at`].
     pub fn prefactor_expression(contribution: Contribution) -> Result<Atom> {
+        crate::symbolic_guard::enter("building a coupling prefactor expression")?;
         Ok(model_expressions()?.prefactors[slot(contribution)].clone())
     }
 
     /// Evaluate [`Self::prefactor_expression`] at the exact inputs (including the input
     /// `aS`) with `bits` binary digits, without using the `aS^(3/2)` factorisation.
+    ///
+    /// # Errors
+    /// As [`Self::stripped_prefactor_at`].
     pub fn prefactor_from_expression(
         &self,
         contribution: Contribution,
         bits: u32,
     ) -> Result<Complex<Float>> {
+        crate::symbolic_guard::enter("evaluating a coupling prefactor expression")?;
         evaluate(
             &model_expressions()?.prefactors[slot(contribution)],
             &self.inputs,
@@ -660,8 +700,13 @@ impl Parameters {
 
 impl Default for Parameters {
     /// The parameters at [`SmInputs::pp_hj_default`].
+    ///
+    /// # Panics
+    /// Without a Symbolica licence on a thread other than the owner of the restricted
+    /// state ([`crate::symbolic_guard`]); use [`Parameters::new`] to get the error instead.
     fn default() -> Self {
-        Self::new(SmInputs::pp_hj_default()).expect("the built-in default inputs are valid")
+        Self::new(SmInputs::pp_hj_default())
+            .unwrap_or_else(|error| panic!("Parameters::default: {error}"))
     }
 }
 

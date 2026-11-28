@@ -605,13 +605,17 @@ fn unlicensed_child() {
     println!("unlicensed child: clamped to one thread and reproduced check_sa");
 
     // Another thread: every evaluating entry point returns Error::Unsupported instead
-    // of touching Symbolica (which would abort the process), and so does building a
-    // second engine there.
+    // of touching Symbolica (which would abort the process), and so do building a
+    // second engine and deriving parameters there.
     let shared = single.clone();
     let point = check_sa(MZ);
     // Parameters are derived symbolically: build them on this thread.
-    let provider = EwProvider::with_engine(&Parameters::legacy_param_card(), single.clone());
+    let parameters = Parameters::legacy_param_card();
+    let provider = Arc::new(EwProvider::with_engine(&parameters, single.clone()));
+    let worker_provider = provider.clone();
+    let worker_parameters = parameters.clone();
     let refused = std::thread::spawn(move || {
+        let provider = worker_provider;
         assert!(!shared.usable_here());
         let evaluate = shared.evaluate(std::slice::from_ref(&point), &[1e-6]);
         let fixed = shared.evaluate_fixed(
@@ -626,19 +630,42 @@ fn unlicensed_child() {
             KinematicsBatch::from_s_t(vec![CHECK_SA_S], vec![CHECK_SA_T], MH * MH).unwrap();
         let per_point =
             provider.form_factors_estimated_per_point(Contribution::EwW, &points, &[1e-6]);
+        let derived = Parameters::new(worker_parameters.inputs().clone());
+        let from_bank = EwProvider::from_bank(
+            &worker_parameters,
+            Arc::new(PointBank::new()),
+            EngineOptions::default(),
+        );
         let messages: Vec<String> = [
             evaluate.map(|_| ()),
             fixed.map(|_| ()),
             study.map(|_| ()),
             another.map(|_| ()),
             per_point.map(|_| ()),
+            derived.map(|_| ()),
+            from_bank.map(|_| ()),
         ]
         .into_iter()
         .map(|result| match result {
-            Err(Error::Unsupported(message)) => message,
-            other => panic!("expected Error::Unsupported, got {other:?}"),
+            Err(error @ Error::Unsupported(_))
+                if pp_hj::symbolic_guard::is_licence_error(&error) =>
+            {
+                error.to_string()
+            }
+            other => panic!("expected the licence error, got {other:?}"),
         })
         .collect();
+        // HEFT and the top loop need no Symbolica: a matrix element built from the
+        // derived parameters works here.
+        let heft = MatrixElement::new(worker_parameters)
+            .evaluate(
+                &[Term::heft_squared()],
+                &points,
+                AlphaS::Reference,
+                HelicitySelection::Summed,
+            )
+            .expect("HEFT on another thread");
+        assert!(heft[0][0] > 0.0);
         messages
     })
     .join()
@@ -654,29 +681,51 @@ fn unlicensed_child() {
         refused.len()
     );
 
-    // MatrixElement with a private pool calls the providers inside the pool for large
-    // batches: the batch fails with an error, the process does not abort.
-    let parameters = Parameters::legacy_param_card();
-    let provider = Arc::new(EwProvider::with_engine(&parameters, single.clone()));
-    let matrix = MatrixElement::new(parameters)
-        .with_provider(Contribution::EwW, provider.clone())
-        .with_provider(Contribution::EwZ, provider)
-        .with_threads(2)
-        .unwrap();
-    let n = 64;
+    // MatrixElement with a private pool (2 threads, a batch large enough for the pool):
+    // the electroweak provider claims the calling thread (the owner), so the whole batch
+    // runs there; from another thread it is refused.
+    let pooled = Arc::new(
+        MatrixElement::new(parameters.clone())
+            .with_provider(Contribution::EwW, provider.clone())
+            .with_provider(Contribution::EwZ, provider.clone())
+            .with_threads(2)
+            .unwrap(),
+    );
+    let n = pp_hj::matrix_element::MIN_PARALLEL_BATCH;
     let s: Vec<f64> = (0..n).map(|i| 4.0e5 + 1.0e3 * i as f64).collect();
     let t: Vec<f64> = s.iter().map(|s| -0.3 * s).collect();
     let batch = KinematicsBatch::from_s_t(s, t, MH * MH).unwrap();
-    let outcome = matrix.evaluate(
-        &[Term::ew_squared()],
-        &batch,
-        AlphaS::Reference,
-        HelicitySelection::Summed,
+    let values = pooled
+        .evaluate(
+            &[Term::ew_squared()],
+            &batch,
+            AlphaS::Reference,
+            HelicitySelection::Summed,
+        )
+        .expect("MatrixElement with 2 threads on the owner thread");
+    assert!(values[0].iter().all(|v| v.is_finite() && *v > 0.0));
+    let elsewhere = {
+        let pooled = pooled.clone();
+        let batch = batch.clone();
+        std::thread::spawn(move || {
+            pooled.evaluate(
+                &[Term::ew_squared()],
+                &batch,
+                AlphaS::Reference,
+                HelicitySelection::Summed,
+            )
+        })
+        .join()
+        .expect("no abort")
+    };
+    assert!(
+        matches!(&elsewhere, Err(error) if pp_hj::symbolic_guard::is_licence_error(error)),
+        "{elsewhere:?}"
     );
-    match outcome {
-        Err(error) => println!("unlicensed child: MatrixElement with 2 threads: {error}"),
-        Ok(_) => println!("unlicensed child: MatrixElement with 2 threads evaluated"),
-    }
+    println!(
+        "unlicensed child: MatrixElement with 2 threads evaluated {n} points on the owner \
+         thread and was refused elsewhere"
+    );
     println!("unlicensed child: no abort");
 }
 
@@ -691,6 +740,12 @@ fn unlicensed_symbolica_runs_on_one_thread() {
     let _threads = take_threads(1);
     let locks = std::env::temp_dir().join(format!("pp_hj_ew_locks_{}", std::process::id()));
     std::fs::create_dir_all(&locks).unwrap();
+    // Symbolica accepts a lock directory only if no one else can access it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&locks, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
@@ -713,7 +768,8 @@ fn unlicensed_symbolica_runs_on_one_thread() {
     assert!(
         output.status.success()
             && stdout.contains("unlicensed child: clamped to one thread")
-            && stdout.contains("another thread got 5 errors")
+            && stdout.contains("another thread got 7 errors")
+            && stdout.contains("MatrixElement with 2 threads evaluated 64 points")
             && stdout.contains("unlicensed child: no abort"),
         "child failed ({:?}):\n{stdout}\n{stderr}",
         output.status
