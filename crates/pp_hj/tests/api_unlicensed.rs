@@ -283,10 +283,11 @@ fn child_parameters_then_provider_on_another_thread() {
     println!("CASE OK {case}");
 }
 
-/// Symbolica used directly (not through pp_hj): on another live thread pp_hj refuses
-/// (it cannot know which thread holds Symbolica's permit); after `claim` on the thread
-/// that used Symbolica directly, pp_hj works there; when that thread exits, another one
-/// takes over, also when Symbolica's permit is released after pp_hj's record.
+/// Symbolica used directly (not through pp_hj) on the thread that then uses pp_hj: that
+/// thread becomes the owner (pp_hj cannot know which thread holds a permit taken outside
+/// it, and does not refuse); `claim` before direct use makes the thread the owner
+/// explicitly, so that other threads get pp_hj's error; when the owner exits, another
+/// thread takes over, also when Symbolica's permit is released after pp_hj's record.
 #[test]
 fn symbolica_used_outside_pp_hj() {
     run_case("symbolica_used_outside_pp_hj");
@@ -299,27 +300,36 @@ fn child_symbolica_used_outside_pp_hj() {
     if !is_child(case) {
         return;
     }
-    // A thread that uses Symbolica itself, without telling pp_hj.
-    let ((), release, handle) = spawn_holder(|| {
+    // Direct use first, then pp_hj on the same thread, which then exits (its permit was
+    // registered before pp_hj's record, so it is released after it).
+    std::thread::spawn(|| {
         let atom = pp_hj::symbolica::parse!("x + 1");
         assert!(!atom.to_string().is_empty());
-    });
-    let message = refused("a calculator", Calculator::new());
-    assert!(message.contains("claim()"), "{message}");
-    release.send(()).unwrap();
-    handle.join().unwrap();
-    // Another thread uses Symbolica directly, claims it, then uses pp_hj and exits.
-    std::thread::spawn(|| {
-        let atom = pp_hj::symbolica::parse!("y + 2");
-        assert!(!atom.to_string().is_empty());
-        symbolic_guard::claim().expect("claim after direct use on this thread");
-        let calculator = legacy_calculator().expect("a calculator after claim");
+        let calculator = legacy_calculator().expect("pp_hj after direct use on this thread");
         assert!(relative(ew2(&calculator).unwrap(), EW2) < 1e-9);
+        assert_eq!(symbolic_guard::owner(), Some(std::thread::current().id()));
     })
     .join()
     .unwrap();
-    // That thread has exited: this one takes over (pp_hj waits for Symbolica's permit
-    // when it is released after pp_hj's record).
+    // A thread that claims Symbolica, uses it directly and through pp_hj, and lives on.
+    let ((), release, handle) = spawn_holder(|| {
+        symbolic_guard::claim().expect("claim before direct use");
+        let atom = pp_hj::symbolica::parse!("y + 2");
+        assert!(!atom.to_string().is_empty());
+        let calculator = legacy_calculator().expect("a calculator after claim");
+        assert!(relative(ew2(&calculator).unwrap(), EW2) < 1e-9);
+    });
+    refused(
+        "a calculator while the claiming thread lives",
+        Calculator::new(),
+    );
+    refused(
+        "claim while another thread owns Symbolica",
+        symbolic_guard::claim(),
+    );
+    release.send(()).unwrap();
+    handle.join().unwrap();
+    // That thread has exited: this one takes over.
     let calculator = legacy_calculator().expect("a calculator after the owner exited");
     assert!(relative(ew2(&calculator).unwrap(), EW2) < 1e-9);
     println!("CASE OK {case}");

@@ -26,10 +26,17 @@
 //! * on Linux, before a thread becomes the owner, the lock file is probed without
 //!   taking it (by reading `/proc/locks`, so the probe never disturbs another process):
 //!   if another process of the same user holds it, [`enter`] returns the same error
-//!   instead of letting Symbolica abort. If this process holds it on a thread `pp_hj`
-//!   does not manage (Symbolica used directly, or a second copy of Symbolica such as the
-//!   Python package `symbolica`), [`enter`] refuses as well; code that uses Symbolica
-//!   itself declares its thread with [`claim`] first.
+//!   instead of letting Symbolica abort.
+//!
+//! Symbolica used outside `pp_hj` is not tracked: `pp_hj` cannot tell which thread holds
+//! a permit taken that way. Code that uses Symbolica directly (through
+//! [`crate::symbolica`]) without a licence must do so on the thread that uses `pp_hj`'s
+//! symbolic work, and should call [`claim`] on it first, which makes it the owner, so that
+//! other threads get the error from `pp_hj` instead of an abort from Symbolica. A thread
+//! that used Symbolica directly and then enters `pp_hj` becomes the owner as usual. A
+//! second copy of Symbolica in the process (such as the Python package `symbolica`
+//! next to the `pp_hj` module) shares the per-user allowance and aborts as Symbolica
+//! does.
 //!
 //! The HEFT and top-loop evaluations use no symbolic kernel per point and run on any
 //! thread and any number of threads; their coupling prefactors are computed when the
@@ -61,9 +68,10 @@ pub const LOCK_FILE_NAME: &str = "symbolica-restricted-thread-0.lock";
 const WEBSITE: &str = "https://symbolica.io";
 
 /// How long a thread that wants to become the owner waits for this process's lock to be
-/// released when no owner is recorded (an owner thread that is exiting releases
-/// Symbolica's permit and the record in an unspecified order).
-const RELEASE_WAIT: Duration = Duration::from_millis(250);
+/// released when no owner is recorded: an owner thread that used Symbolica before
+/// entering `pp_hj` drops pp_hj's record before Symbolica's permit when it exits. After
+/// the wait the thread proceeds (the permit may be its own, taken by direct use).
+const RELEASE_WAIT: Duration = Duration::from_millis(50);
 
 /// The licence state, decided at the first call of [`is_licensed`]: 0 not yet known,
 /// 1 licensed, 2 not licensed.
@@ -140,9 +148,8 @@ fn holds_token() -> bool {
 ///
 /// # Errors
 /// [`Error::Unsupported`] (recognised by [`is_licence_error`]) without a licence when
-/// another thread of this process is the owner, when another process of the same user
-/// holds Symbolica's lock (Linux), or when this process holds it on a thread `pp_hj`
-/// does not manage.
+/// another thread of this process is the owner, or when another process of the same user
+/// holds Symbolica's lock (Linux).
 pub fn enter(what: &str) -> Result<()> {
     if is_licensed() || holds_token() {
         return Ok(());
@@ -152,9 +159,10 @@ pub fn enter(what: &str) -> Result<()> {
 
 /// Declare the calling thread the one thread of this process that uses Symbolica
 /// without a licence, for code that uses Symbolica directly as well as through
-/// `pp_hj`: call it before the first direct use. Unlike [`enter`], it accepts that this
-/// process may already hold Symbolica's lock (on this thread, which only the caller
-/// knows). Returns at once with a licence.
+/// `pp_hj`: call it before the first direct use, so that other threads get `pp_hj`'s
+/// error instead of an abort when they ask `pp_hj` for symbolic work. Unlike [`enter`] it
+/// does not wait when this process already holds Symbolica's lock (on this thread, which
+/// only the caller knows). Returns at once with a licence.
 ///
 /// # Errors
 /// As [`enter`] when another live thread of this process is the owner or another
@@ -188,10 +196,7 @@ pub fn usable_here() -> bool {
     let owner = OWNER.lock().unwrap_or_else(|e| e.into_inner());
     match owner.as_ref().filter(|o| o.pid == std::process::id()) {
         Some(_) => false,
-        None => matches!(
-            probe::holder(),
-            probe::Holder::Free | probe::Holder::Unknown
-        ),
+        None => !matches!(probe::holder(), probe::Holder::Other(..)),
     }
 }
 
@@ -244,21 +249,6 @@ fn refusal_process(pid: u32, path: &std::path::Path, what: &str) -> Error {
     ))
 }
 
-fn refusal_unmanaged(path: &std::path::Path, what: &str) -> Error {
-    Error::Unsupported(format!(
-        "{LICENCE_MARKER}: without a licence Symbolica's symbolic kernel may be used by one \
-         thread per user, and this process already holds that allowance (lock file {}) on \
-         a thread pp_hj does not manage (Symbolica used directly, or a second copy of \
-         Symbolica such as the Python package 'symbolica'); Symbolica would abort the \
-         process, so {what} on {} is refused. If that thread is this one, call \
-         pp_hj::symbolic_guard::claim() on it before using Symbolica directly; otherwise \
-         use pp_hj from that thread, {}",
-        path.display(),
-        current(),
-        remedy()
-    ))
-}
-
 fn acquire(what: &str, explicit: bool) -> Result<()> {
     let pid = std::process::id();
     let thread = std::thread::current();
@@ -277,14 +267,13 @@ fn acquire(what: &str, explicit: bool) -> Result<()> {
         match probe::holder() {
             probe::Holder::Free | probe::Holder::Unknown => break,
             probe::Holder::Other(holder, path) => return Err(refusal_process(holder, &path, what)),
-            probe::Holder::ThisProcess(path) => {
-                if explicit {
+            probe::Holder::ThisProcess => {
+                // An exiting owner's permit, or one taken by direct use of Symbolica,
+                // possibly on this thread: pp_hj cannot tell which thread holds it.
+                if explicit || Instant::now() >= deadline {
                     break;
                 }
-                if Instant::now() >= deadline {
-                    return Err(refusal_unmanaged(&path, what));
-                }
-                std::thread::sleep(Duration::from_millis(5));
+                std::thread::sleep(Duration::from_millis(2));
             }
         }
     }
@@ -328,7 +317,7 @@ mod probe {
         /// Nobody (or the file does not exist).
         Free,
         /// This process, on some thread.
-        ThisProcess(PathBuf),
+        ThisProcess,
         /// Another process.
         Other(u32, PathBuf),
         /// Cannot tell on this system.
@@ -398,7 +387,7 @@ mod probe {
             }
         }
         if this_process {
-            Holder::ThisProcess(path)
+            Holder::ThisProcess
         } else {
             Holder::Free
         }
