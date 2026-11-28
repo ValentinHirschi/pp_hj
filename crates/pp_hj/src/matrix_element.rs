@@ -431,10 +431,14 @@ pub trait FormFactorProvider<T: FloatLike = f64>: Send + Sync {
     ///
     /// The default returns [`FormFactorProvider::form_factors_estimated_per_point`] without
     /// bounds. The top-loop provider overrides it with
-    /// [`crate::top_loop::Evaluation::form_factor_errors`]. The electroweak provider does
-    /// not yet: its estimates already carry per-form-factor bounds
-    /// (`EwEstimate::projection.absolute_errors` of [`crate::ew::engine`], plus the
-    /// rounding of the values to binary64), from which it can implement this method.
+    /// [`crate::top_loop::Evaluation::form_factor_errors`].
+    ///
+    /// Note for the electroweak provider ([`crate::ew::provider::EwProvider`]), which does
+    /// not override it yet and so keeps the Gram-norm bound for single helicities: every
+    /// [`crate::ew::engine::EwEstimate`] of `EwProvider::evaluate` already carries
+    /// per-form-factor bounds, [`crate::ew::projection::Projected::absolute_errors`]
+    /// (`estimate.projection.absolute_errors`). Adding the rounding of the returned values
+    /// to binary64 (`2^-53 |F_i|`) gives the `absolute_errors` of this method.
     fn form_factors_bounded_per_point(
         &self,
         contribution: Contribution,
