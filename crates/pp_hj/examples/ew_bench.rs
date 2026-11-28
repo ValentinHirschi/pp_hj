@@ -15,14 +15,19 @@
 //!   with `family` \[`planar`\] and `crossing` \[2\].
 //! * `sqrts` \[1000\] or `s` (GeV^2), `t` \[-295745.822106593405\] (GeV^2), `mh` \[125.09\],
 //!   `mw` \[80.38499404477372\], `mz` \[91.1876\], `bosons` \[`W,Z`\].
-//! * `digits` \[16\], `guard` \[20\], `order` \[32\], `attempts` \[3\], `steps` \[1000\], `strategy`
+//! * `digits` \[16\], `guard` \[20\], `order` \[32\], `attempts` \[3\], `steps` \[300\], `reach` \[2.5\], `strategy`
 //!   \[`halving`\] (or `bracketed`), `margin` \[3\], `candidates` \[3\], `threads` \[1\], `projection` \[60\].
 //! * `verification` \[`checked`\] (or `single`: one RustFlow pass, nominal errors).
 //! * `rationalization` \[`simplest`\] (or `dyadic`), `tolerance` \[1e-16\], `snap` \[1e-6\].
 //! * `repeat` \[1\]: evaluate the point this many times (later passes are cache hits).
 //! * `n` \[8\], `seed` \[1\], `smin` \[900\], `smax` \[1100\] (GeV), `fmin` \[0.3\], `fmax` \[0.7\]
 //!   (`t = -(s - mH^2) f`): batch mode.
-//! * `scales` \[`1.001,1.01,1.05,1.2`\]: neighbours mode.
+//! * `scales` \[`1.001:1.002,1.01:1.02,1.05:1.1,1.2:1.1,1.1:1.3,0.8:0.9`\]: neighbours mode;
+//!   each entry `a:b` multiplies `s` by `a` and `t` by `b` (a single `a` scales both).
+//!   Equal factors put source and target on a ray through the origin of the `(s, t)`
+//!   plane, a geometry on which RustFlow's checked transport fails ('pole roots fail
+//!   polynomial reconstruction') for reasons unrelated to the distance; the default
+//!   directions avoid it.
 //! * `json`: path of a file that receives one JSON document per evaluation.
 //!
 //! Requires `SYMBOLICA_LICENSE` for more than one thread.
@@ -90,10 +95,10 @@ fn report(label: &str, result: &EwResult) -> serde_json::Value {
     let errors = result.relative_errors();
     println!(
         "  {label}: point (s, t, b)/mV^2 = ({:.9}, {:.9}, {:.9}) snapped {:?}",
-        result.point.point[0].to_f64(),
-        result.point.point[1].to_f64(),
-        result.point.point[2].to_f64(),
-        result.point.snapped
+        result.point.point()[0].to_f64(),
+        result.point.point()[1].to_f64(),
+        result.point.point()[2].to_f64(),
+        result.point.snapped()
     );
     for (index, value) in values.values.iter().enumerate() {
         println!(
@@ -160,7 +165,7 @@ fn report(label: &str, result: &EwResult) -> serde_json::Value {
     );
     serde_json::json!({
         "label": label,
-        "point": [result.point.point[0].to_string(), result.point.point[1].to_string(), result.point.point[2].to_string()],
+        "point": [result.point.point()[0].to_string(), result.point.point()[1].to_string(), result.point.point()[2].to_string()],
         "re": values.values.iter().map(|v| v.re).collect::<Vec<_>>(),
         "im": values.values.iter().map(|v| v.im).collect::<Vec<_>>(),
         "relative_errors": errors,
@@ -217,7 +222,8 @@ fn main() {
         guard_digits: integer("guard", 20) as u32,
         series_order: integer("order", 32),
         max_precision_attempts: integer("attempts", 3),
-        max_steps: integer("steps", 1000),
+        max_steps: integer("steps", 300),
+        max_transport_distance: number("reach", 2.5),
         step_size_strategy: match text("strategy", "halving").as_str() {
             "halving" => StepSizeStrategy::Halving,
             "bracketed" => StepSizeStrategy::Bracketed,
@@ -487,42 +493,54 @@ fn main() {
                 },
             )
             .expect("second evaluator");
-            let scales: Vec<f64> = text("scales", "1.001,1.01,1.05,1.2")
-                .split(',')
-                .map(|scale| scale.parse().expect("scale"))
-                .collect();
+            let scales: Vec<(f64, f64)> = text(
+                "scales",
+                "1.001:1.002,1.01:1.02,1.05:1.1,1.2:1.1,1.1:1.3,0.8:0.9",
+            )
+            .split(',')
+            .map(|entry| match entry.split_once(':') {
+                Some((a, b)) => (a.parse().expect("scale"), b.parse().expect("scale")),
+                None => {
+                    let a: f64 = entry.parse().expect("scale");
+                    (a, a)
+                }
+            })
+            .collect();
             for boson in text("bosons", "W,Z").split(',') {
                 let mv = match boson {
                     "W" => mw,
                     "Z" => mz,
                     other => panic!("unknown boson {other}"),
                 };
-                let mut run = |label: String, evaluator: &EwEvaluator, scale: f64| {
+                let mut run = |label: String,
+                               evaluator: &EwEvaluator,
+                               (scale, t_scale): (f64, f64)| {
                     let wall = Instant::now();
                     let cpu = total_cpu_seconds();
-                    match evaluator.evaluate_f64(s * scale, t * scale, mh * mh, mv * mv) {
+                    match evaluator.evaluate_f64(s * scale, t * t_scale, mh * mh, mv * mv) {
                         Ok(result) => {
                             let wall = wall.elapsed().as_secs_f64();
                             let cpu = total_cpu_seconds() - cpu;
                             println!(
-                                "{label} scale {scale}: wall {wall:.2}s, process cpu {cpu:.2}s"
+                                "{label} scales {scale}:{t_scale}: wall {wall:.2}s, process cpu {cpu:.2}s"
                             );
                             let mut value = report(boson, &result);
                             value["pass"] = 0.into();
                             value["scale"] = scale.into();
+                            value["t_scale"] = t_scale.into();
                             value["s"] = (s * scale).into();
-                            value["t"] = (t * scale).into();
+                            value["t"] = (t * t_scale).into();
                             value["mv"] = mv.into();
                             value["wall"] = wall.into();
                             value["process_cpu"] = cpu.into();
                             emit(value);
                         }
-                        Err(error) => println!("{label} scale {scale}: FAILED: {error}"),
+                        Err(error) => println!("{label} scales {scale}:{t_scale}: FAILED: {error}"),
                     }
                 };
-                run(format!("{boson} base"), &base, 1.0);
-                for &scale in &scales {
-                    run(format!("{boson} neighbour"), &frozen, scale);
+                run(format!("{boson} base"), &base, (1.0, 1.0));
+                for &scales in &scales {
+                    run(format!("{boson} neighbour"), &frozen, scales);
                 }
             }
         }

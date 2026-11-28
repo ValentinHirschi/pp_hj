@@ -218,7 +218,7 @@ fn physical_configurations_follow_the_crossing_and_germ_rules() {
         let mv2 = Rational::from(1) / &ratio.value();
         let point =
             EwPoint::from_rationals(s.clone(), t.clone(), Rational::from(1), mv2, 1e-6).unwrap();
-        assert_eq!(point.snapped, Some(ratio));
+        assert_eq!(point.snapped(), Some(ratio));
         let permutation = case["permutation"].as_u64().unwrap() as usize;
         let coordinates = |key: &str| -> [Rational; 3] {
             let values: Vec<_> = case[key]
@@ -264,7 +264,9 @@ fn physical_configurations_follow_the_crossing_and_germ_rules() {
 fn unreachable_chamber_is_a_cache_error() {
     let evaluator = EwEvaluator::with_seeds(EwOptions::default()).unwrap();
     let started = std::time::Instant::now();
-    // (4 - b) mW^2 = (101 GeV)^2 = 10199 GeV^2.
+    // (4 - b) mW^2 = (101 GeV)^2 = 10199 GeV^2. With |t| = 5000 GeV^2 the planar crossings
+    // are also far beyond the transport distance of the seeds; either refusal must come
+    // before anything is transported.
     let error = evaluator
         .evaluate_f64(1.0e6, -5.0e3, MH * MH, MW * MW)
         .unwrap_err();
@@ -275,10 +277,11 @@ fn unreachable_chamber_is_a_cache_error() {
     let Error::Cache(message) = &error else {
         panic!("expected a cache error, got {error}");
     };
-    assert!(message.contains("Nonplanar"), "{message}");
-    assert!(message.contains("4 - b + s > 0"), "{message}");
-    assert!(message.contains("(4-b+s)+"), "{message}");
-    // Nothing was written back, and the planar targets of the point were not transported.
+    assert!(
+        message.contains("beyond the transport distance") || message.contains("4 - b + s > 0"),
+        "{message}"
+    );
+    // Nothing was written back, and no target of the point was transported.
     assert_eq!(evaluator.source().len(Family::Planar), 8);
     assert_eq!(evaluator.source().len(Family::Nonplanar), 8);
     // The same holds for small |u|, and per target through `masters`.
@@ -296,10 +299,15 @@ fn unreachable_chamber_is_a_cache_error() {
     )
     .unwrap();
     let crossed = point.crossings();
-    assert!(matches!(
-        evaluator.masters(Family::Nonplanar, &crossed[3]),
-        Err(Error::Cache(_))
-    ));
+    let error = evaluator
+        .masters(Family::Nonplanar, &crossed[3])
+        .unwrap_err();
+    let Error::Cache(message) = &error else {
+        panic!("expected a cache error, got {error}");
+    };
+    assert!(message.contains("Nonplanar"), "{message}");
+    assert!(message.contains("4 - b + s > 0"), "{message}");
+    assert!(message.contains("(4-b+s)+"), "{message}");
     // An empty source gives the same kind of error.
     let empty =
         EwEvaluator::new(Arc::new(MemoryBoundarySource::new()), EwOptions::default()).unwrap();
@@ -393,7 +401,7 @@ fn check_sa_point_matches_the_old_code() {
         assert!(b.transports.iter().all(|t| t.steps == 0 && t.inserted == 0));
         assert_eq!(a.form_factors, b.form_factors);
         assert_eq!(a.absolute_errors, b.absolute_errors);
-        assert_eq!(a.point.snapped, Some(ratio));
+        assert_eq!(a.point.snapped(), Some(ratio));
     }
     assert_eq!(evaluator.source().len(Family::Planar), 16);
     assert_eq!(evaluator.source().len(Family::Nonplanar), 14);
@@ -491,7 +499,7 @@ fn z_form_factors_from_w_seeds_transport_in_the_mass_ratio() {
     let result = evaluator
         .evaluate_f64(CHECK_SA.s, CHECK_SA.t, MH * MH, MZ * MZ)
         .unwrap();
-    assert_eq!(result.point.snapped, Some(MassRatio::Z));
+    assert_eq!(result.point.snapped(), Some(MassRatio::Z));
     for transport in &result.transports {
         assert_eq!(transport.source[2], MassRatio::W.value());
         assert_eq!(transport.target[2], MassRatio::Z.value());
@@ -502,7 +510,7 @@ fn z_form_factors_from_w_seeds_transport_in_the_mass_ratio() {
     assert!(worst < 1e-11, "{worst:e}");
     // The four crossings of the evaluated point are those of the stored convention.
     assert_eq!(
-        crossings(&result.point.point)[1],
+        crossings(result.point.point())[1],
         result.transports[1].target
     );
 }
@@ -773,16 +781,30 @@ fn further_points_match_the_old_code() {
 }
 
 /// The far reference points are physical and each of their fourteen targets has a seed
-/// in its chamber; whether a straight transport gets there is a matter of cost.
+/// in its chamber; the transport distance cap rejects the far ones at once (among them
+/// `sqrt(s) = 300 GeV`, whose transport from the seeds exhausted the step budget in
+/// round 1), while the near reference points stay reachable.
 #[test]
 fn far_reference_points_lie_in_the_seed_chambers() {
     let evaluator = EwEvaluator::with_seeds(EwOptions::default()).unwrap();
     let policy = KinematicsPolicy::default();
-    for point in ORACLE_FAR.iter().chain(&ORACLE).chain([&CHECK_SA]) {
+    let mut beyond = 0;
+    for (far, point) in ORACLE_FAR
+        .iter()
+        .map(|p| (true, p))
+        .chain(ORACLE.iter().chain([&CHECK_SA]).map(|p| (false, p)))
+    {
         for (mv, ratio, reference) in [(MW, MassRatio::W, &point.w), (MZ, MassRatio::Z, &point.z)] {
             let exact = EwPoint::from_f64(point.s, point.t, MH * MH, mv * mv, &policy).unwrap();
-            assert_eq!(exact.snapped, Some(ratio));
-            evaluator.reachable(&exact).unwrap();
+            assert_eq!(exact.snapped(), Some(ratio));
+            match evaluator.reachable(&exact) {
+                Ok(()) => {}
+                Err(Error::Cache(message)) if message.contains("beyond the transport distance") => {
+                    beyond += 1;
+                    assert!(far, "a near reference point is out of reach: {message}");
+                }
+                Err(error) => panic!("{error}"),
+            }
             assert!(
                 reference
                     .iter()
@@ -790,6 +812,10 @@ fn far_reference_points_lie_in_the_seed_chambers() {
             );
         }
     }
+    // sqrt(s) = 300 GeV for both bosons at least.
+    assert!(beyond >= 2);
+    let low_energy = EwPoint::from_f64(9.0e4, -3.5e4, MH * MH, MW * MW, &policy).unwrap();
+    assert!(evaluator.reachable(&low_energy).is_err());
     // The pre-check agrees with the evaluation on an unreachable point.
     let low = EwPoint::from_f64(1.0e6, -5.0e3, MH * MH, MW * MW, &policy).unwrap();
     assert!(matches!(evaluator.reachable(&low), Err(Error::Cache(_))));

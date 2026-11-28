@@ -63,7 +63,6 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 use symbolica::atom::{Atom, AtomCore, AtomView, Symbol};
@@ -79,8 +78,11 @@ use symbolica_amflow::transport_cache::{
 };
 use symbolica_amflow::{FlowDiagnostics, FlowOptions, Precision, RunContext, StepSizeStrategy};
 
+use super::cell::{Cell, SingularSet};
 use super::germ::{Chamber, Sign, physical_root_sheets, plugin_kind, root_germ, root_sheets};
 use super::seeds::{EPSILON_ORDERS, MemoryBoundarySource, load_seeds, transport_distance};
+pub use super::timing::StageTime;
+use super::timing::Stopwatch;
 use super::{BoundaryRecord, BoundarySource, Family};
 use crate::types::{FormFactors, Invariants};
 use crate::{Error, Result};
@@ -159,15 +161,57 @@ impl Default for KinematicsPolicy {
     }
 }
 
+/// Largest admissible mass-ratio tolerance: half the distance between the two stored
+/// ratios, so that at most one of them can match.
+pub fn largest_mass_ratio_tolerance() -> f64 {
+    ((MassRatio::W.value() - MassRatio::Z.value()).to_f64() / 2.0).abs()
+}
+
+/// The stored mass ratio nearest to `b` if it lies within `tolerance` (absolute), with
+/// the tolerance validated: it must be finite, non-negative and below
+/// [`largest_mass_ratio_tolerance`]. A zero tolerance disables snapping.
+///
+/// # Errors
+/// [`Error::InvalidInput`] for an invalid tolerance.
+pub fn snap_mass_ratio(b: &Rational, tolerance: f64) -> Result<Option<MassRatio>> {
+    if !(tolerance >= 0.0 && tolerance < largest_mass_ratio_tolerance()) {
+        return Err(Error::InvalidInput(format!(
+            "the mass-ratio tolerance must lie in [0, {:.4}) so that at most one stored ratio \
+             matches, got {tolerance}",
+            largest_mass_ratio_tolerance()
+        )));
+    }
+    if tolerance == 0.0 {
+        return Ok(None);
+    }
+    let tolerance = exact("mass-ratio tolerance", tolerance)?;
+    Ok(MassRatio::ALL
+        .into_iter()
+        .map(|ratio| ((b - &ratio.value()).abs(), ratio))
+        .filter(|(distance, _)| *distance <= tolerance)
+        .min_by(|a, b| a.0.cmp(&b.0))
+        .map(|(_, ratio)| ratio))
+}
+
 /// One exact evaluation point of the electroweak form factors.
+///
+/// Built by [`EwPoint::from_f64`], [`EwPoint::from_rationals`] or
+/// [`EwPoint::from_invariants`], which check the physical region `s > mH^2`, `t < 0`,
+/// `u < 0`.
+///
+/// When the mass ratio is snapped to a stored one, the exact point keeps two of the
+/// three invariants and the third follows from `s + t + u = b mV^2` with the snapped
+/// `b`: [`EwPoint::from_rationals`] and [`EwPoint::from_f64`] keep `s` and `t` (the old
+/// code's convention, `u` then moves by `(b_snapped - b) mV^2`, about `1e-5` GeV^2 for the
+/// default W mass, which is a relative shift of `1e-5` at `|u| = 1` GeV^2);
+/// [`EwPoint::from_invariants`] keeps `t` and `u` and lets `s` absorb the shift (relative
+/// `1e-11`), which is what the provider uses. Mirror points of either convention are
+/// exact crossings of each other ([`EwPoint::mirrored`]).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EwPoint {
-    /// `(s / mV^2, t / mV^2, b)` with `b` the mass ratio that is actually used.
-    pub point: [Rational; 3],
-    /// `mV^2` in GeV^2; enters only the overall factor `mV^-4`.
-    pub mv2: Rational,
-    /// The stored mass ratio `b` was snapped to, if any.
-    pub snapped: Option<MassRatio>,
+    point: [Rational; 3],
+    mv2: Rational,
+    snapped: Option<MassRatio>,
 }
 
 fn exact(name: &str, value: f64) -> Result<Rational> {
@@ -175,13 +219,22 @@ fn exact(name: &str, value: f64) -> Result<Rational> {
         .map_err(|_| Error::InvalidInput(format!("{name} = {value} is not a finite number")))
 }
 
+fn positive_masses(mh2: &Rational, mv2: &Rational) -> Result<()> {
+    if mh2.is_zero() || mh2.is_negative() || mv2.is_zero() || mv2.is_negative() {
+        return Err(Error::InvalidInput(
+            "the squared Higgs and vector-boson masses must be positive".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl EwPoint {
     /// Build the point from `f64` invariants in GeV^2 (`s`, `t`, `mH^2`, `mV^2`).
     ///
     /// # Errors
-    /// [`Error::InvalidInput`] for non-finite input or non-positive masses,
-    /// [`Error::Kinematics`] when the resulting point is outside the physical region
-    /// `s > mH^2`, `t < 0`, `u < 0`.
+    /// [`Error::InvalidInput`] for non-finite input, non-positive masses or an invalid
+    /// policy, [`Error::Kinematics`] when the resulting point is outside the physical
+    /// region `s > mH^2`, `t < 0`, `u < 0`.
     pub fn from_f64(s: f64, t: f64, mh2: f64, mv2: f64, policy: &KinematicsPolicy) -> Result<Self> {
         let mut point = Self::from_rationals(
             exact("s", s)?,
@@ -206,8 +259,9 @@ impl EwPoint {
         Ok(point)
     }
 
-    /// Build the point from exact invariants in GeV^2; only the mass-ratio snapping of
-    /// the policy applies.
+    /// Build the point from exact invariants in GeV^2, keeping `s` and `t`; only the
+    /// mass-ratio snapping applies (nearest stored ratio within `mass_ratio_tolerance`,
+    /// see [`snap_mass_ratio`]).
     ///
     /// # Errors
     /// As [`EwPoint::from_f64`].
@@ -218,27 +272,59 @@ impl EwPoint {
         mv2: Rational,
         mass_ratio_tolerance: f64,
     ) -> Result<Self> {
-        if mh2.is_zero() || mh2.is_negative() || mv2.is_zero() || mv2.is_negative() {
-            return Err(Error::InvalidInput(
-                "the squared Higgs and vector-boson masses must be positive".into(),
-            ));
-        }
-        if !(mass_ratio_tolerance >= 0.0) {
-            return Err(Error::InvalidInput(
-                "the mass-ratio tolerance must be non-negative".into(),
-            ));
-        }
-        let tolerance = exact("mass-ratio tolerance", mass_ratio_tolerance)?;
+        positive_masses(&mh2, &mv2)?;
         let mut b = &mh2 / &mv2;
-        let snapped = MassRatio::ALL
-            .into_iter()
-            .find(|ratio| (&b - &ratio.value()).abs() <= tolerance && !tolerance.is_zero());
+        let snapped = snap_mass_ratio(&b, mass_ratio_tolerance)?;
         if let Some(ratio) = snapped {
             b = ratio.value();
         }
         let point = Self {
             point: [&s / &mv2, &t / &mv2, b],
             mv2,
+            snapped,
+        };
+        point.check_physical()?;
+        Ok(point)
+    }
+
+    /// Build the point from the three invariants `s`, `t`, `u` (GeV^2, as `f64`) of a
+    /// phase-space point, keeping the exact binary values of `t / mV^2` and `u / mV^2`
+    /// and setting `s / mV^2 = b - t / mV^2 - u / mV^2` with the (possibly snapped) mass
+    /// ratio `b`. The small invariants of soft and collinear points are thus taken as
+    /// given (the `u` of the batch, not `mH^2 - s - t`); `s` is only used to check that
+    /// the three invariants are consistent to `1e-6` relative.
+    ///
+    /// # Errors
+    /// As [`EwPoint::from_f64`], and [`Error::Kinematics`] when `s + t + u` differs from
+    /// `mH^2` by more than `1e-6 s`.
+    pub fn from_invariants(
+        s: f64,
+        t: f64,
+        u: f64,
+        mh2: f64,
+        mv2: f64,
+        mass_ratio_tolerance: f64,
+    ) -> Result<Self> {
+        let (t_exact, u_exact) = (exact("t", t)?, exact("u", u)?);
+        let (mh2_exact, mv2_exact) = (exact("mH^2", mh2)?, exact("mV^2", mv2)?);
+        exact("s", s)?;
+        positive_masses(&mh2_exact, &mv2_exact)?;
+        if !((s + t + u - mh2).abs() <= 1e-6 * s.abs()) {
+            return Err(Error::Kinematics(format!(
+                "s + t + u = {:.6e} GeV^2 differs from mH^2 = {mh2:.6e} GeV^2 by more than 1e-6 s",
+                s + t + u
+            )));
+        }
+        let mut b = &mh2_exact / &mv2_exact;
+        let snapped = snap_mass_ratio(&b, mass_ratio_tolerance)?;
+        if let Some(ratio) = snapped {
+            b = ratio.value();
+        }
+        let t_over = &t_exact / &mv2_exact;
+        let u_over = &u_exact / &mv2_exact;
+        let point = Self {
+            point: [&(&b - &t_over) - &u_over, t_over, b],
+            mv2: mv2_exact,
             snapped,
         };
         point.check_physical()?;
@@ -255,6 +341,37 @@ impl EwPoint {
                 "(s, t, mH^2) / mV^2 = {} is outside the physical region s > mH^2, t < 0, u < 0",
                 approximate(&self.point)
             )))
+        }
+    }
+
+    /// `(s / mV^2, t / mV^2, b)` with `b` the mass ratio that is actually used.
+    pub fn point(&self) -> &[Rational; 3] {
+        &self.point
+    }
+
+    /// `u / mV^2 = b - s / mV^2 - t / mV^2`.
+    pub fn u(&self) -> Rational {
+        &(&self.point[2] - &self.point[0]) - &self.point[1]
+    }
+
+    /// `mV^2` in GeV^2; enters only the overall factor `mV^-4`.
+    pub fn mv2(&self) -> &Rational {
+        &self.mv2
+    }
+
+    /// The stored mass ratio `b` was snapped to, if any.
+    pub fn snapped(&self) -> Option<MassRatio> {
+        self.snapped
+    }
+
+    /// The Bose-mirrored point `(s, u, b)`: the exact crossing that exchanges the two
+    /// incoming gluons, at which `F1(s,t,u) = (u/t) F1(s,u,t)`, `F2(s,t,u) = -F3(s,u,t)`
+    /// and `F4` is symmetric.
+    pub fn mirrored(&self) -> Self {
+        Self {
+            point: [self.point[0].clone(), self.u(), self.point[2].clone()],
+            mv2: self.mv2.clone(),
+            snapped: self.snapped,
         }
     }
 
@@ -284,7 +401,7 @@ pub fn crossings(point: &[Rational; 3]) -> [[Rational; 3]; 4] {
 
 fn approximate(point: &[Rational; 3]) -> String {
     format!(
-        "({:.6}, {:.6}, {:.6})",
+        "({:.6e}, {:.6e}, {:.6e})",
         point[0].to_f64(),
         point[1].to_f64(),
         point[2].to_f64()
@@ -322,9 +439,17 @@ pub struct EwOptions {
     pub series_order: usize,
     /// Upper bound on RustFlow's precision and order refinements of one transport.
     pub max_precision_attempts: usize,
-    /// Upper bound on the step proposals of one RustFlow continuation; a path that
-    /// needs more is given up and the next stored boundary is tried.
+    /// Upper bound on the step proposals of one RustFlow continuation. A path that
+    /// needs more is given up, and so are the remaining (farther) candidates of that
+    /// target. The longest successful checked transport seen needed 78 accepted steps
+    /// (about 265 proposals), hence the default of 300.
     pub max_steps: usize,
+    /// Largest [`transport_distance`] between a stored boundary and the target for the
+    /// boundary to be tried at all. Farther targets fail at once with [`Error::Cache`]
+    /// instead of exhausting the step budget (the round-1 measurement: from the seeds,
+    /// `sqrt(s) = 2 TeV` at distance about 2.4 needed 78 steps, `sqrt(s) = 300 GeV` at
+    /// about 3.4 failed after 1000 proposals).
+    pub max_transport_distance: f64,
     /// RustFlow's step proposal policy.
     pub step_size_strategy: StepSizeStrategy,
     /// Validation of transported results.
@@ -358,7 +483,8 @@ impl Default for EwOptions {
             guard_digits: 20,
             series_order: 32,
             max_precision_attempts: 3,
-            max_steps: 1000,
+            max_steps: 300,
+            max_transport_distance: 2.5,
             step_size_strategy: StepSizeStrategy::Halving,
             verification: Verification::Checked,
             source_margin_digits: 3,
@@ -387,61 +513,6 @@ impl EwOptions {
             ..FlowOptions::default()
         }
     }
-}
-
-/// Wall-clock and CPU time of one stage. The CPU time is that of the executing thread
-/// and is available on Linux only.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct StageTime {
-    /// Elapsed wall-clock time.
-    pub wall: Duration,
-    /// CPU time consumed by the thread, if the platform reports it.
-    pub cpu: Option<Duration>,
-}
-
-impl StageTime {
-    /// Sum of two stages.
-    pub fn plus(self, other: StageTime) -> StageTime {
-        StageTime {
-            wall: self.wall + other.wall,
-            cpu: match (self.cpu, other.cpu) {
-                (Some(a), Some(b)) => Some(a + b),
-                _ => None,
-            },
-        }
-    }
-}
-
-struct Stopwatch {
-    wall: Instant,
-    cpu: Option<Duration>,
-}
-
-impl Stopwatch {
-    fn start() -> Self {
-        Self {
-            wall: Instant::now(),
-            cpu: thread_cpu_time(),
-        }
-    }
-
-    fn stop(&self) -> StageTime {
-        StageTime {
-            wall: self.wall.elapsed(),
-            cpu: match (self.cpu, thread_cpu_time()) {
-                (Some(start), Some(end)) => end.checked_sub(start),
-                _ => None,
-            },
-        }
-    }
-}
-
-/// CPU time of the calling thread from `/proc/thread-self/schedstat` (nanoseconds on
-/// CPU); `None` where that file does not exist.
-fn thread_cpu_time() -> Option<Duration> {
-    let text = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
-    let nanoseconds = text.split_whitespace().next()?.parse::<u64>().ok()?;
-    Some(Duration::from_nanos(nanoseconds))
 }
 
 /// What happened in one of the seven transports of a form-factor evaluation.
@@ -478,6 +549,9 @@ pub struct TransportReport {
     pub rejections: Vec<String>,
     /// Records written back to the boundary source.
     pub inserted: usize,
+    /// Why writing the result back to the boundary source failed, if it did (the result
+    /// is returned regardless).
+    pub write_back_error: Option<String>,
     /// Conversion of the accepted candidate into RustFlow's boundary type.
     pub convert: StageTime,
     /// RustFlow's transport from the accepted candidate (zero for a hit).
@@ -556,6 +630,7 @@ pub struct LoadTimings {
 /// draws its starting values from a [`BoundarySource`].
 pub struct EwEvaluator {
     systems: [HiggsJetIntegralSystem; 2],
+    singular: [SingularSet; 2],
     projector: HiggsJetFormFactors,
     source: Arc<dyn BoundarySource>,
     options: EwOptions,
@@ -584,6 +659,31 @@ struct Plan {
     candidates: Vec<Arc<BoundaryRecord>>,
 }
 
+/// A second owner of a RustFlow error with the same variant and message (RustFlow errors
+/// are not `Clone`).
+pub(crate) fn clone_flow_error(error: &symbolica_amflow::Error) -> symbolica_amflow::Error {
+    use symbolica_amflow::Error as Flow;
+    match error {
+        Flow::InvalidInput(m) => Flow::InvalidInput(m.clone()),
+        Flow::Unsupported(m) => Flow::Unsupported(m.clone()),
+        Flow::Reduction(m) => Flow::Reduction(m.clone()),
+        Flow::IncompleteReduction(m) => Flow::IncompleteReduction(m.clone()),
+        Flow::Numerical(m) => Flow::Numerical(m.clone()),
+        Flow::Limit(m) => Flow::Limit(m.clone()),
+        Flow::Accuracy(m) => Flow::Accuracy(m.clone()),
+        Flow::InsufficientPrecision {
+            minimum_bits,
+            context,
+        } => Flow::InsufficientPrecision {
+            minimum_bits: *minimum_bits,
+            context: context.clone(),
+        },
+        Flow::Cancelled => Flow::Cancelled,
+        Flow::Cache(m) => Flow::Cache(m.clone()),
+        Flow::Io(inner) => Flow::Io(std::io::Error::new(inner.kind(), inner.to_string())),
+    }
+}
+
 /// RustFlow failures that concern one source or one path, after which the next stored
 /// boundary is tried.
 fn concerns_the_path(error: &symbolica_amflow::Error) -> bool {
@@ -599,20 +699,121 @@ fn concerns_the_path(error: &symbolica_amflow::Error) -> bool {
     )
 }
 
-/// A second owner of an error value (errors are not `Clone`; RustFlow and I/O errors
-/// keep their message only).
-fn duplicate(error: &Error) -> Error {
+/// A second owner of an error value (errors are not `Clone`): same variant and message.
+pub(crate) fn duplicate(error: &Error) -> Error {
     match error {
         Error::InvalidInput(message) => Error::InvalidInput(message.clone()),
         Error::Kinematics(message) => Error::Kinematics(message.clone()),
         Error::Cache(message) => Error::Cache(message.clone()),
         Error::Accuracy(message) => Error::Accuracy(message.clone()),
         Error::Unsupported(message) => Error::Unsupported(message.clone()),
-        Error::RustFlow(inner) => {
-            Error::RustFlow(symbolica_amflow::Error::Numerical(inner.to_string()))
-        }
+        Error::RustFlow(inner) => Error::RustFlow(clone_flow_error(inner)),
         Error::Io(inner) => Error::Io(std::io::Error::new(inner.kind(), inner.to_string())),
     }
+}
+
+/// The exact coordinates of `point = (s, t, b)` as RustFlow's destination map of `system`.
+pub fn coordinates(
+    system: &HiggsJetIntegralSystem,
+    point: &[Rational; 3],
+) -> BTreeMap<Symbol, Atom> {
+    system
+        .basis_map()
+        .coordinates
+        .iter()
+        .zip(point)
+        .map(|(&symbol, value)| (symbol, Atom::num(value.clone())))
+        .collect()
+}
+
+/// Convert a stored record into RustFlow's boundary type of `system`, as supplied
+/// evidence, validated by RustFlow (exact point, root germ, accuracy claim).
+///
+/// The verified digits are capped by what the stored precision can carry in RustFlow's
+/// convention.
+///
+/// # Errors
+/// [`Error::InvalidInput`] for a malformed record or one of another family,
+/// [`Error::RustFlow`] when RustFlow rejects the point or the claimed accuracy.
+pub fn cached_boundary(
+    system: &HiggsJetIntegralSystem,
+    record: &BoundaryRecord,
+) -> Result<CachedBoundary> {
+    super::seeds::validate_record(record)?;
+    if super::germ::family_of(system) != record.family {
+        return Err(Error::InvalidInput(format!(
+            "a {:?} record cannot be converted for the other family",
+            record.family
+        )));
+    }
+    let working_bits = record
+        .coefficients
+        .iter()
+        .flatten()
+        .map(|value| value.re.prec().min(value.im.prec()))
+        .min()
+        .ok_or_else(|| Error::InvalidInput("boundary record without coefficients".into()))?;
+    let mut verified_digits = record.verified_digits;
+    while verified_digits > 1 && Precision::decimal(verified_digits)?.bits > working_bits {
+        verified_digits -= 1;
+    }
+    let boundary = CachedBoundary {
+        identity: system.transport().identity().clone(),
+        point: CachedPoint::Exact(coordinates(system, &record.point))
+            .with_root_germ(root_germ(system, &record.root_sheets)?)?,
+        kind: PointKind::Physical,
+        range: EpsilonRange::new(0, EPSILON_ORDERS as i32 - 1)?,
+        coefficients: record.coefficients.clone(),
+        accuracy: BoundaryAccuracy::supplied(
+            verified_digits,
+            working_bits,
+            record.errors.clone(),
+            &record.provenance,
+        )?,
+    };
+    boundary.validate()?;
+    Ok(boundary)
+}
+
+/// Convert a RustFlow boundary of `system` into a storable record (point, root sheets,
+/// values, errors, verified digits and provenance as RustFlow reports them).
+///
+/// # Errors
+/// [`Error::InvalidInput`] when the boundary has no exact real coordinates, no root
+/// germ or not exactly the five epsilon orders 0..=4.
+pub fn boundary_record(
+    system: &HiggsJetIntegralSystem,
+    boundary: &CachedBoundary,
+) -> Result<BoundaryRecord> {
+    let coordinates = boundary.point.restart_coordinates()?;
+    let mut point = Vec::with_capacity(3);
+    for symbol in &system.basis_map().coordinates {
+        let value = coordinates.get(symbol).ok_or_else(|| {
+            Error::InvalidInput("boundary point lacks a coordinate of the system".into())
+        })?;
+        point.push(rational_of(value)?);
+    }
+    let point: [Rational; 3] = point
+        .try_into()
+        .map_err(|_| Error::InvalidInput("boundary point is not three-dimensional".into()))?;
+    let germ = boundary
+        .point
+        .root_germ()
+        .ok_or_else(|| Error::InvalidInput("boundary without a root germ".into()))?;
+    if boundary.range.leading != 0 || boundary.coefficients.len() != EPSILON_ORDERS {
+        return Err(Error::InvalidInput(
+            "boundary does not hold the epsilon orders 0..=4".into(),
+        ));
+    }
+    Ok(BoundaryRecord {
+        family: super::germ::family_of(system),
+        point,
+        root_sheets: root_sheets(system, germ)?,
+        coefficients: boundary.coefficients.clone(),
+        errors: boundary.accuracy.comparison_errors().to_vec(),
+        verified_digits: boundary.accuracy.verified_digits(),
+        provenance: boundary.accuracy.provenance().to_owned(),
+    })
 }
 
 impl EwEvaluator {
@@ -629,6 +830,11 @@ impl EwEvaluator {
                 "max_candidates, threads and projection_digits must be positive".into(),
             ));
         }
+        if !(options.max_transport_distance > 0.0) {
+            return Err(Error::InvalidInput(
+                "max_transport_distance must be positive".into(),
+            ));
+        }
         let flow = options.flow_options();
         flow.validate()?;
         crate::data::install();
@@ -642,6 +848,10 @@ impl EwEvaluator {
         let watch = Stopwatch::start();
         let projector = HiggsJetFormFactors::load(NAMESPACE)?;
         load.projector = watch.stop();
+        let singular = [
+            SingularSet::of_system(&planar)?,
+            SingularSet::of_system(&nonplanar)?,
+        ];
         let pool = if options.threads > 1 {
             Some(
                 rayon::ThreadPoolBuilder::new()
@@ -655,6 +865,7 @@ impl EwEvaluator {
         };
         let mut evaluator = Self {
             systems: [planar, nonplanar],
+            singular,
             projector,
             source,
             options,
@@ -721,118 +932,67 @@ impl EwEvaluator {
     }
 
     fn coordinates(&self, family: Family, point: &[Rational; 3]) -> BTreeMap<Symbol, Atom> {
-        self.system(family)
-            .basis_map()
-            .coordinates
-            .iter()
-            .zip(point)
-            .map(|(&symbol, value)| (symbol, Atom::num(value.clone())))
-            .collect()
+        coordinates(self.system(family), point)
     }
 
-    /// Convert a stored record into RustFlow's boundary type, as supplied evidence.
-    ///
-    /// The verified digits are capped by what the stored precision can carry in
-    /// RustFlow's convention.
+    /// Convert a stored record into RustFlow's boundary type, as supplied evidence; see
+    /// [`cached_boundary`].
     ///
     /// # Errors
-    /// [`Error::InvalidInput`] for a malformed record, [`Error::RustFlow`] when RustFlow
-    /// rejects the point or the claimed accuracy.
+    /// As [`cached_boundary`].
     pub fn to_cached_boundary(&self, record: &BoundaryRecord) -> Result<CachedBoundary> {
-        super::seeds::validate_record(record)?;
-        let system = self.system(record.family);
-        let working_bits = record
-            .coefficients
-            .iter()
-            .flatten()
-            .map(|value| value.re.prec().min(value.im.prec()))
-            .min()
-            .ok_or_else(|| Error::InvalidInput("boundary record without coefficients".into()))?;
-        let mut verified_digits = record.verified_digits;
-        while verified_digits > 1 && Precision::decimal(verified_digits)?.bits > working_bits {
-            verified_digits -= 1;
-        }
-        let boundary = CachedBoundary {
-            identity: system.transport().identity().clone(),
-            point: CachedPoint::Exact(self.coordinates(record.family, &record.point))
-                .with_root_germ(root_germ(system, &record.root_sheets)?)?,
-            kind: PointKind::Physical,
-            range: EpsilonRange::new(0, EPSILON_ORDERS as i32 - 1)?,
-            coefficients: record.coefficients.clone(),
-            accuracy: BoundaryAccuracy::supplied(
-                verified_digits,
-                working_bits,
-                record.errors.clone(),
-                &record.provenance,
-            )?,
-        };
-        boundary.validate()?;
-        Ok(boundary)
+        cached_boundary(self.system(record.family), record)
     }
 
-    /// Convert a RustFlow boundary of `family` into a storable record.
+    /// Convert a RustFlow boundary of `family` into a storable record; see
+    /// [`boundary_record`].
     ///
     /// # Errors
-    /// [`Error::InvalidInput`] when the boundary has no exact real coordinates, no root
-    /// germ or not exactly the five epsilon orders 0..=4.
+    /// As [`boundary_record`].
     pub fn to_record(&self, family: Family, boundary: &CachedBoundary) -> Result<BoundaryRecord> {
-        let system = self.system(family);
-        let coordinates = boundary.point.restart_coordinates()?;
-        let mut point = Vec::with_capacity(3);
-        for symbol in &system.basis_map().coordinates {
-            let value = coordinates.get(symbol).ok_or_else(|| {
-                Error::InvalidInput("boundary point lacks a coordinate of the system".into())
-            })?;
-            point.push(rational_of(value)?);
-        }
-        let point: [Rational; 3] = point
-            .try_into()
-            .map_err(|_| Error::InvalidInput("boundary point is not three-dimensional".into()))?;
-        let germ = boundary
-            .point
-            .root_germ()
-            .ok_or_else(|| Error::InvalidInput("boundary without a root germ".into()))?;
-        if boundary.range.leading != 0 || boundary.coefficients.len() != EPSILON_ORDERS {
-            return Err(Error::InvalidInput(
-                "boundary does not hold the epsilon orders 0..=4".into(),
-            ));
-        }
-        Ok(BoundaryRecord {
-            family,
-            point,
-            root_sheets: root_sheets(system, germ)?,
-            coefficients: boundary.coefficients.clone(),
-            errors: boundary.accuracy.comparison_errors().to_vec(),
-            verified_digits: boundary.accuracy.verified_digits(),
-            provenance: boundary.accuracy.provenance().to_owned(),
-        })
+        boundary_record(self.system(family), boundary)
     }
 
     /// Classify `target` and select the stored boundaries that can serve it: same
     /// chamber (including the side of the non-planar branch surface) and enough verified
     /// digits, nearest first. Nothing is transported.
     fn plan(&self, family: Family, target: &[Rational; 3]) -> Result<Plan> {
+        self.plan_with(family, target, self.options.digits)
+    }
+
+    fn plan_with(&self, family: Family, target: &[Rational; 3], digits: u32) -> Result<Plan> {
         let chamber = Chamber::of(family, target)?;
+        let cell = self.singular(family).cell(target)?;
         let sheets = physical_root_sheets(family, target)?;
         let total = self.source.len(family);
-        let digits = self.options.digits;
         let source_digits = digits.saturating_add(self.options.source_margin_digits);
+        let reach = self.options.max_transport_distance;
         let mut limit = self.options.max_candidates;
-        let (candidates, offered) = loop {
+        let (candidates, offered, too_far) = loop {
             let offered = self.source.nearest(family, target, limit)?;
             let count = offered.len();
+            let mut too_far = 0usize;
             let usable: Vec<_> = offered
                 .into_iter()
                 .filter(|record| {
                     let hit = record.point == *target && record.root_sheets == sheets;
                     let needed = if hit { digits } else { source_digits };
-                    record.family == family
+                    let admissible = record.family == family
                         && record.verified_digits >= needed
                         && Chamber::of(family, &record.point).is_ok_and(|c| c == chamber)
+                        && self
+                            .singular(family)
+                            .cell(&record.point)
+                            .is_ok_and(|c: Cell| c == cell);
+                    if admissible && !hit && transport_distance(&record.point, target) > reach {
+                        too_far += 1;
+                        return false;
+                    }
+                    admissible
                 })
                 .collect();
             if usable.len() >= self.options.max_candidates || count < limit || limit >= total {
-                break (usable, count);
+                break (usable, count, too_far);
             }
             limit = limit.saturating_mul(4);
         };
@@ -844,10 +1004,19 @@ impl EwEvaluator {
             } else {
                 ""
             };
+            let far = if too_far > 0 {
+                format!(
+                    " {too_far} record(s) of that chamber lie beyond the transport distance \
+                     {reach} (EwOptions::max_transport_distance)."
+                )
+            } else {
+                String::new()
+            };
             return Err(Error::Cache(format!(
                 "no stored boundary can reach (s, t, b) = {} of the {family:?} family: the source \
                  holds {total} record(s) of this family and offered {offered}, none of them in \
-                 chamber {chamber} with at least {source_digits} verified digits.{hint}",
+                 chamber {chamber} with at least {source_digits} verified digits within reach.\
+                 {far}{hint}",
                 approximate(target),
             )));
         }
@@ -856,6 +1025,14 @@ impl EwEvaluator {
             sheets,
             candidates,
         })
+    }
+
+    /// The singular polynomials of `family`.
+    pub fn singular(&self, family: Family) -> &SingularSet {
+        match family {
+            Family::Planar => &self.singular[0],
+            Family::Nonplanar => &self.singular[1],
+        }
     }
 
     /// Check, without transporting anything, that the boundary source holds a usable
@@ -886,7 +1063,39 @@ impl EwEvaluator {
         self.transport(family, target, &plan)
     }
 
+    /// [`EwEvaluator::masters`] at `digits` requested digits instead of the options'
+    /// (sources then need `digits + source_margin_digits`).
+    ///
+    /// # Errors
+    /// As [`EwEvaluator::masters`]; [`Error::InvalidInput`] for zero digits.
+    pub fn masters_at(
+        &self,
+        family: Family,
+        target: &[Rational; 3],
+        digits: u32,
+    ) -> Result<Masters> {
+        if digits == 0 {
+            return Err(Error::InvalidInput("zero digits requested".into()));
+        }
+        let plan = self.plan_with(family, target, digits)?;
+        let flow = FlowOptions {
+            digits,
+            ..self.flow.clone()
+        };
+        self.transport_with(family, target, &plan, &flow)
+    }
+
     fn transport(&self, family: Family, target: &[Rational; 3], plan: &Plan) -> Result<Masters> {
+        self.transport_with(family, target, plan, &self.flow)
+    }
+
+    fn transport_with(
+        &self,
+        family: Family,
+        target: &[Rational; 3],
+        plan: &Plan,
+        flow: &FlowOptions,
+    ) -> Result<Masters> {
         let system = self.system(family);
         let mut report = TransportReport {
             family,
@@ -904,6 +1113,7 @@ impl EwEvaluator {
             candidates: plan.candidates.len(),
             rejections: Vec::new(),
             inserted: 0,
+            write_back_error: None,
             convert: StageTime::default(),
             transport: StageTime::default(),
         };
@@ -913,16 +1123,22 @@ impl EwEvaluator {
             .find(|record| record.point == *target && record.root_sheets == plan.sheets)
         {
             let watch = Stopwatch::start();
-            let boundary = self.to_cached_boundary(hit)?;
-            report.convert = watch.stop();
-            report.cache_hit = true;
-            report.source_verified_digits = hit.verified_digits;
-            report.verified_digits = boundary.accuracy.verified_digits();
-            return Ok(Masters {
-                record: hit.clone(),
-                report,
-                boundary,
-            });
+            match self.to_cached_boundary(hit) {
+                Ok(boundary) => {
+                    report.convert = watch.stop();
+                    report.cache_hit = true;
+                    report.source_verified_digits = hit.verified_digits;
+                    report.verified_digits = boundary.accuracy.verified_digits();
+                    return Ok(Masters {
+                        record: hit.clone(),
+                        report,
+                        boundary,
+                    });
+                }
+                Err(error) => report.rejections.push(format!(
+                    "stored record at the target: unusable record: {error}"
+                )),
+            }
         }
         let destination = self.coordinates(family, target);
         let germ = root_germ(system, &plan.sheets)?;
@@ -949,21 +1165,29 @@ impl EwEvaluator {
                         &destination,
                         &germ,
                         EPSILON_ORDERS as i32 - 1,
-                        &self.flow,
+                        flow,
                         &context,
                     )?;
                     let diagnostics = result.transport.map(|solution| solution.diagnostics);
                     Ok((result.boundary, diagnostics))
                 }),
                 Verification::SinglePass => self
-                    .single_pass(system, &source, &destination, &germ, &context)
+                    .single_pass(system, &source, &destination, &germ, flow, &context)
                     .map(|(boundary, diagnostics)| (boundary, Some(diagnostics))),
             };
             let transport = watch.stop();
             let (boundary, diagnostics) = match outcome {
                 Ok(result) => result,
                 Err(error) if concerns_the_path(&error) => {
+                    let exhausted = matches!(error, symbolica_amflow::Error::Limit(_));
                     report.rejections.push(format!("source {label}: {error}"));
+                    if exhausted {
+                        // The remaining candidates are farther: do not burn their budgets.
+                        report.rejections.push(
+                            "remaining candidates skipped after a step-budget failure".into(),
+                        );
+                        break;
+                    }
                     continue;
                 }
                 Err(error) => return Err(error.into()),
@@ -984,16 +1208,29 @@ impl EwEvaluator {
             report.convert = convert;
             report.transport = transport;
             if self.options.insert_results && checked {
-                self.source.insert((*record).clone())?;
-                report.inserted += 1;
-                if self.options.insert_checkpoints {
+                match self.source.insert((*record).clone()) {
+                    Ok(()) => report.inserted += 1,
+                    Err(error) => report.write_back_error = Some(error.to_string()),
+                }
+                if self.options.insert_checkpoints && report.write_back_error.is_none() {
                     // The private cache now holds the source, the destination and the
                     // verified intermediate endpoints of the accepted trajectory.
                     for entry in cache.entries() {
-                        let checkpoint = self.to_record(family, entry)?;
-                        if checkpoint.point != candidate.point && checkpoint.point != record.point {
-                            self.source.insert(checkpoint)?;
-                            report.inserted += 1;
+                        let outcome = self.to_record(family, entry).and_then(|checkpoint| {
+                            if checkpoint.point != candidate.point
+                                && checkpoint.point != record.point
+                            {
+                                self.source.insert(checkpoint).map(|()| 1)
+                            } else {
+                                Ok(0)
+                            }
+                        });
+                        match outcome {
+                            Ok(count) => report.inserted += count,
+                            Err(error) => {
+                                report.write_back_error = Some(error.to_string());
+                                break;
+                            }
                         }
                     }
                 }
@@ -1025,12 +1262,13 @@ impl EwEvaluator {
         source: &CachedBoundary,
         destination: &BTreeMap<Symbol, Atom>,
         germ: &RootGerm,
+        flow: &FlowOptions,
         context: &RunContext,
     ) -> std::result::Result<(CachedBoundary, FlowDiagnostics), symbolica_amflow::Error> {
         use symbolica_amflow::Error as Flow;
         let identity = system.transport().identity();
-        let digits = self.flow.digits;
-        let precision = Precision::decimal(digits + self.flow.guard_digits)?;
+        let digits = flow.digits;
+        let precision = Precision::decimal(digits + flow.guard_digits)?;
         let target = CachedPoint::Exact(destination.clone()).with_root_germ(germ.clone())?;
         if !identity.conditions_admit_straight_path(&source.point, &target, precision, digits)? {
             return Err(Flow::Unsupported(
@@ -1079,14 +1317,8 @@ impl EwEvaluator {
             })
             .collect();
         let boundary = source.as_epsilon_boundary(&Atom::new(), range, precision)?;
-        let result = compiled.transport(
-            &boundary,
-            &[precision.i(1)],
-            &seeds,
-            &self.flow,
-            context,
-            false,
-        )?;
+        let result =
+            compiled.transport(&boundary, &[precision.i(1)], &seeds, flow, context, false)?;
         // The sheets reached at the end, relative to the principal roots there.
         let principal: BTreeMap<Symbol, RootSeed> = seeds
             .keys()
@@ -1139,8 +1371,8 @@ impl EwEvaluator {
                 &format!(
                     "single RustFlow continuation at {} decimal digits and series order {}, \
                      not recomputed: nominal accuracy; source: {}",
-                    digits + self.flow.guard_digits,
-                    self.flow.series_order,
+                    digits + flow.guard_digits,
+                    flow.series_order,
                     source.accuracy.provenance()
                 ),
             )?,
@@ -1181,50 +1413,10 @@ impl EwEvaluator {
     }
 
     /// RustFlow's projector insists on four non-planar boundaries although the first
-    /// crossing has no weight. Establish that fact for the loaded data through the
-    /// projector itself: with all masters that are computed set to zero and the masters
-    /// of the first non-planar crossing set to one, every form factor must vanish.
+    /// crossing has no weight. Establish that fact structurally on the embedded
+    /// form-factor document: no coefficient may refer to the first non-planar crossing.
     fn check_unused_crossing(&self) -> Result<()> {
-        let point = [
-            Rational::from((7971503245i64, 51071474i64)),
-            Rational::from((-2233407629i64, 25953770i64)),
-            MassRatio::W.value(),
-        ];
-        let crossed = crossings(&point);
-        let digits = 30;
-        let planar = crossed
-            .iter()
-            .map(|c| self.constant_boundary(Family::Planar, c, 0, digits))
-            .collect::<Result<Vec<_>>>()?;
-        let nonplanar = crossed
-            .iter()
-            .enumerate()
-            .map(|(index, c)| {
-                self.constant_boundary(Family::Nonplanar, c, i64::from(index == 0), digits)
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let [s, t, b] = point.map(Atom::num);
-        let result = self.projector.evaluate(
-            &s,
-            &t,
-            &b,
-            &Atom::num(1),
-            &planar,
-            &nonplanar,
-            Precision::decimal(digits)?,
-        )?;
-        if result
-            .values
-            .iter()
-            .any(|value| value.re.to_f64() != 0.0 || value.im.to_f64() != 0.0)
-        {
-            return Err(Error::Unsupported(
-                "the form factors of the pinned RustFlow data depend on the first non-planar \
-                 crossing, which this evaluator does not transport"
-                    .into(),
-            ));
-        }
-        Ok(())
+        super::projection::check_first_nonplanar_crossing_unused()
     }
 
     fn project(

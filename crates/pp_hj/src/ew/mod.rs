@@ -13,12 +13,19 @@ use symbolica::domains::rational::Rational;
 
 use crate::Result;
 
+pub mod cell;
+pub mod engine;
 pub mod germ;
+pub mod projection;
+pub mod provider;
 pub mod seeds;
+pub mod timing;
 pub mod transport;
 
 /// The two canonical systems of master integrals.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum Family {
     /// `Planar_EW1`, 48 masters, 2 square roots.
     Planar,
