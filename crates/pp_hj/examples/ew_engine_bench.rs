@@ -10,20 +10,35 @@
 //!   and prints wall time, process CPU, the per-point CPU distribution, the per-stage
 //!   breakdown, the share of escalated points and the cost of each rung, and the peak
 //!   memory; `cost` transports targets from several sources each and prints the
-//!   kernel's cost against the source-selection metric (one line per transport, for a
-//!   fit); `compare` evaluates every point at the exact mass ratio, snapped (KeepTU) and
-//!   at the simplest rational within `10^-simple` \[24\] of the exact ratio, alternating
-//!   point by point on one thread, and prints the CPU of each.
-//! * `bank` \[`legacy`\] (directory `banks` \[SCRATCHPAD/work/cache\]) or `shipped`.
+//!   kernel's cost against the source-selection metric and the work it counts (one
+//!   line per transport, for a fit; kernel settings `digits` \[12\], `guard` \[6\],
+//!   `order` \[48\], `steps` \[400\]); `compare` evaluates every point at the exact mass
+//!   ratio, snapped (KeepTU) and at the simplest rational within `10^-simple` \[24\] of
+//!   the exact ratio, alternating point by point on one thread, and prints the CPU of
+//!   each; `scan` evaluates a grid of soft and collinear points with the region check
+//!   off (`grid` \[`collinear`\] or `soft`, see `scan_grid`, or `points=FILE` with one
+//!   `s t` line per point) for W and Z, all points as one batch, and prints one
+//!   tab-separated line per point (outcome, estimate, CPU, work) for the documentation
+//!   of `SupportedRegion`; `point` evaluates one point (`s`, `t`, `boson`) and prints
+//!   every vector's report; `projection` times one projection per arithmetic.
+//! * `bank` \[`legacy`\] (directory `banks`, default `$PPHJ_LEGACY_BANKS` or
+//!   `SCRATCHPAD/work/cache` under the workspace) or `shipped`.
 //! * `rows` \[`random:500:3`\]: `random:N:SEED`, `first:N`, `list:I,J,..`.
 //! * `threads` \[16\] (comma-separated list: one measurement per entry), `tolerance`
 //!   \[1e-6\], `convention` \[`exact`\], `tu` or `st` (see `SnapConvention`), `card`
 //!   \[`legacy`\] or `default` (the W mass of the legacy card, `80.38499404477372`, or of
 //!   the default one, `80.385`), `memo` \[1024\] (boundary memo capacity), `evaluators`
-//!   \[6\] (largest number of projection evaluators of each arithmetic).
+//!   \[6\] (largest number of projection evaluators of each arithmetic), `work`
+//!   (`EngineOptions::work_budget`, default the engine's) and `cap` (the wall-time cap
+//!   `EngineOptions::escalation_budget` in seconds, default the engine's).
 //! * `json`: file that receives one JSON document per measurement.
+//!
+//! The old Monte Carlo table is read from `$PPHJ_TABLE`, by default from the unpacked old
+//! plugin under `SCRATCHPAD/old_impl` in the workspace: `$PP_HJ_WORKSPACE`, or the
+//! directory that holds this checkout.
 
 use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -37,9 +52,31 @@ use pp_hj::params::Parameters;
 use pp_hj::{Contribution, FormFactors};
 use symbolica::domains::rational::Rational;
 
-const TABLE: &str = "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/old_impl/higgsew_zip/\
-aschweitzer-higgsew-b117233073e7/Results/cross_sections/MadFKS/sampling_points/\
-processed_v3_fm_grid_30k.dat";
+/// The old Monte Carlo table relative to the workspace.
+const OLD_TABLE: &str = "SCRATCHPAD/old_impl/higgsew_zip/aschweitzer-higgsew-b117233073e7/\
+Results/cross_sections/MadFKS/sampling_points/processed_v3_fm_grid_30k.dat";
+
+/// The directory that holds this checkout next to the `SCRATCHPAD` work area:
+/// `$PP_HJ_WORKSPACE`, or the parent directory of the checkout.
+fn workspace() -> PathBuf {
+    std::env::var_os("PP_HJ_WORKSPACE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+}
+
+/// `$PPHJ_TABLE`, or the old plugin's table under the workspace.
+fn table_path() -> PathBuf {
+    std::env::var_os("PPHJ_TABLE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace().join(OLD_TABLE))
+}
+
+/// `$PPHJ_LEGACY_BANKS`, or `SCRATCHPAD/work/cache` under the workspace.
+fn legacy_banks() -> PathBuf {
+    std::env::var_os("PPHJ_LEGACY_BANKS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace().join("SCRATCHPAD/work/cache"))
+}
 
 /// Current resident memory in MB (`VmRSS`), Linux only.
 fn current_rss_mb() -> f64 {
@@ -87,7 +124,14 @@ struct Rows {
 }
 
 fn load_rows(selection: &[usize]) -> Rows {
-    let text = std::fs::read_to_string(TABLE).unwrap();
+    let path = table_path();
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+        panic!(
+            "{}: {error}; set PPHJ_TABLE to the old plugin's processed_v3_fm_grid_30k.dat, or \
+             PP_HJ_WORKSPACE to the directory that holds SCRATCHPAD",
+            path.display()
+        )
+    });
     let lines: Vec<&str> = text
         .lines()
         .skip(1)
@@ -114,7 +158,14 @@ fn bank(kind: &str, directory: &str) -> Arc<PointBank> {
     match kind {
         "legacy" => {
             for file in ["legacy_planar.pphj", "legacy_nonplanar.pphj"] {
-                bank.load(format!("{directory}/{file}")).unwrap();
+                let path = Path::new(directory).join(file);
+                bank.load(&path).unwrap_or_else(|error| {
+                    panic!(
+                        "{}: {error}; set banks=DIR or PPHJ_LEGACY_BANKS to the directory of \
+                         the legacy banks",
+                        path.display()
+                    )
+                });
             }
         }
         "shipped" => {
@@ -123,6 +174,43 @@ fn bank(kind: &str, directory: &str) -> Arc<PointBank> {
         other => panic!("bank={other}"),
     }
     Arc::new(bank)
+}
+
+/// Grid points `(s, t)` in GeV^2 of `mode=scan`: `collinear` takes `s` from `2e4` to
+/// `1e8` GeV^2 and `y = min(|t|, |u|) / (s - mH^2)` from `1e-3` down to `3e-11`, with the
+/// small invariant in `t` and in `u`; `soft` takes `x = (s - mH^2) / s` from `3e-4` down
+/// to `5e-7` and `y` from `0.5` down to `1e-6`.
+fn scan_grid(kind: &str, mh2: f64) -> Vec<(f64, f64)> {
+    let mut grid = Vec::new();
+    let mut push = |s: f64, y: f64| {
+        let small = y * (s - mh2);
+        grid.push((s, -small));
+        if y < 0.5 {
+            // The small invariant in u instead of t.
+            grid.push((s, -(s - mh2 - small)));
+        }
+    };
+    match kind {
+        "collinear" => {
+            for s in [
+                2.0e4, 5.0e4, 1.0e5, 3.0e5, 1.0e6, 4.0e6, 1.6e7, 6.4e7, 1.0e8,
+            ] {
+                for y in [1e-3, 1e-4, 1e-5, 1e-6, 1e-7, 1e-8, 1e-9, 1e-10, 3e-11] {
+                    push(s, y);
+                }
+            }
+        }
+        "soft" => {
+            for x in [3e-4, 1e-4, 3e-5, 1e-5, 3e-6, 1.5e-6, 1e-6, 5e-7] {
+                let s = mh2 / (1.0 - x);
+                for y in [0.5, 1e-1, 1e-2, 1e-3, 1e-4, 1e-5, 1e-6] {
+                    push(s, y);
+                }
+            }
+        }
+        other => panic!("grid={other}"),
+    }
+    grid
 }
 
 fn main() {
@@ -136,10 +224,16 @@ fn main() {
     let text = |key: &str, default: &str| arguments.get(key).cloned().unwrap_or(default.into());
     let mode = text("mode", "table");
     let bank_kind = text("bank", "legacy");
-    let directory = text(
-        "banks",
-        "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/cache",
-    );
+    let directory = text("banks", &legacy_banks().to_string_lossy());
+    let defaults = EngineOptions::default();
+    let work_budget: u64 = arguments
+        .get("work")
+        .map_or(defaults.work_budget, |v| v.parse().unwrap());
+    let cap = arguments
+        .get("cap")
+        .map_or(defaults.escalation_budget, |v| {
+            std::time::Duration::from_secs_f64(v.parse().unwrap())
+        });
     let tolerance: f64 = text("tolerance", "1e-6").parse().unwrap();
     let parameters = match text("card", "legacy").as_str() {
         "legacy" => Parameters::legacy_param_card(),
@@ -194,6 +288,8 @@ fn main() {
                         threads,
                         tolerance,
                         memo_capacity: text("memo", "1024").parse().unwrap(),
+                        work_budget,
+                        escalation_budget: cap,
                         ..EngineOptions::default()
                     },
                 )
@@ -215,12 +311,34 @@ fn main() {
                 }
                 let wall = Instant::now();
                 let cpu1 = process_cpu_time().unwrap_or_default();
-                let results = engine
-                    .evaluate(&points, &vec![tolerance; points.len()])
+                let outcomes = engine
+                    .evaluate_outcomes(&points, &vec![tolerance; points.len()])
                     .unwrap();
                 let wall = wall.elapsed().as_secs_f64();
                 let cpu = (process_cpu_time().unwrap_or_default() - cpu1).as_secs_f64();
                 let rss_after = current_rss_mb();
+                // CPU and work per W+Z point including failed points.
+                let mut point_cpu: Vec<f64> = outcomes
+                    .chunks(2)
+                    .map(|pair| pair.iter().map(|o| o.cpu_seconds()).sum())
+                    .collect();
+                let mut point_work: Vec<f64> = outcomes
+                    .chunks(2)
+                    .map(|pair| pair.iter().map(|o| o.work as f64).sum())
+                    .collect();
+                point_cpu.sort_by(f64::total_cmp);
+                point_work.sort_by(f64::total_cmp);
+                let failed_cpu: f64 = outcomes
+                    .iter()
+                    .filter(|o| o.result.is_err())
+                    .map(|o| o.cpu_seconds())
+                    .sum();
+                let unmet = outcomes
+                    .iter()
+                    .filter(|o| o.result.as_ref().is_ok_and(|e| !e.met))
+                    .count();
+                let results: Vec<pp_hj::Result<EwEstimate>> =
+                    outcomes.into_iter().map(|o| o.result).collect();
                 // Assembly of 2 Re(EW HEFT^*) from the form factors.
                 let ok: Vec<&EwEstimate> = results.iter().filter_map(|r| r.as_ref().ok()).collect();
                 let failures = results.len() - ok.len();
@@ -319,6 +437,15 @@ fn main() {
                     quantile(&per_point, 1.0)
                 );
                 println!(
+                    "  including failed points: CPU per point mean {:.4}, max {:.4} ({failed_cpu:.2} CPU-s on failed estimates); work units per point median {:.0}, mean {:.0}, 99% {:.0}, max {:.0}; {unmet} estimates miss the tolerance",
+                    point_cpu.iter().sum::<f64>() / point_cpu.len().max(1) as f64,
+                    quantile(&point_cpu, 1.0),
+                    quantile(&point_work, 0.5),
+                    point_work.iter().sum::<f64>() / point_work.len().max(1) as f64,
+                    quantile(&point_work, 0.99),
+                    quantile(&point_work, 1.0)
+                );
+                println!(
                     "  stages per point (CPU s): selection {:.5}, conversion {:.5}, transport {:.5}, projection {:.5}, assembly {:.2e}",
                     stages[0].cpu_seconds() / n,
                     stages[1].cpu_seconds() / n,
@@ -332,10 +459,11 @@ fn main() {
                     100.0 * escalated as f64 / ok.len() as f64
                 );
                 println!(
-                    "  discarded work {:.5} CPU-s per point; displacement evaluated for {displaced} estimates; projection evaluators (double-double, binary64) {:?} of at most {}",
+                    "  discarded work {:.5} CPU-s per point; displacement evaluated for {displaced} estimates; projection evaluators (double-double, binary64) {:?} of at most {}, MPFR (created, peak) {:?}",
                     discarded / n,
                     engine.projection().evaluators_created(),
-                    engine.projection().evaluator_limit()
+                    engine.projection().evaluator_limit(),
+                    engine.projection().multiple_evaluators()
                 );
                 println!(
                     "  estimated relative error: median {:.2e}, 99% {:.2e}, max {:.2e}; memo {:?}; peak memory {:.0} MB",
@@ -372,6 +500,12 @@ fn main() {
                             "discarded": discarded / n, "displaced": displaced,
                             "rss_engine_mb": rss_before, "rss_after_mb": rss_after,
                             "peak_mb": peak_resident_bytes().unwrap_or(0) as f64 / 1e6,
+                            "cpu_with_failed_mean": point_cpu.iter().sum::<f64>() / point_cpu.len().max(1) as f64,
+                            "failed_cpu": failed_cpu, "unmet": unmet,
+                            "work_median": quantile(&point_work, 0.5),
+                            "work_mean": point_work.iter().sum::<f64>() / point_work.len().max(1) as f64,
+                            "work_max": quantile(&point_work, 1.0),
+                            "work_budget": work_budget, "cap": cap.as_secs_f64(),
                         })
                     )
                     .unwrap();
@@ -462,6 +596,192 @@ fn main() {
                 totals[2].0 / totals[1].0
             );
         }
+        "scan" => {
+            let mh2 = parameters.mh2();
+            let engine = EwEngine::new(
+                bank(&bank_kind, &directory),
+                EngineOptions {
+                    threads: text("threads", "16").parse().unwrap(),
+                    tolerance,
+                    work_budget,
+                    escalation_budget: cap,
+                    supported_region: None,
+                    ..EngineOptions::default()
+                },
+            )
+            .unwrap();
+            let grid = match arguments.get("points") {
+                // A file of "s t" lines (GeV^2) instead of a grid.
+                Some(file) => std::fs::read_to_string(file)
+                    .unwrap()
+                    .lines()
+                    .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+                    .map(|line| {
+                        let mut numbers =
+                            line.split_whitespace().map(|x| x.parse::<f64>().unwrap());
+                        (numbers.next().unwrap(), numbers.next().unwrap())
+                    })
+                    .collect(),
+                None => scan_grid(&text("grid", "collinear"), mh2),
+            };
+            let mut points = Vec::new();
+            let mut labels = Vec::new();
+            for &(s, t) in &grid {
+                for (boson, mv) in [("W", parameters.mw()), ("Z", parameters.mz())] {
+                    points.push(
+                        EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mv * mv, 0.0).unwrap(),
+                    );
+                    labels.push((s, t, boson));
+                }
+            }
+            let started = Instant::now();
+            let outcomes = engine
+                .evaluate_outcomes(&points, &vec![tolerance; points.len()])
+                .unwrap();
+            println!(
+                "# bank {bank_kind}, work budget {work_budget}, cap {cap:?}, tolerance {tolerance:e}, {} points in {:.1} s wall",
+                points.len(),
+                started.elapsed().as_secs_f64()
+            );
+            println!(
+                "s\tt\tu\tx\ty\tz\tboson\toutcome\testimate\tcpu\twork\trung\tescalations\terror"
+            );
+            for ((s, t, boson), outcome) in labels.into_iter().zip(&outcomes) {
+                let u = mh2 - s - t;
+                let x = (s - mh2) / s;
+                let z = t.abs().min(u.abs()) / s;
+                let (kind, estimate, rung, escalations, error) = match &outcome.result {
+                    Ok(e) => (
+                        if e.met { "met" } else { "unmet" },
+                        e.relative_error(),
+                        format!("{:?}", e.rung),
+                        e.escalations.len(),
+                        String::new(),
+                    ),
+                    Err(error) => {
+                        let message = error.to_string().replace(['\t', '\n'], " ");
+                        (
+                            "error",
+                            f64::NAN,
+                            "-".into(),
+                            0,
+                            message[..message.len().min(240)].to_owned(),
+                        )
+                    }
+                };
+                println!(
+                    "{s:.6e}\t{t:.6e}\t{u:.6e}\t{x:.3e}\t{:.3e}\t{z:.3e}\t{boson}\t{kind}\t{estimate:.3e}\t{:.3}\t{}\t{rung}\t{escalations}\t{error}",
+                    z / x,
+                    outcome.cpu_seconds(),
+                    outcome.work
+                );
+            }
+        }
+        "point" => {
+            // One point (s, t in GeV^2, boson W or Z) with every vector's report: where the
+            // time and the work go.
+            let mh2 = parameters.mh2();
+            let s: f64 = text("s", "1e6").parse().unwrap();
+            let t: f64 = text("t", "-2.957458221065934e5").parse().unwrap();
+            let mv = if text("boson", "W") == "Z" {
+                parameters.mz()
+            } else {
+                parameters.mw()
+            };
+            let engine = EwEngine::new(
+                bank(&bank_kind, &directory),
+                EngineOptions {
+                    threads: text("threads", "1").parse().unwrap(),
+                    tolerance,
+                    work_budget,
+                    escalation_budget: cap,
+                    supported_region: None,
+                    ..EngineOptions::default()
+                },
+            )
+            .unwrap();
+            let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mv * mv, 0.0).unwrap();
+            let outcome = engine
+                .evaluate_outcomes(std::slice::from_ref(&point), &[tolerance])
+                .unwrap()
+                .pop()
+                .unwrap();
+            println!(
+                "{:.3} CPU-s, {} work units",
+                outcome.cpu_seconds(),
+                outcome.work
+            );
+            match &outcome.result {
+                Ok(e) => {
+                    println!(
+                        "estimate {:.3e}, met {}, projections {} ({:.3} CPU-s), discarded {:.3} CPU-s",
+                        e.relative_error(),
+                        e.met,
+                        e.projections,
+                        e.projection_time.cpu_seconds(),
+                        e.discarded.cpu_seconds()
+                    );
+                    for r in &e.transports {
+                        println!(
+                            "  {:?} {:?}: {} steps + {} rejected, order {}, {} bits, transport {:.3} + discarded {:.3} CPU-s, work {}",
+                            r.family,
+                            r.rung,
+                            r.steps,
+                            r.rejected_steps,
+                            r.series_order,
+                            r.working_bits,
+                            r.transport.cpu_seconds(),
+                            r.discarded.cpu_seconds(),
+                            r.work
+                        );
+                    }
+                    for line in &e.escalations {
+                        println!("  escalation: {}", &line[..line.len().min(400)]);
+                    }
+                }
+                Err(error) => println!("error: {error}"),
+            }
+        }
+        "projection" => {
+            // CPU of one projection per arithmetic at the first points (the vectors from
+            // the production kernel), for the work units of the projection.
+            use pp_hj::ew::projection::Arithmetic;
+            let engine = EwEngine::new(
+                bank(&bank_kind, &directory),
+                EngineOptions {
+                    threads: 1,
+                    ..EngineOptions::default()
+                },
+            )
+            .unwrap();
+            let kernel = EngineOptions::default().kernel;
+            println!("arithmetic\tpoint\tseconds");
+            for (index, point) in points
+                .iter()
+                .take(text("targets", "4").parse().unwrap())
+                .enumerate()
+            {
+                for arithmetic in [
+                    Arithmetic::Double,
+                    Arithmetic::Multiple(128),
+                    Arithmetic::Multiple(256),
+                    Arithmetic::Multiple(512),
+                ] {
+                    for _ in 0..2 {
+                        let estimate = engine
+                            .evaluate_fixed(std::slice::from_ref(point), kernel, arithmetic)
+                            .unwrap()
+                            .pop()
+                            .unwrap()
+                            .unwrap();
+                        println!(
+                            "{arithmetic:?}\t{index}\t{:.4}",
+                            estimate.projection_time.cpu_seconds()
+                        );
+                    }
+                }
+            }
+        }
         "cost" => {
             // For each target, transport from its best few sources and print the metric
             // against the measured cost.
@@ -475,24 +795,29 @@ fn main() {
             )
             .unwrap();
             let kernel = KernelSettings {
-                digits: 12,
-                guard_digits: 6,
-                series_order: 48,
-                max_steps: 400,
+                digits: text("digits", "12").parse().unwrap(),
+                guard_digits: text("guard", "6").parse().unwrap(),
+                series_order: text("order", "48").parse().unwrap(),
+                max_steps: text("steps", "400").parse().unwrap(),
             };
-            println!("family\tcrossing\tcost\tsucceeded\tsteps\torder\tbits\tseconds");
+            println!(
+                "family\tcrossing\tcost\tsucceeded\tsteps\trejected\tescalations\torder\tbits\tseconds\twork"
+            );
             for point in points.iter().take(text("targets", "40").parse().unwrap()) {
                 for sample in engine.cost_study(point, kernel).unwrap() {
                     println!(
-                        "{:?}\t{}\t{:.4}\t{}\t{}\t{}\t{}\t{:.5}",
+                        "{:?}\t{}\t{:.4}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.5}\t{}",
                         sample.family,
                         sample.crossing,
                         sample.cost,
                         u8::from(sample.succeeded),
                         sample.steps,
+                        sample.rejected_steps,
+                        sample.precision_escalations,
                         sample.series_order,
                         sample.working_bits,
-                        sample.seconds
+                        sample.seconds,
+                        sample.work
                     );
                 }
             }

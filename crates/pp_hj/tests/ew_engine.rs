@@ -1289,9 +1289,10 @@ fn compare_with_old_code_in_the_root6_chamber(decide: bool) {
 const MW_DEFAULT: f64 = 80.385;
 
 /// The verifier's hard points: outside the supported region they fail at once; with the
-/// region check off, and at an absurd tolerance, a point returns within its budget plus
-/// one kernel chart; next to the root-6 branch surface, where no source lies within
-/// reach, the higher rungs are skipped instead of burning minutes.
+/// region check off, and at an absurd tolerance, a point stops at its work budget (and
+/// at the wall-time cap when that is the tighter limit); next to the root-6 branch
+/// surface, where no source lies within reach, the higher rungs are skipped instead of
+/// burning minutes.
 #[test]
 fn hard_points_return_within_the_budget() {
     let _threads = take_threads(threads());
@@ -1302,11 +1303,13 @@ fn hard_points_return_within_the_budget() {
     // Slack for the last kernel chart (MPFR charts take up to a few seconds) and the
     // final projection on a loaded host.
     let slack = Duration::from_secs(20);
+    // A work budget of 500 units (about 5 CPU-s per vector).
+    let work = 500;
     let unchecked = EwEngine::new(
         Arc::new(shipped_bank()),
         EngineOptions {
             threads: threads(),
-            escalation_budget: budget,
+            work_budget: work,
             supported_region: None,
             ..EngineOptions::default()
         },
@@ -1329,27 +1332,60 @@ fn hard_points_return_within_the_budget() {
     assert!(elapsed < Duration::from_millis(200), "{elapsed:?}");
     let started = Instant::now();
     let outcome = unchecked
-        .evaluate(std::slice::from_ref(&collinear), &[1e-6])
+        .evaluate_outcomes(std::slice::from_ref(&collinear), &[1e-6])
         .unwrap()
         .pop()
         .unwrap();
     let elapsed = started.elapsed();
     println!(
-        "collinear u = -1e-4 at s = 4e6 without the region check: {:.1} s wall, {}",
+        "collinear u = -1e-4 at s = 4e6 without the region check, work budget {work}: {:.1} s \
+         wall, {:.1} CPU-s, {} work units, {}",
         elapsed.as_secs_f64(),
-        match &outcome {
+        outcome.cpu_seconds(),
+        outcome.work,
+        match &outcome.result {
             Ok(e) => format!(
-                "value with estimate {:.2e}, met {}, {:.1} CPU-s including {:.1} discarded",
+                "value with estimate {:.2e}, met {}",
                 e.relative_error(),
-                e.met,
-                e.cpu_seconds(),
-                e.discarded.cpu_seconds()
+                e.met
             ),
             Err(error) => format!(
                 "error: {}",
                 &error.to_string()[..200.min(error.to_string().len())]
             ),
         }
+    );
+    // Each vector's first round may use the whole budget; one attempt may end above it.
+    assert!(outcome.work <= 8 * work, "{}", outcome.work);
+    assert!(outcome.cpu_seconds() > 0.0);
+    if let Err(error) = &outcome.result {
+        assert!(
+            matches!(error, Error::Cache(m) if m.contains("budget")),
+            "{error}"
+        );
+    }
+    // The wall-time cap still bounds a point whose work budget is far away.
+    let capped = EwEngine::new(
+        Arc::new(shipped_bank()),
+        EngineOptions {
+            threads: threads(),
+            work_budget: u64::MAX,
+            escalation_budget: budget,
+            supported_region: None,
+            ..EngineOptions::default()
+        },
+    )
+    .unwrap();
+    let started = Instant::now();
+    let outcome = capped
+        .evaluate(std::slice::from_ref(&collinear), &[1e-6])
+        .unwrap()
+        .pop()
+        .unwrap();
+    let elapsed = started.elapsed();
+    println!(
+        "the same point with a {budget:?} wall-time cap and no work budget: {:.1} s wall",
+        elapsed.as_secs_f64()
     );
     assert!(elapsed <= budget + slack, "{elapsed:?}");
     if let Err(error) = &outcome {
@@ -1398,7 +1434,7 @@ fn hard_points_return_within_the_budget() {
         Arc::new(shipped_bank()),
         EngineOptions {
             threads: threads(),
-            escalation_budget: budget,
+            work_budget: work,
             ..EngineOptions::default()
         },
     )
@@ -1418,18 +1454,154 @@ fn hard_points_return_within_the_budget() {
         let elapsed = started.elapsed();
         println!(
             "check_sa at tolerance {tolerance:e}: {:.1} s wall, estimate {:.2e}, met {}, {} escalations, \
-             {:.1} CPU-s ({:.1} discarded)",
+             {:.1} CPU-s ({:.1} discarded), {} work units",
             elapsed.as_secs_f64(),
             estimate.relative_error(),
             estimate.met,
             estimate.escalations.len(),
             estimate.cpu_seconds(),
-            estimate.discarded.cpu_seconds()
+            estimate.discarded.cpu_seconds(),
+            estimate.work
         );
         assert!(!estimate.met);
         assert!(estimate.relative_error() < 1e-12);
+        assert!(estimate.work <= 8 * work, "{}", estimate.work);
         assert!(elapsed <= budget + slack, "{elapsed:?}");
     }
+}
+
+/// The work budget makes the outcome at hard points independent of the host's load and
+/// of the number of threads: the same point with the same budget gives bit-identical
+/// values, estimates and work on 1 and on several threads, and twice in a row.
+#[test]
+fn work_budget_makes_hard_points_reproducible() {
+    let _threads = take_threads(threads());
+    let mh2 = MH * MH;
+    let mw2 = MW_DEFAULT * MW_DEFAULT;
+    let engine = |threads: usize| {
+        EwEngine::new(
+            Arc::new(shipped_bank()),
+            EngineOptions {
+                threads,
+                work_budget: 400,
+                ..EngineOptions::default()
+            },
+        )
+        .unwrap()
+    };
+    let (one, several) = (engine(1), engine(threads()));
+    let check = EwPoint::from_invariants(
+        CHECK_SA_S,
+        CHECK_SA_T,
+        mh2 - CHECK_SA_S - CHECK_SA_T,
+        mh2,
+        mw2,
+        0.0,
+    )
+    .unwrap();
+    let soft_s = mh2 * (1.0 + 3e-6);
+    let soft_t = -(soft_s - mh2) / 3.0;
+    let soft =
+        EwPoint::from_invariants(soft_s, soft_t, mh2 - soft_s - soft_t, mh2, mw2, 0.0).unwrap();
+    let points = [check, soft];
+    let tolerances = [1e-40, 1e-6];
+    let describe = |outcome: &pp_hj::ew::engine::PointOutcome| match &outcome.result {
+        Ok(e) => format!(
+            "work {} values {:?} estimate {:e} met {} escalations {:?}",
+            outcome.work,
+            e.form_factors
+                .values
+                .iter()
+                .map(|v| (v.re.to_bits(), v.im.to_bits()))
+                .collect::<Vec<_>>(),
+            e.relative_error(),
+            e.met,
+            e.escalations
+        ),
+        Err(error) => format!("work {} error {error}", outcome.work),
+    };
+    let started = std::time::Instant::now();
+    let outcomes = several.evaluate_outcomes(&points, &tolerances).unwrap();
+    println!(
+        "{:.1} s wall; CPU per point {:?}",
+        started.elapsed().as_secs_f64(),
+        outcomes.iter().map(|o| o.cpu_seconds()).collect::<Vec<_>>()
+    );
+    let first: Vec<String> = outcomes.iter().map(describe).collect();
+    let again: Vec<String> = several
+        .evaluate_outcomes(&points, &tolerances)
+        .unwrap()
+        .iter()
+        .map(describe)
+        .collect();
+    let single: Vec<String> = points
+        .iter()
+        .zip(tolerances)
+        .map(|(point, tolerance)| {
+            describe(
+                &one.evaluate_outcomes(std::slice::from_ref(point), &[tolerance])
+                    .unwrap()[0],
+            )
+        })
+        .collect();
+    for line in &first {
+        println!("{}", &line[..line.len().min(300)]);
+    }
+    assert_eq!(first, again);
+    assert_eq!(first, single);
+}
+
+/// A point that fails still reports the time and work it took, and a served point
+/// reports the same through [`EwEngine::evaluate_outcomes`] as through its estimate.
+#[test]
+fn failed_points_report_their_cost() {
+    let _threads = take_threads(threads());
+    let mh2 = MH * MH;
+    let mw2 = MW_DEFAULT * MW_DEFAULT;
+    let (s, t) = (5.1e5, -1.7e5);
+    let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mw2, 0.0).unwrap();
+    // Three work units: one chart per transport, not enough for this point.
+    let starved = EwEngine::new(
+        Arc::new(shipped_bank()),
+        EngineOptions {
+            threads: threads(),
+            work_budget: 3,
+            ..EngineOptions::default()
+        },
+    )
+    .unwrap();
+    let outcome = starved
+        .evaluate_outcomes(std::slice::from_ref(&point), &[1e-6])
+        .unwrap()
+        .pop()
+        .unwrap();
+    println!(
+        "work budget 3: {:.3} CPU-s, {} work units, {:?}",
+        outcome.cpu_seconds(),
+        outcome.work,
+        outcome.result.as_ref().map(|e| e.relative_error())
+    );
+    assert!(
+        matches!(&outcome.result, Err(Error::Cache(m)) if m.contains("budget")),
+        "{:?}",
+        outcome.result.as_ref().map(|e| e.relative_error())
+    );
+    assert!(outcome.cpu_seconds() > 0.0);
+    assert!(outcome.work > 0);
+    let served = shipped_engine()
+        .evaluate_outcomes(std::slice::from_ref(&point), &[1e-6])
+        .unwrap()
+        .pop()
+        .unwrap();
+    let estimate = served.result.as_ref().unwrap();
+    assert!(estimate.met);
+    assert_eq!(served.cpu_seconds(), estimate.cpu_seconds());
+    assert_eq!(served.work, estimate.work);
+    // The vectors and one double-double projection.
+    assert_eq!(
+        estimate.work,
+        estimate.transports.iter().map(|r| r.work).sum::<u64>() + 1
+    );
 }
 
 /// One unservable point in a batch fails alone: the per-point method evaluates the
@@ -1562,10 +1734,17 @@ fn points_outside_the_supported_region_fail_at_once() {
     let mw2 = MW_DEFAULT * MW_DEFAULT;
     let engine = shipped_engine();
     let soft_s = mh2 * (1.0 + 1e-7);
+    // Row 6634 of the old table: soft, small u, beyond what any budget serves.
+    let row_6634_s = mh2 / (1.0 - 2.95e-6);
+    let row_6634_u = -2.73e-5 * (row_6634_s - mh2);
     let outside = [
         (soft_s, -(soft_s - mh2) / 2.0, "soft"),
+        // Small t: y = 1e-12 (the bound is 1e-10 at high energies).
         (1.0e6, -1.0e-6, "collinear"),
-        (4.0e6, -1.0e-4, "collinear"),
+        // Small u: y = 2.5e-11 and 1e-8 (the bound is 1e-7 at high energies).
+        (4.0e6, mh2 - 4.0e6 + 1.0e-4, "collinear"),
+        (1.0e6, mh2 - 1.0e6 + 1.0e-2, "collinear"),
+        (row_6634_s, mh2 - row_6634_s - row_6634_u, "collinear"),
     ];
     let points: Vec<EwPoint> = outside
         .iter()
@@ -1581,7 +1760,7 @@ fn points_outside_the_supported_region_fail_at_once() {
         );
     }
     assert!(elapsed.as_secs_f64() < 0.2, "{elapsed:?}");
-    // Just inside: collinear t = -1e-2 at s = 1e6 (min(|t|,|u|)/s = 1e-8).
+    // Just inside: small t = -1e-2 at s = 1e6 (y = 1e-8).
     let inside =
         EwPoint::from_invariants(1.0e6, -1.0e-2, mh2 - 1.0e6 + 1.0e-2, mh2, mw2, 0.0).unwrap();
     let estimate = evaluate(&engine, &inside, 1e-6);
@@ -1767,19 +1946,20 @@ fn write_back_limits_and_trust_cap() {
 }
 
 /// At a soft point an absurd tolerance returns the best value with its estimate within
-/// the budget (round 2: an `Error::Cache` after 335 s at `1e-40`).
+/// the work budget (round 2: an `Error::Cache` after 335 s at `1e-40`).
 #[test]
-#[ignore = "soft point at tolerance 1e-40: up to the 60 s budget on 4 threads"]
+#[ignore = "soft point at tolerance 1e-40: up to a 6,000-unit work budget on 4 threads"]
 fn tight_tolerance_at_a_soft_point_returns_the_best_value() {
     let _threads = take_threads(threads());
     use std::time::{Duration, Instant};
     let mh2 = MH * MH;
     let mw2 = MW_DEFAULT * MW_DEFAULT;
-    let budget = Duration::from_secs(60);
+    let budget = Duration::from_secs(600);
     let engine = EwEngine::new(
         Arc::new(shipped_bank()),
         EngineOptions {
             threads: threads(),
+            work_budget: 6_000,
             escalation_budget: budget,
             ..EngineOptions::default()
         },
@@ -1794,33 +1974,37 @@ fn tight_tolerance_at_a_soft_point_returns_the_best_value() {
         let elapsed = started.elapsed();
         println!(
             "soft point (s - mH^2)/mH^2 = 3e-6 at {tolerance:e}: {:.1} s wall, estimate {:.2e}, met {}, \
-             {:.1} CPU-s ({:.1} discarded), escalations: {}",
+             {:.1} CPU-s ({:.1} discarded), {} work units, escalations: {}",
             elapsed.as_secs_f64(),
             estimate.relative_error(),
             estimate.met,
             estimate.cpu_seconds(),
             estimate.discarded.cpu_seconds(),
+            estimate.work,
             estimate.escalations.join(" | ")
         );
+        assert!(estimate.work <= 8 * 6_000, "{}", estimate.work);
         assert!(elapsed <= budget + Duration::from_secs(30), "{elapsed:?}");
     }
 }
 
-/// Points inside the supported region near its edges, with the shipped bank (or the
-/// legacy banks with `PPHJ_LEGACY_BANKS`): time and outcome of each, for the
-/// documentation of `SupportedRegion`.
+/// The edges of the default supported region: for both bosons and both orientations
+/// (small `t`, small `u`), at energies from the soft edge to `1e8` GeV^2, a point a
+/// factor 2 inside the collinear bound meets the tolerance `1e-6` within the default work
+/// budget, and a point a factor 2 outside is refused at once. With the shipped bank, or
+/// the legacy banks with `PPHJ_LEGACY_BANKS`.
 #[test]
-#[ignore = "scan of the supported region's edges: minutes"]
-fn supported_region_scan() {
+#[ignore = "points at the supported region's edges: up to the work budget each"]
+fn supported_region_edges() {
     let _threads = take_threads(threads());
-    use std::time::{Duration, Instant};
+    use pp_hj::ew::engine::SupportedRegion;
     let mh2 = MH * MH;
-    let mw2 = MW_DEFAULT * MW_DEFAULT;
     let bank = match std::env::var("PPHJ_LEGACY_BANKS") {
         Ok(directory) => {
             let bank = PointBank::new();
             for file in ["legacy_planar.pphj", "legacy_nonplanar.pphj"] {
-                bank.load(format!("{directory}/{file}")).unwrap();
+                bank.load(std::path::Path::new(&directory).join(file))
+                    .unwrap();
             }
             bank
         }
@@ -1830,56 +2014,76 @@ fn supported_region_scan() {
         Arc::new(bank),
         EngineOptions {
             threads: threads(),
-            escalation_budget: Duration::from_secs(30),
             ..EngineOptions::default()
         },
     )
     .unwrap();
-    let mut cases = Vec::new();
-    for s in [2.0e4, 1.0e5, 1.0e6, 4.0e6, 1.6e7] {
-        for z in [1e-4, 1e-6, 1e-8, 1e-9, 1e-10, 6e-11] {
-            let x = (s - mh2) / s;
-            if z < x / 2.0 {
-                cases.push((s, -z * s));
-            }
-        }
-    }
-    for x in [1e-5, 3e-6, 1.1e-6] {
+    let region = SupportedRegion::default();
+    let mut inside = Vec::new();
+    let mut outside = Vec::new();
+    let mut labels = Vec::new();
+    for x in [2e-6, 1e-5, 1e-4, 1e-3] {
         let s = mh2 / (1.0 - x);
-        cases.push((s, -(s - mh2) / 3.0));
-        cases.push((s, -(s - mh2) * 1e-3));
+        labels.push(s);
     }
-    let mut served = 0;
-    for &(s, t) in &cases {
-        let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mw2, 0.0).unwrap();
-        let started = Instant::now();
-        let outcome = engine
-            .evaluate(std::slice::from_ref(&point), &[1e-6])
-            .unwrap()
-            .pop()
-            .unwrap();
-        let elapsed = started.elapsed().as_secs_f64();
-        let u = mh2 - s - t;
-        let label = format!(
-            "s {s:.3e} t {t:.3e}: x {:.2e} z {:.2e}",
-            (s - mh2) / s,
-            t.abs().min(u.abs()) / s
-        );
-        match outcome {
-            Ok(estimate) => {
-                served += 1;
-                println!(
-                    "{label}: {elapsed:.2} s, estimate {:.2e}, met {}, {:.2} CPU-s",
-                    estimate.relative_error(),
-                    estimate.met,
-                    estimate.cpu_seconds()
-                );
+    labels.extend([2.0e4, 1.0e5, 1.0e6, 1.0e7, 1.0e8]);
+    for &s in &labels {
+        let e = s - mh2;
+        for small_t in [true, false] {
+            let bound = region.min_collinearity(e, small_t);
+            for (factor, list) in [(2.0, &mut inside), (0.5, &mut outside)] {
+                let y = (bound * factor).min(0.5);
+                let small = y * e;
+                let t = if small_t { -small } else { -(e - small) };
+                for mv in [MW_DEFAULT, MZ] {
+                    list.push(
+                        EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mv * mv, 0.0).unwrap(),
+                    );
+                }
             }
-            Err(error) => println!(
-                "{label}: {elapsed:.2} s, ERROR {}",
-                &error.to_string()[..200.min(error.to_string().len())]
-            ),
         }
     }
-    println!("served {served} of {}", cases.len());
+    let started = std::time::Instant::now();
+    let refused = engine
+        .evaluate(&outside, &vec![1e-6; outside.len()])
+        .unwrap();
+    let elapsed = started.elapsed();
+    assert!(elapsed.as_secs_f64() < 0.5, "{elapsed:?}");
+    for (point, result) in outside.iter().zip(&refused) {
+        assert!(
+            matches!(result, Err(Error::Kinematics(m)) if m.contains("SupportedRegion")),
+            "{:?}: {result:?}",
+            point.point()
+        );
+    }
+    let outcomes = engine
+        .evaluate_outcomes(&inside, &vec![1e-6; inside.len()])
+        .unwrap();
+    let mut failures = Vec::new();
+    for (point, outcome) in inside.iter().zip(&outcomes) {
+        let [s, t, b] = point.point();
+        let (s, t, b) = (s.to_f64(), t.to_f64(), b.to_f64());
+        let u = b - s - t;
+        let line = format!(
+            "e {:.3e} GeV^2, y {:.2e} (small {}), mV^2 {:.0}: {:.1} CPU-s, {} work units, {}",
+            (s - b) * point.mv2().to_f64(),
+            t.abs().min(u.abs()) / (s - b),
+            if t.abs() <= u.abs() { "t" } else { "u" },
+            point.mv2().to_f64(),
+            outcome.cpu_seconds(),
+            outcome.work,
+            match &outcome.result {
+                Ok(e) => format!("estimate {:.2e}, met {}", e.relative_error(), e.met),
+                Err(error) => format!(
+                    "error {}",
+                    &error.to_string()[..120.min(error.to_string().len())]
+                ),
+            }
+        );
+        println!("{line}");
+        if !outcome.result.as_ref().is_ok_and(|e| e.met) {
+            failures.push(line);
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
