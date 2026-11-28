@@ -72,7 +72,10 @@
 //!
 //! Values computed in double-double or MPFR arithmetic are returned in binary64; the
 //! rounding of the four components is part of both bounds, so estimates do not fall below
-//! about `1e-16` times the condition of the tensor decomposition at the point.
+//! about `1e-16` times the condition of the tensor decomposition at the point (typically
+//! `4e-16`). A tolerance below that floor cannot be reached by any precision: the
+//! escalation stops as soon as the estimate is at most twice the floor and the floor alone
+//! exceeds the tolerance (then more bits could at most halve the estimate).
 //!
 //! [`TopLoop::evaluate`] reports a point that no allowed precision brings below the
 //! tolerance as [`Error::Accuracy`]; [`TopLoop::evaluate_with`] (and the provider) return
@@ -689,8 +692,9 @@ impl TopLoop {
     /// [`Error::Kinematics`] is returned. [`Error::InvalidInput`] means non-finite input, a
     /// non-positive `mt`, or invariants that are not finite non-zero binary64 numbers in
     /// units of `mt^2`. [`Error::Accuracy`] means that the tolerance was not reached with
-    /// [`Options::max_bits`] binary digits; [`Self::evaluate_with`] returns the best value
-    /// instead.
+    /// [`Options::max_bits`] binary digits, or cannot be reached because the rounding of
+    /// the output to binary64 exceeds it (module documentation); [`Self::evaluate_with`]
+    /// returns the best value instead.
     pub fn evaluate(&mut self, point: impl Into<Point>, mt: f64) -> Result<Evaluation> {
         let tolerance = self.options.tolerance;
         self.escalate(&point.into(), mt, tolerance, true)
@@ -700,8 +704,10 @@ impl TopLoop {
     /// error of the amplitude in the Gram norm, positive; `f64::INFINITY` accepts the first
     /// finite value), escalating the arithmetic as [`Self::evaluate`] does.
     ///
-    /// When no allowed precision reaches the tolerance, the evaluation with the smallest
-    /// error estimate is returned with that (larger) estimate, as
+    /// When no allowed precision reaches the tolerance (including a tolerance below the
+    /// binary64 output floor of the point, which ends the escalation early), the
+    /// evaluation with the smallest error estimate is returned with that (larger)
+    /// estimate, as
     /// [`crate::matrix_element::FormFactorProvider::form_factors_estimated`] asks;
     /// [`Error::Accuracy`] remains only for points at which no arithmetic produced a finite
     /// value. Input errors are those of [`Self::evaluate`].
@@ -736,6 +742,12 @@ impl TopLoop {
 
     /// Evaluate in increasing precision until the estimate is at most `tolerance`. At the
     /// end of the escalation: an error if `strict`, else the best finite evaluation.
+    ///
+    /// The escalation also ends when the estimate is dominated by the rounding of the
+    /// output to binary64 ([`Core::narrowing`]) and that rounding alone exceeds the
+    /// tolerance: no precision can then reach the tolerance, and more bits could at most
+    /// halve the estimate (without this, an unreachable tolerance below about `4e-16` ran
+    /// MPFR at 256 to 1024 bits for nothing, 60 to 110 ms per point).
     fn escalate(
         &mut self,
         point: &Point,
@@ -749,8 +761,9 @@ impl TopLoop {
         loop {
             // A failed attempt (a kernel that returns NaN or rejects its input, an overflow)
             // is retried one level up.
+            let mut dominated = false;
             let failure = match self.attempt(point, mt, precision) {
-                Ok(evaluation) => {
+                Ok((evaluation, narrowing)) => {
                     let finite = evaluation
                         .form_factors
                         .values
@@ -759,10 +772,19 @@ impl TopLoop {
                     if finite && evaluation.relative_error <= tolerance {
                         return Ok(evaluation);
                     }
-                    let message = if finite {
-                        format!("estimated relative error {:.3e}", evaluation.relative_error)
-                    } else {
+                    dominated = finite
+                        && narrowing >= tolerance
+                        && evaluation.relative_error <= 2.0 * narrowing;
+                    let message = if !finite {
                         "non-finite form factors".to_owned()
+                    } else if dominated {
+                        format!(
+                            "estimated relative error {:.3e}, dominated by the rounding of the \
+                             output to binary64 ({narrowing:.3e}), which no precision removes",
+                            evaluation.relative_error
+                        )
+                    } else {
+                        format!("estimated relative error {:.3e}", evaluation.relative_error)
                     };
                     let better = best
                         .as_ref()
@@ -776,8 +798,8 @@ impl TopLoop {
                 Err(other) => return Err(other),
             };
             match self.next_precision(precision) {
-                Some(next) => precision = next,
-                None => {
+                Some(next) if !dominated => precision = next,
+                _ => {
                     return match best {
                         Some(best) if !strict => Ok(best),
                         _ => Err(Error::Accuracy(format!(
@@ -853,12 +875,19 @@ impl TopLoop {
         Ok(&mut self.multi[index].1)
     }
 
-    /// One attempt at the given precision: the binary64 value of the form factors and the
-    /// error estimates.
-    fn attempt(&mut self, point: &Point, mt: f64, precision: Precision) -> Result<Evaluation> {
+    /// One attempt at the given precision: the binary64 value of the form factors with the
+    /// error estimates, and the relative error in the Gram norm that the rounding of the
+    /// values to binary64 alone causes ([`Core::narrowing`], the floor of any estimate of
+    /// binary64 output at this point).
+    fn attempt(
+        &mut self,
+        point: &Point,
+        mt: f64,
+        precision: Precision,
+    ) -> Result<(Evaluation, f64)> {
         // Values of a wider arithmetic are rounded to binary64 on the way out: one rounding
         // per component, added to both bounds.
-        fn narrow<T: Carrier>(bounded: Bounded<T>, precision: Precision) -> Evaluation {
+        fn narrow<T: Carrier>(bounded: Bounded<T>, precision: Precision) -> (Evaluation, f64) {
             let values = bounded
                 .form_factors
                 .values
@@ -874,12 +903,13 @@ impl TopLoop {
                     }),
                 )
             };
-            Evaluation {
+            let evaluation = Evaluation {
                 form_factors: FormFactors { values },
                 relative_error,
                 form_factor_errors,
                 precision,
-            }
+            };
+            (evaluation, bounded.narrowing)
         }
         Ok(match precision {
             Precision::Double => narrow(evaluate_in(&mut self.double, point, mt)?, precision),

@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use pp_hj::kinematics::KinematicsBatch;
 use pp_hj::matrix_element::{
-    AlphaS, DEFAULT_INTERFERENCE_FLOOR, EstimatedFormFactors, FormFactorProvider,
-    HelicitySelection, MatrixElement, PrecisionControl, Term,
+    AlphaS, DEFAULT_INTERFERENCE_FLOOR, EstimatedFormFactors, FnProvider, FormFactorProvider,
+    HelicitySelection, MatrixElement, PrecisionControl, Term, provider_may_parallelise,
 };
 use pp_hj::params::Parameters;
 use pp_hj::symbolica::domains::float::Complex;
@@ -435,6 +435,12 @@ fn a_failing_point_is_isolated_by_bisection_and_reported() {
                 message.contains("EwW at point 4") && message.contains("no boundary"),
                 "{message}"
             );
+            // The mock names the point of its one-point sub-batch ("point 0: ", as the
+            // electroweak provider does); the bisection removes that prefix, so the
+            // message carries the caller's index only (CORE2 verifier: "EwW at point 6:
+            // point 0: ...").
+            assert!(!message.contains("point 0"), "{message}");
+            assert!(matches!(&failure.error, Error::Accuracy(_)));
             assert!(!detailed.target_met[4]);
             assert!(detailed.terms[0].values[4].is_nan());
             // The term without the failed contribution is still evaluated.
@@ -896,4 +902,201 @@ fn providers_can_be_replaced_and_removed() {
     assert_eq!(mock.calls().len(), 1);
     assert!(replaced.remove_provider(Contribution::TopLoop).is_some());
     assert!(!replaced.has_provider(Contribution::TopLoop));
+}
+
+#[test]
+fn the_first_request_respects_the_tolerance_floor() {
+    let parameters = Parameters::default();
+    let points = batch(&parameters);
+    for (control, first) in [
+        // 0.25 * 1e-300 would be far below the floor of 1e-15 (CORE2 verifier: 2.5e-301
+        // reached the provider).
+        (
+            PrecisionControl {
+                target: 1e-300,
+                ..PrecisionControl::default()
+            },
+            1e-15,
+        ),
+        (
+            PrecisionControl {
+                target: 1e-12,
+                tolerance_floor: 1e-10,
+                ..PrecisionControl::default()
+            },
+            1e-10,
+        ),
+        // Above the floor the first tolerance is initial_share * target.
+        (PrecisionControl::default(), FIRST),
+    ] {
+        let mock = Arc::new(Mock::new(|_, tolerance, _| Ok(0.5 * tolerance)));
+        let detailed = engine_with(&parameters, mock.clone(), control)
+            .evaluate_detailed(
+                &[Term::pair(Contribution::EwW, Contribution::EwW)],
+                &points,
+                AlphaS::Reference,
+                HelicitySelection::Summed,
+            )
+            .unwrap();
+        let calls = mock.calls();
+        assert!(
+            calls[0].iter().all(|(_, tolerance)| *tolerance == first),
+            "{control:?}: {:?}",
+            calls[0]
+        );
+        // Re-requests never go below the floor either.
+        assert!(
+            calls
+                .iter()
+                .flatten()
+                .all(|(_, tolerance)| *tolerance >= control.tolerance_floor)
+        );
+        assert_eq!(
+            detailed.contributions[&Contribution::EwW].tolerances[0],
+            calls.last().unwrap()[0].1
+        );
+    }
+}
+
+/// A provider that answers its first call with an estimate of 1e-3 at batch point 3 (so
+/// that the point is asked again) and fails every later call as a whole.
+struct FailingRerequest {
+    calls: Mutex<usize>,
+}
+
+impl FormFactorProvider for FailingRerequest {
+    fn form_factors(
+        &self,
+        _contribution: Contribution,
+        points: &KinematicsBatch<f64>,
+    ) -> pp_hj::Result<Vec<FormFactors<f64>>> {
+        Ok((0..points.len())
+            .map(|k| heft::form_factors(&points.get(k)))
+            .collect())
+    }
+
+    fn form_factors_estimated_per_point(
+        &self,
+        contribution: Contribution,
+        points: &KinematicsBatch<f64>,
+        tolerance: &[f64],
+    ) -> pp_hj::Result<Vec<pp_hj::Result<EstimatedFormFactors<f64>>>> {
+        let call = {
+            let mut calls = self.calls.lock().unwrap();
+            *calls += 1;
+            *calls
+        };
+        if call > 1 {
+            return Err(Error::Cache("the bank went offline".into()));
+        }
+        let values = self.form_factors(contribution, points)?;
+        Ok(values
+            .into_iter()
+            .enumerate()
+            .map(|(k, form_factors)| {
+                Ok(EstimatedFormFactors {
+                    form_factors,
+                    relative_error: if id(points.s[k]) == 3 {
+                        1e-3
+                    } else {
+                        0.5 * tolerance[k]
+                    },
+                })
+            })
+            .collect())
+    }
+}
+
+#[test]
+fn a_failed_rerequest_call_keeps_the_variant_of_the_error() {
+    let parameters = Parameters::default();
+    let points = batch(&parameters);
+    let provider = Arc::new(FailingRerequest {
+        calls: Mutex::new(0),
+    });
+    let engine = MatrixElement::new(parameters.clone()).with_provider(Contribution::EwW, provider);
+    let detailed = engine
+        .evaluate_detailed(
+            &[Term::pair(Contribution::EwW, Contribution::EwW)],
+            &points,
+            AlphaS::Reference,
+            HelicitySelection::Summed,
+        )
+        .unwrap();
+    // The point keeps its first value and is flagged; nothing else is affected.
+    assert_eq!(detailed.escalation_failures.len(), 1);
+    let failure = &detailed.escalation_failures[0];
+    assert_eq!(
+        (failure.point, failure.contribution),
+        (3, Contribution::EwW)
+    );
+    // The provider's variant survives (it used to become Error::Accuracy).
+    assert!(
+        matches!(failure.error.as_ref(), Error::Cache(m)
+            if m == "EwW, re-request of 1 point: the bank went offline"),
+        "{}",
+        failure.error
+    );
+    assert_eq!(detailed.rounds.len(), 1);
+    assert_eq!(detailed.rounds[0].failed[&Contribution::EwW], 1);
+    for i in 0..N {
+        assert_eq!(detailed.target_met[i], i != 3, "point {i}");
+        assert!(detailed.failures[i].is_none());
+    }
+    assert!(detailed.terms[0].values[3] > 0.0);
+}
+
+#[test]
+fn a_one_thread_evaluator_keeps_its_providers_serial() {
+    let parameters = Parameters::default();
+    let mh2 = parameters.mh2();
+    let s: Vec<f64> = (0..100).map(|i| mh2 * (2.0 + i as f64)).collect();
+    let t = s.iter().map(|s| -(s - mh2) * 0.3).collect();
+    let points = KinematicsBatch::from_s_t(s, t, mh2).unwrap();
+    let small = points.select(&(0..10).collect::<Vec<_>>());
+    // A provider that records whether it was allowed to parallelise.
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let recorder = {
+        let seen = seen.clone();
+        FnProvider(
+            move |_: Contribution,
+                  p: &KinematicsBatch<f64>|
+                  -> pp_hj::Result<Vec<FormFactors<f64>>> {
+                seen.lock().unwrap().push(provider_may_parallelise());
+                Ok((0..p.len())
+                    .map(|k| heft::form_factors(&p.get(k)))
+                    .collect())
+            },
+        )
+    };
+    let serial =
+        MatrixElement::new(parameters.clone()).with_provider(Contribution::EwW, Arc::new(recorder));
+    let term = [Term::pair(Contribution::EwW, Contribution::EwW)];
+    let run = |engine: &MatrixElement, points: &KinematicsBatch<f64>| {
+        engine
+            .evaluate(&term, points, AlphaS::Reference, HelicitySelection::Summed)
+            .unwrap()
+    };
+    let pool = Arc::new(
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(3)
+            .build()
+            .unwrap(),
+    );
+    // One thread, called from a worker of the caller's pool: serial (CORE2 verifier: the
+    // top-loop provider used to spread over the caller's pool).
+    let inside = pool.install(|| run(&serial, &points));
+    // One thread, outside any pool: serial.
+    let outside = run(&serial, &points);
+    // A private pool, large batch: parallel; small batch: serial.
+    let threaded = serial.clone().with_threads(3).unwrap();
+    run(&threaded, &points);
+    run(&threaded, &small);
+    // The caller's pool given to the evaluator: parallel.
+    run(&serial.clone().with_thread_pool(pool.clone()), &points);
+    assert_eq!(*seen.lock().unwrap(), vec![false, false, true, false, true]);
+    assert_eq!(inside, outside);
+    // The mark is removed after the call, and plain rayon workers may parallelise.
+    assert!(!provider_may_parallelise());
+    assert!(pool.install(provider_may_parallelise));
 }

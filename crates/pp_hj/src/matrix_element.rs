@@ -77,15 +77,26 @@
 //! ```
 //!
 //! plus the binary64 rounding of the assembly itself. For one helicity configuration the
-//! moduli `|A^L_h|` replace the norms, while the provider part of `E` stays
-//! `eps_c ||A^c||` (the Gram norm bounds every helicity amplitude: `|delta A_h| <=
-//! ||delta A||`). `rounding_c` is the binary64 rounding of the helicity coefficients
-//! (in particular the cancellation of the suppressed class described above).
+//! moduli `|A^L_h|` replace the norms, and the provider part of `E` is the smaller of two
+//! bounds on `|delta A^c_h|`:
+//!
+//! * `eps_c ||A^c||`, since the Gram norm bounds every helicity amplitude, `|delta A_h| <=
+//!   ||delta A||`. Where the selected amplitude is much smaller than the norm (soft and
+//!   collinear regions) this is pessimistic by orders of magnitude;
+//! * `sqrt((24/256) s t u / 8) |prefactor_c| sum_i |w_ki| e_i` when the provider bounds
+//!   the single form factors, `|delta F_i| <= e_i`
+//!   ([`FormFactorProvider::form_factors_bounded_per_point`]); `w_ki` are the weights of
+//!   [`crate::tensor::helicity_coefficients`] for the class `k` of the configuration
+//!   (`s/u`, `u/t`, `t/u`, 2). The top-loop provider supplies such bounds.
+//!
+//! `rounding_c` is the binary64 rounding of the helicity coefficients (in particular the
+//! cancellation of the suppressed class described above).
 //!
 //! ## Escalation
 //!
 //! 1. Every provider is asked once for the whole batch, with the tolerance
-//!    [`PrecisionControl::initial_share`] `* target` at every point.
+//!    `max(`[`PrecisionControl::initial_share`] `* target,`
+//!    [`PrecisionControl::tolerance_floor`]`)` at every point.
 //! 2. At every point where a term misses the target, the error of the term is split into
 //!    the shares of the contributions (linearised in `eps_c`) and an irreducible part
 //!    (rounding, and contributions that cannot improve further). The contributions with
@@ -107,7 +118,10 @@
 //! ([`MatrixElement::evaluate`]) returns the error, naming the contribution and the point;
 //! the detailed API reports it per point ([`DetailedEvaluation::failures`]) and evaluates
 //! the other points. Providers that cannot report per point are split by bisection
-//! ([`FormFactorProvider::form_factors_estimated_per_point`]).
+//! ([`FormFactorProvider::form_factors_estimated_per_point`]). Providers see sub-batches
+//! (re-requests, bisection), so their per-point errors should not name a point index: the
+//! evaluator prefixes `"<contribution> at point <index>: "` with the index in the
+//! caller's batch, keeping the variant of the provider's error.
 //!
 //! # Evaluation routes
 //!
@@ -124,12 +138,19 @@
 //!
 //! A [`MatrixElement`] runs on the calling thread by default and never touches rayon's
 //! global pool. [`MatrixElement::with_threads`] gives it a private pool of that many
-//! threads, started on first use and shared by its clones; batches of fewer than
-//! [`MIN_PARALLEL_BATCH`] points still run on the calling thread.
+//! threads, started on first use and shared by its clones;
 //! [`MatrixElement::with_thread_pool`] uses a pool supplied by the caller. Providers are
 //! called inside that pool, so providers that parallelise with rayon (the top loop) use
-//! its threads; the built-in top-loop provider evaluates serially when it is called
-//! outside any rayon pool.
+//! its threads.
+//!
+//! With one thread (the default), and for batches of fewer than [`MIN_PARALLEL_BATCH`]
+//! points, an evaluation is serial: the assembly and the built-in providers run on the
+//! calling thread only, also when the caller is itself a worker of a rayon pool (for
+//! example when it evaluates one batch per task of its own `par_iter`). Providers learn
+//! this from [`provider_may_parallelise`], which the built-in top-loop provider checks
+//! and other providers that use rayon should check too. Outside any [`MatrixElement`]
+//! (called directly), the top-loop provider parallelises over the rayon pool it is called
+//! from, and runs serially outside any pool.
 //!
 //! Symbolica without a licence (`SYMBOLICA_LICENSE`) allows one thread to use its
 //! symbolic kernel and aborts the process when a second one does. [`Parameters`] are
@@ -146,7 +167,19 @@
 //! [`crate::kinematics::DEFAULT_TOLERANCE`]); and a batch `mh2` equal to the squared Higgs
 //! mass of the parameters to [`MH2_TOLERANCE`]. Provider output must be finite, and so
 //! must every term value; violations are errors naming the contribution and the point.
+//!
+//! After the checks every point is evaluated at `(mh2, t, u)`: `s` is replaced by
+//! `mh2 - t - u` ([`KinematicsBatch::closed`]), a sum of three positive numbers, before
+//! any provider is called. Every provider, the HEFT closed forms and the helicity weights
+//! of the assembly (`s/u`, ...) thus see one consistent point, and a closure defect within
+//! the tolerance moves `s` only. (Without this, a per-helicity term of the class
+//! `l1 = l2 = -l4` would mix the top loop at `mh2 - t - u` with weights at the given `s`,
+//! an inconsistency amplified like `(s/mh2)^2` and invisible to the error estimate.) For
+//! momenta, `t` and `u` are the stable massless products of
+//! [`crate::kinematics::PhaseSpacePoint::mandelstam`] and `mh2` is that of the parameters.
 
+use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, OnceLock};
 
@@ -156,7 +189,7 @@ use symbolica::domains::float::{Complex, FloatLike};
 use crate::heft::HeftFormFactors;
 use crate::kinematics::{
     DEFAULT_TOLERANCE, KinematicsBatch, Mandelstam, MomentumBatch, Scalar, at_point, c_add, c_mul,
-    is_finite_value, re_mul_conj,
+    is_finite_value, prefix_error, re_mul_conj, strip_point_prefix,
 };
 use crate::params::Parameters;
 use crate::tensor::{
@@ -212,6 +245,61 @@ const STAGNATION: f64 = 0.9;
 /// Tightening applied to the tolerance of a contribution whose estimate is infinite.
 const BLIND_TIGHTENING: f64 = 1e-3;
 
+/// The number of [`Contribution`] variants: the largest number of distinct columns of an
+/// [`AmplitudeBatch`] (a contribution is held at most once), and therefore the inline
+/// capacity of the per-point error shares ([`Shares`], which spill to the heap beyond
+/// it). [`contribution_slot`] matches every variant, so adding one stops the build there.
+const CONTRIBUTION_COUNT: usize = contribution_slot(Contribution::EwZ) + 1;
+
+/// The position of a contribution in declaration order. Exhaustive on purpose: a new
+/// variant must be placed here, and [`CONTRIBUTION_COUNT`] must then name the last one.
+const fn contribution_slot(contribution: Contribution) -> usize {
+    match contribution {
+        Contribution::Heft => 0,
+        Contribution::TopLoop => 1,
+        Contribution::EwW => 2,
+        Contribution::EwZ => 3,
+    }
+}
+
+thread_local! {
+    /// Set on a thread while a [`MatrixElement`] evaluates serially on it (see
+    /// [`provider_may_parallelise`]).
+    static SERIAL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether a provider called on the current thread may spread its work over the current
+/// rayon pool: inside a rayon pool, unless the call comes from a [`MatrixElement`] that
+/// evaluates serially (one thread, or a batch of fewer than [`MIN_PARALLEL_BATCH`]
+/// points). Outside any rayon pool it is false.
+///
+/// The built-in top-loop provider checks it; providers that use rayon themselves should
+/// do the same, so that an evaluator with one thread stays on the calling thread also
+/// when the caller is a rayon worker.
+pub fn provider_may_parallelise() -> bool {
+    rayon::current_thread_index().is_some() && !SERIAL.with(Cell::get)
+}
+
+/// Marks the current thread as evaluating serially (or not) until dropped, then restores
+/// the previous state.
+struct SerialScope {
+    previous: bool,
+}
+
+impl SerialScope {
+    fn enter(serial: bool) -> Self {
+        Self {
+            previous: SERIAL.with(|flag| flag.replace(serial)),
+        }
+    }
+}
+
+impl Drop for SerialScope {
+    fn drop(&mut self) {
+        SERIAL.with(|flag| flag.set(self.previous));
+    }
+}
+
 /// `0..n` mapped serially, or in parallel on the current rayon pool when `parallel` is set
 /// and the work is large enough.
 fn map_indices<R: Send>(
@@ -257,6 +345,12 @@ pub trait FormFactorProvider<T: FloatLike = f64>: Send + Sync {
     /// estimate (never a worse value with a smaller estimate); it returns `Err` only when
     /// it cannot produce a value at all. `tolerance` has one entry per point.
     ///
+    /// The batch may be a sub-batch of the caller's (re-requests, bisection). An error that
+    /// names the failing point by its index in `points` is fine here; the default
+    /// [`FormFactorProvider::form_factors_estimated_per_point`] removes a leading
+    /// `"point 0: "` from the error of a single-point call, and [`MatrixElement`] names the
+    /// point by its index in the caller's batch.
+    ///
     /// The default implementation suits closed-form providers whose only error is
     /// rounding of the working type: it returns [`FormFactorProvider::form_factors`] with
     /// `relative_error = 0.0`, which means "rounding only, no estimate".
@@ -288,11 +382,17 @@ pub trait FormFactorProvider<T: FloatLike = f64>: Send + Sync {
     /// outer `Err` is reserved for failures that concern the whole call (malformed input,
     /// a provider that returns the wrong number of values).
     ///
+    /// The per-point errors should describe the failure without a point index (the
+    /// provider sees sub-batches): [`MatrixElement`] prefixes
+    /// `"<contribution> at point <index>: "` with the index in the caller's batch and keeps
+    /// the variant of the error.
+    ///
     /// The default implementation calls `form_factors_estimated` on the whole batch and,
     /// if that fails, on its two halves, recursively, until the failing points are
-    /// isolated. A single failure among `n` points thus costs about `3 n` point
-    /// evaluations; providers that know their per-point results (the top loop, the
-    /// electroweak engine) should override it.
+    /// isolated; the error of an isolated point loses a leading `"point 0: "`. A single
+    /// failure among `n` points thus costs about `3 n` point evaluations; providers that
+    /// know their per-point results (the top loop, the electroweak engine) should override
+    /// it.
     fn form_factors_estimated_per_point(
         &self,
         contribution: Contribution,
@@ -313,6 +413,43 @@ pub trait FormFactorProvider<T: FloatLike = f64>: Send + Sync {
         Ok(results
             .into_iter()
             .map(|result| result.expect("bisection gives every point a result"))
+            .collect())
+    }
+
+    /// [`FormFactorProvider::form_factors_estimated_per_point`] together with bounds on the
+    /// absolute errors of the single form factors, where the provider has them
+    /// ([`BoundedFormFactors::absolute_errors`]). This is what [`MatrixElement`] calls.
+    ///
+    /// The Gram-norm estimate bounds every helicity amplitude, but where the selected
+    /// amplitude is much smaller than the norm (soft and collinear regions) that bound is
+    /// pessimistic by orders of magnitude, and per-helicity terms are flagged although
+    /// they meet the target. From bounds `e_i` on `|delta F_i|` the evaluator bounds the
+    /// helicity coefficients directly and uses the smaller of the two bounds for
+    /// [`HelicitySelection::Configuration`] (module documentation); helicity-summed terms
+    /// keep the Gram-norm estimate. Bounds of a point that has a class combination
+    /// ([`FormFactorProvider::outgoing_opposite_combination`]) are not used for that class.
+    ///
+    /// The default returns [`FormFactorProvider::form_factors_estimated_per_point`] without
+    /// bounds. The top-loop provider overrides it with
+    /// [`crate::top_loop::Evaluation::form_factor_errors`]. The electroweak provider does
+    /// not yet: its estimates already carry per-form-factor bounds
+    /// (`EwEstimate::projection.absolute_errors` of [`crate::ew::engine`], plus the
+    /// rounding of the values to binary64), from which it can implement this method.
+    fn form_factors_bounded_per_point(
+        &self,
+        contribution: Contribution,
+        points: &KinematicsBatch<T>,
+        tolerance: &[f64],
+    ) -> Result<Vec<Result<BoundedFormFactors<T>>>> {
+        Ok(self
+            .form_factors_estimated_per_point(contribution, points, tolerance)?
+            .into_iter()
+            .map(|result| {
+                result.map(|estimated| BoundedFormFactors {
+                    estimated,
+                    absolute_errors: None,
+                })
+            })
             .collect())
     }
 
@@ -371,7 +508,8 @@ where
             Ok(())
         }
         Err(error) if indices.len() == 1 => {
-            results[indices[0]] = Some(Err(error));
+            // The provider may have named the point by its index in the one-point batch.
+            results[indices[0]] = Some(Err(strip_point_prefix(0, error)));
             Ok(())
         }
         Err(_) => {
@@ -391,6 +529,18 @@ pub struct EstimatedFormFactors<T: FloatLike = f64> {
     /// Estimated `||delta A|| / ||A||` in the helicity-summed Gram norm; `0.0` means that
     /// only rounding of the working type is expected.
     pub relative_error: f64,
+}
+
+/// [`EstimatedFormFactors`] with optional bounds on the errors of the single form factors,
+/// see [`FormFactorProvider::form_factors_bounded_per_point`].
+#[derive(Clone, Debug)]
+pub struct BoundedFormFactors<T: FloatLike = f64> {
+    /// The form factors and the Gram-norm estimate of their accuracy.
+    pub estimated: EstimatedFormFactors<T>,
+    /// Bounds `e_i` on the absolute errors `|delta F_i|` of `F1..F4`, in the units of the
+    /// form factors (non-negative; infinity for a form factor without a bound), or `None`
+    /// if the provider has no such bounds.
+    pub absolute_errors: Option<[f64; 4]>,
 }
 
 /// Adapter that turns a closure into a [`FormFactorProvider`].
@@ -704,6 +854,36 @@ fn helicity_data(
     (coefficients, rounding)
 }
 
+/// Bounds on the absolute errors of the helicity coefficients `H[class]` of one
+/// contribution at one point that follow from bounds `errors` on its form factors:
+/// `|delta H_k| <= |prefactor| sum_i |w_ki| e_i`, with the weights of
+/// [`helicity_coefficients`]. The class `l1 = l2 = -l4` gets no bound (infinity) when its
+/// coefficient comes from the provider's combination, which the form-factor bounds do not
+/// cover. The rounding of the coefficients themselves is bounded by [`helicity_data`].
+fn class_errors(
+    prefactor: &Complex<f64>,
+    errors: &[f64; 4],
+    combination: bool,
+    k: &Mandelstam<f64>,
+) -> [f64; 4] {
+    let p = prefactor.re.hypot(prefactor.im);
+    let (su, ut, tu) = ((k.s / k.u).abs(), (k.u / k.t).abs(), (k.t / k.u).abs());
+    // A bound that is not a number (an infinite bound times a vanishing weight or
+    // prefactor) is no bound.
+    let bound = |x: f64| if x.is_nan() { f64::INFINITY } else { x };
+    let outgoing = if combination {
+        f64::INFINITY
+    } else {
+        bound(p * (su * errors[0] + ut * errors[1] + tu * errors[2] + 2.0 * errors[3]))
+    };
+    [
+        bound(p * su * errors[0]),
+        outgoing,
+        bound(p * ut * errors[1]),
+        bound(p * tu * errors[2]),
+    ]
+}
+
 /// The resolved sides of a term: column indices of an [`AmplitudeBatch`].
 struct Sides {
     left: Vec<usize>,
@@ -724,11 +904,14 @@ struct TermPoint {
     shares: Shares,
 }
 
-/// At most one share per contribution, without allocation.
-#[derive(Clone, Copy, Default)]
+/// One share per column: inline (without allocation) for up to [`CONTRIBUTION_COUNT`]
+/// columns, which is every column a term of an [`AmplitudeBatch`] can have, and on the
+/// heap beyond, so that no number of columns can overflow it.
+#[derive(Clone, Default)]
 struct Shares {
-    items: [(usize, f64); 4],
+    items: [(usize, f64); CONTRIBUTION_COUNT],
     len: usize,
+    spilled: Vec<(usize, f64)>,
 }
 
 impl Shares {
@@ -736,18 +919,20 @@ impl Shares {
     fn add(&mut self, column: usize, share: f64) {
         match self.items[..self.len]
             .iter_mut()
+            .chain(self.spilled.iter_mut())
             .find(|(held, _)| *held == column)
         {
             Some((_, value)) => *value += share,
-            None => {
+            None if self.len < CONTRIBUTION_COUNT => {
                 self.items[self.len] = (column, share);
                 self.len += 1;
             }
+            None => self.spilled.push((column, share)),
         }
     }
 
     fn iter(&self) -> impl Iterator<Item = &(usize, f64)> {
-        self.items[..self.len].iter()
+        self.items[..self.len].iter().chain(self.spilled.iter())
     }
 }
 
@@ -765,6 +950,10 @@ pub struct AmplitudeBatch {
     /// `rounding[contribution][point][class]`: bound on the absolute rounding error of
     /// `H[class]`.
     rounding: Vec<Vec<[f64; 4]>>,
+    /// `class_errors[contribution]`, for providers that bound their single form factors:
+    /// per point and class, the bound on `|delta H[class]|` that follows ([`class_errors`];
+    /// infinity where there is none).
+    class_errors: Vec<Option<Vec<[f64; 4]>>>,
     /// `s t u` of every point.
     stu: Vec<f64>,
 }
@@ -775,6 +964,9 @@ struct ColumnInput<'a> {
     form_factors: &'a [FormFactors<f64>],
     combinations: Option<&'a [Complex<f64>]>,
     errors: Option<&'a [f64]>,
+    /// Bounds on the absolute errors of the form factors, per point (infinity where the
+    /// provider gave none).
+    absolute_errors: Option<&'a [[f64; 4]]>,
 }
 
 impl AmplitudeBatch {
@@ -783,8 +975,9 @@ impl AmplitudeBatch {
     /// one entry per point. The form factors are taken as exact up to binary64 rounding.
     ///
     /// The points are checked as in [`MatrixElement::evaluate`] (physical region, closure
-    /// to [`crate::kinematics::DEFAULT_TOLERANCE`], the Higgs mass of `parameters`), and
-    /// the form factors must be finite.
+    /// to [`crate::kinematics::DEFAULT_TOLERANCE`], the Higgs mass of `parameters`) and,
+    /// like there, the helicity weights are taken at `s = mh2 - t - u`
+    /// ([`KinematicsBatch::closed`]); the form factors must be finite.
     pub fn from_form_factors(
         parameters: &Parameters,
         points: &KinematicsBatch<f64>,
@@ -798,10 +991,11 @@ impl AmplitudeBatch {
                 form_factors: values,
                 combinations: None,
                 errors: None,
+                absolute_errors: None,
             })
             .collect();
         check_batch(parameters, points, DEFAULT_TOLERANCE)?;
-        Self::build(parameters, points, alpha_s, &inputs, false)
+        Self::build(parameters, &points.closed(), alpha_s, &inputs, false)
     }
 
     /// [`Self::from_form_factors`] for form factors with error estimates
@@ -835,13 +1029,14 @@ impl AmplitudeBatch {
                 form_factors: values,
                 combinations: None,
                 errors: Some(errors),
+                absolute_errors: None,
             })
             .collect();
         check_batch(parameters, points, DEFAULT_TOLERANCE)?;
-        Self::build(parameters, points, alpha_s, &inputs, false)
+        Self::build(parameters, &points.closed(), alpha_s, &inputs, false)
     }
 
-    /// Build the columns. `points` must have been checked.
+    /// Build the columns. `points` must have been checked and closed.
     fn build(
         parameters: &Parameters,
         points: &KinematicsBatch<f64>,
@@ -855,6 +1050,7 @@ impl AmplitudeBatch {
         let mut coefficients = Vec::with_capacity(inputs.len());
         let mut rounding = Vec::with_capacity(inputs.len());
         let mut errors = Vec::with_capacity(inputs.len());
+        let mut class_bounds = Vec::with_capacity(inputs.len());
         for input in inputs {
             let contribution = input.contribution;
             if contributions.contains(&contribution) {
@@ -866,6 +1062,7 @@ impl AmplitudeBatch {
                 Some(input.form_factors.len()),
                 input.combinations.map(<[_]>::len),
                 input.errors.map(<[_]>::len),
+                input.absolute_errors.map(<[_]>::len),
             ];
             if lengths.iter().flatten().any(|&length| length != n) {
                 return Err(Error::InvalidInput(format!(
@@ -876,16 +1073,30 @@ impl AmplitudeBatch {
             check_finite(contribution, input.form_factors, input.combinations)?;
             let stripped = parameters.stripped_prefactor(contribution);
             let reference = parameters.alpha_s();
-            let data = |index: usize| {
+            let prefactor = |index: usize| {
                 let power = alpha_s.power(reference, index);
-                let prefactor = Complex::new(stripped.re * power, stripped.im * power);
+                Complex::new(stripped.re * power, stripped.im * power)
+            };
+            let data = |index: usize| {
                 helicity_data(
-                    &prefactor,
+                    &prefactor(index),
                     &input.form_factors[index],
                     input.combinations.map(|c| &c[index]),
                     &points.get(index),
                 )
             };
+            class_bounds.push(input.absolute_errors.map(|absolute| {
+                (0..n)
+                    .map(|index| {
+                        class_errors(
+                            &prefactor(index),
+                            &absolute[index],
+                            input.combinations.is_some(),
+                            &points.get(index),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            }));
             let (h, r): (Vec<_>, Vec<_>) = if parallel
                 && n >= 2 * MIN_PARALLEL_CHUNK
                 && rayon::current_thread_index().is_some()
@@ -915,6 +1126,7 @@ impl AmplitudeBatch {
             coefficients,
             errors,
             rounding,
+            class_errors: class_bounds,
             stu,
         })
     }
@@ -977,7 +1189,8 @@ impl AmplitudeBatch {
         })
     }
 
-    /// Evaluate one term at every point.
+    /// Evaluate one term at every point (in parallel on the current rayon pool when called
+    /// from inside one and the batch is large).
     pub fn evaluate(&self, term: &Term, helicity: HelicitySelection) -> Result<Vec<f64>> {
         let sides = self.sides(term)?;
         let parallel = rayon::current_thread_index().is_some();
@@ -991,7 +1204,7 @@ impl AmplitudeBatch {
 
     /// Evaluate one term at every point with the error bound of the module documentation
     /// and the scale it is compared with; `control` supplies the precision target and the
-    /// interference floor.
+    /// interference floor. Parallel like [`Self::evaluate`].
     pub fn estimate(
         &self,
         term: &Term,
@@ -1068,7 +1281,9 @@ impl AmplitudeBatch {
                 Some(k) => factor.sqrt() * h[k].norm_squared().sqrt(),
             }
         };
-        // Provider and rounding errors of a column, in the units of the amplitudes.
+        // Provider and rounding errors of a column, in the units of the amplitudes. For one
+        // configuration the provider error is the smaller of the Gram-norm bound and the
+        // bound from the provider's form-factor bounds, if any.
         let column_errors = |column: usize| -> (f64, f64) {
             let h = &self.coefficients[column][index];
             let epsilon = self.errors[column][index];
@@ -1076,7 +1291,11 @@ impl AmplitudeBatch {
                 0.0
             } else {
                 let gram = (gram_factor * h.iter().map(|z| z.norm_squared()).sum::<f64>()).sqrt();
-                if gram == 0.0 { 0.0 } else { epsilon * gram }
+                let in_gram_norm = if gram == 0.0 { 0.0 } else { epsilon * gram };
+                match (class, &self.class_errors[column]) {
+                    (Some(k), Some(bounds)) => in_gram_norm.min(factor.sqrt() * bounds[index][k]),
+                    _ => in_gram_norm,
+                }
             };
             let r = &self.rounding[column][index];
             let rounding = match class {
@@ -1226,7 +1445,10 @@ pub struct PrecisionControl {
     /// Re-requests aim at `safety * target`, so that a re-requested point does not end
     /// just above the target (default 0.5).
     pub safety: f64,
-    /// The smallest tolerance asked from a provider (default 1e-15).
+    /// The smallest tolerance asked from a provider, in the first request and in every
+    /// re-request (default 1e-15). The top loop cannot return binary64 form factors with
+    /// an estimate much below about `4e-16` (the rounding of its output); a smaller
+    /// tolerance is answered with that estimate, without further escalation.
     pub tolerance_floor: f64,
     /// The largest number of re-request rounds (default 4).
     pub max_rerequests: usize,
@@ -1292,8 +1514,11 @@ pub struct EscalationFailure {
     pub point: usize,
     /// The contribution that was asked again.
     pub contribution: Contribution,
-    /// The provider's error.
-    pub error: Error,
+    /// The provider's error, with its original variant and a prefix naming the
+    /// contribution and the point. When the whole re-request call failed, every point of
+    /// that call shares the one error, prefixed with the contribution and the number of
+    /// points.
+    pub error: Arc<Error>,
 }
 
 /// The re-requests of one round of the escalation.
@@ -1370,19 +1595,8 @@ impl DetailedEvaluation {
 }
 
 /// Prefix an error with the contribution and the point it concerns.
-fn locate(error: Error, contribution: Option<Contribution>, index: usize) -> Error {
-    let prefix = match contribution {
-        Some(contribution) => format!("{contribution:?} at point {index}: "),
-        None => format!("point {index}: "),
-    };
-    match error {
-        Error::InvalidInput(m) => Error::InvalidInput(format!("{prefix}{m}")),
-        Error::Kinematics(m) => Error::Kinematics(format!("{prefix}{m}")),
-        Error::Cache(m) => Error::Cache(format!("{prefix}{m}")),
-        Error::Accuracy(m) => Error::Accuracy(format!("{prefix}{m}")),
-        Error::Unsupported(m) => Error::Unsupported(format!("{prefix}{m}")),
-        other => other,
-    }
+fn locate(error: Error, contribution: Contribution, index: usize) -> Error {
+    prefix_error(error, format_args!("{contribution:?} at point {index}"))
 }
 
 /// How a [`MatrixElement`] uses threads.
@@ -1402,7 +1616,8 @@ enum Threads {
 /// State of one evaluation with precision control.
 struct Run<'a> {
     engine: &'a MatrixElement,
-    points: &'a KinematicsBatch<f64>,
+    /// The checked batch, closed ([`KinematicsBatch::closed`]).
+    points: Cow<'a, KinematicsBatch<f64>>,
     alpha_s: AlphaS<'a>,
     parallel: bool,
     batch: AmplitudeBatch,
@@ -1621,32 +1836,39 @@ impl MatrixElement {
     }
 
     /// Run `work` for a batch of `n` points: in the pool for large batches, else on the
-    /// calling thread. The flag tells `work` whether it runs in the pool.
+    /// calling thread, marked serial for the providers ([`provider_may_parallelise`]). The
+    /// flag tells `work` whether it runs in the pool.
     fn install<R: Send>(&self, n: usize, work: impl FnOnce(bool) -> R + Send) -> Result<R> {
-        if n < MIN_PARALLEL_BATCH {
-            return Ok(work(false));
-        }
-        match &self.threads {
-            Threads::Calling => Ok(work(false)),
-            Threads::Private { count, pool } => {
-                let pool = pool
-                    .get_or_init(|| {
-                        rayon::ThreadPoolBuilder::new()
-                            .num_threads(*count)
-                            .thread_name(|index| format!("pp_hj-{index}"))
-                            .build()
-                            .map_err(|error| error.to_string())
-                    })
-                    .as_ref()
-                    .map_err(|message| {
-                        Error::Unsupported(format!(
-                            "cannot start a pool of {count} threads: {message}"
-                        ))
-                    })?;
-                Ok(pool.install(|| work(true)))
+        let pool = match &self.threads {
+            _ if n < MIN_PARALLEL_BATCH => None,
+            Threads::Calling => None,
+            Threads::Private { count, pool } => Some(
+                pool.get_or_init(|| {
+                    rayon::ThreadPoolBuilder::new()
+                        .num_threads(*count)
+                        .thread_name(|index| format!("pp_hj-{index}"))
+                        .build()
+                        .map_err(|error| error.to_string())
+                })
+                .as_ref()
+                .map_err(|message| {
+                    Error::Unsupported(format!("cannot start a pool of {count} threads: {message}"))
+                })?,
+            ),
+            Threads::Shared(pool) => Some(pool.as_ref()),
+        };
+        Ok(match pool {
+            None => {
+                let _scope = SerialScope::enter(true);
+                work(false)
             }
-            Threads::Shared(pool) => Ok(pool.install(|| work(true))),
-        }
+            Some(pool) => pool.install(|| {
+                // The pool may run this on the calling thread, which can carry the mark of
+                // an enclosing serial evaluation.
+                let _scope = SerialScope::enter(false);
+                work(true)
+            }),
+        })
     }
 
     fn provider_of(&self, contribution: Contribution) -> Result<&Arc<dyn FormFactorProvider>> {
@@ -1700,7 +1922,7 @@ impl MatrixElement {
 
     /// Ask the providers of the listed contributions for their form factors
     /// ([`FormFactorProvider::form_factors`], no precision control) and convert them into
-    /// helicity coefficients. The points are checked as in [`Self::evaluate`].
+    /// helicity coefficients. The points are checked and closed as in [`Self::evaluate`].
     pub fn amplitudes(
         &self,
         contributions: &[Contribution],
@@ -1709,11 +1931,12 @@ impl MatrixElement {
     ) -> Result<AmplitudeBatch> {
         check_batch(&self.parameters, points, self.closure_tolerance)?;
         alpha_s.validate(points.len())?;
+        let points = points.closed();
         let unique: BTreeSet<Contribution> = contributions.iter().copied().collect();
         let mut data = Vec::with_capacity(unique.len());
         for &contribution in &unique {
-            let values = self.form_factors(contribution, points)?;
-            let combinations = self.combinations(contribution, points)?;
+            let values = self.form_factors(contribution, &points)?;
+            let combinations = self.combinations(contribution, &points)?;
             data.push((contribution, values, combinations));
         }
         let inputs: Vec<ColumnInput<'_>> = data
@@ -1723,10 +1946,11 @@ impl MatrixElement {
                 form_factors: values,
                 combinations: combinations.as_deref(),
                 errors: None,
+                absolute_errors: None,
             })
             .collect();
         self.install(points.len(), |parallel| {
-            AmplitudeBatch::build(&self.parameters, points, alpha_s, &inputs, parallel)
+            AmplitudeBatch::build(&self.parameters, &points, alpha_s, &inputs, parallel)
         })?
     }
 
@@ -1776,6 +2000,8 @@ impl MatrixElement {
             self.provider_of(contribution)?;
         }
         let needed: Vec<Contribution> = needed.into_iter().collect();
+        // One point for every provider and the assembly: (mh2, t, u).
+        let points = points.closed();
         self.install(points.len(), |parallel| -> Result<_> {
             let mut run = Run::start(self, points, alpha_s, &needed, parallel)?;
             let sides: Vec<Sides> = terms
@@ -1836,7 +2062,14 @@ impl MatrixElement {
     /// The colour-stripped complex helicity amplitudes `A(l1, l2, l4)` of the coherent sum
     /// of the listed contributions at every point, indexed by
     /// [`HelicityConfiguration::index`]. The full amplitude is `f^{abc} A`; phases follow
-    /// the HELAS polarisation vectors of [`crate::tensor`].
+    /// the HELAS polarisation vectors of [`crate::tensor`] for the given momenta.
+    ///
+    /// Like every evaluation, the amplitudes belong to the closed point `(mh2, t, u)`
+    /// (module documentation): their moduli are `sqrt(s t u / 8) |H[class]|` there, so that
+    /// `(24/256) |A_h|^2` is the per-helicity value of [`Self::evaluate_momenta`] to
+    /// rounding, also for momenta whose invariants are closed only to the validation
+    /// tolerance. The phase of each amplitude is that of its tensor structure built from
+    /// the momenta.
     ///
     /// The form factors are those that meet the precision target on the helicity-summed
     /// `|sum A|^2` of the listed contributions; the suppressed class `l1 = l2 = -l4` uses
@@ -1868,6 +2101,8 @@ impl MatrixElement {
             return Err(failure.error);
         }
         let columns: Vec<usize> = (0..run.batch.contributions.len()).collect();
+        // The closed point of the evaluation (module documentation).
+        let points = &run.points;
         self.install(points.len(), |parallel| {
             map_indices(
                 points.len(),
@@ -1890,7 +2125,17 @@ impl MatrixElement {
                         let class = configuration.class() as usize;
                         let (pivot, weight) = pivots[class];
                         let s = &structures.structures(configuration)[pivot];
-                        let scaled = Complex::new(s.re / weight, s.im / weight);
+                        // |S_pivot / weight| is sqrt(stu/8) for closed momenta; fix it to
+                        // that of the closed point, keeping the phase.
+                        let unit = Complex::new(s.re / weight, s.im / weight);
+                        let modulus = unit.norm_squared().sqrt();
+                        let closed = (k.s * k.t * k.u / 8.0).sqrt();
+                        let ratio = closed / modulus;
+                        let scaled = if ratio.is_finite() && ratio > 0.0 {
+                            Complex::new(unit.re * ratio, unit.im * ratio)
+                        } else {
+                            unit
+                        };
                         c_mul(&scaled, &total[class])
                     }))
                 },
@@ -1905,44 +2150,50 @@ impl<'a> Run<'a> {
     /// The first request to every provider and the conversion into helicity coefficients.
     fn start(
         engine: &'a MatrixElement,
-        points: &'a KinematicsBatch<f64>,
+        points: Cow<'a, KinematicsBatch<f64>>,
         alpha_s: AlphaS<'a>,
         contributions: &[Contribution],
         parallel: bool,
     ) -> Result<Self> {
         let n = points.len();
         let control = engine.precision;
-        let initial = control.initial_share * control.target;
+        let initial = (control.initial_share * control.target).max(control.tolerance_floor);
         let mut failures: Vec<Option<PointFailure>> = (0..n).map(|_| None).collect();
         let mut columns = Vec::with_capacity(contributions.len());
         let mut failed = Vec::with_capacity(contributions.len());
         let mut errors = Vec::with_capacity(contributions.len());
         let mut combinations = Vec::with_capacity(contributions.len());
+        let mut bounds: Vec<Option<Vec<[f64; 4]>>> = Vec::with_capacity(contributions.len());
         for &contribution in contributions {
             let provider = engine.provider_of(contribution)?;
             let tolerance = vec![initial; n];
             let results =
-                provider.form_factors_estimated_per_point(contribution, points, &tolerance)?;
+                provider.form_factors_bounded_per_point(contribution, &points, &tolerance)?;
             if results.len() != n {
                 return Err(Error::InvalidInput(format!(
                     "the provider of {contribution:?} returned {} results for {n} points",
                     results.len()
                 )));
             }
-            let mut combination = engine.combinations(contribution, points)?;
+            let mut combination = engine.combinations(contribution, &points)?;
             let zero = Complex::new(0.0, 0.0);
             let mut values = Vec::with_capacity(n);
             let mut estimates = Vec::with_capacity(n);
             let mut column_failed = vec![false; n];
+            let mut column_bounds: Option<Vec<[f64; 4]>> = None;
             for (index, result) in results.into_iter().enumerate() {
-                let checked = result.and_then(|estimated| {
-                    validate_estimate(&estimated, combination.as_ref().map(|c| &c[index]))
-                        .map(|()| estimated)
+                let checked = result.and_then(|bounded| {
+                    validate_estimate(&bounded, combination.as_ref().map(|c| &c[index]))
+                        .map(|()| bounded)
                 });
                 match checked {
-                    Ok(estimated) => {
-                        estimates.push(estimated.relative_error);
-                        values.push(estimated.form_factors);
+                    Ok(bounded) => {
+                        estimates.push(bounded.estimated.relative_error);
+                        values.push(bounded.estimated.form_factors);
+                        if let Some(absolute) = bounded.absolute_errors {
+                            column_bounds.get_or_insert_with(|| vec![[f64::INFINITY; 4]; n])
+                                [index] = absolute;
+                        }
                     }
                     Err(error) => {
                         column_failed[index] = true;
@@ -1954,7 +2205,7 @@ impl<'a> Run<'a> {
                         if failures[index].is_none() {
                             failures[index] = Some(PointFailure {
                                 contribution: Some(contribution),
-                                error: locate(error, Some(contribution), index),
+                                error: locate(error, contribution, index),
                             });
                         }
                     }
@@ -1964,6 +2215,7 @@ impl<'a> Run<'a> {
             failed.push(column_failed);
             errors.push(estimates);
             combinations.push(combination);
+            bounds.push(column_bounds);
         }
         // Failed points enter the batch with zero form factors and zero error; the terms
         // that need them are reported as failures.
@@ -1980,16 +2232,18 @@ impl<'a> Run<'a> {
             .iter()
             .zip(&combinations)
             .zip(&clean)
+            .zip(&bounds)
             .map(
-                |(((contribution, values), combination), errors)| ColumnInput {
+                |((((contribution, values), combination), errors), bounds)| ColumnInput {
                     contribution: *contribution,
                     form_factors: values,
                     combinations: combination.as_deref(),
                     errors: Some(errors),
+                    absolute_errors: bounds.as_deref(),
                 },
             )
             .collect();
-        let batch = AmplitudeBatch::build(&engine.parameters, points, alpha_s, &inputs, parallel)?;
+        let batch = AmplitudeBatch::build(&engine.parameters, &points, alpha_s, &inputs, parallel)?;
         let m = contributions.len();
         Ok(Self {
             engine,
@@ -2162,7 +2416,7 @@ impl<'a> Run<'a> {
             .engine
             .provider_of(contribution)
             .and_then(|provider| {
-                provider.form_factors_estimated_per_point(contribution, &sub, &tolerances)
+                provider.form_factors_bounded_per_point(contribution, &sub, &tolerances)
             })
             .and_then(|results| {
                 if results.len() == indices.len() {
@@ -2182,8 +2436,16 @@ impl<'a> Run<'a> {
         let (results, combinations) = match (results, combinations) {
             (Ok(results), Ok(combinations)) => (results, combinations),
             (Err(error), _) | (_, Err(error)) => {
-                // The whole call failed: every point keeps its value and stops here.
-                let message = error.to_string();
+                // The whole call failed: every point keeps its value and stops here, and
+                // all of them share the provider's error (its variant kept).
+                let error = Arc::new(prefix_error(
+                    error,
+                    format_args!(
+                        "{contribution:?}, re-request of {} point{}",
+                        indices.len(),
+                        if indices.len() == 1 { "" } else { "s" }
+                    ),
+                ));
                 for (k, &index) in indices.iter().enumerate() {
                     self.exhausted[column][index] = true;
                     self.tolerance[column][index] = tolerances[k];
@@ -2191,7 +2453,7 @@ impl<'a> Run<'a> {
                     self.escalation_failures.push(EscalationFailure {
                         point: index,
                         contribution,
-                        error: locate(Error::Accuracy(message.clone()), Some(contribution), index),
+                        error: error.clone(),
                     });
                 }
                 return indices.len();
@@ -2204,26 +2466,35 @@ impl<'a> Run<'a> {
             self.rerequests[column][index] += 1;
             self.tolerance[column][index] = tolerances[k];
             let combination = combinations.as_ref().map(|c| &c[k]);
-            let checked = result.and_then(|estimated| {
-                validate_estimate(&estimated, combination).map(|()| estimated)
-            });
+            let checked = result
+                .and_then(|bounded| validate_estimate(&bounded, combination).map(|()| bounded));
             match checked {
-                Ok(estimated) => {
+                Ok(bounded) => {
                     let old = self.batch.errors[column][index];
-                    let new = estimated.relative_error;
+                    let new = bounded.estimated.relative_error;
                     if new <= old {
                         let power = self.alpha_s.power(reference, index);
                         let prefactor = Complex::new(stripped.re * power, stripped.im * power);
+                        let point = self.points.get(index);
                         let (h, r) = helicity_data(
                             &prefactor,
-                            &estimated.form_factors,
+                            &bounded.estimated.form_factors,
                             combination,
-                            &self.points.get(index),
+                            &point,
                         );
                         self.batch.coefficients[column][index] = h;
                         self.batch.rounding[column][index] = r;
                         self.batch.errors[column][index] = new;
-                        self.form_factors[column][index] = estimated.form_factors;
+                        let n = self.points.len();
+                        let column_bounds = &mut self.batch.class_errors[column];
+                        if let Some(absolute) = bounded.absolute_errors {
+                            column_bounds.get_or_insert_with(|| vec![[f64::INFINITY; 4]; n])
+                                [index] =
+                                class_errors(&prefactor, &absolute, combination.is_some(), &point);
+                        } else if let Some(bounds) = column_bounds.as_mut() {
+                            bounds[index] = [f64::INFINITY; 4];
+                        }
+                        self.form_factors[column][index] = bounded.estimated.form_factors;
                     }
                     if !(new < STAGNATION * old) {
                         self.exhausted[column][index] = true;
@@ -2235,7 +2506,7 @@ impl<'a> Run<'a> {
                     self.escalation_failures.push(EscalationFailure {
                         point: index,
                         contribution,
-                        error: locate(error, Some(contribution), index),
+                        error: Arc::new(locate(error, contribution, index)),
                     });
                 }
             }
@@ -2258,14 +2529,17 @@ impl<'a> Run<'a> {
                     if self.failures[index].is_none() {
                         self.failures[index] = Some(PointFailure {
                             contribution: None,
-                            error: Error::Kinematics(format!(
-                                "point {index}: a term evaluates to {} (s = {}, t = {}, u = {}): \
-                                 the point is too close to a singular configuration for binary64",
-                                evaluation.values[index],
-                                self.points.s[index],
-                                self.points.t[index],
-                                self.points.u[index]
-                            )),
+                            error: at_point(
+                                index,
+                                Error::Kinematics(format!(
+                                    "a term evaluates to {} (s = {}, t = {}, u = {}): the \
+                                     point is too close to a singular configuration for binary64",
+                                    evaluation.values[index],
+                                    self.points.s[index],
+                                    self.points.t[index],
+                                    self.points.u[index]
+                                )),
+                            ),
                         });
                     }
                 } else if evaluation.errors[index].is_nan() {
@@ -2316,12 +2590,13 @@ impl<'a> Run<'a> {
     }
 }
 
-/// Check one provider result: finite form factors (and combination) and an estimate that
-/// is non-negative (infinity allowed).
+/// Check one provider result: finite form factors (and combination), an estimate and
+/// form-factor bounds that are non-negative (infinity allowed).
 fn validate_estimate(
-    estimated: &EstimatedFormFactors<f64>,
+    bounded: &BoundedFormFactors<f64>,
     combination: Option<&Complex<f64>>,
 ) -> Result<()> {
+    let estimated = &bounded.estimated;
     if let Some(message) = non_finite(&estimated.form_factors, combination) {
         return Err(Error::Accuracy(format!("the provider returned {message}")));
     }
@@ -2329,6 +2604,13 @@ fn validate_estimate(
         return Err(Error::Accuracy(format!(
             "the provider returned the invalid error estimate {}",
             estimated.relative_error
+        )));
+    }
+    if let Some(absolute) = &bounded.absolute_errors
+        && !absolute.iter().all(|&e| e >= 0.0)
+    {
+        return Err(Error::Accuracy(format!(
+            "the provider returned the invalid form-factor error bounds {absolute:?}"
         )));
     }
     Ok(())
@@ -2422,6 +2704,57 @@ mod tests {
             product_from_gram(&a, &b, &k),
             1e-12
         ));
+    }
+
+    #[test]
+    fn shares_hold_any_number_of_columns() {
+        // CONTRIBUTION_COUNT columns fit inline; more spill to the heap instead of
+        // overflowing (the CORE2 verifier's latent index panic with a fifth contribution).
+        assert_eq!(CONTRIBUTION_COUNT, 4);
+        let mut shares = Shares::default();
+        for column in 0..2 * CONTRIBUTION_COUNT + 1 {
+            shares.add(column, column as f64);
+        }
+        for column in 0..2 * CONTRIBUTION_COUNT + 1 {
+            shares.add(column, 0.5);
+        }
+        let held: Vec<(usize, f64)> = shares.iter().copied().collect();
+        assert_eq!(held.len(), 2 * CONTRIBUTION_COUNT + 1);
+        for (column, share) in held {
+            assert_eq!(share, column as f64 + 0.5);
+        }
+        assert_eq!(shares.spilled.len(), CONTRIBUTION_COUNT + 1);
+    }
+
+    #[test]
+    fn class_error_bounds_follow_the_helicity_weights() {
+        let k = Mandelstam {
+            s: 10.0,
+            t: -2.0,
+            u: -5.0,
+            mh2: 3.0,
+        };
+        let prefactor = Complex::new(0.6, 0.8);
+        let errors = [1.0, 2.0, 3.0, 4.0];
+        // |p| = 1; weights s/u = -2, u/t = 2.5, t/u = 0.4, 2.
+        let bounds = class_errors(&prefactor, &errors, false, &k);
+        let expected = [2.0, 2.0 + 5.0 + 1.2 + 8.0, 5.0, 1.2];
+        for (bound, expected) in bounds.iter().zip(expected) {
+            assert!(close(*bound, expected, 1e-15), "{bound} vs {expected}");
+        }
+        // With a class combination the suppressed class has no bound; infinite form-factor
+        // bounds stay infinite, also against a vanishing prefactor.
+        assert_eq!(
+            class_errors(&prefactor, &errors, true, &k)[1],
+            f64::INFINITY
+        );
+        let unbounded = [f64::INFINITY; 4];
+        let zero = Complex::new(0.0, 0.0);
+        assert!(
+            class_errors(&zero, &unbounded, false, &k)
+                .iter()
+                .all(|b| *b == f64::INFINITY)
+        );
     }
 
     #[test]

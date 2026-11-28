@@ -9,12 +9,18 @@
 //! [`FormFactorProvider::form_factors_estimated`] asks for, so the per-point tolerance is
 //! passed on unchanged ([`TopLoop::evaluate_with`]).
 //!
+//! Besides that estimate it returns the top loop's bounds on the absolute errors of the
+//! single form factors ([`Evaluation::form_factor_errors`]) through
+//! [`FormFactorProvider::form_factors_bounded_per_point`], from which the matrix element
+//! bounds single helicity amplitudes far more tightly than through the Gram norm.
+//!
 //! The OneLoopMaster kernels need one evaluator per thread: the provider builds one
 //! evaluator on first use and clones it (about a microsecond) for every call and, in a
-//! parallel call, for every worker. A call made inside a rayon pool (as
-//! [`crate::matrix_element::MatrixElement`] does when it has threads) spreads batches of at
-//! least 64 points over that pool; a call made outside any pool runs on the calling thread
-//! and never starts rayon's global pool.
+//! parallel call, for every worker. A call made inside a rayon pool spreads batches of at
+//! least 64 points over that pool, unless it comes from a
+//! [`crate::matrix_element::MatrixElement`] that evaluates serially
+//! ([`crate::matrix_element::provider_may_parallelise`]); a call made outside any pool runs
+//! on the calling thread and never starts rayon's global pool.
 
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,8 +28,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rayon::prelude::*;
 
 use super::{Evaluation, Options, Point, Precision, TopLoop};
-use crate::kinematics::KinematicsBatch;
-use crate::matrix_element::{EstimatedFormFactors, FormFactorProvider};
+use crate::kinematics::{KinematicsBatch, at_point};
+use crate::matrix_element::{
+    BoundedFormFactors, EstimatedFormFactors, FormFactorProvider, provider_may_parallelise,
+};
 use crate::params::Parameters;
 use crate::{Contribution, Error, FormFactors, Result};
 
@@ -178,7 +186,10 @@ impl TopLoopProvider {
     /// The top-loop evaluation at every point of `points` with one tolerance per point
     /// ([`TopLoop::evaluate_with`]): one result per point, with the arithmetic used and the
     /// per-form-factor bounds. The outer error concerns the whole call (mismatched
-    /// lengths, kernels that cannot be built).
+    /// lengths, kernels that cannot be built); per-point errors do not name the point.
+    ///
+    /// Batches of at least 64 points are spread over the current rayon pool when
+    /// [`provider_may_parallelise`] allows it (module documentation).
     pub fn evaluate(
         &self,
         points: &KinematicsBatch<f64>,
@@ -205,20 +216,18 @@ impl TopLoopProvider {
             self.record(&result, tolerance[index]);
             result
         };
-        Ok(
-            if n >= PARALLEL_POINTS && rayon::current_thread_index().is_some() {
-                (0..n)
-                    .into_par_iter()
-                    .with_min_len(16)
-                    .map_init(|| template.clone(), evaluate)
-                    .collect()
-            } else {
-                let mut evaluator = template.clone();
-                (0..n)
-                    .map(|index| evaluate(&mut evaluator, index))
-                    .collect()
-            },
-        )
+        Ok(if n >= PARALLEL_POINTS && provider_may_parallelise() {
+            (0..n)
+                .into_par_iter()
+                .with_min_len(16)
+                .map_init(|| template.clone(), evaluate)
+                .collect()
+        } else {
+            let mut evaluator = template.clone();
+            (0..n)
+                .map(|index| evaluate(&mut evaluator, index))
+                .collect()
+        })
     }
 
     fn check(contribution: Contribution) -> Result<()> {
@@ -229,19 +238,6 @@ impl TopLoopProvider {
                 "the top-loop provider has no form factors for {contribution:?}"
             )))
         }
-    }
-}
-
-/// Prefix an error with the point it belongs to.
-fn at_point(index: usize, error: Error) -> Error {
-    let prefix = format!("point {index}: ");
-    match error {
-        Error::InvalidInput(m) => Error::InvalidInput(format!("{prefix}{m}")),
-        Error::Kinematics(m) => Error::Kinematics(format!("{prefix}{m}")),
-        Error::Cache(m) => Error::Cache(format!("{prefix}{m}")),
-        Error::Accuracy(m) => Error::Accuracy(format!("{prefix}{m}")),
-        Error::Unsupported(m) => Error::Unsupported(format!("{prefix}{m}")),
-        other => other,
     }
 }
 
@@ -295,14 +291,32 @@ impl FormFactorProvider<f64> for TopLoopProvider {
         points: &KinematicsBatch<f64>,
         tolerance: &[f64],
     ) -> Result<Vec<Result<EstimatedFormFactors<f64>>>> {
+        Ok(self
+            .form_factors_bounded_per_point(contribution, points, tolerance)?
+            .into_iter()
+            .map(|result| result.map(|bounded| bounded.estimated))
+            .collect())
+    }
+
+    /// Native per-point results with the per-form-factor bounds
+    /// [`Evaluation::form_factor_errors`].
+    fn form_factors_bounded_per_point(
+        &self,
+        contribution: Contribution,
+        points: &KinematicsBatch<f64>,
+        tolerance: &[f64],
+    ) -> Result<Vec<Result<BoundedFormFactors<f64>>>> {
         Self::check(contribution)?;
         Ok(self
             .evaluate(points, tolerance)?
             .into_iter()
             .map(|result| {
-                result.map(|evaluation| EstimatedFormFactors {
-                    form_factors: evaluation.form_factors,
-                    relative_error: evaluation.relative_error,
+                result.map(|evaluation| BoundedFormFactors {
+                    estimated: EstimatedFormFactors {
+                        form_factors: evaluation.form_factors,
+                        relative_error: evaluation.relative_error,
+                    },
+                    absolute_errors: Some(evaluation.form_factor_errors),
                 })
             })
             .collect())

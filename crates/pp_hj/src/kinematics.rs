@@ -628,6 +628,31 @@ impl<T: FloatLike> KinematicsBatch<T> {
             mh2: self.mh2.clone(),
         }
     }
+
+    /// The batch with every `s` replaced by `mh2 - t - u`, so that `s + t + u = mh2` holds
+    /// to the rounding of that sum; borrowed when no `s` changes.
+    ///
+    /// In the physical region `mh2 - t - u` is a sum of three positive numbers, accurate to
+    /// rounding, while `mh2 - s - t` or `s + t + u` cancel in the collinear limits and at
+    /// high energy. This is the point that [`crate::matrix_element::MatrixElement`] hands to
+    /// every form-factor provider and evaluates the assembly at: `(mh2, t, u)`, with `s`
+    /// only checked against it.
+    ///
+    /// # Panics
+    /// Panics if the `t` or `u` column is shorter than the `s` column.
+    pub fn closed(&self) -> std::borrow::Cow<'_, Self> {
+        let closed = |i: usize| self.mh2.clone() - &self.t[i] - &self.u[i];
+        match (0..self.len()).position(|i| self.s[i] != closed(i)) {
+            None => std::borrow::Cow::Borrowed(self),
+            Some(first) => {
+                let mut copy = self.clone();
+                for (i, s) in copy.s.iter_mut().enumerate().skip(first) {
+                    *s = closed(i);
+                }
+                std::borrow::Cow::Owned(copy)
+            }
+        }
+    }
 }
 
 impl<T: FloatLike + PartialOrd> KinematicsBatch<T> {
@@ -662,11 +687,41 @@ impl<T: FloatLike + PartialOrd> KinematicsBatch<T> {
     }
 }
 
-/// Prefix a kinematic or input error with the index of the point it belongs to.
-pub(crate) fn at_point(index: usize, error: Error) -> Error {
+/// Prefix the message of an error with `prefix` and `": "`, keeping its variant. Errors
+/// without a message of their own (RustFlow and I/O errors) are returned unchanged.
+///
+/// This is the one helper behind every `"point i: "` and `"<contribution> at point i: "`
+/// of the crate ([`at_point`], the failures of [`crate::matrix_element`]).
+pub(crate) fn prefix_error(error: Error, prefix: impl std::fmt::Display) -> Error {
     match error {
-        Error::Kinematics(message) => Error::Kinematics(format!("point {index}: {message}")),
-        Error::InvalidInput(message) => Error::InvalidInput(format!("point {index}: {message}")),
+        Error::InvalidInput(m) => Error::InvalidInput(format!("{prefix}: {m}")),
+        Error::Kinematics(m) => Error::Kinematics(format!("{prefix}: {m}")),
+        Error::Cache(m) => Error::Cache(format!("{prefix}: {m}")),
+        Error::Accuracy(m) => Error::Accuracy(format!("{prefix}: {m}")),
+        Error::Unsupported(m) => Error::Unsupported(format!("{prefix}: {m}")),
+        other => other,
+    }
+}
+
+/// Prefix an error with the index of the point it belongs to (`"point {index}: "`).
+pub(crate) fn at_point(index: usize, error: Error) -> Error {
+    prefix_error(error, format_args!("point {index}"))
+}
+
+/// Remove a leading `"point {index}: "` that [`at_point`] (or a provider doing the same)
+/// put in front of the message; other errors are returned unchanged.
+pub(crate) fn strip_point_prefix(index: usize, error: Error) -> Error {
+    let prefix = format!("point {index}: ");
+    let strip = |m: String| match m.strip_prefix(&prefix) {
+        Some(rest) => rest.to_owned(),
+        None => m,
+    };
+    match error {
+        Error::InvalidInput(m) => Error::InvalidInput(strip(m)),
+        Error::Kinematics(m) => Error::Kinematics(strip(m)),
+        Error::Cache(m) => Error::Cache(strip(m)),
+        Error::Accuracy(m) => Error::Accuracy(strip(m)),
+        Error::Unsupported(m) => Error::Unsupported(strip(m)),
         other => other,
     }
 }
@@ -879,6 +934,54 @@ mod tests {
         assert_eq!(picked.len(), 2);
         assert_eq!(picked.get(0), batch.get(2));
         assert_eq!(picked.get(1), batch.get(0));
+    }
+
+    #[test]
+    fn closed_batches_keep_t_u_and_mh2_and_borrow_when_nothing_changes() {
+        let mh2 = 125.09_f64 * 125.09;
+        // s = rs^2 with t, u from the transverse split: closed to rounding only.
+        let (t, u) = (-3.0e5_f64, -6.0e5_f64);
+        let exact = mh2 - t - u;
+        let shifted = exact * (1.0 + 5e-7);
+        let batch =
+            KinematicsBatch::from_s_t_u(vec![exact, shifted], vec![t, t], vec![u, u], mh2).unwrap();
+        let closed = batch.closed();
+        assert!(matches!(closed, std::borrow::Cow::Owned(_)));
+        assert_eq!(closed.s, vec![exact, exact]);
+        assert_eq!(
+            (&closed.t, &closed.u, closed.mh2),
+            (&batch.t, &batch.u, mh2)
+        );
+        // An already closed batch is not copied.
+        let again = closed.closed();
+        assert!(matches!(again, std::borrow::Cow::Borrowed(_)));
+        assert!(matches!(
+            KinematicsBatch::<f64>::new(mh2).closed(),
+            std::borrow::Cow::Borrowed(_)
+        ));
+    }
+
+    #[test]
+    fn error_prefixes_keep_the_variant_and_can_be_removed() {
+        let prefixed = at_point(3, Error::Cache("no boundary".into()));
+        assert!(matches!(&prefixed, Error::Cache(m) if m == "point 3: no boundary"));
+        let named = prefix_error(Error::Unsupported("x".into()), "EwW at point 7");
+        assert!(matches!(&named, Error::Unsupported(m) if m == "EwW at point 7: x"));
+        // Every message variant is prefixed; I/O errors are left alone.
+        for error in [
+            Error::InvalidInput("m".into()),
+            Error::Kinematics("m".into()),
+            Error::Accuracy("m".into()),
+        ] {
+            assert!(at_point(0, error).to_string().ends_with("point 0: m"));
+        }
+        let io = at_point(1, Error::Io(std::io::Error::other("disk")));
+        assert!(matches!(&io, Error::Io(e) if e.to_string() == "disk"));
+        // Only the given index is stripped, and only at the start.
+        let stripped = strip_point_prefix(0, Error::Accuracy("point 0: failed".into()));
+        assert!(matches!(&stripped, Error::Accuracy(m) if m == "failed"));
+        let kept = strip_point_prefix(0, Error::Accuracy("point 1: failed".into()));
+        assert!(matches!(&kept, Error::Accuracy(m) if m == "point 1: failed"));
     }
 
     #[test]
