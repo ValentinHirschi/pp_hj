@@ -216,6 +216,10 @@ pub struct ThinOptions {
     /// Points whose groups are selected first, whatever the limits (for example the
     /// points of more accurate records that will be merged into the thinned bank).
     pub forced_points: Vec<[Rational; 3]>,
+    /// Accept a selection that leaves a populated cell without a group. By default,
+    /// [`plan`] fails when the limits are too tight to seed every cell, since the
+    /// thinned bank would then lack starting points in a chamber the input covers.
+    pub allow_uncovered: bool,
 }
 
 /// The result of planning a thinning.
@@ -241,6 +245,9 @@ pub struct ThinPlan {
 
 /// Choose crossing groups of `bank` by farthest-point sampling (see the
 /// [module documentation](self)).
+///
+/// Fails with [`Error::InvalidInput`] when the limits leave a cell that holds complete
+/// groups without a selected one, unless [`ThinOptions::allow_uncovered`] is set.
 pub fn plan(bank: &PointBank, options: &ThinOptions) -> Result<ThinPlan> {
     if options.radius.is_some_and(|r| !(r >= 0.0)) {
         return Err(Error::InvalidInput(
@@ -365,6 +372,21 @@ pub fn plan(bank: &PointBank, options: &ThinOptions) -> Result<ThinPlan> {
         select(next, &mut distance, &mut chosen, &mut estimated_bytes);
     }
 
+    let mut seeded = vec![false; cell_ids.len()];
+    for (index, &selected) in chosen.iter().enumerate() {
+        if selected {
+            seeded[cell_of[index]] = true;
+        }
+    }
+    let unseeded = seeded.iter().filter(|&&seeded| !seeded).count();
+    if unseeded > 0 && !options.allow_uncovered {
+        return Err(Error::InvalidInput(format!(
+            "the limits leave {unseeded} of {} populated cells without a crossing group ({} groups selected); raise the limits or allow uncovered cells",
+            cell_ids.len(),
+            selected.len()
+        )));
+    }
+
     Ok(ThinPlan {
         selected,
         covering_radius,
@@ -468,9 +490,21 @@ pub struct CoverageReport {
     pub chambers: Vec<ChamberCoverage>,
 }
 
+/// [`coverage`] on a private pool of `threads` worker threads (at least one).
+pub fn coverage_with_threads(
+    full: &PointBank,
+    thinned: &PointBank,
+    threads: usize,
+) -> Result<CoverageReport> {
+    Ok(super::worker_pool(threads)?.install(|| coverage(full, thinned)))
+}
+
 /// Measure how well `thinned` covers `full`: the distribution of the distance from every
 /// record (and every crossing group) of `full` to the nearest one retained in `thinned`.
-/// The per-record searches run on the current rayon pool.
+///
+/// **Threads:** the per-record searches run on the *current* rayon pool, which outside
+/// [`rayon::ThreadPool::install`] is the global pool with one thread per logical CPU. Use
+/// [`coverage_with_threads`] to bound the number of threads.
 pub fn coverage(full: &PointBank, thinned: &PointBank) -> CoverageReport {
     let full_groups = grouping(full).complete;
     let retained = grouping(thinned).complete;

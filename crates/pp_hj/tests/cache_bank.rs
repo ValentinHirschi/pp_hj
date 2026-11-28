@@ -18,8 +18,8 @@ use pp_hj::Error;
 use pp_hj::cache::legacy::{legacy_b_w, legacy_b_z, physical_root_sheets};
 use pp_hj::cache::thin::{self, CrossingGroup, ThinOptions};
 use pp_hj::cache::{
-    Chamber, FAMILIES, InsertOutcome, PointBank, Query, RecordInfo, family_name, json,
-    records_identical, validate_record,
+    Chamber, FAMILIES, InsertOutcome, PointBank, Query, Ranking, RecordInfo, SourceQuery,
+    family_name, json, records_identical, validate_record,
 };
 use pp_hj::ew::{BoundaryRecord, BoundarySource, Family};
 use pp_hj::symbolica::domains::float::{Complex, Float};
@@ -213,6 +213,52 @@ fn brute_force(
         .collect()
 }
 
+/// The exhaustive exact search that `nearest_ranked` must reproduce, for every ranking
+/// and condition of a [`SourceQuery`].
+fn brute_force_ranked(
+    infos: &[RecordInfo],
+    family: Family,
+    target: &[Rational; 3],
+    query: &SourceQuery,
+) -> Vec<(Rational, [Rational; 3], Vec<bool>)> {
+    let chamber = Chamber::of(family, target);
+    let gap = |info: &RecordInfo| (&info.point[2] - &target[2]).abs();
+    let mut candidates: Vec<(Rational, &RecordInfo)> = infos
+        .iter()
+        .filter(|info| info.chamber == chamber)
+        .filter(|info| info.verified_digits >= query.min_verified_digits)
+        .filter(|info| {
+            query
+                .max_delta_b
+                .as_ref()
+                .is_none_or(|max| gap(info) <= *max)
+        })
+        .filter(|info| {
+            query
+                .root_sheets
+                .as_ref()
+                .is_none_or(|sheets| *sheets == info.root_sheets)
+        })
+        .map(|info| (squared_distance(target, &info.point), info))
+        .collect();
+    candidates.sort_by(|a, b| {
+        let first = match query.ranking {
+            Ranking::Euclidean => std::cmp::Ordering::Equal,
+            Ranking::MassRatioFirst => gap(a.1).cmp(&gap(b.1)),
+        };
+        first
+            .then_with(|| a.0.cmp(&b.0))
+            .then(b.1.verified_digits.cmp(&a.1.verified_digits))
+            .then_with(|| a.1.point.cmp(&b.1.point))
+            .then_with(|| sheet_mask(&a.1.root_sheets).cmp(&sheet_mask(&b.1.root_sheets)))
+    });
+    candidates
+        .into_iter()
+        .take(query.limit)
+        .map(|(distance, info)| (distance, info.point.clone(), info.root_sheets.clone()))
+        .collect()
+}
+
 /// Targets that exercise the search: random physical points at random crossings, stored
 /// points themselves, and midpoints of two stored points of one chamber (exact ties).
 fn search_targets(infos: &[RecordInfo], seed: u64, count: usize) -> Vec<[Rational; 3]> {
@@ -284,10 +330,32 @@ fn assert_search_matches_brute_force(bank: &PointBank, family: Family, seed: u64
         mismatches.len(),
         mismatches[0]
     );
-    // The records returned through the trait are the ones the metadata search names.
+    // The ranking by mass ratio first equals its exhaustive search as well.
+    let ranked = SourceQuery::mass_ratio_first(limit);
+    let mismatches: Vec<String> = workers().install(|| {
+        targets
+            .par_iter()
+            .filter_map(|target| {
+                let expected = brute_force_ranked(&infos, family, target, &ranked);
+                let found: Vec<(Rational, [Rational; 3], Vec<bool>)> = bank
+                    .nearest_ranked_info(family, target, &ranked)
+                    .into_iter()
+                    .map(|(distance, info)| (distance, info.point, info.root_sheets))
+                    .collect();
+                (found != expected).then(|| format!("target {target:?}: {found:?} != {expected:?}"))
+            })
+            .collect()
+    });
+    assert!(
+        mismatches.is_empty(),
+        "mass ratio first: {} mismatches, first: {}",
+        mismatches.len(),
+        mismatches[0]
+    );
+    // The records returned through the trait are those of the ranking by mass ratio.
     for target in targets.iter().take(20) {
         let records = bank.nearest(family, target, limit).unwrap();
-        let expected = brute_force(&infos, family, target, limit);
+        let expected = brute_force_ranked(&infos, family, target, &ranked);
         assert_eq!(records.len(), expected.len());
         for (record, (_, point, sheets)) in records.iter().zip(&expected) {
             assert_eq!(&record.point, point);
@@ -796,17 +864,8 @@ fn corrupted_and_wrong_family_files_are_rejected() {
         ),
     }
 
-    // Truncated files, empty files and files that are not banks.
-    for length in [
-        0,
-        5,
-        127,
-        128,
-        500,
-        good.len() / 2,
-        good.len() - 49,
-        good.len() - 1,
-    ] {
+    // Files without a complete header and files that are not banks are refused.
+    for length in [0, 5, 127] {
         std::fs::write(&damaged, &good[..length]).unwrap();
         assert!(
             matches!(PointBank::new().load(&damaged), Err(Error::Cache(_))),
@@ -822,13 +881,38 @@ fn corrupted_and_wrong_family_files_are_rejected() {
         PointBank::new().load(&damaged),
         Err(Error::Cache(_))
     ));
+    // A truncated file (as left by an interrupted append) loads by scanning: exactly
+    // its complete records, identical to the originals, and the damage is reported. A
+    // full verification still refuses it.
+    for length in [128, 500, good.len() / 2, good.len() - 49, good.len() - 1] {
+        std::fs::write(&damaged, &good[..length]).unwrap();
+        assert!(matches!(
+            PointBank::verify_file(&damaged, false),
+            Err(Error::Cache(_))
+        ));
+        let partial = PointBank::new();
+        let report = partial.load(&damaged).unwrap();
+        assert!(report.damage.is_some(), "truncation to {length} bytes");
+        assert!(report.added <= originals.len());
+        for info in partial.infos(family) {
+            let record = partial.record(&info).unwrap().unwrap();
+            let original = bank.record(&info).unwrap().unwrap();
+            assert!(records_identical(&record, &original));
+        }
+        if length >= good.len() - 49 {
+            assert_eq!(report.added, originals.len());
+        }
+    }
     let mut appended = good.clone();
     appended.extend_from_slice(b"trailing garbage");
     std::fs::write(&damaged, &appended).unwrap();
     assert!(matches!(
-        PointBank::new().load(&damaged),
+        PointBank::verify_file(&damaged, true),
         Err(Error::Cache(_))
     ));
+    let report = PointBank::new().load(&damaged).unwrap();
+    assert_eq!(report.added, originals.len());
+    assert!(report.damage.is_some());
 
     // Recovery reads the complete frames of a file that lost its footer.
     let footer_offset =
@@ -1040,6 +1124,7 @@ fn thinning_keeps_complete_crossing_groups_and_every_cell() {
             &ThinOptions {
                 max_groups: Some(max_groups),
                 forced_points: forced,
+                allow_uncovered: max_groups < 8,
                 ..ThinOptions::default()
             },
         )

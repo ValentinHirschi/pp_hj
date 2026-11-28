@@ -4,30 +4,61 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use symbolica::domains::rational::Rational;
 
 use super::codec::{self, RecordHead};
 use super::format::{
-    self, BankWriter, FRAME_OVERHEAD, FRAME_RECORD, FileIndex, HEADER_LEN, ScanEnd, ScannedFrame,
+    self, BankWriter, ByteSource, Bytes, FRAME_OVERHEAD, FRAME_RECORD, FileIndex, HEADER_LEN,
+    ScanEnd, ScannedFrame,
 };
 use super::kdtree::{Best, Candidate, KdTree, distance2};
 use super::{Chamber, FAMILIES, family_index, family_name};
 use crate::ew::{BoundaryRecord, BoundarySource, Family};
 use crate::{Error, Result};
 
-/// A file whose record payloads are read on demand.
+/// Where the bytes of a loaded bank live.
+enum Backing {
+    /// An open file, read on demand.
+    File(File),
+    /// A buffer shared with the caller.
+    Shared(Arc<[u8]>),
+    /// A buffer that lives for the whole program, such as the embedded shipped bank.
+    Static(&'static [u8]),
+}
+
+/// A bank whose record payloads are read on demand.
 struct Source {
-    file: File,
-    path: PathBuf,
+    backing: Backing,
+    /// The path of the file, or the label given to a bank in memory.
+    label: PathBuf,
+}
+
+impl ByteSource for Source {
+    fn read_at(&self, buffer: &mut [u8], offset: u64) -> Result<()> {
+        match &self.backing {
+            Backing::File(file) => file.read_at(buffer, offset),
+            Backing::Shared(bytes) => Bytes(bytes).read_at(buffer, offset),
+            Backing::Static(bytes) => Bytes(bytes).read_at(buffer, offset),
+        }
+    }
+
+    fn size(&self) -> Result<u64> {
+        match &self.backing {
+            Backing::File(file) => file.size(),
+            Backing::Shared(bytes) => Ok(bytes.len() as u64),
+            Backing::Static(bytes) => Ok(bytes.len() as u64),
+        }
+    }
 }
 
 /// Where the encoded bytes of a record live.
 #[derive(Clone)]
 enum Blob {
     Memory(Arc<[u8]>),
-    File {
+    Stored {
         source: Arc<Source>,
         offset: u64,
         length: u32,
@@ -39,15 +70,15 @@ impl Blob {
     fn fetch(&self, check: &[u8; 16]) -> Result<Arc<[u8]>> {
         match self {
             Blob::Memory(bytes) => Ok(bytes.clone()),
-            Blob::File {
+            Blob::Stored {
                 source,
                 offset,
                 length,
-            } => format::read_frame(&source.file, FRAME_RECORD, *offset, *length, check)
+            } => format::read_frame(&**source, FRAME_RECORD, *offset, *length, check)
                 .map(Arc::from)
                 .map_err(|error| match error {
                     Error::Cache(message) => {
-                        Error::Cache(format!("{}: {message}", source.path.display()))
+                        Error::Cache(format!("{}: {message}", source.label.display()))
                     }
                     other => other,
                 }),
@@ -57,8 +88,15 @@ impl Blob {
     fn length(&self) -> usize {
         match self {
             Blob::Memory(bytes) => bytes.len(),
-            Blob::File { length, .. } => *length as usize,
+            Blob::Stored { length, .. } => *length as usize,
         }
+    }
+
+    fn on_disk(&self) -> bool {
+        matches!(
+            self,
+            Blob::Stored { source, .. } if matches!(source.backing, Backing::File(_))
+        )
     }
 }
 
@@ -70,8 +108,9 @@ struct Entry {
     blob: Blob,
 }
 
-/// The records of one chamber: a k-d tree over the first `indexed` ids and a short list
-/// of more recent ids that is searched linearly until the tree is rebuilt.
+/// The records of one chamber that share one value of `b`: a k-d tree over the first
+/// `indexed` ids and a short list of more recent ids that is searched linearly until the
+/// tree is rebuilt.
 #[derive(Default)]
 struct ChamberIndex {
     ids: Vec<u32>,
@@ -95,11 +134,17 @@ impl ChamberIndex {
     }
 }
 
+/// The records of one chamber, grouped by their value of `b`.
+#[derive(Default)]
+struct ChamberGroups {
+    by_b: BTreeMap<Rational, ChamberIndex>,
+}
+
 struct Store {
     family: Family,
     entries: Vec<Entry>,
     keys: HashMap<Vec<u8>, u32>,
-    chambers: HashMap<Chamber, ChamberIndex>,
+    chambers: HashMap<Chamber, ChamberGroups>,
     strings: HashMap<u64, Arc<str>>,
 }
 
@@ -197,6 +242,7 @@ impl Store {
         let id = u32::try_from(self.entries.len())
             .map_err(|_| Error::Cache("a point bank holds at most 2^32 records".into()))?;
         let chamber = Chamber::of(self.family, &head.point);
+        let b = head.point[2].clone();
         self.entries.push(Entry {
             head,
             coordinates,
@@ -205,18 +251,27 @@ impl Store {
             blob,
         });
         self.keys.insert(key, id);
-        self.chambers.entry(chamber).or_default().ids.push(id);
+        self.chambers
+            .entry(chamber)
+            .or_default()
+            .by_b
+            .entry(b)
+            .or_default()
+            .ids
+            .push(id);
         Ok(InsertOutcome::Added)
     }
 
-    /// Rebuild the trees of chambers with pending members: all of them when `force` is
-    /// set, otherwise those whose pending list has outgrown a quarter of the tree.
+    /// Rebuild the trees with pending members: all of them when `force` is set,
+    /// otherwise those whose pending list has outgrown a quarter of the tree.
     fn reindex(&mut self, force: bool) {
         let entries = &self.entries;
-        for index in self.chambers.values_mut() {
-            let pending = index.pending();
-            if pending > 0 && (force || pending > (index.indexed / 4).max(32)) {
-                index.rebuild(entries);
+        for groups in self.chambers.values_mut() {
+            for index in groups.by_b.values_mut() {
+                let pending = index.pending();
+                if pending > 0 && (force || pending > (index.indexed / 4).max(32)) {
+                    index.rebuild(entries);
+                }
             }
         }
     }
@@ -242,13 +297,13 @@ impl Store {
         }
     }
 
-    /// Ids of the up to `limit` accepted records nearest to `target` in its chamber, with
-    /// exact squared distances, nearest first.
-    fn search(&self, target: &[Rational; 3], query: &Query) -> Vec<(Rational, u32)> {
+    /// Ids of the up to `query.limit` accepted records of the target's chamber in the
+    /// order of `query.ranking`, with exact squared distances in `(s, t, b)`.
+    fn search(&self, target: &[Rational; 3], query: &SourceQuery) -> Vec<(Rational, u32)> {
         if query.limit == 0 {
             return Vec::new();
         }
-        let Some(index) = self.chambers.get(&Chamber::of(self.family, target)) else {
+        let Some(groups) = self.chambers.get(&Chamber::of(self.family, target)) else {
             return Vec::new();
         };
         let sheets = query.root_sheets.as_deref().map(codec::sheets_mask);
@@ -256,16 +311,84 @@ impl Store {
             let head = &self.entries[id as usize].head;
             head.verified_digits >= query.min_verified_digits
                 && sheets.is_none_or(|mask| mask == head.sheets)
-                && (!query.same_b || head.point[2] == target[2])
         };
+        // The groups of the chamber by increasing |b - b_target|, within the limit.
+        let mut ordered: Vec<(Rational, &ChamberIndex)> = groups
+            .by_b
+            .iter()
+            .filter_map(|(b, index)| {
+                let gap = (b - &target[2]).abs();
+                match &query.max_delta_b {
+                    Some(limit) if gap > *limit => None,
+                    _ => Some((gap, index)),
+                }
+            })
+            .collect();
+        ordered.sort_by(|a, b| a.0.cmp(&b.0));
         let approximate = coordinates_of(target);
+        let mut out = Vec::new();
+        match query.ranking {
+            Ranking::Euclidean => self.search_groups(
+                &ordered,
+                target,
+                &approximate,
+                &accept,
+                query.limit,
+                &mut out,
+            ),
+            Ranking::MassRatioFirst => {
+                let mut start = 0;
+                while start < ordered.len() && out.len() < query.limit {
+                    let mut stop = start + 1;
+                    while stop < ordered.len() && ordered[stop].0 == ordered[start].0 {
+                        stop += 1;
+                    }
+                    let need = query.limit - out.len();
+                    self.search_groups(
+                        &ordered[start..stop],
+                        target,
+                        &approximate,
+                        &accept,
+                        need,
+                        &mut out,
+                    );
+                    start = stop;
+                }
+            }
+        }
+        out
+    }
+
+    /// Append to `out` the up to `limit` accepted records of the given groups (sorted by
+    /// increasing distance in `b`) nearest to `target` in the Euclidean distance of
+    /// `(s, t, b)`, ranked exactly.
+    fn search_groups(
+        &self,
+        groups: &[(Rational, &ChamberIndex)],
+        target: &[Rational; 3],
+        approximate: &[f64; 3],
+        accept: &dyn Fn(u32) -> bool,
+        limit: usize,
+        out: &mut Vec<(Rational, u32)>,
+    ) {
+        if limit == 0 || groups.is_empty() {
+            return;
+        }
         let candidates: Vec<u32> = if approximate.iter().all(|x| x.is_finite()) {
-            let mut best = Best::new(query.limit);
-            index.tree.nearest(&approximate, &accept, &mut best);
-            for &id in &index.ids[index.indexed..] {
-                let d2 = distance2(&approximate, &self.entries[id as usize].coordinates);
-                if d2 <= best.bound() && accept(id) {
-                    best.offer(d2, id);
+            let mut best = Best::new(limit);
+            for (gap, index) in groups {
+                // Every record of this group, and of all later ones, is at least `gap`
+                // away; once that exceeds the current k-th distance nothing can improve.
+                let gap = gap.to_f64();
+                if best.is_full() && gap * gap > best.bound() * (1.0 + 1.0e-9) {
+                    break;
+                }
+                index.tree.nearest(approximate, accept, &mut best);
+                for &id in &index.ids[index.indexed..] {
+                    let d2 = distance2(approximate, &self.entries[id as usize].coordinates);
+                    if d2 <= best.bound() && accept(id) {
+                        best.offer(d2, id);
+                    }
                 }
             }
             if best.is_full() {
@@ -273,19 +396,23 @@ impl Store {
                 // (|target| + distance). Widen the search so that every record that can
                 // be among the exact `limit` nearest is ranked exactly.
                 let worst = best.bound().sqrt();
-                let norm = distance2(&approximate, &[0.0; 3]).sqrt();
+                let norm = distance2(approximate, &[0.0; 3]).sqrt();
                 let radius = (worst + 2.0e-14 * (norm + worst)) * (1.0 + 1.0e-13);
                 let radius2 = radius * radius;
-                let mut inside: Vec<Candidate> = Vec::new();
-                index
-                    .tree
-                    .within(&approximate, radius2, &accept, &mut inside);
-                let mut ids: Vec<u32> = inside.into_iter().map(|c| c.id).collect();
-                for &id in &index.ids[index.indexed..] {
-                    if distance2(&approximate, &self.entries[id as usize].coordinates) <= radius2
-                        && accept(id)
-                    {
-                        ids.push(id);
+                let mut ids: Vec<u32> = Vec::new();
+                for (gap, index) in groups {
+                    if gap.to_f64() > radius * (1.0 + 1.0e-12) {
+                        break;
+                    }
+                    let mut inside: Vec<Candidate> = Vec::new();
+                    index.tree.within(approximate, radius2, accept, &mut inside);
+                    ids.extend(inside.into_iter().map(|c| c.id));
+                    for &id in &index.ids[index.indexed..] {
+                        if distance2(approximate, &self.entries[id as usize].coordinates) <= radius2
+                            && accept(id)
+                        {
+                            ids.push(id);
+                        }
                     }
                 }
                 ids
@@ -293,7 +420,11 @@ impl Store {
                 best.into_vec().into_iter().map(|c| c.id).collect()
             }
         } else {
-            index.ids.iter().copied().filter(|&id| accept(id)).collect()
+            groups
+                .iter()
+                .flat_map(|(_, index)| index.ids.iter().copied())
+                .filter(|&id| accept(id))
+                .collect()
         };
         let mut ranked: Vec<(Rational, u32)> = candidates
             .into_iter()
@@ -305,8 +436,8 @@ impl Store {
             })
             .collect();
         ranked.sort_by(|a, b| self.rank(a, b));
-        ranked.truncate(query.limit);
-        ranked
+        ranked.truncate(limit);
+        out.extend(ranked);
     }
 
     /// Order of two candidates: exact distance, then more verified digits, then the
@@ -336,7 +467,8 @@ impl Store {
     }
 }
 
-/// Selection criteria of a nearest-neighbour query.
+/// Selection criteria of a nearest-neighbour query ranked by the Euclidean distance in
+/// `(s, t, b)`. [`SourceQuery`] offers the ranking by mass ratio as well.
 #[derive(Clone, Debug)]
 pub struct Query {
     /// Largest number of records returned.
@@ -371,6 +503,76 @@ impl Query {
     }
 }
 
+/// How a [`SourceQuery`] orders the records of the target's chamber.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Ranking {
+    /// By the Euclidean distance in `(s, t, b)`: a record of the other boson can come
+    /// first when it is closer in `(s, t)` than every record with the target's `b`.
+    #[default]
+    Euclidean,
+    /// By `|b - b_target|` first and by the Euclidean distance in `(s, t)` among records
+    /// with the same `|b - b_target|`: every record with the target's exact `b` comes
+    /// before any record with another `b`, and among other values the nearest `b` comes
+    /// first. This is the order in which transport sources should be tried, since a
+    /// transport that also moves `b` is much longer than one at fixed `b`.
+    MassRatioFirst,
+}
+
+/// Selection criteria and order of a search for transport sources.
+///
+/// Within the target's chamber, the records that satisfy every condition are ordered by
+/// [`SourceQuery::ranking`]; ties go to more verified digits, then to the smaller point
+/// and root sheets, so the order never depends on how the bank was filled. The result
+/// is that of an exhaustive search in exact rational arithmetic.
+#[derive(Clone, Debug, Default)]
+pub struct SourceQuery {
+    /// Largest number of records returned.
+    pub limit: usize,
+    /// The order of the records.
+    pub ranking: Ranking,
+    /// Only records with at least this many verified digits are considered.
+    pub min_verified_digits: u32,
+    /// When set, only records with `|b - b_target| <= max_delta_b` are considered;
+    /// `Some(0)` restricts the search to the target's own `b`.
+    pub max_delta_b: Option<Rational>,
+    /// When set, only records on exactly these root sheets are considered.
+    pub root_sheets: Option<Vec<bool>>,
+}
+
+impl SourceQuery {
+    /// Up to `limit` records ranked by mass ratio first ([`Ranking::MassRatioFirst`]),
+    /// without further conditions. This is the query behind
+    /// [`BoundarySource::nearest`] for a [`PointBank`].
+    pub fn mass_ratio_first(limit: usize) -> Self {
+        SourceQuery {
+            limit,
+            ranking: Ranking::MassRatioFirst,
+            ..SourceQuery::default()
+        }
+    }
+
+    /// Up to `limit` records ranked by the Euclidean distance in `(s, t, b)`.
+    pub fn euclidean(limit: usize) -> Self {
+        SourceQuery {
+            limit,
+            ranking: Ranking::Euclidean,
+            ..SourceQuery::default()
+        }
+    }
+}
+
+impl From<&Query> for SourceQuery {
+    fn from(query: &Query) -> Self {
+        SourceQuery {
+            limit: query.limit,
+            ranking: Ranking::Euclidean,
+            min_verified_digits: query.min_verified_digits,
+            max_delta_b: query.same_b.then(Rational::zero),
+            root_sheets: query.root_sheets.clone(),
+        }
+    }
+}
+
 /// Metadata of a stored record, available without decoding its coefficients.
 #[derive(Clone, Debug)]
 pub struct RecordInfo {
@@ -396,10 +598,10 @@ pub struct RecordInfo {
     pub digest: [u8; 16],
 }
 
-/// Result of [`PointBank::load`] and [`PointBank::recover`].
+/// Result of [`PointBank::load`] and its variants, and of [`PointBank::recover`].
 #[derive(Clone, Debug)]
 pub struct LoadReport {
-    /// The file that was read.
+    /// The file that was read, or the label of a bank loaded from memory.
     pub path: PathBuf,
     /// Family declared by the file.
     pub family: Family,
@@ -414,8 +616,9 @@ pub struct LoadReport {
     pub kept: usize,
     /// Length of the file in bytes.
     pub file_bytes: u64,
-    /// For a recovered file: the reason why the scan stopped before the end of the file,
-    /// if it did.
+    /// For a file that was not sealed (an interrupted append) and was read by scanning
+    /// its frames, or for a recovered file: what was found, and where and why the scan
+    /// stopped before the end of the file if it did. `None` for a sealed file.
     pub damage: Option<String>,
 }
 
@@ -437,6 +640,24 @@ pub struct AppendReport {
     pub records_in_file: usize,
     /// Length of the file in bytes afterwards.
     pub file_bytes: u64,
+    /// When the file was found unsealed (an earlier append was interrupted) and was
+    /// repaired before appending: what the scan of its frames found.
+    pub repaired: Option<String>,
+}
+
+/// Result of [`PointBank::compact_file`].
+#[derive(Clone, Debug)]
+pub struct CompactReport {
+    /// Family of the file.
+    pub family: Family,
+    /// Record frames before, including superseded ones.
+    pub frames_before: usize,
+    /// Records written, one per point.
+    pub records: usize,
+    /// Length of the file before and after, in bytes.
+    pub bytes: (u64, u64),
+    /// For a file that was not sealed: what the scan of its frames found.
+    pub damage: Option<String>,
 }
 
 /// Result of [`PointBank::extend`].
@@ -518,6 +739,228 @@ impl BankStats {
     }
 }
 
+/// The contents of a bank file or buffer as read by a load: its table of contents, the
+/// verified payloads for an eager load, and a description of the damage of a file that
+/// was not sealed.
+struct Contents {
+    index: FileIndex,
+    payloads: Option<Vec<Arc<[u8]>>>,
+    damage: Option<String>,
+}
+
+/// Read the table of contents of `source`: from the footer of a sealed file, or by
+/// scanning the frames of a file that was not sealed. With `eager`, every record payload
+/// is read and checked as well.
+fn read_contents(source: &dyn ByteSource, eager: bool) -> Result<Contents> {
+    let (_, family) = format::read_header(source)?;
+    let (index, damage) = if format::is_sealed(source)? {
+        (format::read_index(source)?, None)
+    } else {
+        let (index, end) = format::recover_index(source)?;
+        let damage = describe_scan(&index, &end);
+        (index, Some(damage))
+    };
+    debug_assert_eq!(index.family, family);
+    let payloads = if eager {
+        let mut payloads = Vec::with_capacity(index.records.len());
+        for record in &index.records {
+            let payload = format::read_frame(
+                source,
+                FRAME_RECORD,
+                record.offset,
+                record.length,
+                &record.check,
+            )?;
+            let head = codec::decode_head(index.family, &payload)?;
+            if !codec::heads_equal(&head, &record.head) {
+                return Err(Error::Cache(
+                    "footer entry disagrees with its record".into(),
+                ));
+            }
+            payloads.push(Arc::from(payload));
+        }
+        Some(payloads)
+    } else {
+        None
+    };
+    Ok(Contents {
+        index,
+        payloads,
+        damage,
+    })
+}
+
+/// The description of a scanned, unsealed file for [`LoadReport::damage`].
+fn describe_scan(index: &FileIndex, end: &ScanEnd) -> String {
+    match end {
+        ScanEnd::Clean => format!(
+            "file was not sealed (interrupted append?); all {} record frames are intact",
+            index.records.len()
+        ),
+        ScanEnd::Damaged { offset, reason } => format!(
+            "file was not sealed (interrupted append?); {} complete record frames read, scan stopped at offset {offset}: {reason}",
+            index.records.len()
+        ),
+    }
+}
+
+/// Process-wide counter that makes the names of temporary files unique.
+static TEMPORARY_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// A new, empty temporary file next to `path`, named `<name>.tmp-<pid>-<n>`. Files whose
+/// name ends like this are never picked up by [`PointBank::load_dir`].
+fn create_temporary(path: &Path) -> Result<(PathBuf, File)> {
+    let name = path
+        .file_name()
+        .map(|n| n.to_os_string())
+        .ok_or_else(|| Error::InvalidInput(format!("{} is not a file name", path.display())))?;
+    loop {
+        let counter = TEMPORARY_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let mut temporary = name.clone();
+        temporary.push(format!(".tmp-{}-{counter}", std::process::id()));
+        let temporary = path.with_file_name(temporary);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Ok(file) => return Ok((temporary, file)),
+            // A leftover of an earlier process with the same id: take the next number.
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// Make a rename in the directory of `path` durable.
+fn sync_directory(path: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let directory = match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        File::open(directory)?.sync_all()?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// Whether the open `file` is still the file that `path` names (it is not when another
+/// process replaced it by a rename since it was opened).
+fn names_file(file: &File, path: &Path) -> Result<bool> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let open = file.metadata()?;
+        match std::fs::metadata(path) {
+            Ok(named) => Ok(open.dev() == named.dev() && open.ino() == named.ino()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (file, path);
+        Ok(true)
+    }
+}
+
+/// Open `path` for reading and writing and lock it exclusively. If the file is replaced
+/// by a rename while waiting for the lock (a concurrent [`PointBank::save`] or
+/// [`PointBank::compact_file`]), the replacement is opened and locked instead.
+fn open_exclusive(path: &Path, create: bool) -> Result<File> {
+    for _ in 0..1000 {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(create)
+            .truncate(false)
+            .open(path)?;
+        file.lock()?;
+        if names_file(&file, path)? {
+            return Ok(file);
+        }
+    }
+    Err(Error::Cache(format!(
+        "{}: the file was replaced 1000 times while waiting for its lock",
+        path.display()
+    )))
+}
+
+/// Lock the existing file `path` exclusively, so that a rename over it waits for the
+/// appends in progress. `None` when there is no such file or it is not writable (then
+/// nobody can append to it).
+fn lock_existing(path: &Path) -> Result<Option<File>> {
+    for _ in 0..1000 {
+        match OpenOptions::new().read(true).write(true).open(path) {
+            Ok(file) => {
+                file.lock()?;
+                // Another writer may have replaced the file while this one waited.
+                if names_file(&file, path)? {
+                    return Ok(Some(file));
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Err(Error::Cache(format!(
+        "{}: the file was replaced 1000 times while waiting for its lock",
+        path.display()
+    )))
+}
+
+/// Write `snapshot` as a sealed file of `family` and rename it over `path`. Unless the
+/// caller already holds the lock of the current file (`locked`), that file is locked
+/// exclusively for the rename.
+fn write_snapshot(
+    family: Family,
+    snapshot: &[SnapshotItem],
+    path: &Path,
+    locked: bool,
+) -> Result<SaveReport> {
+    let (temporary, file) = create_temporary(path)?;
+    let result = (|| -> Result<SaveReport> {
+        let mut writer = BankWriter::create(file, family)?;
+        for item in snapshot {
+            writer.add_string(&item.text)?;
+            writer.add_record(
+                &item.blob.fetch(&item.check)?,
+                item.head.clone(),
+                item.check,
+            )?;
+        }
+        let records = writer.record_count();
+        let (file, file_bytes) = writer.finish()?;
+        drop(file);
+        let lock = if locked { None } else { lock_existing(path)? };
+        std::fs::rename(&temporary, path)?;
+        // The lock of the replaced file is released when `lock` is dropped; waiting
+        // appenders then notice the replacement and continue with the new file.
+        drop(lock);
+        sync_directory(path)?;
+        Ok(SaveReport {
+            records,
+            file_bytes,
+        })
+    })();
+    if result.is_err() && temporary.exists() {
+        // The error of the save is what the caller needs to see; a leftover temporary
+        // file has a name that loads ignore.
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result
+}
+
 /// A thread-safe store of boundary records of both families.
 ///
 /// Queries take a shared lock per family and decode the returned records outside the
@@ -567,13 +1010,36 @@ impl PointBank {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Merge the records of a sealed bank file into this bank.
+    /// The kinematic chamber of `point` for `family`, as used by every search of the bank
+    /// (see [`Chamber::of`]). Two points can be joined by a straight transport only when
+    /// their chambers are equal.
+    pub fn chamber_of(family: Family, point: &[Rational; 3]) -> Chamber {
+        Chamber::of(family, point)
+    }
+
+    /// The family declared by the header of the bank file `path` (only the header is read
+    /// and checked).
+    pub fn family_of_file(path: impl AsRef<Path>) -> Result<Family> {
+        let path = path.as_ref();
+        let file = File::open(path)?;
+        format::read_header(&file)
+            .map(|(_, family)| family)
+            .map_err(|e| with_label(path, e))
+    }
+
+    /// Merge the records of a bank file into this bank.
     ///
     /// Only the table of contents is read (and verified against its digest); the file is
     /// kept open and the payload of a record is read and checked when the record is first
-    /// needed. At equal points the more accurate record is kept. A file that is not a
-    /// point bank, is damaged, has another schema version, or whose mathematical
-    /// fingerprint differs from this build's is rejected with [`Error::Cache`].
+    /// needed. At equal points the more accurate record is kept.
+    ///
+    /// The table of contents is read under a shared lock of the file, so a load never
+    /// sees the intermediate state of a concurrent [`PointBank::append`]. A file that
+    /// was not sealed because an append was interrupted is read by scanning its frames:
+    /// every complete frame is loaded and [`LoadReport::damage`] says what was found.
+    /// A file that is not a point bank, is damaged, has another schema version, or whose
+    /// mathematical fingerprint differs from this build's is rejected with
+    /// [`Error::Cache`].
     pub fn load(&self, path: impl AsRef<Path>) -> Result<LoadReport> {
         self.load_file(path.as_ref(), None, false)
     }
@@ -607,57 +1073,105 @@ impl PointBank {
         paths.iter().map(|path| self.load(path)).collect()
     }
 
+    /// Merge the bank held in `bytes` (the content of a bank file) into this bank,
+    /// reading and verifying every record now; the bank keeps its own copy of the
+    /// payloads. `label` names the bank in reports and error messages.
+    pub fn load_bytes(&self, bytes: &[u8], label: impl AsRef<str>) -> Result<LoadReport> {
+        let label = PathBuf::from(label.as_ref());
+        let contents = read_contents(&Bytes(bytes), true).map_err(|e| with_label(&label, e))?;
+        let source = Arc::new(Source {
+            backing: Backing::Shared(Arc::from(&[][..])),
+            label,
+        });
+        self.merge_contents(source, contents, bytes.len() as u64, None)
+    }
+
+    /// Merge the bank held in `bytes` into this bank lazily: the table of contents is
+    /// read and verified now, a record payload is checked and decoded when it is first
+    /// needed. The buffer is shared, not copied.
+    pub fn load_shared(&self, bytes: Arc<[u8]>, label: impl AsRef<str>) -> Result<LoadReport> {
+        let label = PathBuf::from(label.as_ref());
+        let size = bytes.len() as u64;
+        let source = Arc::new(Source {
+            backing: Backing::Shared(bytes),
+            label,
+        });
+        let contents = read_contents(&*source, false).map_err(|e| with_label(&source.label, e))?;
+        self.merge_contents(source, contents, size, None)
+    }
+
+    /// Like [`PointBank::load_shared`] for a buffer that lives as long as the program,
+    /// such as a bank embedded in the binary: nothing is copied.
+    pub fn load_static(&self, bytes: &'static [u8], label: impl AsRef<str>) -> Result<LoadReport> {
+        let source = Arc::new(Source {
+            backing: Backing::Static(bytes),
+            label: PathBuf::from(label.as_ref()),
+        });
+        let contents = read_contents(&*source, false).map_err(|e| with_label(&source.label, e))?;
+        self.merge_contents(source, contents, bytes.len() as u64, None)
+    }
+
     fn load_file(&self, path: &Path, expected: Option<Family>, eager: bool) -> Result<LoadReport> {
-        let context = |error: Error| match error {
-            Error::Cache(message) => Error::Cache(format!("{}: {message}", path.display())),
-            other => other,
-        };
         let file = File::open(path)?;
-        let index = format::read_index(&file).map_err(context)?;
+        // Readers share the lock; an append holds it exclusively from before it reads the
+        // index until the new footer is synced.
+        file.lock_shared()?;
+        let contents = read_contents(&file, eager);
+        file.unlock()?;
+        let contents = contents.map_err(|e| with_label(path, e))?;
+        let file_bytes = file.metadata()?.len();
+        let source = Arc::new(Source {
+            backing: Backing::File(file),
+            label: path.to_owned(),
+        });
+        self.merge_contents(source, contents, file_bytes, expected)
+    }
+
+    /// Add the records of `contents` to this bank: payloads from memory for an eager
+    /// read, otherwise lazily from `source`.
+    fn merge_contents(
+        &self,
+        source: Arc<Source>,
+        contents: Contents,
+        file_bytes: u64,
+        expected: Option<Family>,
+    ) -> Result<LoadReport> {
+        let Contents {
+            index,
+            payloads,
+            damage,
+        } = contents;
+        let context = |error: Error| with_label(&source.label, error);
         if let Some(expected) = expected
             && expected != index.family
         {
-            return Err(Error::Cache(format!(
-                "{}: file holds {} records, expected a {} bank",
-                path.display(),
+            return Err(context(Error::Cache(format!(
+                "file holds {} records, expected a {} bank",
                 family_name(index.family),
                 family_name(expected)
-            )));
+            ))));
         }
-        let file_bytes = file.metadata()?.len();
-        let source = Arc::new(Source {
-            file,
-            path: path.to_owned(),
-        });
-        let mut blobs = Vec::with_capacity(index.records.len());
-        for record in &index.records {
-            let lazy = Blob::File {
-                source: source.clone(),
-                offset: record.offset,
-                length: record.length,
-            };
-            blobs.push(if eager {
-                let payload = lazy.fetch(&record.check)?;
-                let head = codec::decode_head(index.family, &payload).map_err(context)?;
-                if !codec::heads_equal(&head, &record.head) {
-                    return Err(context(Error::Cache(
-                        "footer entry disagrees with its record".into(),
-                    )));
-                }
-                Blob::Memory(payload)
-            } else {
-                lazy
-            });
-        }
+        let blobs: Vec<Blob> = match payloads {
+            Some(payloads) => payloads.into_iter().map(Blob::Memory).collect(),
+            None => index
+                .records
+                .iter()
+                .map(|record| Blob::Stored {
+                    source: source.clone(),
+                    offset: record.offset,
+                    length: record.length,
+                })
+                .collect(),
+        };
         let mut report = LoadReport {
-            path: path.to_owned(),
+            path: source.label.clone(),
             family: index.family,
             records_in_file: index.records.len(),
             added: 0,
             replaced: 0,
             kept: 0,
             file_bytes,
-            damage: None,
+            damage,
         };
         let mut store = self.write(index.family);
         for (_, text) in &index.strings {
@@ -679,30 +1193,18 @@ impl PointBank {
 
     /// Salvage a file without a valid footer, for example after an interrupted
     /// [`PointBank::append`]: frames are read from the start and every complete frame
-    /// with a correct checksum up to the first damaged one is merged into this bank.
-    /// [`LoadReport::damage`] says where and why the scan stopped early.
+    /// with a correct checksum up to the first damaged one is merged into this bank,
+    /// with its payload copied into memory. [`LoadReport::damage`] says where and why the
+    /// scan stopped early. ([`PointBank::load`] does the same automatically for a file
+    /// that was not sealed, but keeps the payloads on disk.)
     pub fn recover(&self, path: impl AsRef<Path>) -> Result<LoadReport> {
         let path = path.as_ref();
         let file = File::open(path)?;
-        let (_, family) = format::read_header(&file).map_err(|error| match error {
-            Error::Cache(message) => Error::Cache(format!("{}: {message}", path.display())),
-            other => other,
-        })?;
+        file.lock_shared()?;
+        let scanned = Self::scan_all(&file);
+        file.unlock()?;
+        let (family, texts, records, end) = scanned.map_err(|e| with_label(path, e))?;
         let file_bytes = file.metadata()?.len();
-        let mut texts: Vec<String> = Vec::new();
-        let mut records: Vec<(RecordHead, [u8; 16], Arc<[u8]>)> = Vec::new();
-        let (_, end) = format::scan_frames(&file, family, file_bytes, &mut |frame| {
-            match frame {
-                ScannedFrame::Text { text, .. } => texts.push(text.to_owned()),
-                ScannedFrame::Record {
-                    check,
-                    head,
-                    payload,
-                    ..
-                } => records.push((head, check, Arc::from(payload))),
-            }
-            Ok(())
-        })?;
         let mut report = LoadReport {
             path: path.to_owned(),
             family,
@@ -731,27 +1233,73 @@ impl PointBank {
         Ok(report)
     }
 
+    /// Every complete frame of `file`, in file order.
+    #[allow(clippy::type_complexity)]
+    fn scan_all(
+        file: &File,
+    ) -> Result<(
+        Family,
+        Vec<String>,
+        Vec<(RecordHead, [u8; 16], Arc<[u8]>)>,
+        ScanEnd,
+    )> {
+        let (_, family) = format::read_header(file)?;
+        let file_bytes = file.metadata()?.len();
+        let mut texts: Vec<String> = Vec::new();
+        let mut records: Vec<(RecordHead, [u8; 16], Arc<[u8]>)> = Vec::new();
+        let (_, end) = format::scan_frames(file, family, file_bytes, &mut |frame| {
+            match frame {
+                ScannedFrame::Text { text, .. } => texts.push(text.to_owned()),
+                ScannedFrame::Record {
+                    check,
+                    head,
+                    payload,
+                    ..
+                } => records.push((head, check, Arc::from(payload))),
+            }
+            Ok(())
+        })?;
+        Ok((family, texts, records, end))
+    }
+
     /// Check a bank file completely: header, footer, the checksum of every frame, the
     /// agreement of the footer with the frames and, when `deep` is set, that every record
     /// decodes and that its accuracy claim holds
-    /// ([`validate_record`](super::validate_record)). Any failure is an [`Error::Cache`].
+    /// ([`validate_record`](super::validate_record)). Any failure, including a file that
+    /// is not sealed, is an [`Error::Cache`]. The file is read under a shared lock.
     pub fn verify_file(path: impl AsRef<Path>, deep: bool) -> Result<VerifyReport> {
         let path = path.as_ref();
-        let context = |error: Error| match error {
+        let file = File::open(path)?;
+        file.lock_shared()?;
+        let report = Self::verify_source(&file, deep);
+        file.unlock()?;
+        report.map_err(|error| match error {
             Error::Cache(message) => Error::Cache(format!("{}: {message}", path.display())),
             Error::Accuracy(message) | Error::InvalidInput(message) => {
                 Error::Cache(format!("{}: invalid record: {message}", path.display()))
             }
             other => other,
-        };
-        let file = File::open(path)?;
-        let index: FileIndex = format::read_index(&file).map_err(context)?;
+        })
+    }
+
+    /// Like [`PointBank::verify_file`] for a bank held in memory.
+    pub fn verify_bytes(bytes: &[u8], deep: bool) -> Result<VerifyReport> {
+        Self::verify_source(&Bytes(bytes), deep).map_err(|error| match error {
+            Error::Accuracy(message) | Error::InvalidInput(message) => {
+                Error::Cache(format!("invalid record: {message}"))
+            }
+            other => other,
+        })
+    }
+
+    fn verify_source(file: &dyn ByteSource, deep: bool) -> Result<VerifyReport> {
+        let index: FileIndex = format::read_index(file)?;
         let family = index.family;
         let mut texts: HashMap<u64, String> = HashMap::new();
         let mut text_order = Vec::new();
         let mut position = 0usize;
         let mut keys: HashSet<Vec<u8>> = HashSet::new();
-        let (_, end) = format::scan_frames(&file, family, index.footer_offset, &mut |frame| {
+        let (_, end) = format::scan_frames(file, family, index.footer_offset, &mut |frame| {
             match frame {
                 ScannedFrame::Text { hash, text } => {
                     text_order.push((hash, text.to_owned()));
@@ -799,103 +1347,74 @@ impl PointBank {
                 }
             }
             Ok(())
-        })
-        .map_err(context)?;
+        })?;
         if let ScanEnd::Damaged { offset, reason } = end {
-            return Err(context(Error::Cache(format!(
-                "{reason} at offset {offset}"
-            ))));
+            return Err(Error::Cache(format!("{reason} at offset {offset}")));
         }
         if position != index.records.len() || text_order != index.strings {
-            return Err(context(Error::Cache(
+            return Err(Error::Cache(
                 "footer lists frames that are not in the file".into(),
-            )));
+            ));
         }
         Ok(VerifyReport {
             family,
             record_frames: index.records.len(),
             live_records: keys.len(),
             provenance_texts: index.strings.len(),
-            file_bytes: file.metadata()?.len(),
+            file_bytes: file.size()?,
             deep,
         })
     }
 
     /// Write all records of `family` to `path` as a new sealed file, replacing any
-    /// existing file atomically (the data is written to a temporary file in the same
-    /// directory, synced and renamed).
+    /// existing file atomically: the data is written to a temporary file with a unique
+    /// name in the same directory, synced and renamed. An existing file is locked
+    /// exclusively for the rename, so an append in progress completes first (its records
+    /// are then replaced with the rest of the old file).
     ///
     /// The output is deterministic: records are ordered by point and root sheets and
     /// provenance texts by first use, so two banks holding the same records produce
     /// byte-identical files irrespective of how they were filled.
     pub fn save(&self, family: Family, path: impl AsRef<Path>) -> Result<SaveReport> {
-        let path = path.as_ref();
         let snapshot = self.snapshot(family);
-        let temporary = temporary_path(path);
-        let result = (|| -> Result<SaveReport> {
-            let file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)?;
-            let mut writer = BankWriter::create(file, family)?;
-            for item in &snapshot {
-                writer.add_string(&item.text)?;
-                writer.add_record(
-                    &item.blob.fetch(&item.check)?,
-                    item.head.clone(),
-                    item.check,
-                )?;
-            }
-            let records = writer.record_count();
-            let (_, file_bytes) = writer.finish()?;
-            std::fs::rename(&temporary, path)?;
-            Ok(SaveReport {
-                records,
-                file_bytes,
-            })
-        })();
-        if result.is_err() {
-            // Best effort: the temporary file is useless after a failure.
-            let _ = std::fs::remove_file(&temporary);
-        }
-        result
+        write_snapshot(family, &snapshot, path.as_ref(), false)
     }
 
-    /// Append to the sealed file `path` every record of `family` that the file lacks or
-    /// holds less accurately, creating the file if it does not exist. Existing frames are
+    /// Append to the file `path` every record of `family` that the file lacks or holds
+    /// less accurately, creating the file if it does not exist. Existing frames are
     /// never rewritten, so the cost is proportional to the number of new records; a
-    /// superseded record stays in the file as dead weight until the bank is rewritten
-    /// with [`PointBank::save`].
+    /// superseded record stays in the file as dead weight until the file is rewritten
+    /// ([`PointBank::save`], [`PointBank::compact_file`]).
     ///
-    /// The file is locked exclusively for the duration of the call. If the process dies
-    /// in the middle, the file is left without a footer and [`PointBank::recover`]
-    /// retrieves every completely written record.
+    /// The file is locked exclusively for the duration of the call; concurrent appends
+    /// from other threads or processes are serialised and loads wait for the new footer.
+    /// If the process dies in the middle, the file is left without a footer: loads then
+    /// read its complete frames by scanning, and the next append repairs it
+    /// ([`AppendReport::repaired`]) before adding its own records.
     pub fn append(&self, family: Family, path: impl AsRef<Path>) -> Result<AppendReport> {
         let path = path.as_ref();
+        let context = |error: Error| with_label(path, error);
         let snapshot = self.snapshot(family);
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)?;
-        file.lock()?;
+        let file = open_exclusive(path, true)?;
+        let mut repaired = None;
         let existing = if file.metadata()?.len() == 0 {
             None
         } else {
-            let index = format::read_index(&file).map_err(|error| match error {
-                Error::Cache(message) => Error::Cache(format!("{}: {message}", path.display())),
-                other => other,
-            })?;
-            if index.family != family {
-                return Err(Error::Cache(format!(
-                    "{}: file holds {} records, cannot append {} records",
-                    path.display(),
-                    family_name(index.family),
+            let (_, declared) = format::read_header(&file).map_err(context)?;
+            if declared != family {
+                return Err(context(Error::Cache(format!(
+                    "file holds {} records, cannot append {} records",
+                    family_name(declared),
                     family_name(family)
-                )));
+                ))));
             }
-            Some(index)
+            if format::is_sealed(&file)? {
+                Some(format::read_index(&file).map_err(context)?)
+            } else {
+                let (index, end) = format::recover_index(&file).map_err(context)?;
+                repaired = Some(describe_scan(&index, &end));
+                Some(index)
+            }
         };
         // The best record the file already has at each point.
         let mut present: HashMap<Vec<u8>, (RecordHead, [u8; 16])> = HashMap::new();
@@ -921,12 +1440,14 @@ impl PointBank {
             .collect();
         if let Some(index) = &existing
             && wanted.is_empty()
+            && repaired.is_none()
         {
             // Nothing to add: leave the sealed file untouched.
             let report = AppendReport {
                 appended: 0,
                 records_in_file: index.records.len(),
                 file_bytes: file.metadata()?.len(),
+                repaired: None,
             };
             file.unlock()?;
             return Ok(report);
@@ -956,6 +1477,46 @@ impl PointBank {
             appended: records_in_file - before,
             records_in_file,
             file_bytes,
+            repaired,
+        })
+    }
+
+    /// Rewrite the file `path` in place without superseded records, as
+    /// [`PointBank::save`] would write it, while holding its exclusive lock: concurrent
+    /// appends wait and then continue with the new file. A file that was not sealed is
+    /// read by scanning its frames. The bank `self` is not involved.
+    pub fn compact_file(path: impl AsRef<Path>) -> Result<CompactReport> {
+        let path = path.as_ref();
+        let file = open_exclusive(path, false)?;
+        let bytes_before = file.metadata()?.len();
+        let Contents {
+            index,
+            payloads,
+            damage,
+        } = read_contents(&file, true).map_err(|e| with_label(path, e))?;
+        let family = index.family;
+        let frames_before = index.records.len();
+        let bank = PointBank::new();
+        {
+            let mut store = bank.write(family);
+            for (_, text) in &index.strings {
+                store.register_string(text)?;
+            }
+            let payloads = payloads.expect("an eager read returns the payloads");
+            for (record, payload) in index.records.into_iter().zip(payloads) {
+                store.add(record.head, record.check, Blob::Memory(payload))?;
+            }
+        }
+        let snapshot = bank.snapshot(family);
+        let saved = write_snapshot(family, &snapshot, path, true)?;
+        // Releasing the lock of the replaced file lets waiting appenders reopen the path.
+        file.unlock()?;
+        Ok(CompactReport {
+            family,
+            frames_before,
+            records: saved.records,
+            bytes: (bytes_before, saved.file_bytes),
+            damage,
         })
     }
 
@@ -1064,6 +1625,30 @@ impl PointBank {
         target: &[Rational; 3],
         query: &Query,
     ) -> Result<Vec<Arc<BoundaryRecord>>> {
+        self.nearest_ranked(family, target, &SourceQuery::from(query))
+    }
+
+    /// The metadata and exact squared distances of the records
+    /// [`PointBank::nearest_query`] would return, without reading or decoding them.
+    pub fn nearest_info(
+        &self,
+        family: Family,
+        target: &[Rational; 3],
+        query: &Query,
+    ) -> Vec<(Rational, RecordInfo)> {
+        self.nearest_ranked_info(family, target, &SourceQuery::from(query))
+    }
+
+    /// Up to `query.limit` records of `family` in the kinematic chamber of `target` that
+    /// satisfy the conditions of `query`, in the order of [`SourceQuery::ranking`] (see
+    /// [`Ranking`]). The order is decided in exact rational arithmetic and equals that
+    /// of an exhaustive search.
+    pub fn nearest_ranked(
+        &self,
+        family: Family,
+        target: &[Rational; 3],
+        query: &SourceQuery,
+    ) -> Result<Vec<Arc<BoundaryRecord>>> {
         let items = {
             let store = self.read(family);
             store
@@ -1082,13 +1667,14 @@ impl PointBank {
         Self::decode(family, items)
     }
 
-    /// The metadata and exact squared distances of the records
-    /// [`PointBank::nearest_query`] would return, without reading or decoding them.
-    pub fn nearest_info(
+    /// The metadata of the records [`PointBank::nearest_ranked`] would return, with their
+    /// exact squared distances to `target` in `(s, t, b)`, without reading or decoding
+    /// them.
+    pub fn nearest_ranked_info(
         &self,
         family: Family,
         target: &[Rational; 3],
-        query: &Query,
+        query: &SourceQuery,
     ) -> Vec<(Rational, RecordInfo)> {
         let store = self.read(family);
         store
@@ -1183,7 +1769,7 @@ impl PointBank {
         let mut by_text: HashMap<u64, usize> = HashMap::new();
         for entry in &store.entries {
             stats.stored_bytes += entry.blob.length() as u64;
-            if matches!(entry.blob, Blob::File { .. }) {
+            if entry.blob.on_disk() {
                 stats.on_disk += 1;
             }
             *stats
@@ -1243,6 +1829,14 @@ impl PointBank {
     }
 }
 
+/// Prefix a cache error with the file or label it concerns.
+fn with_label(label: &Path, error: Error) -> Error {
+    match error {
+        Error::Cache(message) => Error::Cache(format!("{}: {message}", label.display())),
+        other => other,
+    }
+}
+
 struct SnapshotItem {
     head: RecordHead,
     check: [u8; 16],
@@ -1250,23 +1844,17 @@ struct SnapshotItem {
     text: Arc<str>,
 }
 
-fn temporary_path(path: &Path) -> PathBuf {
-    let mut name = path
-        .file_name()
-        .map(|n| n.to_os_string())
-        .unwrap_or_default();
-    name.push(format!(".tmp-{}", std::process::id()));
-    path.with_file_name(name)
-}
-
 impl BoundarySource for PointBank {
+    /// The `limit` records of the target's chamber ranked by mass ratio first
+    /// ([`Ranking::MassRatioFirst`]): records with the target's exact `b` come before all
+    /// others, then records with the nearest `b`; within one `b`, nearest in `(s, t)`.
     fn nearest(
         &self,
         family: Family,
         target: &[Rational; 3],
         limit: usize,
     ) -> Result<Vec<Arc<BoundaryRecord>>> {
-        self.nearest_query(family, target, &Query::nearest(limit))
+        self.nearest_ranked(family, target, &SourceQuery::mass_ratio_first(limit))
     }
 
     fn insert(&self, record: BoundaryRecord) -> Result<()> {

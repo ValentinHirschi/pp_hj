@@ -8,7 +8,11 @@ repository.workspace = true
 description.workspace = true
 
 [features]
-default = ["native"]
+default = ["native", "embedded-bank"]
+# Embed the shipped point bank (data/cache/*.pphj, about 15 MB) in the library, so that
+# pp_hj::cache::default_banks finds it without the source tree. It is linked only into
+# binaries that use it.
+embedded-bank = []
 # GMP/MPFR arithmetic and the native (threaded) RustFlow engine, including automatic boundary generation.
 native = [
     "symbolica/integer-gmp", "symbolica/float-mpfr",

@@ -117,7 +117,7 @@ pub(crate) fn frame_check(kind: u8, payload: &[u8]) -> [u8; 16] {
 }
 
 /// Read exactly `buffer.len()` bytes at `offset` without moving a shared cursor.
-pub(crate) fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> std::io::Result<()> {
+fn file_read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         std::os::unix::fs::FileExt::read_exact_at(file, buffer, offset)
@@ -134,6 +134,60 @@ pub(crate) fn read_exact_at(file: &File, buffer: &mut [u8], offset: u64) -> std:
             done += read;
         }
         Ok(())
+    }
+}
+
+/// The error for a read that ran past the end of the bank: the file is shorter than its
+/// own index says, i.e. it was truncated or damaged.
+fn truncated(offset: u64, length: usize) -> Error {
+    bad(format!(
+        "unexpected end of data reading {length} bytes at offset {offset} (truncated file?)"
+    ))
+}
+
+/// Random access to the bytes of a bank: an open file or a buffer in memory.
+///
+/// A read beyond the end is an [`Error::Cache`], never an [`Error::Io`]: it means that
+/// the bank is shorter than its own index claims.
+pub(crate) trait ByteSource: Send + Sync {
+    /// Fill `buffer` with the bytes at `offset`.
+    fn read_at(&self, buffer: &mut [u8], offset: u64) -> Result<()>;
+    /// Total length in bytes.
+    fn size(&self) -> Result<u64>;
+}
+
+impl ByteSource for File {
+    fn read_at(&self, buffer: &mut [u8], offset: u64) -> Result<()> {
+        file_read_exact_at(self, buffer, offset).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::UnexpectedEof {
+                truncated(offset, buffer.len())
+            } else {
+                Error::Io(error)
+            }
+        })
+    }
+
+    fn size(&self) -> Result<u64> {
+        Ok(self.metadata()?.len())
+    }
+}
+
+/// A bank held in memory.
+pub(crate) struct Bytes<'a>(pub &'a [u8]);
+
+impl ByteSource for Bytes<'_> {
+    fn read_at(&self, buffer: &mut [u8], offset: u64) -> Result<()> {
+        let start = usize::try_from(offset).map_err(|_| truncated(offset, buffer.len()))?;
+        let slice = start
+            .checked_add(buffer.len())
+            .and_then(|end| self.0.get(start..end))
+            .ok_or_else(|| truncated(offset, buffer.len()))?;
+        buffer.copy_from_slice(slice);
+        Ok(())
+    }
+
+    fn size(&self) -> Result<u64> {
+        Ok(self.0.len() as u64)
     }
 }
 
@@ -162,14 +216,14 @@ pub(crate) struct FileIndex {
 
 /// Read and verify one string or record frame whose position is known.
 pub(crate) fn read_frame(
-    file: &File,
+    file: &dyn ByteSource,
     kind: u8,
     offset: u64,
     length: u32,
     check: &[u8; 16],
 ) -> Result<Vec<u8>> {
     let mut frame = vec![0u8; length as usize + FRAME_OVERHEAD as usize];
-    read_exact_at(file, &mut frame, offset)?;
+    file.read_at(&mut frame, offset)?;
     let stored_length = u32::from_le_bytes(frame[1..5].try_into().expect("four bytes"));
     let payload_end = 5 + length as usize;
     if frame[0] != kind || stored_length != length {
@@ -264,29 +318,42 @@ fn parse_footer(family: Family, payload: &[u8], footer_offset: u64) -> Result<Fi
 }
 
 /// Read the header of `file` and return its family.
-pub(crate) fn read_header(file: &File) -> Result<([u8; HEADER_LEN as usize], Family)> {
-    let length = file.metadata()?.len();
+pub(crate) fn read_header(file: &dyn ByteSource) -> Result<([u8; HEADER_LEN as usize], Family)> {
+    let length = file.size()?;
     if length < HEADER_LEN {
         return Err(bad("file is shorter than a header"));
     }
     let mut header = [0u8; HEADER_LEN as usize];
-    read_exact_at(file, &mut header, 0)?;
+    file.read_at(&mut header, 0)?;
     let family = parse_header(&header)?;
     Ok((header, family))
 }
 
+/// Whether `file`, whose header is valid, ends with a trailer. A file without one was
+/// not sealed: its writer was interrupted (or it was truncated), and its complete frames
+/// can be recovered by a sequential scan ([`recover_index`]).
+pub(crate) fn is_sealed(file: &dyn ByteSource) -> Result<bool> {
+    let length = file.size()?;
+    if length < HEADER_LEN + FOOTER_PREFIX + TRAILER_LEN {
+        return Ok(false);
+    }
+    let mut magic = [0u8; 8];
+    file.read_at(&mut magic, length - 8)?;
+    Ok(&magic == END_MAGIC)
+}
+
 /// Read the table of contents of a sealed bank file: header, trailer and footer, all
 /// verified. Record payloads are not read.
-pub(crate) fn read_index(file: &File) -> Result<FileIndex> {
+pub(crate) fn read_index(file: &dyn ByteSource) -> Result<FileIndex> {
     let (header, family) = read_header(file)?;
-    let length = file.metadata()?.len();
+    let length = file.size()?;
     if length < HEADER_LEN + FOOTER_PREFIX + TRAILER_LEN {
         return Err(bad(
             "file has no footer (interrupted write?); `pp_hj_cache recover` can salvage its complete records",
         ));
     }
     let mut trailer = [0u8; TRAILER_LEN as usize];
-    read_exact_at(file, &mut trailer, length - TRAILER_LEN)?;
+    file.read_at(&mut trailer, length - TRAILER_LEN)?;
     if &trailer[40..48] != END_MAGIC {
         return Err(bad(
             "file does not end with a footer (interrupted write?); `pp_hj_cache recover` can salvage its complete records",
@@ -302,15 +369,20 @@ pub(crate) fn read_index(file: &File) -> Result<FileIndex> {
         return Err(bad("footer offset out of range"));
     }
     let mut prefix = [0u8; FOOTER_PREFIX as usize];
-    read_exact_at(file, &mut prefix, footer_offset)?;
+    file.read_at(&mut prefix, footer_offset)?;
     let payload_length = u64::from_le_bytes(prefix[1..9].try_into().expect("eight bytes"));
-    if prefix[0] != FRAME_FOOTER || footer_offset + FOOTER_PREFIX + payload_length != payload_end {
+    if prefix[0] != FRAME_FOOTER
+        || footer_offset
+            .checked_add(FOOTER_PREFIX)
+            .and_then(|start| start.checked_add(payload_length))
+            != Some(payload_end)
+    {
         return Err(bad("footer frame is inconsistent with the file length"));
     }
     let payload_length =
         usize::try_from(payload_length).map_err(|_| bad("footer too large for this platform"))?;
     let mut payload = vec![0u8; payload_length];
-    read_exact_at(file, &mut payload, footer_offset + FOOTER_PREFIX)?;
+    file.read_at(&mut payload, footer_offset + FOOTER_PREFIX)?;
     let mut hasher = blake3::Hasher::new();
     hasher.update(&header);
     hasher.update(&payload);
@@ -346,7 +418,7 @@ pub(crate) enum ScanEnd {
 /// or the first damaged frame), verifying every checksum, and hand each frame to `visit`.
 /// Returns the offset just after the last good frame and how the scan ended.
 pub(crate) fn scan_frames(
-    file: &File,
+    file: &dyn ByteSource,
     family: Family,
     end: u64,
     visit: &mut dyn FnMut(ScannedFrame<'_>) -> Result<()>,
@@ -369,13 +441,13 @@ pub(crate) fn scan_frames(
         let mut prefix = [0u8; 5];
         if end - position < FRAME_OVERHEAD {
             let mut kind = [0u8; 1];
-            read_exact_at(file, &mut kind, position)?;
+            file.read_at(&mut kind, position)?;
             if kind[0] == FRAME_FOOTER {
                 return Ok((position, ScanEnd::Clean));
             }
             return damaged("truncated frame");
         }
-        read_exact_at(file, &mut prefix, position)?;
+        file.read_at(&mut prefix, position)?;
         let kind = prefix[0];
         if kind == FRAME_FOOTER {
             return Ok((position, ScanEnd::Clean));
@@ -388,7 +460,7 @@ pub(crate) fn scan_frames(
             return damaged("truncated frame");
         }
         payload.resize(length as usize + 16, 0);
-        read_exact_at(file, &mut payload, position + 5)?;
+        file.read_at(&mut payload, position + 5)?;
         let (body, stored) = payload.split_at(length as usize);
         let check = frame_check(kind, body);
         if check != stored {
@@ -413,6 +485,66 @@ pub(crate) fn scan_frames(
         }
         position += FRAME_OVERHEAD + u64::from(length);
     }
+}
+
+/// The table of contents of an unsealed file, rebuilt by scanning its frames from the
+/// start: every complete frame with a correct checksum up to the first damaged one (or a
+/// footer frame). `footer_offset` of the result is the end of the last good frame, where
+/// a writer that reseals the file continues. Records whose provenance text is missing
+/// end the scan as damage, so the index is always self-consistent.
+pub(crate) fn recover_index(file: &dyn ByteSource) -> Result<(FileIndex, ScanEnd)> {
+    let (_, family) = read_header(file)?;
+    let length = file.size()?;
+    let mut strings: Vec<(u64, String)> = Vec::new();
+    let mut known: HashSet<u64> = HashSet::new();
+    let mut records: Vec<IndexedRecord> = Vec::new();
+    let mut orphan: Option<u64> = None;
+    let (mut end, mut how) = scan_frames(file, family, length, &mut |frame| {
+        if orphan.is_some() {
+            return Ok(());
+        }
+        match frame {
+            ScannedFrame::Text { hash, text } => {
+                if known.insert(hash) {
+                    strings.push((hash, text.to_owned()));
+                }
+            }
+            ScannedFrame::Record {
+                offset,
+                check,
+                head,
+                payload,
+            } => {
+                if !known.contains(&head.provenance) {
+                    orphan = Some(offset);
+                    return Ok(());
+                }
+                records.push(IndexedRecord {
+                    offset,
+                    length: payload.len() as u32,
+                    check,
+                    head,
+                });
+            }
+        }
+        Ok(())
+    })?;
+    if let Some(offset) = orphan {
+        end = offset;
+        how = ScanEnd::Damaged {
+            offset,
+            reason: "record precedes its provenance text".into(),
+        };
+    }
+    Ok((
+        FileIndex {
+            family,
+            strings,
+            records,
+            footer_offset: end,
+        },
+        how,
+    ))
 }
 
 /// Sequential writer of a bank file: header, frames, then footer and trailer on

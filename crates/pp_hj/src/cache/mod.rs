@@ -54,13 +54,23 @@ mod format;
 pub mod json;
 mod kdtree;
 pub mod legacy;
+mod lookup;
+pub mod manifest;
 pub mod thin;
 
 pub use bank::{
-    AppendReport, BankStats, InsertOutcome, LoadReport, MergeReport, PointBank, Query, RecordInfo,
-    SaveReport, VerifyReport,
+    AppendReport, BankStats, CompactReport, InsertOutcome, LoadReport, MergeReport, PointBank,
+    Query, Ranking, RecordInfo, SaveReport, SourceQuery, VerifyReport,
 };
 pub use format::{FILE_EXTENSION, SCHEMA_VERSION};
+pub use lookup::{DefaultBanks, EMBEDDED_BANK, default_banks, embedded_files, load_embedded};
+
+/// Largest number of verified digits a record may claim. A record that claims more is
+/// refused on insert ([`Error::InvalidInput`]) and treated as corrupt in a file
+/// ([`Error::Cache`]). The bound keeps the exact accuracy check cheap (it computes
+/// `10^digits`) and is far above what any computation of this crate produces (the
+/// native seeds carry 40 digits).
+pub const MAX_VERIFIED_DIGITS: u32 = codec::MAX_VERIFIED_DIGITS;
 
 /// Mathematical fingerprint of the planar canonical system (48 masters), as computed by
 /// RustFlow's `HiggsJetIntegralSystem::mathematical_fingerprint`.
@@ -77,14 +87,13 @@ pub const EPSILON_ORDERS: usize = 5;
 /// Name of the environment variable that overrides [`default_bank_dir`].
 pub const BANK_DIR_VARIABLE: &str = "PP_HJ_CACHE_DIR";
 
-/// The directory from which the default bank is loaded: the value of the environment
-/// variable `PP_HJ_CACHE_DIR` if it is set, otherwise `data/cache` of the source tree
-/// this crate was built from, which holds the thinned bank shipped with the repository.
+/// The directory named by the environment variable `PP_HJ_CACHE_DIR` if it is set,
+/// otherwise `data/cache` of the source tree this crate was built from, which holds the
+/// thinned bank shipped with the repository.
 ///
-/// The second path is fixed at compile time and exists only where the source tree does;
-/// an installed binary without its source tree needs the variable. Larger banks, such as
-/// the converted grid of the old implementation, can be put into the same directory:
-/// [`PointBank::load_dir`] merges every `*.pphj` file it finds.
+/// The second path is fixed at compile time and exists only where the source tree does.
+/// Use [`default_banks`] to obtain the banks every computation should use: it also finds
+/// the shipped bank embedded in the library, so it works without the source tree.
 pub fn default_bank_dir() -> std::path::PathBuf {
     match std::env::var_os(BANK_DIR_VARIABLE) {
         Some(directory) => directory.into(),
@@ -125,6 +134,20 @@ pub fn parse_family(name: &str) -> Result<Family> {
 
 /// Both families, in the order used for per-family arrays.
 pub const FAMILIES: [Family; 2] = [Family::Planar, Family::Nonplanar];
+
+/// A private pool of `threads` rayon worker threads; zero threads is an
+/// [`Error::InvalidInput`].
+pub(crate) fn worker_pool(threads: usize) -> Result<rayon::ThreadPool> {
+    if threads == 0 {
+        return Err(Error::InvalidInput(
+            "at least one worker thread is needed".into(),
+        ));
+    }
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .map_err(|error| Error::InvalidInput(format!("cannot start worker threads: {error}")))
+}
 
 pub(crate) fn family_index(family: Family) -> usize {
     match family {
@@ -234,6 +257,28 @@ impl Chamber {
     /// The compact integer key (two bits per sign), stable across versions of the format.
     pub fn key(self) -> u16 {
         self.0
+    }
+
+    /// The key ([`Chamber::key`]) of the chamber of `point = (s, t, b)` for `family`:
+    /// bits `2k, 2k+1` hold `sign + 1` of the `k`-th of `(s, t, u, b, 4 - b, 4 - b + s)`
+    /// (`0` negative, `1` zero, `2` positive), and `3` in the last position for the
+    /// planar family, which has no sixth sign. Code that groups points by chamber should
+    /// use this function (or [`Chamber::of`]) so that it agrees with the bank.
+    pub fn key_of(family: Family, point: &[Rational; 3]) -> u16 {
+        Chamber::of(family, point).key()
+    }
+
+    /// The chamber with the given key, or `None` if `key` is not the key of a chamber of
+    /// either family.
+    pub fn from_key(key: u16) -> Option<Chamber> {
+        if key >> 12 != 0 {
+            return None;
+        }
+        let digit = |position: u16| (key >> (2 * position)) & 3;
+        if (0..5).any(|position| digit(position) == 3) {
+            return None;
+        }
+        Some(Chamber(key))
     }
 
     /// Whether this is one of the three chambers reached by the crossings of a physical
