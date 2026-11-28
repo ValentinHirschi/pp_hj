@@ -45,7 +45,10 @@
 //! every evaluation that involves an electroweak amplitude on the calling thread, which
 //! must be the thread that built the calculator, and records a warning
 //! ([`Calculator::warnings`]); HEFT and top-loop evaluations still use the `n` threads,
-//! as they use no symbolic kernel. [`licence_status`] reports the state.
+//! as they use no symbolic kernel. An unlicensed Symbolica also allows only one process
+//! per user at a time to use it (the parameters are derived with it, so this concerns
+//! every calculator): a second process aborts with a notice. [`licence_status`] reports
+//! the state.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -97,7 +100,8 @@ pub fn licence_status() -> LicenceStatus {
     } else {
         format!(
             "Symbolica is not licensed: it runs in single-core mode, so the electroweak \
-             engine uses one thread (HEFT and top-loop evaluations are not affected). A \
+             engine uses one thread (HEFT and top-loop evaluations are not affected) and \
+             only one process per user may use Symbolica at a time (a second one aborts). A \
              licence is free for one core; for multicore use request a trial licence at \
              {SYMBOLICA_WEBSITE} and set SYMBOLICA_LICENSE."
         )

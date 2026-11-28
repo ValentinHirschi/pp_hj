@@ -968,8 +968,9 @@ fn main() -> ExitCode {
     if std::env::var_os("SYMBOLICA_HIDE_BANNER").is_none() && !LicenseManager::is_licensed() {
         eprintln!(
             "pp_hj: Symbolica runs unlicensed (single-core mode: the electroweak engine uses \
-             one thread). A licence is free for one core; request one, or a trial licence for \
-             multicore use, at {} and set SYMBOLICA_LICENSE.",
+             one thread, and only one process per user may use Symbolica at a time). A \
+             licence is free for one core; request one, or a trial licence for multicore \
+             use, at {} and set SYMBOLICA_LICENSE.",
             pp_hj::calculator::SYMBOLICA_WEBSITE
         );
         // SAFETY: no other thread exists yet; the variable is read by Symbolica later.
