@@ -2588,6 +2588,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pp_hj_py"
+version = "0.1.0"
+dependencies = [
+ "numpy",
+ "pp_hj",
+ "pyo3",
+]
+
+[[package]]
 name = "ppv-lite86"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
