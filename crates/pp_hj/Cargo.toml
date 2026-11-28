@@ -19,6 +19,7 @@ native = [
 [dependencies]
 symbolica = { workspace = true, features = ["bincode", "serde"] }
 symbolica-amflow = { workspace = true }
+oneloop = { workspace = true }
 feynkit-model = { workspace = true }
 feynkit-amplitude = { workspace = true }
 feynkit-kinematics = { workspace = true }
