@@ -69,7 +69,7 @@ const OLD_CODE_OUTLIERS: &[usize] = &[];
 /// Rows outside the engine's default `SupportedRegion`, zero-based, which it refuses at
 /// once. Row 6634 (`(s - mH^2) / s = 2.95e-6`, `min(|t|, |u|) / (s - mH^2) = 2.7e-5`,
 /// `s - mH^2 = 0.046` GeV^2) cannot be served: with an unlimited work budget its
-/// escalation ladder ends after 555 (W) and 121 (Z) CPU-s with estimates 88 and 173.
+/// escalation ladder ends after 204 (W) and 27 (Z) CPU-s with estimates 88 and 173.
 const OUTSIDE_SUPPORTED_REGION: &[usize] = &[6634];
 
 /// The old Monte Carlo table relative to the workspace.

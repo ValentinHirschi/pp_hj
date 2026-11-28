@@ -531,7 +531,7 @@ bounds, and points can exist where they are too small. Known limits, all flagged
 - Each electroweak point has a **deterministic work budget**, counted in kernel charts
   (one unit is about 10 ms of one core) from what the transports do, not from time: by
   default 15,000 units per phase of a point (about 3 core-minutes; the old Monte Carlo
-  table needs a median of 30 units per row, W and Z together, and at most 9,242). Set it
+  table needs a median of 30 units per row, W and Z together, and at most 688). Set it
   with `CalculatorBuilder::work_budget(units)`, `--work-budget UNITS` or
   `pp_hj.Calculator(work_budget=units)`; below 46 units only points stored in the bank
   are served, since a transport starts only when the remaining work pays for one chart
@@ -545,7 +545,7 @@ bounds, and points can exist where they are too small. Known limits, all flagged
   result cut off by that cap depends on the machine's load. Each of a point's seven
   master-integral vectors may use the whole budget in its first round, so the worst case
   of one point is about seven budgets (20 core-minutes); the points we measured that use
-  up the budget stayed near one (2 to 3 core-minutes).
+  up the budget stayed near one (under a core-minute).
 
 ## Threads
 
@@ -679,9 +679,13 @@ code: table-weighted mean of 200 stratified points, with its standard error).
 | peak memory, EW | 340 MB per process (median); 3.4 GB per persistent kernel after 50 points | 311 MiB (1 thread, 400 points) to 2.0 GiB (12 threads, full table) | |
 
 The EW numbers were measured before the exact mass ratio became the default, with
-snapping (the full table with the old code's `KeepST`); the exact default costs about
-10% more with the legacy bank (0.22-0.23 core-s per point in our latest full-table
-runs) and nothing measurable with the shipped bank. The memory has since been reduced:
+snapping (the full table with the old code's `KeepST`); the exact default cost about
+10% more with the legacy bank (0.22-0.23 core-s per point in full-table runs) and
+nothing measurable with the shipped bank. With RustFlow's reviewed kernel (the current
+pin) the full table takes 0.17 core-s per point with the legacy banks (12 threads), as
+its soft points no longer fall back to MPFR, while transports that need no fallback cost
+about 8% more: a 400-point batch takes 0.15 (legacy banks) and 0.30 (shipped bank)
+core-s per point on 1 or 16 threads. The memory has since been reduced:
 a 400-point batch at 16 threads peaks at about 0.54 GB (shipped bank) to 0.66 GB (legacy
 banks), and the full table at 12 threads at about 1.6 GB when it is evaluated as one
 batch of 29,175 rows and at about 1.1 GB in batches of 2,000 rows (`tests/ew_table.rs`,
