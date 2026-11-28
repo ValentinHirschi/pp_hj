@@ -1,0 +1,317 @@
+"""The pp_hj Python module against the old code's numbers, batch shapes, helicity sums,
+error paths, threads with and without a Symbolica licence, and bank management."""
+
+import json
+
+import numpy as np
+import pytest
+
+import pp_hj
+from conftest import (
+    EW2,
+    EW_HEFT,
+    HEFT2,
+    REPOSITORY,
+    S,
+    T,
+    TOP2,
+    run_python,
+    unlicensed_environment,
+)
+
+
+def relative(value, reference):
+    return abs(value / reference - 1.0)
+
+
+def test_module_helpers():
+    assert pp_hj.__version__ == pp_hj.version() == "0.1.0"
+    status = pp_hj.licence_status()
+    assert set(status) == {"licensed", "max_threads", "summary"}
+    assert status["max_threads"] in (None, 1)
+    names = {entry["name"]: entry for entry in pp_hj.terms()}
+    assert names["2Re(EW HEFT*)"]["orders"] == "GGGHEW^2==1 GGGHEFT^2==1"
+    assert names["|EW|^2"]["identifier"] == "ew2"
+    assert pp_hj.term_name("GGGHQCD^2==2") == "|top|^2"
+    assert pp_hj.term_name("w_heft") == "2Re(W HEFT*)"
+    momenta = pp_hj.check_momenta()
+    assert momenta.shape == (4, 4)
+    assert np.allclose(momenta[2], [507.8238, 109.1886, 437.8703, -196.4304], atol=5e-5)
+
+
+def test_parameters():
+    default = pp_hj.Parameters()
+    assert abs(default.mw - 80.385) < 1e-12
+    legacy = pp_hj.Parameters.legacy_param_card()
+    assert abs(legacy.mw - 80.38499404477372) < 1e-11
+    assert legacy.inputs()["aewm1"] == "1322319/10000"
+    custom = pp_hj.Parameters(mt="172.5", alpha_s=0.12, base="legacy")
+    assert custom.mt == 172.5 and custom.alpha_s == 0.12
+    assert custom.inputs()["mt"] == "345/2"
+    with pytest.raises(ValueError):
+        pp_hj.Parameters(mz=-1.0)
+    with pytest.raises(ValueError):
+        pp_hj.Parameters(base="other")
+
+
+def test_check_sa_matrix_elements(legacy):
+    terms = ["GGGHQCD^2==2", "GGGHEW^2==2", "GGGHEW^2==1 GGGHEFT^2==1", "GGGHEFT^2==2"]
+    out = legacy.evaluate(s=[S], t=[T], terms=terms, detailed=True)
+    for term, reference in zip(terms, [TOP2, EW2, EW_HEFT, HEFT2]):
+        value = out["values"][term][0]
+        print(f"{term:<28} {value:.16e} deviation {relative(value, reference):.2e}")
+        assert relative(value, reference) < 1e-12
+        assert out["relative_errors"][term][0] <= 1e-12
+        assert out["met"][term][0]
+    assert out["point_met"].tolist() == [True]
+    assert out["names"]["GGGHEW^2==1 GGGHEFT^2==1"] == "2Re(EW HEFT*)"
+    assert out["failures"] == [None]
+    assert out["precision_target"] == 1e-12
+    # The same from MadGraph's check momenta, as (n, 4, 4) and as (n, 16).
+    momenta = pp_hj.check_momenta()
+    for shaped in (momenta[None], momenta.reshape(1, 16), momenta, momenta.reshape(16)):
+        values = legacy.evaluate(shaped, terms=terms)
+        for term, reference in zip(terms, [TOP2, EW2, EW_HEFT, HEFT2]):
+            assert relative(values[term][0], reference) < 1e-12
+
+
+def test_gg_to_h(legacy):
+    cases = [
+        ("heft_born", "both", "GGHEFT^2==2 QCD^2==4", 9.8921556514387915e-3),
+        ("heft_virtual", "both", "GGHEFT^2==2 QCD^2==6", 7.5442032032723176e-3),
+        ("ew_heft_born", "both", "GGHEFT^2==1 GGHEW^2==1 QCD^2==4", 5.1508192663885107e-4),
+        ("ew_heft_virtual", "both", "GGHEFT^2==1 GGHEW^2==1 QCD^2==6", 3.6824078313995917e-4),
+        ("ew_heft_born", "z", "GGHEFT^2==1 GGHEW^2==1 QCD^2==4 ZZ^2==1", 1.6048383476430626e-4),
+        ("ew_heft_virtual", "w", "GGHEFT^2==1 GGHEW^2==1 QCD^2==6 WW^2==1", 2.5807066674117947e-4),
+    ]
+    for piece, bosons, orders, reference in cases:
+        value = legacy.ggh(piece, bosons=bosons)
+        assert relative(value, reference) < 1e-12, piece
+        assert relative(legacy.ggh_orders(orders), value) < 1e-14, orders
+    with pytest.raises(pp_hj.UnsupportedError):
+        legacy.ggh("ew_heft_born", mu_r=200.0)
+    with pytest.raises(ValueError):
+        legacy.ggh("nonsense")
+
+
+def test_form_factors(legacy):
+    old_w = [1.4975814776786e-14, 8.165537650467662e-15, -2.0295037707602994e-14,
+             2.337502335716104e-14, -6.85770425950888e-14, -1.6960500322174485e-14,
+             1.1779994961757748e-14, -7.28554176367769e-14]
+    out = legacy.form_factors("w", s=S, t=T, tolerance=1e-13)
+    values = out["values"]
+    assert values.shape == (1, 4) and values.dtype == np.complex128
+    reference = np.array(old_w[:4]) + 1j * np.array(old_w[4:])
+    assert np.max(np.abs(values[0] - reference)) < 1e-12 * np.max(np.abs(old_w))
+    assert out["relative_errors"][0] <= 1e-13
+    heft = legacy.form_factors("heft", s=[S, 4e5], t=[T, -1e5])
+    assert heft["values"].shape == (2, 4)
+    assert relative(heft["values"][0, 0].real, -4.0 / T) < 1e-15
+
+
+def random_points(n, seed=1, sqrt_s=(150.0, 3000.0)):
+    """Physical invariants: s log-uniform, cos(theta) uniform."""
+    rng = np.random.default_rng(seed)
+    mh2 = 125.09**2
+    s = np.exp(rng.uniform(np.log(sqrt_s[0] ** 2), np.log(sqrt_s[1] ** 2), n))
+    cos = rng.uniform(-0.98, 0.98, n)
+    t = -(s - mh2) * (1.0 - cos) / 2.0
+    u = -(s - mh2) * (1.0 + cos) / 2.0
+    return s, t, u
+
+
+def test_batch_shapes_and_alpha_s(default):
+    s, t, u = random_points(500)
+    terms = ["heft2", "top2", "2Re(top HEFT*)"]
+    reference = default.evaluate(s=s, t=t, u=u, terms=terms)
+    assert set(reference) == set(terms)
+    assert all(v.shape == (500,) and v.dtype == np.float64 for v in reference.values())
+    # Lists work as well as arrays, and u defaults to mH^2 - s - t.
+    from_lists = default.evaluate(s=list(s), t=list(t), terms=terms)
+    for term in terms:
+        assert np.allclose(from_lists[term], reference[term], rtol=1e-9)
+    # A scalar alpha_s and one per point: every term scales as alpha_s^3.
+    doubled = default.evaluate(s=s, t=t, u=u, terms=terms, alpha_s=0.236)
+    per_point = default.evaluate(s=s, t=t, u=u, terms=terms, alpha_s=np.full(500, 0.236))
+    for term in terms:
+        assert np.allclose(doubled[term], 8.0 * reference[term], rtol=1e-12)
+        assert np.array_equal(per_point[term], doubled[term])
+    # A single term as a string.
+    single = default.evaluate(s=s[:3], t=t[:3], terms="heft2")
+    assert list(single) == ["heft2"]
+
+
+def test_helicity_sums(legacy):
+    momenta = pp_hj.check_momenta()[None]
+    terms = ["heft2", "top2", "top_heft", "ew2", "ew_heft"]
+    summed = legacy.evaluate(momenta, terms=terms)
+    sums = {term: 0.0 for term in terms}
+    for index in range(8):
+        values = legacy.evaluate(momenta, terms=terms, helicity=index)
+        for term in terms:
+            sums[term] += values[term][0]
+    for term in terms:
+        assert relative(sums[term], summed[term][0]) < 1e-12, term
+    # Tuple and pattern spellings of one configuration.
+    by_index = legacy.evaluate(momenta, terms=["heft2"], helicity=5)["heft2"]
+    assert by_index == legacy.evaluate(momenta, terms=["heft2"], helicity=(1, -1, 1))["heft2"]
+    assert by_index == legacy.evaluate(momenta, terms=["heft2"], helicity="+-+")["heft2"]
+    # Complex amplitudes: (24/256) |A|^2 per configuration.
+    amplitudes = legacy.helicity_amplitudes(["heft", "top"], momenta)
+    assert amplitudes.shape == (1, 8) and amplitudes.dtype == np.complex128
+    coherent = legacy.evaluate(momenta, terms=["|HEFT+top|^2"])["|HEFT+top|^2"][0]
+    assert relative(24.0 / 256.0 * np.sum(np.abs(amplitudes[0]) ** 2), coherent) < 1e-12
+    for index in range(8):
+        value = legacy.evaluate(momenta, terms=["heft_top2"], helicity=index)["heft_top2"][0]
+        assert abs(24.0 / 256.0 * abs(amplitudes[0, index]) ** 2 - value) <= 1e-12 * coherent
+
+
+def test_errors(default):
+    with pytest.raises(ValueError):
+        default.evaluate(s=[S], t=[T], terms=["|bottom|^2"])
+    with pytest.raises(ValueError):
+        default.evaluate(s=[S], t=[T], terms=["QCD^2==4"])
+    with pytest.raises(ValueError):
+        default.evaluate(np.zeros((2, 3, 4)), terms=["heft2"])
+    with pytest.raises(ValueError):
+        default.evaluate(terms=["heft2"])
+    with pytest.raises(ValueError):
+        default.evaluate(s=[S, S], t=[T], terms=["heft2"])
+    with pytest.raises(ValueError):
+        default.evaluate(s=[S], t=[T], terms=["heft2"], alpha_s=[0.1, 0.2])
+    with pytest.raises(ValueError):
+        default.evaluate(s=[S], t=[T], terms=["heft2"], helicity=8)
+    with pytest.raises(ValueError):
+        default.evaluate(s=[S], t=[T], terms=["heft2"], helicity="++")
+    with pytest.raises(pp_hj.KinematicsError, match="point 1"):
+        default.evaluate(s=[S, S], t=[T, 1e3], terms=["heft2"])
+    bad = pp_hj.check_momenta()
+    bad[2, 1] += 1.0
+    with pytest.raises(pp_hj.KinematicsError):
+        default.evaluate(bad, terms=["heft2"])
+    with pytest.raises(ValueError):
+        default.helicity_amplitudes(["heft"], np.zeros(15))
+    with pytest.raises(ValueError):
+        default.form_factors("bottom", s=S, t=T)
+    with pytest.raises(ValueError):
+        pp_hj.Calculator(threads=0)
+    with pytest.raises(ValueError):
+        pp_hj.Calculator(precision_target=-1.0)
+    # The electroweak quantities need a bank.
+    no_bank = pp_hj.Calculator(default_banks=False)
+    with pytest.raises(ValueError):
+        no_bank.evaluate(s=[S], t=[T], terms=["ew2"])
+    assert not no_bank.ew_ready
+
+
+def test_lazy_electroweak_engine():
+    calc = pp_hj.Calculator(threads=2)
+    s, t, u = random_points(300, seed=3)
+    calc.evaluate(s=s, t=t, u=u, terms=["heft2", "top2", "top_heft"])
+    calc.form_factors("top", s=s[:10], t=t[:10])
+    assert not calc.ew_ready and not calc.bank_ready
+    calc.evaluate(s=[S], t=[T], terms=["ew2"])
+    assert calc.ew_ready and calc.bank_ready
+
+
+def test_threads_give_identical_numbers(default):
+    s, t, u = random_points(2000, seed=7)
+    terms = ["heft2", "top2", "top_heft"]
+    parallel = pp_hj.Calculator(default.parameters, threads=4)
+    a = default.evaluate(s=s, t=t, u=u, terms=terms)
+    b = parallel.evaluate(s=s, t=t, u=u, terms=terms)
+    for term in terms:
+        assert np.array_equal(a[term], b[term])
+    status = pp_hj.licence_status()
+    assert parallel.ew_threads == (4 if status["licensed"] else 1)
+
+
+UNLICENSED_CHILD = r"""
+import json, numpy as np, pp_hj
+status = pp_hj.licence_status()
+calc = pp_hj.Calculator(legacy=True, threads=4, precision_target=1e-10)
+rng = np.random.default_rng(5)
+s = np.exp(rng.uniform(np.log(150.0**2), np.log(3000.0**2), 1000))
+c = rng.uniform(-0.9, 0.9, 1000)
+mh2 = 125.09**2
+t = -(s - mh2) * (1 - c) / 2
+u = -(s - mh2) * (1 + c) / 2
+heft_top = calc.evaluate(s=s, t=t, u=u, terms=["heft2", "top2"])
+ew = calc.evaluate(s=[1.0e6], t=[-2.95745822106593405e5], terms=["ew2", "ew_heft"])
+print("RESULT " + json.dumps({
+    "licensed": status["licensed"],
+    "max_threads": status["max_threads"],
+    "ew_threads": calc.ew_threads,
+    "threads": calc.threads,
+    "warnings": calc.warnings,
+    "heft_sum": float(heft_top["heft2"].sum()),
+    "ew2": float(ew["ew2"][0]),
+    "ew_heft": float(ew["ew_heft"][0]),
+}))
+"""
+
+
+def child_result(result):
+    lines = [l for l in result.stdout.splitlines() if l.startswith("RESULT ")]
+    assert result.returncode == 0 and lines, (
+        f"child failed with {result.returncode}:\n{result.stdout}\n{result.stderr}"
+    )
+    return json.loads(lines[-1][len("RESULT "):])
+
+
+def test_threads_without_a_licence_fall_back_to_one_electroweak_thread():
+    unlicensed = child_result(run_python(UNLICENSED_CHILD, unlicensed_environment()))
+    print(json.dumps(unlicensed, indent=1))
+    assert not unlicensed["licensed"]
+    assert unlicensed["max_threads"] == 1
+    assert unlicensed["threads"] == 4 and unlicensed["ew_threads"] == 1
+    assert any("not licensed" in w for w in unlicensed["warnings"])
+    assert relative(unlicensed["ew2"], EW2) < 1e-10
+    assert relative(unlicensed["ew_heft"], EW_HEFT) < 1e-10
+
+
+def test_threads_with_a_licence():
+    import os
+
+    if "SYMBOLICA_LICENSE" not in os.environ:
+        pytest.skip("SYMBOLICA_LICENSE is not set")
+    licensed = child_result(run_python(UNLICENSED_CHILD, dict(os.environ)))
+    assert licensed["licensed"] and licensed["ew_threads"] == 4
+    assert licensed["warnings"] == []
+    assert relative(licensed["ew2"], EW2) < 1e-10
+
+
+def test_bank_management(tmp_path):
+    calc = pp_hj.Calculator(grow_bank=True, precision_target=1e-6)
+    sources = calc.bank_sources()
+    assert len(sources) >= 2
+    assert {s["family"] for s in sources} == {"planar", "nonplanar"}
+    stats = calc.bank_statistics()
+    assert [s["family"] for s in stats] == ["planar", "nonplanar"]
+    assert all(s["records"] >= 1177 for s in stats)
+    assert calc.grown_records() == (0, 0)
+    first = calc.evaluate(s=[3.3e5], t=[-1.1e5], terms=["ew2"])["ew2"][0]
+    planar, nonplanar = calc.grown_records()
+    assert planar + nonplanar > 0
+    saved = calc.save_grown(tmp_path, "job0")
+    assert sum(entry["records"] for entry in saved) == planar + nonplanar
+    appended = calc.append_grown(tmp_path, "shared")
+    assert sum(entry["appended"] for entry in appended) == planar + nonplanar
+    for entry in saved:
+        report = pp_hj.verify_bank(entry["path"], deep=True)
+        assert report["live_records"] == entry["records"]
+    merged = pp_hj.merge_banks([str(tmp_path / "job0_planar.pphj"),
+                                str(tmp_path / "shared_planar.pphj")], tmp_path, "merged")
+    assert len(merged) == 1 and merged[0]["path"].endswith("merged_planar.pphj")
+    # A calculator on the grown records alone serves the same point.
+    reader = pp_hj.Calculator(default_banks=False, precision_target=1e-6,
+                              banks=[tmp_path / "job0_planar.pphj",
+                                     tmp_path / "job0_nonplanar.pphj"])
+    again = reader.evaluate(s=[3.3e5], t=[-1.1e5], terms=["ew2"])["ew2"][0]
+    assert relative(again, first) < 1e-5
+    # Loading a bank file into a running calculator, and the shipped files verify.
+    loaded = reader.load_bank(REPOSITORY / "data" / "cache" / "planar.pphj")
+    assert loaded[0]["records_in_file"] >= 1177
+    assert pp_hj.verify_bank(REPOSITORY / "data" / "cache" / "nonplanar.pphj")["live_records"] >= 1177
+    path = tmp_path / "all_planar.pphj"
+    assert calc.save_bank("planar", path)["records"] == stats[0]["records"] + planar

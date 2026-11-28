@@ -1,0 +1,20 @@
+[package]
+name = "pp_hj_py"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Python bindings of pp_hj (module pp_hj, built with maturin)"
+publish = false
+
+[lib]
+# The extension module pp_hj._pp_hj; the Python package pp_hj (python/pp_hj) re-exports it.
+name = "_pp_hj"
+crate-type = ["cdylib"]
+
+[dependencies]
+pp_hj = { path = "../pp_hj" }
+# One wheel for every CPython >= 3.10 (stable ABI).
+pyo3 = { version = "0.28", features = ["extension-module", "abi3-py310"] }
+numpy = "0.28"

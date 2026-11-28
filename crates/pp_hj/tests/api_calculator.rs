@@ -1,0 +1,661 @@
+//! The `Calculator` facade against the old code's numbers: the four check_sa matrix
+//! elements, the g g > H pieces, form factors, per-helicity sums, complex helicity
+//! amplitudes, laziness of the electroweak engine, bank growth and error paths.
+
+use std::sync::OnceLock;
+
+use pp_hj::calculator::madgraph::check_point;
+use pp_hj::calculator::{Calculator, GgHOptions, GgHPiece, NamedTerm, Points, licence_status};
+use pp_hj::ggh::{EpsOrder, EwBosons, EwLoops};
+use pp_hj::matrix_element::{AlphaS, HelicitySelection};
+use pp_hj::tensor::HelicityConfiguration;
+use pp_hj::{Contribution, Error};
+
+const S: f64 = 1.0e6;
+const T: f64 = -2.957_458_221_065_934_05e5;
+
+/// The old code's check_sa numbers (legacy card).
+const TOP2: f64 = 1.1756452683972119e-3;
+const EW2: f64 = 5.8687340870758073e-8;
+const EW_HEFT: f64 = 2.1698252286841051e-5;
+const HEFT2: f64 = 2.1754014903880943e-3;
+
+/// Old-code form factors at check_sa: Re F1..F4, then Im F1..F4.
+const FF_W: [f64; 8] = [
+    1.4975814776786e-14,
+    8.165537650467662e-15,
+    -2.0295037707602994e-14,
+    2.337502335716104e-14,
+    -6.85770425950888e-14,
+    -1.6960500322174485e-14,
+    1.1779994961757748e-14,
+    -7.28554176367769e-14,
+];
+const FF_Z: [f64; 8] = [
+    1.107553335667165e-14,
+    6.570171918902896e-15,
+    -1.7432051915247007e-14,
+    1.8130594574258646e-14,
+    -5.4249905133056456e-14,
+    -1.3455178068462075e-14,
+    9.218301370850055e-15,
+    -5.773206374516957e-14,
+];
+const FF_TOP: [f64; 8] = [
+    6.930258529422464e-11,
+    8.299256548667955e-12,
+    2.7182273084235936e-12,
+    6.534805368233681e-11,
+    -2.272413226542911e-10,
+    -7.694916211091591e-11,
+    8.250173608946939e-11,
+    -2.668725209909114e-10,
+];
+
+fn relative(value: f64, reference: f64) -> f64 {
+    (value / reference - 1.0).abs()
+}
+
+/// One legacy calculator per test binary (the electroweak engine is built once).
+fn legacy() -> &'static Calculator {
+    static CALCULATOR: OnceLock<Calculator> = OnceLock::new();
+    CALCULATOR.get_or_init(|| {
+        Calculator::builder()
+            .legacy_param_card()
+            .precision_target(1e-12)
+            .threads(4)
+            .build()
+            .unwrap()
+    })
+}
+
+fn terms(names: &[&str]) -> Vec<NamedTerm> {
+    names.iter().map(|n| NamedTerm::parse(n).unwrap()).collect()
+}
+
+#[test]
+fn check_sa_matrix_elements_through_the_facade() {
+    let calculator = legacy();
+    let quantities = terms(&[
+        "GGGHQCD^2==2",
+        "GGGHEW^2==2",
+        "GGGHEW^2==1 GGGHEFT^2==1",
+        "GGGHEFT^2==2",
+    ]);
+    let points = calculator.invariants(vec![S], vec![T]).unwrap();
+    let evaluation = calculator
+        .evaluate_detailed(
+            &quantities,
+            &points,
+            AlphaS::Reference,
+            HelicitySelection::Summed,
+        )
+        .unwrap();
+    let references = [TOP2, EW2, EW_HEFT, HEFT2];
+    for (q, reference) in references.iter().enumerate() {
+        let value = evaluation.values[q][0];
+        println!(
+            "{:<16} {value:.16e} (old {reference:.16e}), deviation {:.2e}, estimate {:.2e}",
+            evaluation.names[q],
+            relative(value, *reference),
+            evaluation.relative_errors[q][0]
+        );
+        assert!(
+            relative(value, *reference) < 1e-12,
+            "{}",
+            evaluation.names[q]
+        );
+        assert!(evaluation.relative_errors[q][0] <= 1e-12);
+        assert!(evaluation.term_met[q][0]);
+    }
+    assert!(evaluation.all_met());
+    assert_eq!(
+        evaluation.names,
+        ["|top|^2", "|EW|^2", "2Re(EW HEFT*)", "|HEFT|^2"]
+    );
+    // The values API gives the same numbers.
+    let values = calculator
+        .evaluate(
+            &quantities,
+            &points,
+            AlphaS::Reference,
+            HelicitySelection::Summed,
+        )
+        .unwrap();
+    for q in 0..4 {
+        assert!(relative(values[q][0], references[q]) < 1e-12);
+    }
+    // MadGraph's check momenta (RAMBO, reproduced exactly) through the momentum path.
+    let point = check_point(calculator.parameters().mh());
+    let momenta = calculator.momenta(&point.momenta.concat()).unwrap();
+    let from_momenta = calculator
+        .evaluate(
+            &quantities,
+            &momenta,
+            AlphaS::Reference,
+            HelicitySelection::Summed,
+        )
+        .unwrap();
+    for q in 0..4 {
+        println!(
+            "from momenta: {:<16} deviation {:.2e}",
+            quantities[q].name(),
+            relative(from_momenta[q][0], references[q])
+        );
+        assert!(relative(from_momenta[q][0], references[q]) < 1e-12);
+    }
+}
+
+#[test]
+fn every_named_quantity_is_consistent() {
+    let calculator = legacy();
+    let points = calculator.invariants(vec![S], vec![T]).unwrap();
+    let standard = NamedTerm::standard();
+    let values = calculator
+        .evaluate(
+            &standard,
+            &points,
+            AlphaS::Reference,
+            HelicitySelection::Summed,
+        )
+        .unwrap();
+    let get = |name: &str| {
+        let index = standard.iter().position(|q| q.name() == name).unwrap();
+        values[index][0]
+    };
+    let close = |a: f64, b: f64| (a - b).abs() <= 1e-12 * a.abs().max(b.abs());
+    assert!(close(
+        get("|W|^2") + get("|Z|^2") + get("2Re(W Z*)"),
+        get("|EW|^2")
+    ));
+    assert!(close(
+        get("2Re(W HEFT*)") + get("2Re(Z HEFT*)"),
+        get("2Re(EW HEFT*)")
+    ));
+    assert!(close(
+        get("2Re(W top*)") + get("2Re(Z top*)"),
+        get("2Re(EW top*)")
+    ));
+    assert!(close(
+        get("|HEFT|^2") + get("|top|^2") + get("2Re(top HEFT*)"),
+        get("|HEFT+top|^2")
+    ));
+    assert!(close(
+        get("|top|^2") + get("|EW|^2") + get("2Re(EW top*)"),
+        get("|top+EW|^2")
+    ));
+    let all = get("|HEFT|^2")
+        + get("|top|^2")
+        + get("|EW|^2")
+        + get("2Re(top HEFT*)")
+        + get("2Re(EW HEFT*)")
+        + get("2Re(EW top*)");
+    assert!(close(all, get("|HEFT+top+EW|^2")));
+    // W-only and Z-only pieces of the old reference recomputation (core report).
+    assert!(relative(get("|W|^2"), 2.4205099393038633e-8) < 1e-12);
+    assert!(relative(get("|Z|^2"), 7.513705330459984e-9) < 1e-12);
+    assert!(relative(get("2Re(W HEFT*)"), 1.3928299283588819e-5) < 1e-12);
+    assert!(relative(get("2Re(Z HEFT*)"), 7.769953003252213e-6) < 1e-12);
+    // A sum of names is evaluated as the sum.
+    let sum = calculator
+        .evaluate(
+            &terms(&["|HEFT|^2 + |top|^2"]),
+            &points,
+            AlphaS::Reference,
+            HelicitySelection::Summed,
+        )
+        .unwrap();
+    assert!(close(sum[0][0], get("|HEFT|^2") + get("|top|^2")));
+}
+
+#[test]
+fn gg_to_h_pieces_through_the_facade() {
+    let calculator = legacy();
+    let options = GgHOptions::default();
+    let cases = [
+        (
+            GgHPiece::HeftBorn,
+            "GGHEFT^2==2 QCD^2==4",
+            9.8921556514387915e-3,
+        ),
+        (
+            GgHPiece::HeftVirtual,
+            "GGHEFT^2==2 QCD^2==6",
+            7.5442032032723176e-3,
+        ),
+        (
+            GgHPiece::EwHeftBorn(EwBosons::Both),
+            "GGHEFT^2==1 GGHEW^2==1 QCD^2==4",
+            5.1508192663885107e-4,
+        ),
+        (
+            GgHPiece::EwHeftVirtual(EwBosons::Both),
+            "GGHEFT^2==1 GGHEW^2==1 QCD^2==6",
+            3.6824078313995917e-4,
+        ),
+        (
+            GgHPiece::EwHeftBorn(EwBosons::Z),
+            "GGHEFT^2==1 GGHEW^2==1 QCD^2==4 ZZ^2==1",
+            1.6048383476430626e-4,
+        ),
+        (
+            GgHPiece::EwHeftVirtual(EwBosons::W),
+            "GGHEFT^2==1 GGHEW^2==1 QCD^2==6 WW^2==1",
+            2.5807066674117947e-4,
+        ),
+    ];
+    for (piece, orders, reference) in cases {
+        let value = calculator.ggh(piece, &options).unwrap();
+        let from_orders = calculator.ggh_orders(orders, &options).unwrap();
+        println!(
+            "{orders:<42} {value:.16e} (old {reference:.16e}), deviation {:.2e}",
+            relative(value, reference)
+        );
+        assert!(relative(value, reference) < 1e-12, "{orders}");
+        assert!(relative(from_orders, value) < 1e-14, "{orders}");
+    }
+    // The old n_loops_EW and eps_order_HEFT switches.
+    let two_only = GgHOptions {
+        ew_loops: EwLoops::TwoLoop,
+        ..options
+    };
+    let three_only = GgHOptions {
+        ew_loops: EwLoops::ThreeLoop,
+        ..options
+    };
+    let both = calculator
+        .ggh(GgHPiece::EwHeftVirtual(EwBosons::Both), &options)
+        .unwrap();
+    let split = calculator
+        .ggh(GgHPiece::EwHeftVirtual(EwBosons::Both), &two_only)
+        .unwrap()
+        + calculator
+            .ggh(GgHPiece::EwHeftVirtual(EwBosons::Both), &three_only)
+            .unwrap();
+    assert!(relative(split, both) < 1e-14);
+    let pole = GgHOptions {
+        eps_order: EpsOrder::SinglePole,
+        ..options
+    };
+    assert_eq!(calculator.ggh(GgHPiece::HeftVirtual, &pole).unwrap(), 0.0);
+    // Another strong coupling: the born scales as aS^2.
+    let other = GgHOptions {
+        alpha_s: Some(0.236),
+        ..options
+    };
+    let scaled = calculator.ggh(GgHPiece::HeftBorn, &other).unwrap();
+    assert!(relative(scaled, 4.0 * 9.8921556514387915e-3) < 1e-12);
+    // Outside the validity range of the old constants.
+    let off_scale = GgHOptions {
+        mu_r: Some(200.0),
+        ..options
+    };
+    assert!(matches!(
+        calculator.ggh(GgHPiece::EwHeftBorn(EwBosons::Both), &off_scale),
+        Err(Error::Unsupported(_))
+    ));
+}
+
+#[test]
+fn form_factors_reproduce_the_old_scripts() {
+    let calculator = legacy();
+    let points = calculator.invariants(vec![S], vec![T]).unwrap();
+    for (contribution, reference) in [
+        (Contribution::EwW, FF_W),
+        (Contribution::EwZ, FF_Z),
+        (Contribution::TopLoop, FF_TOP),
+    ] {
+        let evaluation = calculator
+            .form_factors(contribution, &points, Some(1e-13))
+            .unwrap();
+        assert!(evaluation.failures[0].is_none());
+        let values = evaluation.values[0];
+        let scale = reference.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+        let worst = (0..4)
+            .flat_map(|i| {
+                [
+                    (values[i].re - reference[i]).abs(),
+                    (values[i].im - reference[i + 4]).abs(),
+                ]
+            })
+            .fold(0.0_f64, f64::max)
+            / scale;
+        println!(
+            "{contribution:?}: largest deviation {worst:.2e} of the largest form factor, \
+             estimate {:.2e}",
+            evaluation.relative_errors[0]
+        );
+        assert!(worst < 1e-12, "{contribution:?}");
+        assert!(evaluation.relative_errors[0] <= 1e-13);
+    }
+    // HEFT: the closed form F1 = -4/t, F2 = 4/s, F3 = -4/s, rounding only.
+    let heft = calculator
+        .form_factors(Contribution::Heft, &points, None)
+        .unwrap();
+    assert_eq!(heft.relative_errors[0], 0.0);
+    assert!(relative(heft.values[0][0].re, -4.0 / T) < 1e-15);
+    assert!(relative(heft.values[0][1].re, 4.0 / S) < 1e-15);
+    assert!(relative(heft.values[0][2].re, -4.0 / S) < 1e-15);
+}
+
+#[test]
+fn helicity_configurations_add_up_to_the_sum() {
+    let calculator = legacy();
+    let point = check_point(calculator.parameters().mh());
+    let points = calculator.momenta(&point.momenta.concat()).unwrap();
+    let quantities = terms(&["heft2", "top2", "top_heft", "ew2", "ew_heft", "heft_top2"]);
+    let summed = calculator
+        .evaluate(
+            &quantities,
+            &points,
+            AlphaS::Reference,
+            HelicitySelection::Summed,
+        )
+        .unwrap();
+    let mut sums = vec![0.0; quantities.len()];
+    let mut per_configuration = Vec::new();
+    for configuration in HelicityConfiguration::ALL {
+        let values = calculator
+            .evaluate(
+                &quantities,
+                &points,
+                AlphaS::Reference,
+                HelicitySelection::Configuration(configuration),
+            )
+            .unwrap();
+        for (sum, value) in sums.iter_mut().zip(&values) {
+            *sum += value[0];
+        }
+        per_configuration.push(values);
+    }
+    for (q, quantity) in quantities.iter().enumerate() {
+        let deviation = (sums[q] - summed[q][0]).abs() / summed[q][0].abs();
+        println!(
+            "{:<16} sum over configurations: deviation {deviation:.2e}",
+            quantity.name()
+        );
+        assert!(deviation < 1e-12, "{}", quantity.name());
+    }
+    // Parity-conjugate configurations give equal values.
+    for configuration in HelicityConfiguration::ALL {
+        let a = &per_configuration[configuration.index()];
+        let b = &per_configuration[configuration.parity_conjugate().index()];
+        for q in 0..quantities.len() {
+            assert!((a[q][0] - b[q][0]).abs() <= 1e-12 * summed[q][0].abs());
+        }
+    }
+    // Complex amplitudes of HEFT + top: (24/256) |A_h|^2 is the per-helicity |HEFT+top|^2.
+    let amplitudes = calculator
+        .helicity_amplitudes(
+            &[Contribution::Heft, Contribution::TopLoop],
+            &points,
+            AlphaS::Reference,
+        )
+        .unwrap();
+    let heft_top = 5;
+    for configuration in HelicityConfiguration::ALL {
+        let a = amplitudes[0][configuration.index()];
+        let value = 24.0 / 256.0 * (a.re * a.re + a.im * a.im);
+        let expected = per_configuration[configuration.index()][heft_top][0];
+        assert!(
+            (value - expected).abs() <= 1e-12 * summed[heft_top][0],
+            "{configuration}: {value} vs {expected}"
+        );
+    }
+}
+
+#[test]
+fn heft_and_top_do_not_build_the_electroweak_engine() {
+    let calculator = Calculator::builder().threads(2).build().unwrap();
+    assert!(!calculator.ew_ready() && !calculator.bank_ready());
+    let n = 200;
+    let s: Vec<f64> = (0..n).map(|i| 2.0e5 + 1.0e4 * i as f64).collect();
+    let t: Vec<f64> = s.iter().map(|s| -0.3 * s).collect();
+    let points = calculator.invariants(s, t).unwrap();
+    let evaluation = calculator
+        .evaluate_detailed(
+            &terms(&["heft2", "top2", "top_heft"]),
+            &points,
+            AlphaS::Constant(0.12),
+            HelicitySelection::Summed,
+        )
+        .unwrap();
+    assert!(evaluation.all_met());
+    assert_eq!(evaluation.values[0].len(), n);
+    calculator
+        .form_factors(Contribution::TopLoop, &points, None)
+        .unwrap();
+    calculator
+        .helicity_amplitudes(
+            &[Contribution::Heft],
+            &calculator
+                .momenta(&check_point(calculator.parameters().mh()).momenta.concat())
+                .unwrap(),
+            AlphaS::Reference,
+        )
+        .unwrap();
+    assert!(!calculator.ew_ready(), "HEFT and top built the EW engine");
+    assert!(!calculator.bank_ready(), "HEFT and top loaded the bank");
+    // The first electroweak quantity builds it.
+    let one = calculator.invariants(vec![S], vec![T]).unwrap();
+    calculator
+        .evaluate(
+            &terms(&["ew_heft"]),
+            &one,
+            AlphaS::Reference,
+            HelicitySelection::Summed,
+        )
+        .unwrap();
+    assert!(calculator.ew_ready() && calculator.bank_ready());
+    // The default banks: at least the two shipped files.
+    let sources = calculator.bank_sources().unwrap();
+    assert!(sources.len() >= 2);
+    let stats = calculator.bank_statistics().unwrap();
+    assert!(stats.iter().all(|s| s.records >= 1177));
+}
+
+#[test]
+fn threads_give_identical_numbers() {
+    let serial = Calculator::builder().build().unwrap();
+    let parallel = Calculator::builder()
+        .parameters(serial.parameters().clone())
+        .threads(4)
+        .build()
+        .unwrap();
+    let n = 1000;
+    let s: Vec<f64> = (0..n).map(|i| 1.6e4 + 37.0 * i as f64 * i as f64).collect();
+    let t: Vec<f64> = s
+        .iter()
+        .enumerate()
+        .map(|(i, s)| -(s - 125.09_f64.powi(2)) * (0.01 + 0.98 * (i as f64 / n as f64)))
+        .collect();
+    let quantities = terms(&["heft2", "top2", "top_heft"]);
+    let a = serial
+        .evaluate(
+            &quantities,
+            &serial.invariants(s.clone(), t.clone()).unwrap(),
+            AlphaS::Reference,
+            HelicitySelection::Summed,
+        )
+        .unwrap();
+    let b = parallel
+        .evaluate(
+            &quantities,
+            &parallel.invariants(s, t).unwrap(),
+            AlphaS::Reference,
+            HelicitySelection::Summed,
+        )
+        .unwrap();
+    assert_eq!(a, b);
+    assert_eq!(parallel.threads(), 4);
+    let status = licence_status();
+    assert_eq!(status.licensed, parallel.licensed());
+    assert_eq!(parallel.ew_threads(), if status.licensed { 4 } else { 1 });
+}
+
+#[test]
+fn grown_records_are_saved_and_served() {
+    let directory = std::env::temp_dir().join(format!("pp_hj_api_grow_{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let grower = Calculator::builder()
+        .grow_bank(true)
+        .precision_target(1e-6)
+        .build()
+        .unwrap();
+    let (s, t) = (3.3e5, -1.1e5);
+    let points = grower.invariants(vec![s], vec![t]).unwrap();
+    let first = grower
+        .evaluate(
+            &terms(&["ew2"]),
+            &points,
+            AlphaS::Reference,
+            HelicitySelection::Summed,
+        )
+        .unwrap();
+    let grown = grower.grown_records().unwrap();
+    println!("grown records (planar, non-planar): {grown:?}");
+    assert!(grown[0] + grown[1] > 0);
+    let saved = grower.save_grown(&directory, "job0").unwrap();
+    assert_eq!(
+        saved.iter().map(|(f, _)| f.records).sum::<usize>(),
+        grown[0] + grown[1]
+    );
+    for (file, _) in &saved {
+        pp_hj::calculator::verify_bank(&file.path, true).unwrap();
+    }
+    let appended = grower.append_grown(&directory, "shared").unwrap();
+    assert_eq!(
+        appended.iter().map(|(_, r)| r.appended).sum::<usize>(),
+        grown[0] + grown[1]
+    );
+    // A second calculator on the saved records only serves the same point from them.
+    let reader = Calculator::builder()
+        .default_banks(false)
+        .bank(directory.join("job0_planar.pphj"))
+        .bank(directory.join("job0_nonplanar.pphj"))
+        .precision_target(1e-6)
+        .build()
+        .unwrap();
+    let again = reader
+        .evaluate(
+            &terms(&["ew2"]),
+            &reader.invariants(vec![s], vec![t]).unwrap(),
+            AlphaS::Reference,
+            HelicitySelection::Summed,
+        )
+        .unwrap();
+    assert!(relative(again[0][0], first[0][0]) < 1e-5);
+    // Merging the job file with the shared file gives one file per family.
+    let merged = pp_hj::calculator::merge_banks(
+        &[
+            directory.join("job0_planar.pphj"),
+            directory.join("shared_planar.pphj"),
+        ],
+        &directory,
+        "merged",
+    )
+    .unwrap();
+    assert_eq!(merged.len(), 1);
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn errors_name_what_is_wrong() {
+    let calculator = Calculator::new().unwrap();
+    // Term texts.
+    for text in ["|bottom|^2", "GGGHFOO^2==2", "QCD^2==4", ""] {
+        assert!(matches!(
+            NamedTerm::parse(text),
+            Err(Error::InvalidInput(_))
+        ));
+    }
+    let heft = terms(&["heft2"]);
+    // No quantity.
+    let one = calculator.invariants(vec![S], vec![T]).unwrap();
+    assert!(matches!(
+        calculator.evaluate(&[], &one, AlphaS::Reference, HelicitySelection::Summed),
+        Err(Error::InvalidInput(_))
+    ));
+    // Lengths.
+    assert!(calculator.invariants(vec![S, S], vec![T]).is_err());
+    assert!(calculator.momenta(&[1.0; 15]).is_err());
+    // An unphysical point (t > 0) is named.
+    let bad = calculator.invariants(vec![S, S], vec![T, 1.0e3]).unwrap();
+    let error = calculator
+        .evaluate(&heft, &bad, AlphaS::Reference, HelicitySelection::Summed)
+        .unwrap_err();
+    assert!(matches!(error, Error::Kinematics(_)));
+    assert!(error.to_string().contains("point 1"), "{error}");
+    // Wrong number of per-point couplings, and a non-positive coupling.
+    assert!(matches!(
+        calculator.evaluate(
+            &heft,
+            &one,
+            AlphaS::PerPoint(&[0.1, 0.1]),
+            HelicitySelection::Summed
+        ),
+        Err(Error::InvalidInput(_))
+    ));
+    assert!(matches!(
+        calculator.evaluate(
+            &heft,
+            &one,
+            AlphaS::Constant(-1.0),
+            HelicitySelection::Summed
+        ),
+        Err(Error::InvalidInput(_))
+    ));
+    // Momenta that violate momentum conservation are named.
+    let mut rows = check_point(125.09).momenta.concat();
+    rows[8] += 1.0;
+    let error = calculator
+        .evaluate(
+            &heft,
+            &calculator.momenta(&rows).unwrap(),
+            AlphaS::Reference,
+            HelicitySelection::Summed,
+        )
+        .unwrap_err();
+    assert!(matches!(error, Error::Kinematics(_)), "{error}");
+    // Complex amplitudes need momenta.
+    assert!(matches!(
+        calculator.helicity_amplitudes(&[Contribution::Heft], &one, AlphaS::Reference),
+        Err(Error::InvalidInput(_))
+    ));
+    // Builder checks.
+    assert!(Calculator::builder().threads(0).build().is_err());
+    assert!(
+        Calculator::builder()
+            .precision_target(-1.0)
+            .build()
+            .is_err()
+    );
+    assert!(Calculator::builder().alpha_s(f64::NAN).is_err());
+    assert!(
+        Calculator::builder()
+            .momentum_tolerance(0.0)
+            .build()
+            .is_err()
+    );
+    // No bank at all: the electroweak quantities fail clearly, HEFT still works.
+    let no_bank = Calculator::builder().default_banks(false).build().unwrap();
+    assert!(matches!(
+        no_bank.evaluate(
+            &terms(&["ew2"]),
+            &one,
+            AlphaS::Reference,
+            HelicitySelection::Summed
+        ),
+        Err(Error::InvalidInput(_))
+    ));
+    no_bank
+        .evaluate(&heft, &one, AlphaS::Reference, HelicitySelection::Summed)
+        .unwrap();
+    // A missing bank file.
+    let missing = Calculator::builder()
+        .bank("/nonexistent/pp_hj/bank.pphj")
+        .build()
+        .unwrap();
+    assert!(missing.bank().is_err());
+    assert!(matches!(one, Points::Invariants(_)));
+}
