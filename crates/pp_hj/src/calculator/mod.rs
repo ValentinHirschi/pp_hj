@@ -51,11 +51,15 @@
 //! reproduces the old numbers (to `1e-12` at MadGraph's check point) with estimates that
 //! meet a target of `1e-12`. The shift between the snapped point and the requested masses
 //! is not an error of the evaluation; it is reported for information as
-//! [`FormFactorEvaluation::snapping_shifts`] (a bound on the relative change of the
-//! amplitude, [`crate::ew::engine::Displacement`]). With the legacy card it is about
-//! `1e-6` for W and `1e-8` for Z at typical points, and reaches `1e-1` at a few points
-//! with `|u|` or `|t|` below 100 GeV^2: for physics at the requested masses use the
-//! default [`SnapConvention::Exact`].
+//! [`FormFactorEvaluation::snapping_shifts`]: a bound on the relative change of the
+//! amplitude, [`crate::ew::engine::DISPLACEMENT_SENSITIVITY`] times the transport cost
+//! between the two points ([`crate::ew::engine::Displacement`]), so that snapping costs
+//! no extra evaluation. At MadGraph's check point with the legacy card the bound is
+//! `1.5e-6` for W and `4.2e-8` for Z (the actual changes are `8.6e-8` and `1.3e-9`); on
+//! the old Monte Carlo table the actual change of `2 Re(EW HEFT*)` exceeds `1e-5` at 240
+//! of 29,175 points (all with `|u|` or `|t|` below 100 GeV^2) and reaches `4.6e-2`. For
+//! physics at the requested masses use the default [`SnapConvention::Exact`]; to know the
+//! actual change at a point, evaluate it both ways.
 //!
 //! # Threads and the Symbolica licence
 //!

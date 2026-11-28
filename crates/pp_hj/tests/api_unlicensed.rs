@@ -34,6 +34,17 @@ fn relative(value: f64, reference: f64) -> f64 {
     (value / reference - 1.0).abs()
 }
 
+/// Nanoseconds per call of `symbolic_guard::enter` on the calling thread, which must be
+/// allowed to use Symbolica.
+fn guard_cost() -> f64 {
+    let calls = 1_000_000u32;
+    let start = std::time::Instant::now();
+    for _ in 0..calls {
+        symbolic_guard::enter(std::hint::black_box("a measurement")).unwrap();
+    }
+    start.elapsed().as_secs_f64() * 1e9 / f64::from(calls)
+}
+
 fn terms(names: &[&str]) -> Vec<NamedTerm> {
     names.iter().map(|n| NamedTerm::parse(n).unwrap()).collect()
 }
@@ -226,6 +237,10 @@ fn child_calculator_used_on_another_thread() {
     let value = ew2(&derived).expect("EW of the derived calculator on the owner");
     assert!(relative(value, EW2) < 1e-6, "{value}");
     Calculator::new().expect("a new calculator on the owner");
+    println!(
+        "symbolic_guard::enter on the owner thread without a licence: {:.1} ns per call",
+        guard_cost()
+    );
     println!("CASE OK {case}");
 }
 
@@ -378,4 +393,8 @@ fn nothing_is_restricted_with_a_licence() {
     assert!(!symbolic_guard::is_licence_error(&Error::Unsupported(
         "other".into()
     )));
+    println!(
+        "symbolic_guard::enter with a licence: {:.1} ns per call",
+        guard_cost()
+    );
 }

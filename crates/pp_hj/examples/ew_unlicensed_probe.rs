@@ -16,8 +16,10 @@
 //!     --args target/release/examples/ew_unlicensed_probe
 //! ```
 //!
-//! Without gdb the second thread aborts at the first restricted call (exit 134), which
-//! is what the engine's own thread check prevents.
+//! Without gdb the second thread aborts at the first restricted call (exit 134). This is
+//! what `pp_hj::symbolic_guard` prevents in the public entry points: there
+//! `EwEngine::evaluate` on the second thread returns `Error::Unsupported` while the main
+//! thread (the owner) lives; the probe calls the pieces below the engine directly.
 
 use std::sync::Arc;
 

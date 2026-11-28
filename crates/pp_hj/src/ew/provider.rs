@@ -1,5 +1,5 @@
 //! [`EwProvider`]: the electroweak form factors as a [`FormFactorProvider`] for
-//! [`MatrixElement`](crate::matrix_element::MatrixElement).
+//! [`MatrixElement`].
 //!
 //! ```no_run
 //! use std::sync::Arc;
@@ -36,13 +36,12 @@
 //! [`crate::symbolic_guard`]: it is built and evaluates only on the owner thread of the
 //! process's restricted Symbolica state (the first thread that derived [`Parameters`] or
 //! built or ran an engine, until it exits; [`EwProvider::thread_affinity`]). On any
-//! other thread its constructors and every method that evaluates return
-//! [`Error::Unsupported`] instead of letting Symbolica abort the process.
+//! other thread its constructors that build an engine and every method that evaluates
+//! return [`Error::Unsupported`] instead of letting Symbolica abort the process
+//! ([`EwProvider::with_engine`] needs no Symbolica).
 //! [`MatrixElement`] keeps an evaluation that needs it on the calling thread
 //! ([`FormFactorProvider::claim_calling_thread`]). With a licence nothing is restricted
 //! and the engine uses its own pool of [`EngineOptions::threads`].
-//!
-//! [`MatrixElement`]: crate::matrix_element::MatrixElement
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

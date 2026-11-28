@@ -43,7 +43,7 @@
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
@@ -65,8 +65,9 @@ const WEBSITE: &str = "https://symbolica.io";
 /// Symbolica's permit and the record in an unspecified order).
 const RELEASE_WAIT: Duration = Duration::from_millis(250);
 
-/// Licensed: cached once seen (a licence is never withdrawn within a process).
-static LICENSED: AtomicBool = AtomicBool::new(false);
+/// The licence state, decided at the first call of [`is_licensed`]: 0 not yet known,
+/// 1 licensed, 2 not licensed.
+static LICENCE_STATE: AtomicU8 = AtomicU8::new(0);
 
 /// The owner of the restricted state, while its thread lives.
 static OWNER: Mutex<Option<Owner>> = Mutex::new(None);
@@ -104,16 +105,22 @@ thread_local! {
     static TOKEN: RefCell<Option<Token>> = const { RefCell::new(None) };
 }
 
-/// Whether Symbolica is licensed in this process (`SYMBOLICA_LICENSE` or an unlock).
+/// Whether Symbolica is licensed in this process (`SYMBOLICA_LICENSE`, or a key set with
+/// `LicenseManager::set_license_key`, which Symbolica requires before any other call).
+///
+/// Decided once, at the first call: without a key every `LicenseManager::is_licensed`
+/// call of Symbolica starts a thread that contacts the licence server, which the entry
+/// points of `pp_hj` must not repeat.
 pub fn is_licensed() -> bool {
-    if LICENSED.load(Ordering::Relaxed) {
-        return true;
+    match LICENCE_STATE.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => {
+            let licensed = LicenseManager::is_licensed();
+            LICENCE_STATE.store(if licensed { 1 } else { 2 }, Ordering::Relaxed);
+            licensed
+        }
     }
-    let licensed = LicenseManager::is_licensed();
-    if licensed {
-        LICENSED.store(true, Ordering::Relaxed);
-    }
-    licensed
 }
 
 /// Whether the calling thread is the current owner (unlicensed). The first call on a
@@ -137,7 +144,7 @@ fn holds_token() -> bool {
 /// holds Symbolica's lock (Linux), or when this process holds it on a thread `pp_hj`
 /// does not manage.
 pub fn enter(what: &str) -> Result<()> {
-    if LICENSED.load(Ordering::Relaxed) || holds_token() || is_licensed() {
+    if is_licensed() || holds_token() {
         return Ok(());
     }
     acquire(what, false)
@@ -153,7 +160,7 @@ pub fn enter(what: &str) -> Result<()> {
 /// As [`enter`] when another live thread of this process is the owner or another
 /// process holds the lock.
 pub fn claim() -> Result<()> {
-    if LICENSED.load(Ordering::Relaxed) || holds_token() || is_licensed() {
+    if is_licensed() || holds_token() {
         return Ok(());
     }
     acquire("claiming Symbolica for this thread", true)
