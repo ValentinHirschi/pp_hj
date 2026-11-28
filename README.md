@@ -117,8 +117,9 @@ numpy. Its tests run with `pytest` from `crates/pp_hj_py`
 
 What happens without a licence:
 
-- Symbolica prints a notice (the command-line tool prints its own notice on standard
-  error instead, so that its output stays clean).
+- Symbolica prints a notice with the terms of unlicensed use (at the time of writing:
+  non-commercial use only, one Symbolica thread per user). The command-line tool prints
+  its own notice on standard error instead, so that its output stays clean.
 - The electroweak engine runs on **one thread**, whatever `threads` you ask for; the
   calculator records a warning and does not abort. HEFT and top-loop evaluations, which
   use no symbolic kernel, still use all requested threads.
@@ -449,16 +450,18 @@ phase-space point.
 | quantity | old plugin (Mathematica) | pp_hj |
 |---|---|---|
 | EW (W + Z form factors), random points of the old Monte Carlo sample | 44 core-s (persistent kernels; 53 per system call) | 0.13 core-s with the full legacy bank; 0.22 over the whole 29,175-point sample including its soft corner; 0.26-0.34 with the shipped bank only |
-| top loop | 49 core-s | 23 core-us for HEFT + top together (binary64 for 99.9% of the points) |
+| top loop | 49 core-s | 21-23 core-us for HEFT + top together (binary64 for 99.9% of the points) |
 | HEFT | - | 0.2-0.4 core-us |
 | one-off cost per process | kernel start-up 1.3-7 s | 7 s to build the EW projection (on first EW use); parameters 30 ms |
-| peak memory | 0.3-4 GB per kernel | 54 MB (HEFT + top batch of 10,000 points), 0.4 GB (200-point EW batch, 8 threads), up to 3 GB with the full legacy bank on 14 threads |
+| peak memory | 0.3-4 GB per kernel | 42-54 MB (HEFT + top batch of 10,000 points), 0.4 GB (200-point EW batch, 8 threads), up to 3 GB with the full legacy bank on 14 threads |
 
-Python measurements of this module (`crates/pp_hj_py/tests/test_performance.py`): a
-10,000-point HEFT + top batch takes 23.2 core-us per point on one thread
-(0.23 s) and 3.3 us of wall time per point on 8 threads; a 200-point EW batch
-(`|EW|^2` and `2Re(EW HEFT*)`, shipped bank, default target) 0.26 core-s per point and
-6.8 s of wall time on 8 threads, after the 7.5 s set-up.
+Python measurements of this module (`crates/pp_hj_py/tests/test_performance.py`, two
+runs at load averages of 150 and 290): a 10,000-point HEFT + top batch takes 21-23
+core-us per point on one thread and 3.3-5.2 us of wall time per point on 8 threads
+(peak memory 42-54 MB); a 200-point EW batch (`|EW|^2` and `2Re(EW HEFT*)`, shipped
+bank, default target, points between 200 GeV and 2 TeV) takes 0.26-0.31 core-s per point
+and 6.8-8.2 s of wall time on 8 threads (peak memory 0.39-0.44 GB), after a set-up of
+7.5-9.3 s.
 
 Validation against the old code (all tests are in the repository):
 

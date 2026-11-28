@@ -152,7 +152,8 @@ class Calculator:
         ``detailed=True`` a dict with ``values``, ``errors`` (absolute bounds),
         ``relative_errors``, ``met`` (each ``{term: array}``), ``point_met``,
         ``failures``, ``names``, ``precision_target`` and ``rerequested_points``.
-        Without ``detailed`` a point at which a provider fails raises PpHjError.
+        Without ``detailed`` a point at which a provider fails raises (CacheError,
+        AccuracyError, ... naming the point); with it the failure is reported per point.
         """
     def form_factors(
         self,

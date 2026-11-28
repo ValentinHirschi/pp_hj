@@ -576,19 +576,19 @@ impl PyCalculator {
         )?;
         // Releasing the GIL keeps the evaluation on this thread, which an unlicensed
         // Symbolica requires for the electroweak engine.
-        let evaluation = py
-            .detach(|| calculator.evaluate_detailed(&quantities, &points, coupling.get(), helicity))
-            .py_err()?;
         let result = PyDict::new(py);
         if !detailed {
-            if let Some(message) = evaluation.failures.iter().flatten().next() {
-                return Err(PpHjError::new_err(message.clone()));
-            }
-            for (key, values) in keys.iter().zip(evaluation.values) {
+            let values = py
+                .detach(|| calculator.evaluate(&quantities, &points, coupling.get(), helicity))
+                .py_err()?;
+            for (key, values) in keys.iter().zip(values) {
                 result.set_item(key, array(py, values))?;
             }
             return Ok(result);
         }
+        let evaluation = py
+            .detach(|| calculator.evaluate_detailed(&quantities, &points, coupling.get(), helicity))
+            .py_err()?;
         let values = PyDict::new(py);
         let errors = PyDict::new(py);
         let relative = PyDict::new(py);

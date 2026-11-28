@@ -50,7 +50,7 @@
 //! every calculator): a second process aborts with a notice. [`licence_status`] reports
 //! the state.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -1348,12 +1348,4 @@ pub fn bank_counts(
         stats.by_verified_digits.clone(),
         by_b,
     )
-}
-
-/// The contributions a set of quantities needs.
-pub fn contributions_of(quantities: &[NamedTerm]) -> BTreeSet<Contribution> {
-    quantities
-        .iter()
-        .flat_map(NamedTerm::contributions)
-        .collect()
 }
