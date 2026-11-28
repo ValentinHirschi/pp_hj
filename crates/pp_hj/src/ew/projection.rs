@@ -52,7 +52,8 @@
 //! the cache.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -216,8 +217,9 @@ pub struct Projection {
     masters: Vec<MasterUse>,
     roots: Vec<CoefficientRoot>,
     template: ExpressionEvaluator<Complex<Rational>>,
-    binary64: Mutex<Vec<ExpressionEvaluator<Complex<f64>>>>,
-    double: Mutex<Vec<ExpressionEvaluator<Complex<DoubleFloat>>>>,
+    binary64: Pool<ExpressionEvaluator<Complex<f64>>>,
+    double: Pool<ExpressionEvaluator<Complex<DoubleFloat>>>,
+    evaluator_limit: AtomicUsize,
     multiple: Mutex<Vec<(u32, ExpressionEvaluator<Complex<Float>>)>>,
     build_time: Duration,
     operations: usize,
@@ -418,29 +420,84 @@ pub fn check_first_nonplanar_crossing_unused() -> Result<()> {
     Ok(())
 }
 
+/// Evaluators of one arithmetic, created on demand up to a limit. Each holds its own
+/// copy of the 314k instructions (about 25 MB) and its stack, so their number, not the
+/// number of threads, sets the projection's memory; a projection that finds none idle
+/// and the limit reached waits for one.
+struct Pool<E> {
+    state: Mutex<PoolState<E>>,
+    returned: Condvar,
+}
+
+struct PoolState<E> {
+    idle: Vec<E>,
+    created: usize,
+}
+
+impl<E> Pool<E> {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(PoolState {
+                idle: Vec::new(),
+                created: 0,
+            }),
+            returned: Condvar::new(),
+        }
+    }
+
+    fn created(&self) -> usize {
+        self.state.lock().map_or(0, |state| state.created)
+    }
+
+    fn take(&self, limit: usize, make: impl FnOnce() -> E) -> Pooled<'_, E> {
+        let evaluator = match self.state.lock() {
+            Ok(mut state) => loop {
+                if let Some(evaluator) = state.idle.pop() {
+                    break Some(evaluator);
+                }
+                if state.created < limit.max(1) {
+                    state.created += 1;
+                    break None;
+                }
+                state = match self.returned.wait(state) {
+                    Ok(state) => state,
+                    Err(_) => break None,
+                };
+            },
+            Err(_) => None,
+        };
+        Pooled {
+            pool: self,
+            evaluator: Some(evaluator.unwrap_or_else(make)),
+        }
+    }
+}
+
 /// A borrowed evaluator that returns to its pool when dropped.
 struct Pooled<'a, E> {
-    pool: &'a Mutex<Vec<E>>,
+    pool: &'a Pool<E>,
     evaluator: Option<E>,
+}
+
+impl<E> Pooled<'_, E> {
+    fn get(&mut self) -> &mut E {
+        self.evaluator.as_mut().expect("present until dropped")
+    }
 }
 
 impl<E> Drop for Pooled<'_, E> {
     fn drop(&mut self) {
         if let Some(evaluator) = self.evaluator.take()
-            && let Ok(mut pool) = self.pool.lock()
+            && let Ok(mut state) = self.pool.state.lock()
         {
-            pool.push(evaluator);
+            state.idle.push(evaluator);
+            self.pool.returned.notify_one();
         }
     }
 }
 
-fn take<'a, E>(pool: &'a Mutex<Vec<E>>, make: impl FnOnce() -> E) -> Pooled<'a, E> {
-    let existing = pool.lock().ok().and_then(|mut p| p.pop());
-    Pooled {
-        pool,
-        evaluator: Some(existing.unwrap_or_else(make)),
-    }
-}
+/// Default of [`Projection::set_evaluator_limit`].
+pub const DEFAULT_EVALUATOR_LIMIT: usize = 6;
 
 fn magnitude_dd(value: &Complex<DoubleFloat>) -> f64 {
     value.re.to_f64().hypot(value.im.to_f64())
@@ -652,8 +709,9 @@ impl Projection {
             masters,
             roots,
             template,
-            binary64: Mutex::new(Vec::new()),
-            double: Mutex::new(Vec::new()),
+            binary64: Pool::new(),
+            double: Pool::new(),
+            evaluator_limit: AtomicUsize::new(DEFAULT_EVALUATOR_LIMIT),
             multiple: Mutex::new(Vec::new()),
             build_time: watch.elapsed(),
             operations,
@@ -664,6 +722,24 @@ impl Projection {
     /// Where the compiled evaluator came from (built or loaded from the cache).
     pub fn origin(&self) -> &EvaluatorOrigin {
         &self.origin
+    }
+
+    /// Largest number of double-double (and, separately, binary64) evaluators the
+    /// projection creates, default [`DEFAULT_EVALUATOR_LIMIT`]. Each holds about 30 MB;
+    /// projections beyond the limit wait for an idle one. A projection takes about a
+    /// quarter of a point's time, so with 16 threads about 4 run at once on average.
+    pub fn set_evaluator_limit(&self, limit: usize) {
+        self.evaluator_limit.store(limit.max(1), Ordering::Relaxed);
+    }
+
+    /// The limit of [`Projection::set_evaluator_limit`].
+    pub fn evaluator_limit(&self) -> usize {
+        self.evaluator_limit.load(Ordering::Relaxed)
+    }
+
+    /// Evaluators created so far: `(double-double, binary64)`.
+    pub fn evaluators_created(&self) -> (usize, usize) {
+        (self.double.created(), self.binary64.created())
     }
 
     /// Number of coefficients.
@@ -765,22 +841,15 @@ impl Projection {
         let n = self.weights.len();
         let mut double = vec![Complex::new(zero_dd, zero_dd); n];
         let mut binary = vec![Complex::new(0.0, 0.0); n];
-        {
-            let mut evaluator = take(&self.double, || self.make_double());
-            evaluator
-                .evaluator
-                .as_mut()
-                .expect("present until dropped")
-                .evaluate(&params, &mut double);
-        }
-        {
-            let mut evaluator = take(&self.binary64, || self.make_binary64());
-            evaluator
-                .evaluator
-                .as_mut()
-                .expect("present until dropped")
-                .evaluate(&params64, &mut binary);
-        }
+        let limit = self.evaluator_limit.load(Ordering::Relaxed);
+        self.double
+            .take(limit, || self.make_double())
+            .get()
+            .evaluate(&params, &mut double);
+        self.binary64
+            .take(limit, || self.make_binary64())
+            .get()
+            .evaluate(&params64, &mut binary);
         (double, binary)
     }
 
