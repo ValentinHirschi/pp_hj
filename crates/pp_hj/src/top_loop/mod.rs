@@ -53,16 +53,48 @@
 //!
 //! These are added up per form factor and converted into a relative error of the amplitude
 //! in the norm induced by the Gram matrix of the tensor structures, i.e. half the relative
-//! error of the helicity-summed squared matrix element. If the result exceeds the tolerance
-//! of the evaluator ([`Options::tolerance`], `1e-10` by default) the point is evaluated
-//! again in double-double arithmetic and then with MPFR at 256, 512, ... bits; a point that
-//! no allowed precision brings below the tolerance is an [`Error::Accuracy`], never a
-//! silently inaccurate number. The returned [`Evaluation`] names the arithmetic used.
+//! error of the helicity-summed squared matrix element. The rounding of a coefficient is
+//! counted per coefficient from the generated table (powers, monomial sums, denominator,
+//! products and the accumulation over the terms of a form factor). If the result exceeds
+//! the tolerance of the evaluator ([`Options::tolerance`], `1e-10` by default) the point is
+//! evaluated again in double-double arithmetic and then with MPFR at 256, 512, ... bits
+//! (the last step clamped to [`Options::max_bits`]); the result is never a silently
+//! inaccurate number. The returned [`Evaluation`] names the arithmetic used.
 //!
 //! The norm weighs each form factor with the length of its tensor structure. A form factor
 //! whose structure is suppressed at a point (`F2` and `F3` in the soft limit, `F3` for
 //! `t -> 0`, `F2` for `u -> 0`) is thus known as well as the amplitude needs it, and its own
-//! relative error can exceed the bound; lower the tolerance if single form factors matter.
+//! relative error can exceed the bound by many orders of magnitude. Only Gram-consistent
+//! contractions inherit the bound: the helicity-summed squared matrix element, the helicity
+//! amplitudes, interferences through the Cauchy-Schwarz inequality, i.e. everything
+//! [`crate::matrix_element`] computes. [`Evaluation::form_factor_errors`] bounds each form
+//! factor separately, for consumers that use single form factors.
+//!
+//! Values computed in double-double or MPFR arithmetic are returned in binary64; the
+//! rounding of the four components is part of both bounds, so estimates do not fall below
+//! about `1e-16` times the condition of the tensor decomposition at the point.
+//!
+//! [`TopLoop::evaluate`] reports a point that no allowed precision brings below the
+//! tolerance as [`Error::Accuracy`]; [`TopLoop::evaluate_with`] (and the provider) return
+//! the best evaluation with its larger estimate instead. The MPFR precision is limited to
+//! [`MAX_MULTI_BITS`]. Input whose invariants, `mt^3` or normalisation are not finite
+//! non-zero binary64 numbers in units of `mt^2` is [`Error::InvalidInput`]; a kernel that
+//! rejects finite physical input is an accuracy failure of that arithmetic, and the next
+//! precision is tried.
+//!
+//! # Provider
+//!
+//! [`TopLoopProvider`] serves [`Contribution::TopLoop`](crate::Contribution) to
+//! [`crate::matrix_element::MatrixElement`], which registers it by default, with the top
+//! mass of the parameters, the per-point tolerance of the precision control and the
+//! cancellation-free input [`Point::MassAndTransfers`].
+//!
+//! # Build
+//!
+//! OneLoopMaster enables Symbolica's GMP integers and MPFR floats unconditionally, so this
+//! module (and with it the crate, whose matrix element registers the top loop by default)
+//! needs them whether or not the `native` feature is selected: `native` is effectively
+//! mandatory.
 //!
 //! The binary64 and double-double bounds are empirical, not theorems: on 120000 random
 //! points and on the 29175 real-emission points of the old plugin's NLO runs the largest
@@ -361,6 +393,9 @@ struct Core<T: Carrier> {
     relative_error: f64,
     /// Estimated bounds on the absolute errors of `values`.
     bounds: [f64; 4],
+    /// Relative error in the Gram norm that rounding every component of the values to
+    /// binary64 causes: `2^-53 sum_i |F_i| sqrt(G_ii) / ||A||`.
+    narrowing: f64,
 }
 
 /// Form factors in the working precision with their error bounds.
@@ -368,7 +403,13 @@ struct Bounded<T: Carrier> {
     form_factors: FormFactors<T>,
     relative_error: f64,
     form_factor_errors: [f64; 4],
+    /// See [`Core::narrowing`]; added when the values are returned in binary64.
+    narrowing: f64,
 }
+
+/// Rounded operations of the normalisation `1/(16 pi^2 mt^3)` and of its product with a
+/// form factor, a common relative error of all four.
+const NORMALISATION_ROUNDINGS: f64 = 8.0;
 
 /// Running powers `x^0..x^MAX_DEGREE`.
 fn powers<T: Carrier>(x: &T) -> [T; MAX_DEGREE + 1] {
@@ -479,18 +520,23 @@ fn core<T: Carrier>(scalars: &mut Scalars<T>, b: &T, tt: &T, uu: &T) -> Result<C
         std::array::from_fn(|i| Complex::new(values[i].re.to_f64(), values[i].im.to_f64()));
     let norm2 = gram_contraction(&approximate, s, t, u);
     // Triangle inequality in the Gram norm, in which `T_i` has length `sqrt(G_ii)`.
-    let weighted: f64 = (0..4).map(|i| bounds[i] * g[i][i].abs().sqrt()).sum();
-    let relative_error = if weighted == 0.0 {
-        0.0
-    } else if norm2 > 0.0 && norm2.is_finite() && weighted.is_finite() {
-        weighted / norm2.sqrt()
-    } else {
-        f64::INFINITY
+    let in_gram_norm = |absolute: [f64; 4]| {
+        let weighted: f64 = (0..4).map(|i| absolute[i] * g[i][i].abs().sqrt()).sum();
+        if weighted == 0.0 {
+            0.0
+        } else if norm2 > 0.0 && norm2.is_finite() && weighted.is_finite() {
+            weighted / norm2.sqrt()
+        } else {
+            f64::INFINITY
+        }
     };
+    let relative_error = in_gram_norm(bounds);
+    let narrowing = in_gram_norm(approximate.map(|z| f64::EPSILON / 2.0 * z.re.hypot(z.im)));
     Ok(Core {
         values,
         relative_error,
         bounds,
+        narrowing,
     })
 }
 
@@ -528,12 +574,17 @@ fn evaluate_in<T: Carrier>(scalars: &mut Scalars<T>, point: &Point, mt: f64) -> 
         values,
         relative_error,
         bounds,
+        narrowing,
     } = core(scalars, &b, &tt, &uu)?;
     // Rounding of the scaled invariants themselves.
     let unit = T::unit_roundoff(bits);
     let (bf, sf) = (b.to_f64(), (b.clone() + &tt + &uu).to_f64());
     let input_error = unit
-        * (cancellation + 4.0 + threshold_sensitivity(sf, unit) + threshold_sensitivity(bf, unit));
+        * (cancellation
+            + 4.0
+            + NORMALISATION_ROUNDINGS
+            + threshold_sensitivity(sf, unit)
+            + threshold_sensitivity(bf, unit));
     let zero = scalars.zero();
     let pi = zero.pi();
     let normalisation = zero.one() / &(zero.from_i64(16) * &pi * &pi * &mt2 * &mt);
@@ -547,6 +598,7 @@ fn evaluate_in<T: Carrier>(scalars: &mut Scalars<T>, point: &Point, mt: f64) -> 
         form_factors: FormFactors { values },
         relative_error: relative_error + input_error,
         form_factor_errors,
+        narrowing,
     })
 }
 
@@ -804,15 +856,28 @@ impl TopLoop {
     /// One attempt at the given precision: the binary64 value of the form factors and the
     /// error estimates.
     fn attempt(&mut self, point: &Point, mt: f64, precision: Precision) -> Result<Evaluation> {
+        // Values of a wider arithmetic are rounded to binary64 on the way out: one rounding
+        // per component, added to both bounds.
         fn narrow<T: Carrier>(bounded: Bounded<T>, precision: Precision) -> Evaluation {
             let values = bounded
                 .form_factors
                 .values
                 .map(|z| Complex::new(z.re.to_f64(), z.im.to_f64()));
+            let (relative_error, form_factor_errors) = if precision == Precision::Double {
+                (bounded.relative_error, bounded.form_factor_errors)
+            } else {
+                (
+                    bounded.relative_error + bounded.narrowing,
+                    std::array::from_fn(|i| {
+                        bounded.form_factor_errors[i]
+                            + f64::EPSILON / 2.0 * values[i].re.hypot(values[i].im)
+                    }),
+                )
+            };
             Evaluation {
                 form_factors: FormFactors { values },
-                relative_error: bounded.relative_error,
-                form_factor_errors: bounded.form_factor_errors,
+                relative_error,
+                form_factor_errors,
                 precision,
             }
         }

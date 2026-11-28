@@ -340,7 +340,14 @@ fn rescue_at_higher_precision() {
             Complex::new(mp.values[i].re.to_f64(), mp.values[i].im.to_f64())
         });
         assert_eq!(mp, exact.form_factors.values);
-        assert_eq!(mp_error, exact.relative_error);
+        // The binary64 result also carries the rounding of its four components to binary64
+        // (about 1e-16 times the condition of the decomposition), which the MPFR values
+        // returned by evaluate_multi do not have.
+        assert!(
+            exact.relative_error >= mp_error && exact.relative_error <= mp_error + 1e-13,
+            "{} vs {mp_error}",
+            exact.relative_error
+        );
         assert!(
             gram_distance(&dd, &mp, &k) <= dd_error.max(1e-15),
             "s = {s}, t = {t}: double-double off"

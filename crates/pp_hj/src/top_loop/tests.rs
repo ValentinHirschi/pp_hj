@@ -618,3 +618,123 @@ fn scan_scalar_functions() {
     }
     println!("wrote {} rows to {path}", rows.len());
 }
+
+/// The rounding counts of the coefficients are derived from the generated table (verifier
+/// defect: the former constant 32 was not a worst-case count) and they bound the rounding
+/// of `combine` itself: with the same binary64 function values and no function error, the
+/// binary64 result stays within its bound of the 300-bit result, on random points.
+#[test]
+fn coefficient_rounding_counts_follow_the_table_and_bound_the_rounding() {
+    use super::integrals::Functions;
+    use super::{COEFFICIENT_ROUNDINGS, COEFFICIENTS, MONOMIALS};
+    let counts: &[f64] = &COEFFICIENT_ROUNDINGS;
+    assert_eq!(counts.len(), COEFFICIENTS.len());
+    let largest_sum = COEFFICIENTS
+        .iter()
+        .map(|c| c.monomials.1 - c.monomials.0)
+        .max()
+        .unwrap();
+    let (low, high) = counts
+        .iter()
+        .fold((f64::INFINITY, 0f64), |(l, h), &c| (l.min(c), h.max(c)));
+    println!(
+        "coefficient rounding counts: {low} to {high} unit roundoffs; largest numerator {largest_sum} monomials of {}",
+        MONOMIALS.len()
+    );
+    // Each count includes at least the products of a monomial, the division and the
+    // accumulation over the terms of its form factor.
+    assert!(low >= 8.0 && high > 32.0 && high < 150.0, "{low} .. {high}");
+
+    let mut worst = 0f64;
+    for n in 0..400u64 {
+        let (b, tt, uu) = random_point(11 * n + 5);
+        // Arbitrary O(1) complex function values, the same in both arithmetics.
+        let value = |k: usize| {
+            let x = ((n as f64 + 1.0) * (k as f64 + 0.5)).sin();
+            let y = ((n as f64 + 2.0) * (k as f64 + 1.5)).cos();
+            (x, y)
+        };
+        let double = Functions::<f64> {
+            values: std::array::from_fn(|k| {
+                let (x, y) = value(k);
+                Complex::new(x, y)
+            }),
+            errors: [0.0; 14],
+        };
+        let multi = Functions::<Float> {
+            values: std::array::from_fn(|k| {
+                let (x, y) = value(k);
+                Complex::new(Float::with_val(300, x), Float::with_val(300, y))
+            }),
+            errors: [0.0; 14],
+        };
+        let (low, bounds) = combine(&double, &b, &tt, &uu, f64::EPSILON / 2.0);
+        let lift = |x: f64| Float::with_val(300, x);
+        let (high, _) = combine(&multi, &lift(b), &lift(tt), &lift(uu), 0.0);
+        for i in 0..4 {
+            let dre = (Float::with_val(300, low[i].re) - &high[i].re).to_f64();
+            let dim = (Float::with_val(300, low[i].im) - &high[i].im).to_f64();
+            let error = dre.hypot(dim);
+            if error > 0.0 {
+                worst = worst.max(error / bounds[i]);
+            }
+            assert!(
+                error <= bounds[i],
+                "point {n}, F{}: rounding {error:e} above the bound {:e}",
+                i + 1,
+                bounds[i]
+            );
+        }
+    }
+    println!("coefficient rounding: largest error / bound {worst:.3e}");
+}
+
+/// The escalation clamps its last step to `max_bits` and follows double-double with MPFR
+/// whenever `max_bits` allows any (verifier defect: start 300 / max 1024 stopped at 600,
+/// and `max_bits < 256` never reached MPFR).
+#[test]
+fn escalation_clamps_to_the_largest_precision() {
+    use super::{Options, Precision, TopLoop};
+    let sequence = |options: Options| {
+        let evaluator = TopLoop::with_options(options).unwrap();
+        let mut steps = vec![options.start];
+        while let Some(next) = evaluator.next_precision(*steps.last().unwrap()) {
+            steps.push(next);
+        }
+        steps
+    };
+    use Precision::{Double, DoubleDouble, Multi};
+    assert_eq!(
+        sequence(Options::default()),
+        vec![Double, DoubleDouble, Multi(256), Multi(512), Multi(1024)]
+    );
+    assert_eq!(
+        sequence(Options {
+            start: Multi(300),
+            ..Options::default()
+        }),
+        vec![Multi(300), Multi(600), Multi(1024)]
+    );
+    assert_eq!(
+        sequence(Options {
+            max_bits: 128,
+            ..Options::default()
+        }),
+        vec![Double, DoubleDouble, Multi(128)]
+    );
+    assert_eq!(
+        sequence(Options {
+            max_bits: 32,
+            ..Options::default()
+        }),
+        vec![Double, DoubleDouble]
+    );
+    assert_eq!(
+        sequence(Options {
+            max_bits: 4096,
+            start: Multi(3000),
+            ..Options::default()
+        }),
+        vec![Multi(3000), Multi(4096)]
+    );
+}

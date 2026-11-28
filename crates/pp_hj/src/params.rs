@@ -403,6 +403,17 @@ fn convert<T: Scalar>(value: &Float, representative: &T) -> T {
 
 /// The Standard Model parameters of one run: exact inputs, binary64 derived values and
 /// the coupling prefactors of the four contributions.
+///
+/// # Threads and the Symbolica licence
+///
+/// Construction ([`Parameters::new`], [`Parameters::default`],
+/// [`Parameters::legacy_param_card`]) and the higher-precision accessors
+/// ([`Parameters::values_at`], [`Parameters::prefactor_at`], ...) evaluate symbolic model
+/// expressions with Symbolica. Without a licence (`SYMBOLICA_LICENSE`) Symbolica allows a
+/// single thread to do so and aborts the process when a second thread tries: build the
+/// parameters on the first thread that uses Symbolica (for example once at start-up) and
+/// clone them. The binary64 accessors and everything [`crate::matrix_element`] evaluates
+/// use no symbolic kernel and are safe on any thread without a licence.
 #[derive(Clone, Debug)]
 pub struct Parameters {
     inputs: SmInputs,
