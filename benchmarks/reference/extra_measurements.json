@@ -1,0 +1,450 @@
+{
+ "schema": "pp_hj.old_code_extra.v1",
+ "comparisons": {
+  "preload": {
+   "runs": {
+    "per_request": "ab_nopreload",
+    "once": "ab_preload"
+   },
+   "n_common_ok": 32,
+   "per_request_s": {
+    "n": 32,
+    "median": 15.161615,
+    "mean": 15.94600240625,
+    "p10": 12.7092408,
+    "p90": 22.088204600000005,
+    "min": 10.984808,
+    "max": 26.417809
+   },
+   "once_s": {
+    "n": 32,
+    "median": 14.9164745,
+    "mean": 15.7755086875,
+    "p10": 12.564438599999999,
+    "p90": 21.867676500000005,
+    "min": 10.5964,
+    "max": 26.723994
+   },
+   "per_request_minus_once_s": {
+    "n": 32,
+    "median": 0.1637044999999997,
+    "mean": 0.17049371875000013,
+    "p10": -0.6780876999999993,
+    "p90": 1.0166495000000018,
+    "min": -0.8412489999999995,
+    "max": 1.5637640000000008
+   },
+   "sum_ratio": 1.010807494206833,
+   "n_identical_printed_digits": 32,
+   "max_relative_difference_of_values": 0.0,
+   "max_difference_relative_to_largest_value": 0.0,
+   "note": "same points, same kernel layout; per_request is the original fifo behaviour of re-reading the differential-equation data, the grid index and FFlist.mx for every request"
+  },
+  "clear_cache": {
+   "bulk_per_clearcache": {
+    "runs": {
+     "as_is": "mc200_per",
+     "cleared": "bulk_per_clearcache"
+    },
+    "n_common_ok": 160,
+    "as_is_s": {
+     "n": 160,
+     "median": 15.410043,
+     "mean": 19.95032419375,
+     "p10": 12.3014211,
+     "p90": 25.8379768,
+     "min": 10.148065,
+     "max": 120.344883
+    },
+    "cleared_s": {
+     "n": 160,
+     "median": 14.2748665,
+     "mean": 18.384616793750002,
+     "p10": 11.3481325,
+     "p90": 26.6425282,
+     "min": 9.820751,
+     "max": 110.452171
+    },
+    "as_is_minus_cleared_s": {
+     "n": 160,
+     "median": 1.146858,
+     "mean": 1.5657074,
+     "p10": 0.22138639999999887,
+     "p90": 3.065559999999999,
+     "min": -3.128062,
+     "max": 13.826807000000002
+    },
+    "sum_ratio": 1.0851639943092137,
+    "n_identical_printed_digits": 160,
+    "max_relative_difference_of_values": 0.0,
+    "max_difference_relative_to_largest_value": 0.0,
+    "memory_as_is": {
+     "mem_in_use_after_request_mb": {
+      "n": 160,
+      "median": 3251.271083831787,
+      "mean": 3236.6906123161316,
+      "p10": 2641.7588272094727,
+      "p90": 3818.5382537841797,
+      "min": 2528.461570739746,
+      "max": 4107.21639251709
+     },
+     "vm_hwm_mb": {
+      "n": 160,
+      "median": 3165.1875,
+      "mean": 3131.8726318359377,
+      "p10": 2449.604296875,
+      "p90": 3940.48984375,
+      "min": 2253.671875,
+      "max": 4227.08203125
+     }
+    },
+    "memory_cleared": {
+     "mem_in_use_after_request_mb": {
+      "n": 160,
+      "median": 249.7638168334961,
+      "mean": 255.44830665588378,
+      "p10": 242.99508895874024,
+      "p90": 264.9464431762695,
+      "min": 238.5495376586914,
+      "max": 380.01414489746094
+     },
+     "vm_hwm_mb": {
+      "n": 160,
+      "median": 358.19140625,
+      "mean": 381.0588623046875,
+      "p10": 352.19140625,
+      "p90": 460.1328125,
+      "min": 346.21875,
+      "max": 501.99609375
+     }
+    },
+    "growth_per_request_as_is_mb": {
+     "n": 392,
+     "median": 23.0611572265625,
+     "mean": 63.42605596659135,
+     "p10": 11.638229370117188,
+     "p90": 149.29215469360355,
+     "min": 6.521392822265625,
+     "max": 598.3940887451172
+    },
+    "growth_per_request_cleared_mb": {
+     "n": 152,
+     "median": 0.4886322021484375,
+     "mean": 0.7040362609060187,
+     "p10": -7.011764526367187,
+     "p90": 7.972322845458992,
+     "min": -111.54635620117188,
+     "max": 123.22911834716797
+    },
+    "time_ratio_as_is_over_cleared_by_memory_in_use": [
+     {
+      "memory_in_use_gb_from": 2,
+      "memory_in_use_gb_to": 3,
+      "n": 61,
+      "median_ratio": 1.0575855382419264
+     },
+     {
+      "memory_in_use_gb_from": 3,
+      "memory_in_use_gb_to": 4,
+      "n": 98,
+      "median_ratio": 1.0984781143669164
+     },
+     {
+      "memory_in_use_gb_from": 4,
+      "memory_in_use_gb_to": 5,
+      "n": 1,
+      "median_ratio": 1.1847633883781195
+     }
+    ],
+    "channels": [
+     "W",
+     "Z"
+    ],
+    "note": "as_is: the kernel is left as the old code leaves it, so later requests are served by a kernel that has grown; cleared: ClearSystemCache[] after each request"
+   },
+   "mc200_top_per": {
+    "runs": {
+     "as_is": "mc200_top_per_asis",
+     "cleared": "mc200_top_per"
+    },
+    "n_common_ok": 68,
+    "as_is_s": {
+     "n": 68,
+     "median": 20.4420905,
+     "mean": 63.501484205882356,
+     "p10": 3.214799,
+     "p90": 161.937366,
+     "min": 2.328065,
+     "max": 203.222844
+    },
+    "cleared_s": {
+     "n": 68,
+     "median": 19.595126999999998,
+     "mean": 46.82677832352941,
+     "p10": 3.2424109000000003,
+     "p90": 105.19758290000003,
+     "min": 2.22997,
+     "max": 135.68933
+    },
+    "as_is_minus_cleared_s": {
+     "n": 68,
+     "median": 0.8055090000000007,
+     "mean": 16.67470588235294,
+     "p10": 0.03911040000000039,
+     "p90": 55.984746,
+     "min": -0.31613300000000066,
+     "max": 69.85871799999998
+    },
+    "sum_ratio": 1.3560933824476726,
+    "n_identical_printed_digits": 68,
+    "max_relative_difference_of_values": 0.0,
+    "max_difference_relative_to_largest_value": 0.0,
+    "memory_as_is": {
+     "mem_in_use_after_request_mb": {
+      "n": 68,
+      "median": 550.9879684448242,
+      "mean": 1119.9139706106746,
+      "p10": 345.3572944641113,
+      "p90": 2629.826285552979,
+      "min": 204.47176361083984,
+      "max": 3124.21248626709
+     },
+     "vm_hwm_mb": {
+      "n": 68,
+      "median": 660.158203125,
+      "mean": 1238.0961052389705,
+      "p10": 442.03046875,
+      "p90": 2762.680078125,
+      "min": 294.1953125,
+      "max": 3253.90234375
+     }
+    },
+    "memory_cleared": {
+     "mem_in_use_after_request_mb": {
+      "n": 68,
+      "median": 324.30656814575195,
+      "mean": 519.5818672180176,
+      "p10": 202.56985473632812,
+      "p90": 930.5626121520996,
+      "min": 191.30662536621094,
+      "max": 1109.2155380249023
+     },
+     "vm_hwm_mb": {
+      "n": 68,
+      "median": 448.564453125,
+      "mean": 702.0596852022059,
+      "p10": 414.547265625,
+      "p90": 1187.9484375000002,
+      "min": 293.99609375,
+      "max": 1222.01171875
+     }
+    },
+    "growth_per_request_as_is_mb": {
+     "n": 60,
+     "median": 139.98103713989258,
+     "mean": 344.7558636983236,
+     "p10": 7.582437896728516,
+     "p90": 754.3193031311035,
+     "min": 4.467628479003906,
+     "max": 896.3618698120117
+    },
+    "growth_per_request_cleared_mb": {
+     "n": 192,
+     "median": -15.844383239746094,
+     "mean": 8.651052117347717,
+     "p10": -178.14267425537108,
+     "p90": 190.7906616210938,
+     "min": -366.28712463378906,
+     "max": 864.2460861206055
+    },
+    "time_ratio_as_is_over_cleared_by_memory_in_use": [
+     {
+      "memory_in_use_gb_from": 0,
+      "memory_in_use_gb_to": 1,
+      "n": 40,
+      "median_ratio": 1.0339800294417612
+     },
+     {
+      "memory_in_use_gb_from": 1,
+      "memory_in_use_gb_to": 2,
+      "n": 16,
+      "median_ratio": 1.2461928123588177
+     },
+     {
+      "memory_in_use_gb_from": 2,
+      "memory_in_use_gb_to": 3,
+      "n": 10,
+      "median_ratio": 1.5973948614273112
+     },
+     {
+      "memory_in_use_gb_from": 3,
+      "memory_in_use_gb_to": 4,
+      "n": 2,
+      "median_ratio": 1.7212964457924396
+     }
+    ],
+    "channels": [
+     "top"
+    ],
+    "note": "as_is: the kernel is left as the old code leaves it, so later requests are served by a kernel that has grown; cleared: ClearSystemCache[] after each request"
+   }
+  },
+  "hj1l_grow": {
+   "runs": {
+    "reset": "mc200_top_sys",
+    "grow": "mc200_top_sys_grow"
+   },
+   "n_common_ok": 200,
+   "reset_s": {
+    "n": 200,
+    "median": 63.05124400719069,
+    "mean": 60.21388298933394,
+    "p10": 12.411313543841244,
+    "p90": 106.13427863190881,
+    "min": 7.821870324201882,
+    "max": 150.3738590986468
+   },
+   "grow_s": {
+    "n": 200,
+    "median": 20.57816670113243,
+    "mean": 24.052106917847414,
+    "p10": 8.290876164427027,
+    "p90": 38.65830729161387,
+    "min": 6.873464308679104,
+    "max": 125.41831558104604
+   },
+   "reset_minus_grow_s": {
+    "n": 200,
+    "median": 37.60376625158824,
+    "mean": 36.16177607148653,
+    "p10": 1.2337195253930986,
+    "p90": 68.96657306849954,
+    "min": -8.930674977134913,
+    "max": 119.34751545870677
+   },
+   "sum_ratio": 2.503476439506984,
+   "n_identical_printed_digits": 63,
+   "max_relative_difference_of_values": 1.6473861267394803,
+   "max_difference_relative_to_largest_value": 4.904649278618685e-13,
+   "note": "one-loop script, system-call mode; reset: the grid is restored before each call (reference values); grow: every evaluated point stays in the worker's copy of the grid, as in the old production, so later calls start from nearer points and the result depends on the order of the calls"
+  },
+  "syscall_overhead": {
+   "mc200_sys": {
+    "runs": {
+     "syscall_script": "mc200_sys",
+     "persistent": "mc200_per"
+    },
+    "n_common_ok": 343,
+    "syscall_script_s": {
+     "n": 343,
+     "median": 22.850954,
+     "mean": 58.41791608746355,
+     "p10": 16.678734600000002,
+     "p90": 135.5530286,
+     "min": 14.144971,
+     "max": 415.217331
+    },
+    "persistent_s": {
+     "n": 343,
+     "median": 18.821843,
+     "mean": 55.56689838483965,
+     "p10": 13.066935599999999,
+     "p90": 135.320799,
+     "min": 9.978434,
+     "max": 407.880577
+    },
+    "syscall_script_minus_persistent_s": {
+     "n": 343,
+     "median": 3.553555000000001,
+     "mean": 2.8510177026239063,
+     "p10": -0.7555311999999901,
+     "p90": 5.470384000000002,
+     "min": -16.499062000000038,
+     "max": 17.532583000000017
+    },
+    "sum_ratio": 1.051307843077341,
+    "n_identical_printed_digits": 343,
+    "max_relative_difference_of_values": 0.0,
+    "max_difference_relative_to_largest_value": 0.0,
+    "n_left_out_slow_kernel_start": 57,
+    "syscall_script_minus_persistent_excluding_first_requests_s": {
+     "n": 343,
+     "median": 3.553555000000001,
+     "mean": 2.8510177026239063,
+     "p10": -0.7555311999999901,
+     "p90": 5.470384000000002,
+     "min": -16.499062000000038,
+     "max": 17.532583000000017
+    },
+    "syscall_kernel_boot_s": {
+     "n": 343,
+     "median": 1.306864,
+     "mean": 1.3334252711370262,
+     "p10": 1.212352,
+     "p90": 1.4812432,
+     "min": 1.150961,
+     "max": 2.973372
+    },
+    "note": "syscall_script is the time of the old script inside the kernel, without the kernel start-up, which is listed separately; evaluations whose kernel start-up exceeded 3.0 s (before the paclet index existed) are left out"
+   },
+   "mc200_top_sys": {
+    "runs": {
+     "syscall_script": "mc200_top_sys",
+     "persistent": "mc200_top_per"
+    },
+    "n_common_ok": 200,
+    "syscall_script_s": {
+     "n": 200,
+     "median": 61.4382035,
+     "mean": 58.56138486,
+     "p10": 10.058307900000003,
+     "p90": 104.5643154,
+     "min": 6.281976,
+     "max": 148.653327
+    },
+    "persistent_s": {
+     "n": 200,
+     "median": 55.760158000000004,
+     "mean": 52.021741865,
+     "p10": 7.059868000000002,
+     "p90": 94.5078456,
+     "min": 2.22997,
+     "max": 135.68933
+    },
+    "syscall_script_minus_persistent_s": {
+     "n": 200,
+     "median": 5.7291590000000046,
+     "mean": 6.539642995,
+     "p10": 3.8875480000000073,
+     "p90": 9.280086799999996,
+     "min": 2.0417889999999996,
+     "max": 21.490358999999998
+    },
+    "sum_ratio": 1.1257098044116018,
+    "n_identical_printed_digits": 200,
+    "max_relative_difference_of_values": 0.0,
+    "max_difference_relative_to_largest_value": 0.0,
+    "n_left_out_slow_kernel_start": 0,
+    "syscall_script_minus_persistent_excluding_first_requests_s": {
+     "n": 192,
+     "median": 5.9717955000000025,
+     "mean": 6.682814625,
+     "p10": 4.1206263,
+     "p90": 9.442645200000001,
+     "min": 3.029241000000006,
+     "max": 21.490358999999998
+    },
+    "syscall_kernel_boot_s": {
+     "n": 200,
+     "median": 1.3033265,
+     "mean": 1.3509728749999999,
+     "p10": 1.2267231,
+     "p90": 1.5119905,
+     "min": 1.14478,
+     "max": 2.83956
+    },
+    "note": "syscall_script is the time of the old script inside the kernel, without the kernel start-up, which is listed separately; evaluations whose kernel start-up exceeded 3.0 s (before the paclet index existed) are left out"
+   }
+  }
+ }
+}

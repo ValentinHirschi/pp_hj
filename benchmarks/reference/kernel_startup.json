@@ -1,0 +1,718 @@
+{
+ "schema": "pp_hj.old_code_kernel_startup.v1",
+ "host": {
+  "hostname": "itphlies",
+  "kernel_release": "6.18.45",
+  "logical_cpus": 384,
+  "cpu_model": "AMD EPYC 9754 128-Core Processor",
+  "loadavg": [
+   174.576171875,
+   166.28466796875,
+   170.2958984375
+  ]
+ },
+ "mathematica_version": "15.0.1 for Linux x86 (64-bit) (July 2, 2026)",
+ "pinned_cpu": {
+  "cpu": 146,
+  "idle_fraction_at_start": 0.965,
+  "hyperthread_siblings": [
+   146
+  ]
+ },
+ "started_utc": "2026-11-28T01:23:58Z",
+ "configurations": {
+  "default_unpinned": {
+   "environment": {
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "OMP_THREAD_LIMIT": null,
+    "KMP_BLOCKTIME": null
+   },
+   "pinned": false,
+   "empty_script": {
+    "runs": [
+     {
+      "wall_s": 2.0044316509738564,
+      "user_s": 1.2831139999999999,
+      "sys_s": 0.263007,
+      "max_rss_kb": 139480,
+      "voluntary_context_switches": 540,
+      "involuntary_context_switches": 793,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 9,
+      "kernel_boot_s": 1.362331,
+      "loadavg": [
+       172.04736328125,
+       165.89794921875,
+       170.14892578125
+      ]
+     },
+     {
+      "wall_s": 1.9434299538843334,
+      "user_s": 1.298679,
+      "sys_s": 0.238333,
+      "max_rss_kb": 145732,
+      "voluntary_context_switches": 490,
+      "involuntary_context_switches": 780,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 9,
+      "kernel_boot_s": 1.305322,
+      "loadavg": [
+       172.04736328125,
+       165.89794921875,
+       170.14892578125
+      ]
+     },
+     {
+      "wall_s": 1.9965800968930125,
+      "user_s": 1.333015,
+      "sys_s": 0.22103099999999998,
+      "max_rss_kb": 136500,
+      "voluntary_context_switches": 492,
+      "involuntary_context_switches": 783,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 9,
+      "kernel_boot_s": 1.328025,
+      "loadavg": [
+       171.48291015625,
+       165.8828125,
+       170.12109375
+      ]
+     },
+     {
+      "wall_s": 1.9159022280946374,
+      "user_s": 1.282645,
+      "sys_s": 0.21695199999999998,
+      "max_rss_kb": 142612,
+      "voluntary_context_switches": 489,
+      "involuntary_context_switches": 779,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 9,
+      "kernel_boot_s": 1.286592,
+      "loadavg": [
+       171.48291015625,
+       165.8828125,
+       170.12109375
+      ]
+     },
+     {
+      "wall_s": 1.7709595109336078,
+      "user_s": 1.2159119999999999,
+      "sys_s": 0.20149699999999998,
+      "max_rss_kb": 145640,
+      "voluntary_context_switches": 486,
+      "involuntary_context_switches": 785,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 9,
+      "kernel_boot_s": 1.213764,
+      "loadavg": [
+       171.48291015625,
+       165.8828125,
+       170.12109375
+      ]
+     }
+    ],
+    "median": {
+     "wall_s": 1.9434299538843334,
+     "user_s": 1.2831139999999999,
+     "sys_s": 0.22103099999999998,
+     "max_rss_kb": 142612,
+     "threads": 9,
+     "kernel_boot_s": 1.305322,
+     "involuntary_context_switches": 783
+    }
+   },
+   "check_sa_W_call": {
+    "wall_s": 34.51813702331856,
+    "user_s": 32.770314,
+    "sys_s": 1.035848,
+    "max_rss_kb": 342120,
+    "voluntary_context_switches": 38834,
+    "involuntary_context_switches": 881,
+    "exit_code": 0,
+    "timed_out": false,
+    "status": "ok",
+    "values": [
+     "1.4975814776786e-14",
+     "8.165537650467662e-15",
+     "-2.0295037707602994e-14",
+     "2.337502335716104e-14",
+     "-6.85770425950888e-14",
+     "-1.6960500322174485e-14",
+     "1.1779994961757748e-14",
+     "-7.28554176367769e-14"
+    ],
+    "reproduces_email": true,
+    "loadavg": [
+     158.54638671875,
+     163.2734375,
+     169.06494140625
+    ],
+    "boot_s": 1.23264,
+    "script_wall_s": 32.654094,
+    "script_cpu_s": 32.324212
+   }
+  },
+  "quiet_unpinned": {
+   "environment": {
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "OMP_THREAD_LIMIT": "1",
+    "KMP_BLOCKTIME": "0"
+   },
+   "pinned": false,
+   "empty_script": {
+    "runs": [
+     {
+      "wall_s": 1.8619603938423097,
+      "user_s": 1.209616,
+      "sys_s": 0.23027999999999998,
+      "max_rss_kb": 136452,
+      "voluntary_context_switches": 485,
+      "involuntary_context_switches": 775,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 9,
+      "kernel_boot_s": 1.239521,
+      "loadavg": [
+       158.54638671875,
+       163.2734375,
+       169.06494140625
+      ]
+     },
+     {
+      "wall_s": 2.0701419906690717,
+      "user_s": 1.334356,
+      "sys_s": 0.228853,
+      "max_rss_kb": 142636,
+      "voluntary_context_switches": 486,
+      "involuntary_context_switches": 780,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 9,
+      "kernel_boot_s": 1.327736,
+      "loadavg": [
+       158.54638671875,
+       163.2734375,
+       169.06494140625
+      ]
+     },
+     {
+      "wall_s": 2.0859388899989426,
+      "user_s": 1.461014,
+      "sys_s": 0.201758,
+      "max_rss_kb": 136468,
+      "voluntary_context_switches": 493,
+      "involuntary_context_switches": 779,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 9,
+      "kernel_boot_s": 1.454516,
+      "loadavg": [
+       158.9833984375,
+       163.28564453125,
+       169.03759765625
+      ]
+     },
+     {
+      "wall_s": 1.9386541470885277,
+      "user_s": 1.225582,
+      "sys_s": 0.213109,
+      "max_rss_kb": 139488,
+      "voluntary_context_switches": 497,
+      "involuntary_context_switches": 781,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 9,
+      "kernel_boot_s": 1.229896,
+      "loadavg": [
+       158.9833984375,
+       163.28564453125,
+       169.03759765625
+      ]
+     },
+     {
+      "wall_s": 1.9731424441561103,
+      "user_s": 1.348361,
+      "sys_s": 0.217471,
+      "max_rss_kb": 139508,
+      "voluntary_context_switches": 483,
+      "involuntary_context_switches": 783,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 9,
+      "kernel_boot_s": 1.353897,
+      "loadavg": [
+       157.703125,
+       162.94873046875,
+       168.8974609375
+      ]
+     }
+    ],
+    "median": {
+     "wall_s": 1.9731424441561103,
+     "user_s": 1.334356,
+     "sys_s": 0.217471,
+     "max_rss_kb": 139488,
+     "threads": 9,
+     "kernel_boot_s": 1.327736,
+     "involuntary_context_switches": 780
+    }
+   },
+   "check_sa_W_call": {
+    "wall_s": 34.53993788175285,
+    "user_s": 32.779912,
+    "sys_s": 1.069799,
+    "max_rss_kb": 329896,
+    "voluntary_context_switches": 39406,
+    "involuntary_context_switches": 872,
+    "exit_code": 0,
+    "timed_out": false,
+    "status": "ok",
+    "values": [
+     "1.4975814776786e-14",
+     "8.165537650467662e-15",
+     "-2.0295037707602994e-14",
+     "2.337502335716104e-14",
+     "-6.85770425950888e-14",
+     "-1.6960500322174485e-14",
+     "1.1779994961757748e-14",
+     "-7.28554176367769e-14"
+    ],
+    "reproduces_email": true,
+    "loadavg": [
+     167.58935546875,
+     164.78466796875,
+     169.28955078125
+    ],
+    "boot_s": 1.164199,
+    "script_wall_s": 32.742431,
+    "script_cpu_s": 32.438739999999996
+   }
+  },
+  "quiet_pinned": {
+   "environment": {
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "OMP_THREAD_LIMIT": "1",
+    "KMP_BLOCKTIME": "0"
+   },
+   "pinned": true,
+   "empty_script": {
+    "runs": [
+     {
+      "wall_s": 1.5679800300858915,
+      "user_s": 1.293711,
+      "sys_s": 0.238611,
+      "max_rss_kb": 148720,
+      "voluntary_context_switches": 124,
+      "involuntary_context_switches": 81,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 9,
+      "kernel_boot_s": 1.342593,
+      "loadavg": [
+       167.58935546875,
+       164.78466796875,
+       169.28955078125
+      ]
+     },
+     {
+      "wall_s": 1.463316759094596,
+      "user_s": 1.22928,
+      "sys_s": 0.20355299999999998,
+      "max_rss_kb": 148768,
+      "voluntary_context_switches": 120,
+      "involuntary_context_switches": 71,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 9,
+      "kernel_boot_s": 1.250176,
+      "loadavg": [
+       167.58935546875,
+       164.78466796875,
+       169.28955078125
+      ]
+     },
+     {
+      "wall_s": 1.4496577540412545,
+      "user_s": 1.230783,
+      "sys_s": 0.18901099999999998,
+      "max_rss_kb": 148792,
+      "voluntary_context_switches": 119,
+      "involuntary_context_switches": 76,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 9,
+      "kernel_boot_s": 1.246921,
+      "loadavg": [
+       169.54443359375,
+       165.23681640625,
+       169.41162109375
+      ]
+     },
+     {
+      "wall_s": 1.4552114480175078,
+      "user_s": 1.21342,
+      "sys_s": 0.211939,
+      "max_rss_kb": 148704,
+      "voluntary_context_switches": 118,
+      "involuntary_context_switches": 70,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 9,
+      "kernel_boot_s": 1.248471,
+      "loadavg": [
+       169.54443359375,
+       165.23681640625,
+       169.41162109375
+      ]
+     },
+     {
+      "wall_s": 1.4317188002169132,
+      "user_s": 1.212388,
+      "sys_s": 0.19047999999999998,
+      "max_rss_kb": 148736,
+      "voluntary_context_switches": 120,
+      "involuntary_context_switches": 77,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 9,
+      "kernel_boot_s": 1.232884,
+      "loadavg": [
+       169.54443359375,
+       165.23681640625,
+       169.41162109375
+      ]
+     }
+    ],
+    "median": {
+     "wall_s": 1.4552114480175078,
+     "user_s": 1.22928,
+     "sys_s": 0.20355299999999998,
+     "max_rss_kb": 148736,
+     "threads": 9,
+     "kernel_boot_s": 1.248471,
+     "involuntary_context_switches": 76
+    }
+   },
+   "check_sa_W_call": {
+    "wall_s": 36.147496953606606,
+    "user_s": 33.293116,
+    "sys_s": 2.121739,
+    "max_rss_kb": 363720,
+    "voluntary_context_switches": 171437,
+    "involuntary_context_switches": 171301,
+    "exit_code": 0,
+    "timed_out": false,
+    "status": "ok",
+    "values": [
+     "1.4975814776786e-14",
+     "8.165537650467662e-15",
+     "-2.0295037707602994e-14",
+     "2.337502335716104e-14",
+     "-6.85770425950888e-14",
+     "-1.6960500322174485e-14",
+     "1.1779994961757748e-14",
+     "-7.28554176367769e-14"
+    ],
+    "reproduces_email": true,
+    "loadavg": [
+     184.35791015625,
+     169.21142578125,
+     170.552734375
+    ],
+    "boot_s": 1.254972,
+    "script_wall_s": 34.641193,
+    "script_cpu_s": 33.94563600000001
+   }
+  },
+  "fresh_userbase_default": {
+   "environment": {
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "OMP_THREAD_LIMIT": null,
+    "KMP_BLOCKTIME": null
+   },
+   "pinned": false,
+   "fresh_user_base_directory": true,
+   "empty_script": {
+    "runs": [
+     {
+      "wall_s": 7.891861212905496,
+      "user_s": 38.049636,
+      "sys_s": 7.465339,
+      "max_rss_kb": 197076,
+      "voluntary_context_switches": 4191,
+      "involuntary_context_switches": 1144691,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 394,
+      "kernel_boot_s": 7.020874,
+      "user_base_directory": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs/tmpzhs1276p/fresh_userbase_default_userbase_0",
+      "loadavg": [
+       107.046875,
+       130.82275390625,
+       150.33056640625
+      ]
+     },
+     {
+      "wall_s": 7.329989173915237,
+      "user_s": 41.151393,
+      "sys_s": 7.856797,
+      "max_rss_kb": 207072,
+      "voluntary_context_switches": 2662,
+      "involuntary_context_switches": 1641842,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 394,
+      "kernel_boot_s": 6.50758,
+      "user_base_directory": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs/tmpzhs1276p/fresh_userbase_default_userbase_1",
+      "loadavg": [
+       135.95166015625,
+       136.4208984375,
+       152.037109375
+      ]
+     },
+     {
+      "wall_s": 6.07936890469864,
+      "user_s": 42.486145,
+      "sys_s": 7.551824,
+      "max_rss_kb": 161032,
+      "voluntary_context_switches": 2563,
+      "involuntary_context_switches": 1453376,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 394,
+      "kernel_boot_s": 5.29799,
+      "user_base_directory": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs/tmpzhs1276p/fresh_userbase_default_userbase_2",
+      "loadavg": [
+       162.38134765625,
+       141.892578125,
+       153.7236328125
+      ]
+     }
+    ],
+    "median": {
+     "wall_s": 7.329989173915237,
+     "user_s": 41.151393,
+     "sys_s": 7.551824,
+     "max_rss_kb": 197076,
+     "threads": 394,
+     "kernel_boot_s": 6.50758,
+     "involuntary_context_switches": 1453376
+    }
+   }
+  },
+  "fresh_userbase_quiet": {
+   "environment": {
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "OMP_THREAD_LIMIT": "1",
+    "KMP_BLOCKTIME": "0"
+   },
+   "pinned": false,
+   "fresh_user_base_directory": true,
+   "empty_script": {
+    "runs": [
+     {
+      "wall_s": 6.1985857230611145,
+      "user_s": 2.754382,
+      "sys_s": 2.004333,
+      "max_rss_kb": 167200,
+      "voluntary_context_switches": 653,
+      "involuntary_context_switches": 815,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 11,
+      "kernel_boot_s": 5.382808,
+      "user_base_directory": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs/tmp6ionu486/fresh_userbase_quiet_userbase_0",
+      "loadavg": [
+       157.185546875,
+       142.79296875,
+       153.73486328125
+      ]
+     },
+     {
+      "wall_s": 5.698131680954248,
+      "user_s": 2.454361,
+      "sys_s": 1.851759,
+      "max_rss_kb": 167204,
+      "voluntary_context_switches": 651,
+      "involuntary_context_switches": 781,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 11,
+      "kernel_boot_s": 4.918453,
+      "user_base_directory": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs/tmp6ionu486/fresh_userbase_quiet_userbase_1",
+      "loadavg": [
+       151.80517578125,
+       141.91650390625,
+       153.39208984375
+      ]
+     },
+     {
+      "wall_s": 5.853336930740625,
+      "user_s": 2.413478,
+      "sys_s": 1.829476,
+      "max_rss_kb": 173336,
+      "voluntary_context_switches": 662,
+      "involuntary_context_switches": 786,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 11,
+      "kernel_boot_s": 4.993772,
+      "user_base_directory": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs/tmp6ionu486/fresh_userbase_quiet_userbase_2",
+      "loadavg": [
+       146.6953125,
+       141.02099609375,
+       153.04052734375
+      ]
+     }
+    ],
+    "median": {
+     "wall_s": 5.853336930740625,
+     "user_s": 2.454361,
+     "sys_s": 1.851759,
+     "max_rss_kb": 167204,
+     "threads": 11,
+     "kernel_boot_s": 4.993772,
+     "involuntary_context_switches": 786
+    }
+   }
+  },
+  "fresh_userbase_default_pinned": {
+   "environment": {
+    "OMP_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "OMP_THREAD_LIMIT": null,
+    "KMP_BLOCKTIME": null
+   },
+   "pinned": true,
+   "fresh_user_base_directory": true,
+   "empty_script": {
+    "runs": [
+     {
+      "wall_s": 6.071301422081888,
+      "user_s": 2.794791,
+      "sys_s": 2.035034,
+      "max_rss_kb": 204064,
+      "voluntary_context_switches": 1781,
+      "involuntary_context_switches": 40768,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 394,
+      "kernel_boot_s": 5.544049,
+      "user_base_directory": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs/tmp6ionu486/fresh_userbase_default_pinned_userbase_0",
+      "loadavg": [
+       142.47509765625,
+       140.240234375,
+       152.72314453125
+      ]
+     },
+     {
+      "wall_s": 6.100047491956502,
+      "user_s": 2.808719,
+      "sys_s": 2.107624,
+      "max_rss_kb": 207120,
+      "voluntary_context_switches": 1820,
+      "involuntary_context_switches": 36619,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 394,
+      "kernel_boot_s": 5.584063,
+      "user_base_directory": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs/tmp6ionu486/fresh_userbase_default_pinned_userbase_1",
+      "loadavg": [
+       144.19921875,
+       140.634765625,
+       152.7841796875
+      ]
+     },
+     {
+      "wall_s": 8.220056323334575,
+      "user_s": 3.098714,
+      "sys_s": 2.194976,
+      "max_rss_kb": 264908,
+      "voluntary_context_switches": 2273,
+      "involuntary_context_switches": 48855,
+      "exit_code": 0,
+      "timed_out": false,
+      "threads": 394,
+      "kernel_boot_s": 7.718119,
+      "user_base_directory": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runs/tmp6ionu486/fresh_userbase_default_pinned_userbase_2",
+      "loadavg": [
+       170.8125,
+       146.259765625,
+       154.4736328125
+      ]
+     }
+    ],
+    "median": {
+     "wall_s": 6.100047491956502,
+     "user_s": 2.808719,
+     "sys_s": 2.107624,
+     "max_rss_kb": 207120,
+     "threads": 394,
+     "kernel_boot_s": 5.584063,
+     "involuntary_context_switches": 40768
+    }
+   }
+  }
+ },
+ "additional_measurements": [
+  {
+   "host": {
+    "hostname": "itphlies",
+    "kernel_release": "6.18.45",
+    "logical_cpus": 384,
+    "cpu_model": "AMD EPYC 9754 128-Core Processor",
+    "loadavg": [
+     110.443359375,
+     132.265625,
+     151.0009765625
+    ]
+   },
+   "pinned_cpu": {
+    "cpu": 249,
+    "idle_fraction_at_start": 1.0,
+    "hyperthread_siblings": [
+     249
+    ]
+   },
+   "started_utc": "2026-11-28T02:47:46Z",
+   "configurations": [
+    "fresh_userbase_default"
+   ]
+  },
+  {
+   "host": {
+    "hostname": "itphlies",
+    "kernel_release": "6.18.45",
+    "logical_cpus": 384,
+    "cpu_model": "AMD EPYC 9754 128-Core Processor",
+    "loadavg": [
+     169.94873046875,
+     144.68017578125,
+     154.45263671875
+    ]
+   },
+   "pinned_cpu": {
+    "cpu": 170,
+    "idle_fraction_at_start": 0.93,
+    "hyperthread_siblings": [
+     170
+    ]
+   },
+   "started_utc": "2026-11-28T02:48:23Z",
+   "configurations": [
+    "fresh_userbase_default_pinned",
+    "fresh_userbase_quiet"
+   ]
+  }
+ ]
+}
