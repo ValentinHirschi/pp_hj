@@ -324,14 +324,19 @@ fn error_estimates_bound_the_true_error() {
 }
 
 /// Calibration of the displacement bound (`DISPLACEMENT_SENSITIVITY` times the
-/// transport cost between the evaluated and the described point) on table rows: for
-/// both bosons, both snapping conventions and both parameter cards the snapped point is
-/// evaluated at a tight tolerance, so that its displacement is always evaluated, and
-/// the evaluated change of the amplitude is compared with the cost.
+/// transport cost between the evaluated and the described point) on table rows. With an
+/// explicit snapping convention the snapped point is the target and the engine reports
+/// only the bound (`FormFactorEvaluation::snapping_shifts`), so this test evaluates both
+/// points itself: for both bosons, both snapping conventions and both parameter cards,
+/// the snapped point and the point it describes (the requested masses) are evaluated in
+/// one batch at tolerance `1e-10`, and the change of the amplitude between them is
+/// compared with the cost. The change is taken as the Gram-norm difference of the two
+/// results plus both error estimates (an upper bound on the true change), and the test
+/// fails when no case could be evaluated.
 ///
 /// Environment as for `error_estimates_bound_the_true_error`, with
 /// `PPHJ_CALIBRATION_ROWS` (default `random:300:29`); `PPHJ_CALIBRATION_OUT` receives one
-/// line per evaluation.
+/// line per case.
 #[test]
 #[ignore = "two production evaluations per case at tolerance 1e-10; needs the legacy banks"]
 fn displacement_bound_calibration() {
@@ -368,17 +373,20 @@ fn displacement_bound_calibration() {
     if let Some(file) = &mut out {
         writeln!(
             file,
-            "row\tcard\tboson\tconvention\ts\tt\tu\tcost\tdisplacement\treference_error\tratio"
+            "row\tcard\tboson\tconvention\ts\tt\tu\tcost\tdifference\tsnapped_error\tdescribed_error\tchange_over_cost\tbound_over_cost"
         )
         .unwrap();
     }
     let mut largest = (0.0f64, String::new());
+    let mut all_ratios = Vec::new();
     for (card, parameters) in [
         ("legacy", Parameters::legacy_param_card()),
         ("default", Parameters::default()),
     ] {
+        // Snapped points and the points they describe, in pairs.
         let mut points = Vec::new();
         let mut labels = Vec::new();
+        let mut outside = 0usize;
         for &row in &selected {
             let numbers: Vec<f64> = lines[row]
                 .split_whitespace()
@@ -391,12 +399,27 @@ fn displacement_bound_calibration() {
                 .get(0);
             for (boson, mv) in [("W", parameters.mw()), ("Z", parameters.mz())] {
                 let r = |x: f64| Rational::try_from(x).unwrap();
-                points.push(EwPoint::from_invariants(k.s, k.t, k.u, k.mh2, mv * mv, 1e-6).unwrap());
-                labels.push((row, boson, "KeepTU", k.s, k.t, k.u));
-                points.push(
-                    EwPoint::from_rationals(r(k.s), r(k.t), r(k.mh2), r(mv * mv), 1e-6).unwrap(),
-                );
-                labels.push((row, boson, "KeepST", k.s, k.t, k.u));
+                let snapped = [
+                    (
+                        "KeepTU",
+                        EwPoint::from_invariants(k.s, k.t, k.u, k.mh2, mv * mv, 1e-6).unwrap(),
+                    ),
+                    (
+                        "KeepST",
+                        EwPoint::from_rationals(r(k.s), r(k.t), r(k.mh2), r(mv * mv), 1e-6)
+                            .unwrap(),
+                    ),
+                ];
+                for (convention, point) in snapped {
+                    let described = point.described().expect("a snapped point");
+                    if described.check_physical_region().is_err() {
+                        outside += 1;
+                        continue;
+                    }
+                    points.push(point);
+                    points.push(described);
+                    labels.push((row, boson, convention, k.s, k.t, k.u));
+                }
             }
         }
         let results = engine
@@ -404,25 +427,37 @@ fn displacement_bound_calibration() {
             .unwrap();
         let mut ratios = Vec::new();
         let mut failed = 0usize;
-        for (result, (row, boson, convention, s, t, u)) in results.iter().zip(&labels) {
-            let Ok(estimate) = result else {
+        for (pair, (row, boson, convention, s, t, u)) in results.chunks(2).zip(&labels) {
+            let (Ok(snapped), Ok(described)) = (&pair[0], &pair[1]) else {
                 failed += 1;
                 continue;
             };
-            let displacement = estimate.displacement;
-            if displacement.cost == 0.0 || !displacement.evaluated {
+            let displacement = snapped.displacement;
+            assert!(!displacement.counted && !displacement.evaluated);
+            if !(displacement.cost > 0.0 && displacement.cost.is_finite()) {
+                // Another cell (cost infinite): the bound is the whole amplitude.
+                failed += 1;
                 continue;
             }
-            // The evaluated displacement is the change plus the described point's own
-            // estimate; the change alone is bounded below by subtracting it.
-            let ratio = displacement.relative / displacement.cost;
+            assert_eq!(
+                displacement.relative,
+                DISPLACEMENT_SENSITIVITY * displacement.cost,
+                "row {row}: the reported shift is the bound"
+            );
+            let difference = gram_difference(
+                &snapped.projection.values,
+                &described.projection.values,
+                &described.point,
+            );
+            let (snapped_error, described_error) =
+                (snapped.relative_error(), described.relative_error());
+            let change = difference / displacement.cost;
+            let ratio = (difference + snapped_error + described_error) / displacement.cost;
             if let Some(file) = &mut out {
                 writeln!(
                     file,
-                    "{row}\t{card}\t{boson}\t{convention}\t{s:.17e}\t{t:.17e}\t{u:.17e}\t{:.3e}\t{:.3e}\t{:.3e}\t{ratio:.3e}",
+                    "{row}\t{card}\t{boson}\t{convention}\t{s:.17e}\t{t:.17e}\t{u:.17e}\t{:.3e}\t{difference:.3e}\t{snapped_error:.3e}\t{described_error:.3e}\t{change:.3e}\t{ratio:.3e}",
                     displacement.cost,
-                    displacement.relative,
-                    estimate.projection.relative_error,
                 )
                 .unwrap();
             }
@@ -433,17 +468,30 @@ fn displacement_bound_calibration() {
         }
         ratios.sort_by(f64::total_cmp);
         println!(
-            "{card} card: {} displacements evaluated ({failed} failed); change / cost: median {:.2e}, 90% {:.2e}, 99% {:.2e}, max {:.2e}",
+            "{card} card: {} cases ({failed} failed, {outside} described points outside the \
+             physical region); (change + estimates) / cost: median {:.2e}, 90% {:.2e}, 99% \
+             {:.2e}, max {:.2e}",
             ratios.len(),
             quantile(&ratios, 0.5),
             quantile(&ratios, 0.9),
             quantile(&ratios, 0.99),
             quantile(&ratios, 1.0)
         );
+        assert!(
+            !ratios.is_empty(),
+            "{card} card: no case could be evaluated"
+        );
+        all_ratios.extend(ratios);
     }
+    all_ratios.sort_by(f64::total_cmp);
     println!(
-        "largest change / cost {:.3} at {}; DISPLACEMENT_SENSITIVITY = {DISPLACEMENT_SENSITIVITY}",
-        largest.0, largest.1
+        "all {} cases: (change + estimates) / cost median {:.2e}, 99% {:.2e}; largest {:.3} at \
+         {}; DISPLACEMENT_SENSITIVITY = {DISPLACEMENT_SENSITIVITY}",
+        all_ratios.len(),
+        quantile(&all_ratios, 0.5),
+        quantile(&all_ratios, 0.99),
+        largest.0,
+        largest.1
     );
     assert!(largest.0 <= DISPLACEMENT_SENSITIVITY / 2.0);
 }

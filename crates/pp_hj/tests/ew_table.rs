@@ -5,9 +5,9 @@
 //! `aS = G^2 / (4 pi)`).
 //!
 //! The rows are evaluated through [`MatrixElement`] with the HEFT form factors built in
-//! and [`EwProvider`] for `EwW` and `EwZ` (wrapped in a recorder that keeps the engine's
-//! per-point reports, including the time of failed points), and compared with the `ME`
-//! column.
+//! and [`EwProvider`] for `EwW` and `EwZ` (wrapped in a recorder that keeps a summary of
+//! the engine's per-point reports, including the time of failed points), and compared
+//! with the `ME` column.
 //!
 //! Environment (all optional):
 //!
@@ -28,6 +28,10 @@
 //! * `PPHJ_EW_WORK` and `PPHJ_EW_CAP`: the work budget per point
 //!   (`EngineOptions::work_budget`) and the wall-time cap in seconds
 //!   (`EngineOptions::escalation_budget`), default the engine's;
+//! * `PPHJ_TABLE_CHUNK`: rows per batch (default 2,000; `all`: one batch). The engine
+//!   returns a batch's estimates together (several kB per point), so the batch size, not
+//!   the engine, sets most of the memory of a run over the whole table; the results do not
+//!   depend on it;
 //! * `PPHJ_TABLE_OUT`: a file that receives one tab-separated line per row;
 //! * `PPHJ_TABLE_MAX_DEVIATION`: the largest admitted `|ME / ME_old - 1|` (default 1e-5),
 //!   asserted for every row that is not listed in [`OLD_CODE_OUTLIERS`] or
@@ -48,7 +52,7 @@ use std::time::Instant;
 use symbolica::domains::float::Complex;
 
 use pp_hj::cache::PointBank;
-use pp_hj::ew::engine::{EngineOptions, EwEstimate, PointOutcome, SnapConvention};
+use pp_hj::ew::engine::{EngineOptions, EwEstimate, PointOutcome, Rung, SnapConvention};
 use pp_hj::ew::provider::EwProvider;
 use pp_hj::ew::timing::{peak_resident_bytes, process_cpu_time};
 use pp_hj::kinematics::{KinematicsBatch, MomentumBatch};
@@ -170,12 +174,88 @@ fn selection(count: usize) -> Vec<usize> {
     }
 }
 
-/// A provider that records the engine's per-point outcomes (with the time of failed
-/// points) and turns failed points into NaN form factors, so that one failing row does
-/// not hide the others.
+/// What the report needs of one point's outcome. The recorder keeps this instead of the
+/// outcome itself (an estimate with its seven vector reports, histories and projection
+/// takes several kB), so that the test's memory does not grow with the number of rows
+/// and the peak memory it prints is the engine's.
+#[derive(Clone, Debug)]
+struct Summary {
+    relative_error: f64,
+    rung: Option<Rung>,
+    cpu: f64,
+    steps_max: usize,
+    cost_max: f64,
+    met: bool,
+    escalations: usize,
+    projections: usize,
+    cancellation: f64,
+    same_b: bool,
+    bits_max: u32,
+    displacement: f64,
+    /// The failure, or empty.
+    error: String,
+    /// Refused by the supported region.
+    refused: bool,
+    work: u64,
+}
+
+impl Summary {
+    fn of(outcome: &PointOutcome) -> Self {
+        match &outcome.result {
+            Ok(e) => Summary {
+                relative_error: e.relative_error(),
+                rung: Some(e.rung),
+                cpu: e.cpu_seconds(),
+                steps_max: e.transports.iter().map(|r| r.steps).max().unwrap_or(0),
+                cost_max: e.transports.iter().map(|r| r.cost).fold(0.0, f64::max),
+                met: e.met,
+                escalations: e.escalations.len(),
+                projections: e.projections,
+                cancellation: e
+                    .projection
+                    .cancellation_digits
+                    .iter()
+                    .copied()
+                    .fold(0.0, f64::max),
+                same_b: e.transports.iter().all(|r| r.same_mass_ratio),
+                bits_max: e
+                    .transports
+                    .iter()
+                    .map(|r| r.working_bits)
+                    .max()
+                    .unwrap_or(0),
+                displacement: e.displacement.relative,
+                error: String::new(),
+                refused: false,
+                work: outcome.work,
+            },
+            Err(error) => Summary {
+                relative_error: f64::NAN,
+                rung: None,
+                cpu: outcome.cpu_seconds(),
+                steps_max: 0,
+                cost_max: 0.0,
+                met: false,
+                escalations: 0,
+                projections: 0,
+                cancellation: f64::NAN,
+                same_b: false,
+                bits_max: 0,
+                displacement: f64::NAN,
+                error: error.to_string().replace('\t', " "),
+                refused: matches!(error, pp_hj::Error::Kinematics(m) if m.contains("SupportedRegion")),
+                work: outcome.work,
+            },
+        }
+    }
+}
+
+/// A provider that records a summary of the engine's per-point outcomes (with the time
+/// of failed points) and turns failed points into NaN form factors, so that one failing
+/// row does not hide the others.
 struct Recorder {
     inner: EwProvider,
-    estimates: Mutex<Vec<(Contribution, Vec<PointOutcome>)>>,
+    estimates: Mutex<Vec<(Contribution, Vec<Summary>)>>,
 }
 
 impl Recorder {
@@ -232,7 +312,7 @@ impl FormFactorProvider<f64> for Recorder {
         self.estimates
             .lock()
             .unwrap()
-            .push((contribution, outcomes));
+            .push((contribution, outcomes.iter().map(Summary::of).collect()));
         Ok(values)
     }
 
@@ -259,7 +339,7 @@ impl FormFactorProvider<f64> for Recorder {
         self.estimates
             .lock()
             .unwrap()
-            .push((contribution, outcomes));
+            .push((contribution, outcomes.iter().map(Summary::of).collect()));
         Ok(values)
     }
 }
@@ -342,31 +422,43 @@ fn old_monte_carlo_table_interference() {
     let momenta = MomentumBatch::from_rows(&flat).unwrap();
     let points = momenta.mandelstam(&parameters.mh2(), &1e-9).unwrap();
     let alpha_s: Vec<f64> = rows.iter().map(|&row| table.alpha_s[row]).collect();
+    let chunk = match std::env::var("PPHJ_TABLE_CHUNK").as_deref() {
+        Ok("all") => rows.len().max(1),
+        Ok(size) => size.parse::<usize>().unwrap().max(1),
+        Err(_) => 2000,
+    };
     let wall = Instant::now();
     let cpu_before = process_cpu_time().unwrap_or_default();
-    // The detailed evaluation keeps failed rows as NaN instead of failing the batch.
-    let values = engine
-        .evaluate_detailed(
-            &[Term::ew_heft_interference()],
-            &points,
-            AlphaS::PerPoint(&alpha_s),
-            HelicitySelection::Summed,
-        )
-        .unwrap()
-        .terms
-        .remove(0)
-        .values;
+    let mut values = Vec::with_capacity(rows.len());
+    let (mut w, mut z) = (Vec::new(), Vec::new());
+    for start in (0..rows.len()).step_by(chunk) {
+        let end = (start + chunk).min(rows.len());
+        let part = points.select(&(start..end).collect::<Vec<usize>>());
+        // The detailed evaluation keeps failed rows as NaN instead of failing the batch.
+        values.extend(
+            engine
+                .evaluate_detailed(
+                    &[Term::ew_heft_interference()],
+                    &part,
+                    AlphaS::PerPoint(&alpha_s[start..end]),
+                    HelicitySelection::Summed,
+                )
+                .unwrap()
+                .terms
+                .remove(0)
+                .values,
+        );
+        for (contribution, summaries) in std::mem::take(&mut *recorder.estimates.lock().unwrap()) {
+            match contribution {
+                Contribution::EwW => w.extend(summaries),
+                Contribution::EwZ => z.extend(summaries),
+                other => panic!("unexpected contribution {other:?}"),
+            }
+        }
+    }
     let wall = wall.elapsed().as_secs_f64();
     let cpu = (process_cpu_time().unwrap_or_default() - cpu_before).as_secs_f64();
-    let estimates = std::mem::take(&mut *recorder.estimates.lock().unwrap());
-    let find = |contribution| {
-        &estimates
-            .iter()
-            .find(|(c, _)| *c == contribution)
-            .expect("both bosons were evaluated")
-            .1
-    };
-    let (w, z) = (find(Contribution::EwW), find(Contribution::EwZ));
+    assert_eq!((w.len(), z.len()), (rows.len(), rows.len()));
     let mut out = std::env::var("PPHJ_TABLE_OUT")
         .ok()
         .map(|path| std::fs::File::create(path).unwrap());
@@ -395,54 +487,32 @@ fn old_monte_carlo_table_interference() {
         let k = points.get(i);
         let gluon = &table.rows[row][12..16];
         let pt = gluon[1].hypot(gluon[2]);
-        let describe = |outcome: &PointOutcome| match &outcome.result {
-            Ok(e) => (
-                e.relative_error(),
-                format!("{:?}", e.rung),
-                e.cpu_seconds(),
-                e.transports.iter().map(|r| r.steps).max().unwrap_or(0),
-                e.transports.iter().map(|r| r.cost).fold(0.0, f64::max),
-                e.met,
-                e.escalations.len(),
-                e.projections,
-                e.projection
-                    .cancellation_digits
-                    .iter()
-                    .copied()
-                    .fold(0.0, f64::max),
-                e.transports.iter().all(|r| r.same_mass_ratio),
-                e.transports
-                    .iter()
-                    .map(|r| r.working_bits)
-                    .max()
-                    .unwrap_or(0),
-                e.displacement.relative,
-                String::new(),
-            ),
-            Err(error) => (
-                f64::NAN,
-                "failed".into(),
-                outcome.cpu_seconds(),
-                0,
-                0.0,
-                false,
-                0,
-                0,
-                f64::NAN,
-                false,
-                0,
-                f64::NAN,
-                error.to_string().replace('\t', " "),
-            ),
+        let describe = |s: &Summary| {
+            (
+                s.relative_error,
+                s.rung
+                    .map_or_else(|| "failed".to_string(), |r| format!("{r:?}")),
+                s.cpu,
+                s.steps_max,
+                s.cost_max,
+                s.met,
+                s.escalations,
+                s.projections,
+                s.cancellation,
+                s.same_b,
+                s.bits_max,
+                s.displacement,
+                s.error.clone(),
+            )
         };
         let (ew, rw, cw, sw, kw, mw, xw, pw, nw, bw, qw, dw, ew_error) = describe(&w[i]);
         let (ez, rz, cz, sz, kz, mz, xz, pz, nz, bz, qz, dz, ez_error) = describe(&z[i]);
         let (work_w, work_z) = (w[i].work, z[i].work);
         works.push(work_w + work_z);
-        for outcome in [&w[i], &z[i]] {
-            if let Ok(estimate) = &outcome.result {
-                *rungs.entry(estimate.rung).or_insert(0usize) += 1;
-                if !estimate.met {
+        for summary in [&w[i], &z[i]] {
+            if let Some(rung) = summary.rung {
+                *rungs.entry(rung).or_insert(0usize) += 1;
+                if !summary.met {
                     unmet += 1;
                 }
             }
@@ -468,9 +538,7 @@ fn old_monte_carlo_table_interference() {
             )
             .unwrap();
         }
-        let refused = [&w[i], &z[i]].iter().any(|outcome| {
-            matches!(&outcome.result, Err(pp_hj::Error::Kinematics(m)) if m.contains("SupportedRegion"))
-        });
+        let refused = w[i].refused || z[i].refused;
         if refused {
             outside.push(row);
         }
