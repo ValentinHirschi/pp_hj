@@ -21,10 +21,11 @@ production in gluon fusion. The real-emission process `g g > H g` needs the two-
 mixed QCD-electroweak amplitude, which the plugin decomposed on four tensor structures
 whose form factors are combinations of canonical two-loop master integrals; these were
 evaluated by transporting stored boundary values with their differential equations in
-Mathematica (about 47 core-seconds per phase-space point for W and Z). `pp_hj`
-reproduces the plugin's numbers (same tensor structures, normalisations and coupling
-orders) and evaluates the masters with RustFlow's canonical series kernel in Rust,
-about 200 times faster (see *Performance and validation*).
+Mathematica (44 to 53 core-seconds per phase-space point for W and Z in our
+measurements). `pp_hj` reproduces the plugin's numbers (same tensor structures,
+normalisations and coupling orders) and evaluates the masters with RustFlow's canonical
+series kernel in Rust, with 150 to 340 times fewer core-seconds depending on the point
+bank (see *Performance and validation*).
 
 ## Contents
 
@@ -166,7 +167,7 @@ coupling per point, one helicity configuration and the complex amplitudes. The f
 `pp_hj::calculator::Calculator` (builder: parameters, precision target, threads, banks,
 electroweak engine options); the lower layers (`matrix_element::MatrixElement`, the
 providers in `heft`, `top_loop`, `ew`, and `ggh` for `g g > H`) are public as well.
-`cargo doc -p pp_hj --open` documents every item.
+`cargo doc -p pp_hj --no-deps` documents every item (`target/doc/pp_hj/index.html`).
 
 ### Python
 
@@ -432,8 +433,8 @@ pp_hj_cache verify merged/grown_planar.pphj merged/grown_nonplanar.pphj
 (`pp_hj.merge_banks(...)` and `pp_hj.verify_bank(...)` do the same from Python.) Put the
 merged files into `$PP_HJ_CACHE_DIR` and every later run uses them.
 **Serialisation** goes both ways: `pp_hj_cache export-json` and `import-json` convert
-between banks and the JSON seed format of `data/seeds`, losslessly (importing an export
-reproduces the files byte for byte). `pp_hj_cache` (`cargo build --release -p pp_hj
+between banks and the JSON seed format of `data/seeds` (every number as an exact
+`[numerator, denominator, bits]` triple; section 10 of the format document). `pp_hj_cache` (`cargo build --release -p pp_hj
 --bin pp_hj_cache`) also converts the old grid, thins, compacts, recovers and inspects
 banks; see [docs/cache-format.md](docs/cache-format.md) for the format, the locking
 rules and the measurements.
@@ -461,17 +462,19 @@ Python measurements of this module (`crates/pp_hj_py/tests/test_performance.py`)
 
 Validation against the old code (all tests are in the repository):
 
-- check point: `|HEFT|^2`, `|top|^2`, `|EW|^2`, `2Re(EW HEFT*)` and the `g g > H` pieces
-  agree with the old printed numbers to 2e-15 or better; the W, Z and top form factors to
-  2e-16 of the largest one.
-- The full Monte Carlo sample of the old code (29,175 points, `2Re(EW HEFT*)` at the
-  default target): every point within 1e-5, median deviation 1.7e-15; the largest
-  deviations at the softest points were traced to the old code's own accuracy or to the
-  requested tolerance. `|HEFT|^2` on the same sample: largest deviation 8.3e-9 (the old
-  code's rounding).
+- Check point: `|HEFT|^2`, `|top|^2`, `|EW|^2`, `2Re(EW HEFT*)` and the `g g > H` pieces
+  agree with the old printed numbers to 2.2e-15 or better; the W, Z and top form factors
+  to 2e-16 of the largest one.
+- The full Monte Carlo sample of the old code (29,175 points, `2Re(EW HEFT*)`, full
+  legacy bank, amplitude tolerance 1e-6): every point within 1e-5 of the old value,
+  median deviation 1.7e-15. The largest deviation, 5.6e-6, is at a point 0.035 GeV^2
+  above threshold whose error estimate reports that the tolerance was not reached; the
+  next ones were traced to the requested tolerance or to the old code's own accuracy
+  against 24-digit references. `|HEFT|^2` on the same sample: largest deviation 8.3e-9,
+  the old code's rounding.
 - Top-loop form factors against the old script at 44 points (soft, collinear,
-  thresholds, high energy): Gram-norm distance at most 1e-12; error estimates honest on
-  6,000 random points against 512-bit references.
+  thresholds, high energy): Gram-norm distance at most 1.1e-12; error estimates honest
+  on 6,006 random points against 512-bit references.
 - Electroweak error estimates against 24-digit references on 600 evaluations: every true
   error below its estimate.
 
