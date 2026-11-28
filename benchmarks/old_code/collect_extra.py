@@ -89,7 +89,7 @@ def growth_per_request(evals):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--preload", nargs=2, type=pathlib.Path, metavar=("ONCE", "PER_REQUEST"))
-    parser.add_argument("--clear-cache", nargs=2, type=pathlib.Path, metavar=("AS_IS", "CLEARED"))
+    parser.add_argument("--clear-cache", nargs=2, type=pathlib.Path, action="append", metavar=("AS_IS", "CLEARED"))
     parser.add_argument("--hj1l-grow", nargs=2, type=pathlib.Path, metavar=("RESET", "GROW"))
     parser.add_argument("--syscall-overhead", nargs=2, type=pathlib.Path, action="append", metavar=("SYSCALL", "PERSISTENT"))
     parser.add_argument("--out", type=pathlib.Path, default=HERE.parent / "reference" / "extra_measurements.json")
@@ -102,25 +102,35 @@ def main():
             block["note"] = ("same points, same kernel layout; per_request is the original fifo behaviour of "
                              "re-reading the differential-equation data, the grid index and FFlist.mx for every request")
             document["comparisons"]["preload"] = block
-    if args.clear_cache:
-        result = pair(args.clear_cache[0], args.clear_cache[1], "as_is", "cleared")
+    for runs in args.clear_cache or []:
+        result = pair(runs[0], runs[1], "as_is", "cleared")
         if result:
             block, a, b, keys, _, _ = result
             block["memory_as_is"] = memory_block(a, keys)
             block["memory_cleared"] = memory_block(b, keys)
             block["growth_per_request_as_is_mb"] = growth_per_request({k: a[k] for k in a})
             block["growth_per_request_cleared_mb"] = growth_per_request({k: b[k] for k in b})
-            block["note"] = ("as_is: the full persistent run, in which these points were served by kernels that had "
-                             "already handled other requests; cleared: fresh kernels with ClearSystemCache[] after "
-                             "each request")
-            document["comparisons"]["clear_cache"] = block
+            # Does a kernel slow down as it ages? Time ratio as_is / cleared against the memory the as-is
+            # kernel had in use after the request.
+            ageing = {}
+            for key in keys:
+                gigabytes = int(a[key]["mem_in_use_bytes"] / 1073741824.0)
+                ageing.setdefault(gigabytes, []).append(a[key]["wall_s"] / b[key]["wall_s"])
+            block["time_ratio_as_is_over_cleared_by_memory_in_use"] = [
+                {"memory_in_use_gb_from": gb, "memory_in_use_gb_to": gb + 1, "n": len(values),
+                 "median_ratio": statistics.median(values)} for gb, values in sorted(ageing.items())]
+            block["channels"] = sorted({key[1] for key in keys})
+            block["note"] = ("as_is: the kernel is left as the old code leaves it, so later requests are served by a "
+                             "kernel that has grown; cleared: ClearSystemCache[] after each request")
+            document["comparisons"].setdefault("clear_cache", {})[block["runs"]["cleared"]] = block
     if args.hj1l_grow:
         result = pair(args.hj1l_grow[0], args.hj1l_grow[1], "reset", "grow")
         if result:
             block, a, b, keys, _, _ = result
-            block["note"] = ("one-loop script; reset: the grid is restored before each request (reference values); "
-                             "grow: every evaluated point stays in the worker's grid, as in the old production, so "
-                             "later requests start from nearer points and the result depends on the order")
+            block["note"] = ("one-loop script, system-call mode; reset: the grid is restored before each call "
+                             "(reference values); grow: every evaluated point stays in the worker's copy of the grid, "
+                             "as in the old production, so later calls start from nearer points and the result "
+                             "depends on the order of the calls")
             document["comparisons"]["hj1l_grow"] = block
     for runs in args.syscall_overhead or []:
         result = pair(runs[0], runs[1], "syscall_script", "persistent", time_key_a="script_wall_s")

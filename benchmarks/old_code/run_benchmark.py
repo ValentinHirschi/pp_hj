@@ -388,7 +388,8 @@ class Runner:
             if os.path.exists(path):
                 os.unlink(path)
         if job.channel == "top":
-            tree.reset()
+            if not self.args.hj1l_grow:
+                tree.reset()
             script = tree.path / "exphj1l.wls"
             script_args = job.args
         else:
@@ -662,7 +663,9 @@ def main():
     parser.add_argument("--timeout", type=int, default=700, help="per-evaluation limit in seconds (old grid filler: 700)")
     parser.add_argument("--preload", choices=("once", "none"), default="once",
                         help="persistent mode: load static data once per kernel (default) or per request as the original")
-    parser.add_argument("--hj1l-grow", action="store_true", help="top channel: let the one-loop grid grow instead of resetting it")
+    parser.add_argument("--hj1l-grow", action="store_true",
+                        help="top channel: let each worker's copy of the one-loop grid grow, as in the old "
+                             "production, instead of resetting it before every evaluation")
     parser.add_argument("--clear-cache", action="store_true",
                         help="persistent mode: ClearSystemCache[] after each request (bounds the kernel's memory; "
                              "not what the old code did)")
