@@ -685,7 +685,9 @@ fn helicity_data(
 ) -> ([Complex<f64>; 4], [f64; 4]) {
     let tensor = tensor_coefficients(prefactor, form_factors);
     let mut coefficients = helicity_coefficients(&tensor, k);
-    let size = |z: &Complex<f64>| z.re.hypot(z.im);
+    // `|re| + |im|` bounds the modulus from above (by at most a factor sqrt(2)) and costs
+    // no square root.
+    let size = |z: &Complex<f64>| z.re.abs() + z.im.abs();
     let c: [f64; 4] = std::array::from_fn(|i| size(&tensor[i]));
     let (su, ut, tu) = ((k.s / k.u).abs(), (k.u / k.t).abs(), (k.t / k.u).abs());
     let unit = ASSEMBLY_ROUNDINGS * UNIT_ROUNDOFF;
@@ -719,7 +721,34 @@ struct TermPoint {
     fixed: f64,
     /// `(column, share)`: the part of the error bound proportional to the provider error
     /// of the column, to first order.
-    shares: Vec<(usize, f64)>,
+    shares: Shares,
+}
+
+/// At most one share per contribution, without allocation.
+#[derive(Clone, Copy, Default)]
+struct Shares {
+    items: [(usize, f64); 4],
+    len: usize,
+}
+
+impl Shares {
+    /// Add `share` to the entry of `column`, creating it if needed.
+    fn add(&mut self, column: usize, share: f64) {
+        match self.items[..self.len]
+            .iter_mut()
+            .find(|(held, _)| *held == column)
+        {
+            Some((_, value)) => *value += share,
+            None => {
+                self.items[self.len] = (column, share);
+                self.len += 1;
+            }
+        }
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &(usize, f64)> {
+        self.items[..self.len].iter()
+    }
 }
 
 /// Helicity coefficients (coupling prefactors included) of a set of contributions over a
@@ -847,18 +876,32 @@ impl AmplitudeBatch {
             check_finite(contribution, input.form_factors, input.combinations)?;
             let stripped = parameters.stripped_prefactor(contribution);
             let reference = parameters.alpha_s();
-            let column: Vec<([Complex<f64>; 4], [f64; 4])> =
-                map_indices(n, MIN_PARALLEL_CHUNK, parallel, |index| {
-                    let power = alpha_s.power(reference, index);
-                    let prefactor = Complex::new(stripped.re * power, stripped.im * power);
-                    helicity_data(
-                        &prefactor,
-                        &input.form_factors[index],
-                        input.combinations.map(|c| &c[index]),
-                        &points.get(index),
-                    )
-                });
-            let (h, r): (Vec<_>, Vec<_>) = column.into_iter().unzip();
+            let data = |index: usize| {
+                let power = alpha_s.power(reference, index);
+                let prefactor = Complex::new(stripped.re * power, stripped.im * power);
+                helicity_data(
+                    &prefactor,
+                    &input.form_factors[index],
+                    input.combinations.map(|c| &c[index]),
+                    &points.get(index),
+                )
+            };
+            let (h, r): (Vec<_>, Vec<_>) = if parallel
+                && n >= 2 * MIN_PARALLEL_CHUNK
+                && rayon::current_thread_index().is_some()
+            {
+                map_indices(n, MIN_PARALLEL_CHUNK, true, data)
+                    .into_iter()
+                    .unzip()
+            } else {
+                let (mut h, mut r) = (Vec::with_capacity(n), Vec::with_capacity(n));
+                for index in 0..n {
+                    let (coefficients, rounding) = data(index);
+                    h.push(coefficients);
+                    r.push(rounding);
+                }
+                (h, r)
+            };
             contributions.push(contribution);
             coefficients.push(h);
             rounding.push(r);
@@ -1029,11 +1072,11 @@ impl AmplitudeBatch {
         let column_errors = |column: usize| -> (f64, f64) {
             let h = &self.coefficients[column][index];
             let epsilon = self.errors[column][index];
-            let gram = (gram_factor * h.iter().map(|z| z.norm_squared()).sum::<f64>()).sqrt();
-            let provider = if epsilon == 0.0 || gram == 0.0 {
+            let provider = if epsilon == 0.0 {
                 0.0
             } else {
-                epsilon * gram
+                let gram = (gram_factor * h.iter().map(|z| z.norm_squared()).sum::<f64>()).sqrt();
+                if gram == 0.0 { 0.0 } else { epsilon * gram }
             };
             let r = &self.rounding[column][index];
             let rounding = match class {
@@ -1042,12 +1085,14 @@ impl AmplitudeBatch {
             };
             (provider, rounding)
         };
-        let side_errors = |columns: &[usize]| -> (Vec<(usize, f64)>, f64, f64) {
-            let mut providers = Vec::with_capacity(columns.len());
+        // The provider errors of a side's columns and the sums of provider and rounding
+        // errors.
+        let side_errors = |columns: &[usize]| -> (Shares, f64, f64) {
+            let mut providers = Shares::default();
             let (mut provider_sum, mut rounding_sum) = (0.0, 0.0);
             for &column in columns {
                 let (provider, rounding) = column_errors(column);
-                providers.push((column, provider));
+                providers.add(column, provider);
                 provider_sum += provider;
                 rounding_sum += rounding;
             }
@@ -1057,22 +1102,21 @@ impl AmplitudeBatch {
         let na = modulus(&a);
         let (left_providers, lp, lr) = side_errors(&sides.left);
         let arithmetic = |cs: f64| ASSEMBLY_ROUNDINGS * UNIT_ROUNDOFF * cs;
+        let mut shares = Shares::default();
         if sides.square {
             let bound = |e: f64| 2.0 * na * e + e * e;
             let el = lp + lr;
             let cs = na * na;
-            let error = bound(el) + arithmetic(cs);
-            let fixed = bound(lr) + arithmetic(cs);
             let derivative = 2.0 * (na + el);
+            for &(column, provider) in left_providers.iter() {
+                shares.add(column, provider * derivative);
+            }
             TermPoint {
                 value,
-                error,
+                error: bound(el) + arithmetic(cs),
                 scale: value.abs(),
-                fixed,
-                shares: left_providers
-                    .into_iter()
-                    .map(|(column, provider)| (column, provider * derivative))
-                    .collect(),
+                fixed: bound(lr) + arithmetic(cs),
+                shares,
             }
         } else {
             let b = self.side_sum(&sides.right, index);
@@ -1081,24 +1125,18 @@ impl AmplitudeBatch {
             let bound = |el: f64, er: f64| 2.0 * (na * er + el * nb + el * er);
             let (el, er) = (lp + lr, rp + rr);
             let cs = 2.0 * na * nb;
-            let error = bound(el, er) + arithmetic(cs);
-            let fixed = bound(lr, rr) + arithmetic(cs);
             let (dl, dr) = (2.0 * (nb + er), 2.0 * (na + el));
-            let mut shares: Vec<(usize, f64)> = left_providers
-                .into_iter()
-                .map(|(column, provider)| (column, provider * dl))
-                .collect();
-            for (column, provider) in right_providers {
-                match shares.iter_mut().find(|(held, _)| *held == column) {
-                    Some((_, share)) => *share += provider * dr,
-                    None => shares.push((column, provider * dr)),
-                }
+            for &(column, provider) in left_providers.iter() {
+                shares.add(column, provider * dl);
+            }
+            for &(column, provider) in right_providers.iter() {
+                shares.add(column, provider * dr);
             }
             TermPoint {
                 value,
-                error,
+                error: bound(el, er) + arithmetic(cs),
                 scale: value.abs().max(interference_floor * cs),
-                fixed,
+                fixed: bound(lr, rr) + arithmetic(cs),
                 shares,
             }
         }
@@ -1378,6 +1416,8 @@ struct Run<'a> {
     failed: Vec<Vec<bool>>,
     /// Per column and point: the number of re-requests.
     rerequests: Vec<Vec<u32>>,
+    /// The terms at every point (filled by `escalate`).
+    terms: Vec<TermEvaluation>,
     failures: Vec<Option<PointFailure>>,
     rounds: Vec<RerequestRound>,
     escalation_failures: Vec<EscalationFailure>,
@@ -1743,7 +1783,7 @@ impl MatrixElement {
                 .map(|term| run.batch.sides(term))
                 .collect::<Result<_>>()?;
             run.escalate(&sides, helicity);
-            let detailed = run.finish(&sides, helicity);
+            let detailed = run.finish(&sides);
             Ok((detailed, run))
         })?
     }
@@ -1962,6 +2002,7 @@ impl<'a> Run<'a> {
             exhausted: vec![vec![false; n]; m],
             failed,
             rerequests: vec![vec![0; n]; m],
+            terms: Vec::new(),
             failures,
             rounds: Vec::new(),
             escalation_failures: Vec::new(),
@@ -1983,7 +2024,7 @@ impl<'a> Run<'a> {
         let control = self.engine.precision;
         let mut need = control.safety * control.target * point.scale - point.fixed;
         let mut candidates: Vec<(usize, f64)> = Vec::new();
-        for &(column, share) in &point.shares {
+        for &(column, share) in point.shares.iter() {
             if share == 0.0 {
                 continue;
             }
@@ -2026,25 +2067,59 @@ impl<'a> Run<'a> {
         }
     }
 
-    /// The re-request rounds.
+    /// A term at a point, or the marker of a failed contribution.
+    fn term_point(&self, term: &Sides, index: usize, helicity: HelicitySelection) -> TermPoint {
+        if self.available(term, index) {
+            self.batch.term_point(
+                term,
+                index,
+                helicity,
+                self.engine.precision.interference_floor,
+            )
+        } else {
+            TermPoint {
+                value: f64::NAN,
+                error: f64::INFINITY,
+                scale: 0.0,
+                fixed: f64::INFINITY,
+                shares: Shares::default(),
+            }
+        }
+    }
+
+    /// Store one term point in the evaluations.
+    fn store(&mut self, term: usize, index: usize, point: &TermPoint) {
+        let target = self.engine.precision.target;
+        let evaluation = &mut self.terms[term];
+        evaluation.values[index] = point.value;
+        evaluation.errors[index] = point.error;
+        evaluation.scales[index] = point.scale;
+        evaluation.target_met[index] = point.error <= target * point.scale;
+    }
+
+    /// Evaluate every term at every point, then run the re-request rounds; afterwards
+    /// `self.terms` holds the final values.
     fn escalate(&mut self, sides: &[Sides], helicity: HelicitySelection) {
         let control = self.engine.precision;
         let n = self.points.len();
-        let mut pending: Vec<usize> = (0..n).collect();
+        self.terms = sides
+            .iter()
+            .map(|term| {
+                let points = map_indices(n, MIN_PARALLEL_CHUNK, self.parallel, |index| {
+                    self.term_point(term, index, helicity)
+                });
+                TermEvaluation::from_points(&points, control.target)
+            })
+            .collect();
         for _ in 0..control.max_rerequests {
             let mut requests: Vec<BTreeMap<usize, f64>> =
                 vec![BTreeMap::new(); self.batch.contributions.len()];
-            for &index in &pending {
-                for term in sides {
-                    if !self.available(term, index) {
+            for index in 0..n {
+                for (t, term) in sides.iter().enumerate() {
+                    if self.terms[t].target_met[index] || !self.available(term, index) {
                         continue;
                     }
-                    let point =
-                        self.batch
-                            .term_point(term, index, helicity, control.interference_floor);
-                    if point.error <= control.target * point.scale {
-                        continue;
-                    }
+                    let point = self.term_point(term, index, helicity);
                     self.plan(&point, index, &mut requests);
                 }
             }
@@ -2066,7 +2141,12 @@ impl<'a> Run<'a> {
                 touched.extend(request.keys().copied());
             }
             self.rounds.push(round);
-            pending = touched.into_iter().collect();
+            for index in touched {
+                for (t, term) in sides.iter().enumerate() {
+                    let point = self.term_point(term, index, helicity);
+                    self.store(t, index, &point);
+                }
+            }
         }
     }
 
@@ -2164,26 +2244,11 @@ impl<'a> Run<'a> {
     }
 
     /// The final values, errors and flags.
-    fn finish(&mut self, sides: &[Sides], helicity: HelicitySelection) -> DetailedEvaluation {
+    fn finish(&mut self, sides: &[Sides]) -> DetailedEvaluation {
         let control = self.engine.precision;
         let n = self.points.len();
-        let mut terms = Vec::with_capacity(sides.len());
-        for term in sides {
-            let points = map_indices(n, MIN_PARALLEL_CHUNK, self.parallel, |index| {
-                if self.available(term, index) {
-                    self.batch
-                        .term_point(term, index, helicity, control.interference_floor)
-                } else {
-                    TermPoint {
-                        value: f64::NAN,
-                        error: f64::INFINITY,
-                        scale: 0.0,
-                        fixed: f64::INFINITY,
-                        shares: Vec::new(),
-                    }
-                }
-            });
-            let mut evaluation = TermEvaluation::from_points(&points, control.target);
+        let mut terms = std::mem::take(&mut self.terms);
+        for (term, evaluation) in sides.iter().zip(terms.iter_mut()) {
             for index in 0..n {
                 if !self.available(term, index) {
                     continue;
@@ -2208,7 +2273,6 @@ impl<'a> Run<'a> {
                     evaluation.target_met[index] = false;
                 }
             }
-            terms.push(evaluation);
         }
         let target_met = (0..n)
             .map(|index| {
