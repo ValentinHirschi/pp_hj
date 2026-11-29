@@ -189,3 +189,112 @@ fn relabelled_masters_serve_the_crossed_point() {
         assert!(rel < 1e-13 && small < 1e-16, "{rel} {small}");
     }
 }
+
+#[derive(serde::Deserialize)]
+struct OracleProcess {
+    process: String,
+    amplitude: String,
+    s: String,
+    t: String,
+    form_factors: HashMap<String, HashMap<String, HashMap<String, Vec<[f64; 2]>>>>,
+}
+
+#[derive(serde::Deserialize)]
+struct OracleFixture {
+    inputs: HashMap<String, String>,
+    processes: Vec<OracleProcess>,
+}
+
+/// All eight pieces (one-loop yt, yb; ytqcd, ytmt, ytmb, ybqcd, ybmb, ybmt) through the full
+/// chain at the validation point in top-bottom mode, against the old worker's form factors
+/// (ORACLE workstream): top masters from the cache, bottom masters transported by the old
+/// worker, He from one-loop products. Includes the crossed orientations (t <-> u).
+#[test]
+fn all_pieces_match_the_old_worker_at_the_validation_point() {
+    let p = Float::new(320);
+    let fixture: OracleFixture = read("oracle_validation_topbottom.json.gz");
+    let rules = MasterRules::shared().unwrap();
+    let mt = rational(&fixture.inputs["mt"]);
+    let mb = rational(&fixture.inputs["mb"]);
+    let (mt2, mb2) = (&mt * &mt, &mb * &mb);
+    let (top, _) = masters("423f", &p);
+    let one_b: DiffExpVectorRecord = read("cache_1L_2d6b.json.gz");
+    let two_b: DiffExpVectorRecord = read("cache_2L_2d6b.json.gz");
+    let mut bottom = rules.one_loop(&DiffExpVector::from_record(&one_b, &p).unwrap(), MassLabel::Bottom).unwrap();
+    bottom.extend(rules.two_loop(&DiffExpVector::from_record(&two_b, &p).unwrap(), MassLabel::Bottom).unwrap());
+    let s = rational("1000000");
+    let mh2 = rational("15625");
+    let t = rational(T_VALIDATION);
+    assert_eq!(DiffExpVector::from_record(&one_b, &p).unwrap().point, [&s / &mb2, &t / &mb2, &mh2 / &mb2]);
+    let he = MasterValues::he(&top, &bottom, &mt2, &mb2, rules.he_factors()).unwrap();
+    let mut all = top.clone();
+    all.extend(bottom);
+    all.extend(he);
+    let yt: f64 = fixture.inputs["yt"].parse().unwrap();
+    let yb: f64 = fixture.inputs["yb"].parse().unwrap();
+    let l = 2.0 * 125f64.ln();
+    let settings = CounterTermSettings::default();
+    let mut worst: HashMap<String, f64> = HashMap::new();
+    for proc in &fixture.processes {
+        let set = match proc.amplitude.as_str() {
+            "gghg" => AmplitudeSet::Gghg,
+            "qqhg1" => AmplitudeSet::Qqhg1,
+            "qqhg2" => AmplitudeSet::Qqhg2,
+            other => panic!("{other}"),
+        };
+        let fudge = if set == AmplitudeSet::Gghg { 1.0 / (2.0 * 2f64.sqrt()) } else { 1.0 / 2f64.sqrt() };
+        let point = QcdPoint { s: rational(&proc.s), t: rational(&proc.t), mh2: mh2.clone(), mt2: mt2.clone(), mb2: mb2.clone() };
+        let crossed = point.t != t;
+        let m = if crossed { all.swap_tu() } else { all.clone() };
+        for (loops, name, piece) in [
+            (1u8, "yt", QcdPiece::Top),
+            (1, "yb", QcdPiece::Bottom),
+            (2, "ytqcd", QcdPiece::TopQcd),
+            (2, "ytmt", QcdPiece::TopTopBubble),
+            (2, "ytmb", QcdPiece::TopBottomBubble),
+            (2, "ybqcd", QcdPiece::BottomQcd),
+            (2, "ybmb", QcdPiece::BottomBottomBubble),
+            (2, "ybmt", QcdPiece::BottomTopBubble),
+        ] {
+            let amp = CompiledAmplitude::shared(set, loops).unwrap();
+            let r = amp.evaluate(piece, &point, &m, &settings, &p).unwrap();
+            let y = if name.starts_with("yt") { yt } else { yb };
+            let reference = &proc.form_factors[if loops == 1 { "one_loop" } else { "two_loop" }][name];
+            // scale of the piece: largest form factor over the orders
+            let mut scale = 0.0f64;
+            for v in reference.values() {
+                for z in v {
+                    scale = scale.max(z[0].hypot(z[1]));
+                }
+            }
+            for (order, values) in reference {
+                let order: i32 = order.parse().unwrap();
+                for (ff, z) in values.iter().enumerate() {
+                    let series = &r.values[ff];
+                    let mut ours = Complex::new(0.0, 0.0);
+                    for n in 0..series.c[0].len() {
+                        if let Some(c) = series.get(order, n) {
+                            let w = l.powi(n as i32) * y * fudge;
+                            ours = ours + Complex::new(c.re.to_f64() * w, c.im.to_f64() * w);
+                        }
+                    }
+                    let d = (ours.re - z[0]).hypot(ours.im - z[1]) / scale.max(1e-300);
+                    let key = format!("{} {name}", proc.process);
+                    let e = worst.entry(key.clone()).or_insert(0.0);
+                    *e = e.max(d);
+                    if d > 1e-12 {
+                        eprintln!("{key} eps^{order} FF{}: ours ({:e}, {:e}) old ({:e}, {:e}) diff/scale {d:e}", ff + 1, ours.re, ours.im, z[0], z[1]);
+                    }
+                }
+            }
+        }
+    }
+    let mut keys: Vec<_> = worst.keys().cloned().collect();
+    keys.sort();
+    let mut overall = 0.0f64;
+    for k in keys {
+        eprintln!("{k}: worst |difference| / scale {:.2e}", worst[&k]);
+        overall = overall.max(worst[&k]);
+    }
+    assert!(overall < 1e-11, "{overall}");
+}
