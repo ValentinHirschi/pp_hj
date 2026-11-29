@@ -1,0 +1,399 @@
+//! Transport of the QCD masters along a straight segment with RustFlow's general route.
+//!
+//! The general route takes the exact system of [`super::systems`] as it is (rational
+//! entries with registered square roots, `A^(0) != 0` for the two-loop basis) and solves the
+//! `eps` hierarchy by Taylor series in MPFR arithmetic:
+//!
+//! 1. `pullback`: the exact substitution of the straight path `x(lambda)` into the
+//!    matrices and radicands, times the path Jacobian;
+//! 2. `prepare`: exact normalisation of every entry (root powers reduced with `r^2 = R`,
+//!    root denominators inverted, row denominators cleared);
+//! 3. `compile`: the numerical objects at the working precision;
+//! 4. `transport`: the series continuation from `lambda = 0` to `lambda = 1`, with the root
+//!    sheets tracked from their seeds.
+//!
+//! Steps 1-3 depend on the segment, so every transport pays for all four. Before step 1,
+//! the segment is checked exactly against the system's singular set
+//! ([`super::singular::SingularSet::check_segment`], milliseconds): a segment that meets a
+//! denominator or branch locus of the matrices is refused at once instead of after minutes
+//! of exact work. [`GeneralRoute::transport_path`] runs a path of several segments (the
+//! plans of [`super::singular::select_source`]).
+//!
+//! This module is the measurement harness of the feasibility spike (design critic P1-4)
+//! and the reference route against which a faster kernel can be checked; it is not yet
+//! wired into an engine.
+
+use std::collections::BTreeMap;
+use std::time::Instant;
+
+use serde::Serialize;
+use symbolica::atom::{Atom, AtomCore, Symbol};
+use symbolica::domains::float::{Complex, Float, RealLike};
+use symbolica::domains::rational::Rational;
+use symbolica_amflow::algebraic::{AlgebraicKinematicSystem, CompiledAlgebraicSystem, RootSeed};
+use symbolica_amflow::diffexp::EpsilonBoundary;
+use symbolica_amflow::kinematics::KinematicPath;
+use symbolica_amflow::{ComplexFloat, FlowDiagnostics, FlowOptions, Precision, RunContext};
+
+use super::singular::SingularSet;
+use super::systems::{ParsedSystem, System};
+use crate::{Error, Result};
+
+/// A system ready for general-route transports.
+pub struct GeneralRoute {
+    /// The parsed system.
+    pub parsed: ParsedSystem,
+    /// The RustFlow system.
+    pub kinematic: AlgebraicKinematicSystem,
+    parameter: Symbol,
+    /// `Some(pp4)` when the mass ratio is substituted: the RustFlow system then has the
+    /// coordinates `s, t` only.
+    fixed_pp4: Option<Rational>,
+}
+
+/// Wall-clock seconds of the stages of one transport.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct StageSeconds {
+    /// Exact pullback of the system to the segment.
+    pub pullback: f64,
+    /// Exact preparation (normalisation) of the pulled-back system.
+    pub prepare: f64,
+    /// Numerical compilation at the working precision.
+    pub compile: f64,
+    /// The series transport itself.
+    pub transport: f64,
+}
+
+impl StageSeconds {
+    /// Sum of all stages.
+    pub fn total(&self) -> f64 {
+        self.pullback + self.prepare + self.compile + self.transport
+    }
+}
+
+/// The result of one transport.
+#[derive(Clone, Debug)]
+pub struct Transported {
+    /// `values[k][i]`: the coefficient of `eps^k` of master `i` at the destination.
+    pub values: Vec<Vec<ComplexFloat>>,
+    /// Stage timings.
+    pub seconds: StageSeconds,
+    /// RustFlow's diagnostics of the continuation.
+    pub diagnostics: FlowDiagnostics,
+    /// Working precision in bits.
+    pub bits: u32,
+}
+
+impl GeneralRoute {
+    /// Build the route for a shipped system.
+    pub fn new(system: System) -> Result<GeneralRoute> {
+        crate::symbolic_guard::enter("building a QCD transport route")?;
+        let namespace = format!("pp_hj_qcd_{}", system.name().replace('-', "_"));
+        let parsed = ParsedSystem::load(system, &namespace)?;
+        let kinematic = parsed.kinematic_system();
+        kinematic.validate()?;
+        let parameter = symbolica::symbol!(&format!("{namespace}::path_parameter"));
+        Ok(GeneralRoute {
+            parsed,
+            kinematic,
+            parameter,
+            fixed_pp4: None,
+        })
+    }
+
+    /// Build the route of a shipped system at one mass ratio: `pp4` is substituted once
+    /// into every matrix entry and radicand, and the derivative in `pp4` is dropped, so
+    /// that each segment's exact pullback works in `(s, t)` only. Segments must then keep
+    /// `pp4` at this value.
+    pub fn at_mass_ratio(system: System, pp4: &Rational) -> Result<GeneralRoute> {
+        let mut route = GeneralRoute::new(system)?;
+        let pp4_symbol = route.parsed.variables[0];
+        let rules = BTreeMap::from([(Atom::var(pp4_symbol), Atom::num(pp4.clone()))]);
+        let substitute = |a: &Atom| -> Atom {
+            a.replace_map(|view, _, out| {
+                if matches!(view, symbolica::atom::AtomView::Var(_))
+                    && let Some(value) = rules.get(&view.to_owned())
+                {
+                    **out = value.clone();
+                }
+            })
+        };
+        route.kinematic.derivatives.remove(&pp4_symbol);
+        for matrix in route.kinematic.derivatives.values_mut() {
+            for row in matrix.iter_mut() {
+                for entry in row.iter_mut() {
+                    if !entry.is_zero() {
+                        *entry = substitute(entry);
+                    }
+                }
+            }
+        }
+        for root in route.kinematic.roots.iter_mut() {
+            root.radicand = substitute(&root.radicand).expand();
+        }
+        route.kinematic.validate()?;
+        route.fixed_pp4 = Some(pp4.clone());
+        Ok(route)
+    }
+
+    fn coordinates(&self, point: &[Rational; 3]) -> BTreeMap<Symbol, Atom> {
+        self.parsed
+            .variables
+            .iter()
+            .zip(point)
+            .filter(|(symbol, _)| self.kinematic.derivatives.contains_key(symbol))
+            .map(|(symbol, value)| (*symbol, Atom::num(value.clone())))
+            .collect()
+    }
+
+    /// Check a segment before any exact work: the mass ratio of a fixed route, and the
+    /// singular set of the system ([`SingularSet::check_segment`]: no factor of a
+    /// denominator or radicand may vanish at either end or on the segment).
+    pub fn check_segment(&self, source: &[Rational; 3], destination: &[Rational; 3]) -> Result<()> {
+        if let Some(pp4) = &self.fixed_pp4
+            && (source[0] != *pp4 || destination[0] != *pp4)
+        {
+            return Err(Error::InvalidInput(format!(
+                "this route is fixed at pp4 = {pp4}; the segment changes it"
+            )));
+        }
+        SingularSet::of(self.parsed.system)?
+            .check_segment(source, destination)
+            .map_err(Error::from)
+    }
+
+    /// Steps 1-3 for one segment: pullback, preparation and compilation at
+    /// `digits + guard_digits` decimal digits, after [`GeneralRoute::check_segment`].
+    /// `progress` is told when each stage ends.
+    pub fn compile_segment(
+        &self,
+        source: &[Rational; 3],
+        destination: &[Rational; 3],
+        flow: &FlowOptions,
+        context: &RunContext,
+        progress: &dyn Fn(&str, f64),
+    ) -> Result<(CompiledAlgebraicSystem, StageSeconds)> {
+        self.check_segment(source, destination)?;
+        crate::symbolic_guard::enter("preparing a QCD transport")?;
+        let precision = Precision::decimal(flow.digits + flow.guard_digits)?;
+        let path = KinematicPath::straight_line(
+            self.parameter,
+            &self.coordinates(source),
+            &self.coordinates(destination),
+        )?;
+        let mut seconds = StageSeconds::default();
+        let clock = Instant::now();
+        let pulled = self.kinematic.pullback(&path, self.parsed.orders - 1)?;
+        seconds.pullback = clock.elapsed().as_secs_f64();
+        progress("pullback", seconds.pullback);
+        let clock = Instant::now();
+        let prepared = pulled.prepare_with_context(context)?;
+        seconds.prepare = clock.elapsed().as_secs_f64();
+        progress("prepare", seconds.prepare);
+        let clock = Instant::now();
+        let compiled = prepared.compile_with_context(precision, context)?;
+        seconds.compile = clock.elapsed().as_secs_f64();
+        progress("compile", seconds.compile);
+        let (zero, one) = (precision.real(0), precision.real(1));
+        if compiled.singularities().iter().any(|pole| {
+            pole.re >= zero
+                && pole.re <= one
+                && precision.norm(&Complex::new(zero.clone(), pole.im.clone()))
+                    <= precision.tolerance(flow.digits + 8)
+        }) {
+            return Err(Error::Unsupported(
+                "the straight segment meets a singularity of the system".into(),
+            ));
+        }
+        Ok((compiled, seconds))
+    }
+
+    /// Step 4 on a compiled segment: transport `values` (`values[k][i]`) from the start
+    /// (`lambda = 0`) to the end (`lambda = 1`).
+    pub fn transport_compiled(
+        &self,
+        compiled: &CompiledAlgebraicSystem,
+        values: &[Vec<ComplexFloat>],
+        flow: &FlowOptions,
+        context: &RunContext,
+        mut seconds: StageSeconds,
+    ) -> Result<Transported> {
+        crate::symbolic_guard::enter("running a QCD transport")?;
+        let orders = self.parsed.orders;
+        if values.len() != orders || values.iter().any(|row| row.len() != self.parsed.dimension) {
+            return Err(Error::InvalidInput(format!(
+                "{} boundary values need {orders} orders of {} masters",
+                self.parsed.system, self.parsed.dimension
+            )));
+        }
+        let precision = Precision::decimal(flow.digits + flow.guard_digits)?;
+        let seeds: BTreeMap<Symbol, RootSeed> = self
+            .parsed
+            .roots
+            .iter()
+            .map(|root| (root.symbol, RootSeed::Principal))
+            .collect();
+        let boundary = EpsilonBoundary {
+            point: precision.zero(),
+            leading: 0,
+            coefficients: values
+                .iter()
+                .map(|row| row.iter().map(|v| precision.round(v)).collect())
+                .collect(),
+        };
+        let clock = Instant::now();
+        let result = compiled.transport(&boundary, &[precision.i(1)], &seeds, flow, context, false)?;
+        seconds.transport = clock.elapsed().as_secs_f64();
+        // The roots must arrive on the principal sheet of the destination.
+        let reference = compiled.branch_state_at(&result.branches.point, &seeds)?;
+        for ((_, value), (_, principal)) in result.branches.roots.iter().zip(&reference.roots) {
+            let scale = precision.norm(principal);
+            if precision.norm(&precision.sub(value, principal)) * 4 >= scale {
+                return Err(Error::Unsupported(
+                    "the segment ends on a root sheet other than the physical one".into(),
+                ));
+            }
+        }
+        Ok(Transported {
+            values: result.solution.coefficients,
+            seconds,
+            diagnostics: result.solution.diagnostics,
+            bits: precision.bits,
+        })
+    }
+
+    /// Transport `values` (`values[k][i]`, `eps^0..eps^5` of every master, on the physical
+    /// root sheets) from `source` to `destination` along the straight segment with one
+    /// series continuation at `flow.digits + flow.guard_digits` decimal digits: the four
+    /// steps of the module documentation.
+    ///
+    /// Both points must be real and off every branch locus; the roots are seeded on the
+    /// principal (`+i0`) sheet at the source and must arrive on the principal sheet at the
+    /// destination, otherwise the segment is refused.
+    pub fn transport(
+        &self,
+        source: &[Rational; 3],
+        values: &[Vec<ComplexFloat>],
+        destination: &[Rational; 3],
+        flow: &FlowOptions,
+        context: &RunContext,
+    ) -> Result<Transported> {
+        let (compiled, seconds) = self.compile_segment(source, destination, flow, context, &|_, _| {})?;
+        self.transport_compiled(&compiled, values, flow, context, seconds)
+    }
+
+    /// Transport `values` from `source` along the straight segments through `path`
+    /// (waypoints, then the destination), one [`GeneralRoute::transport`] per segment. The
+    /// whole path is checked before the first segment is prepared. The stage timings are
+    /// summed; the diagnostics are those of the last segment.
+    pub fn transport_path(
+        &self,
+        source: &[Rational; 3],
+        values: &[Vec<ComplexFloat>],
+        path: &[[Rational; 3]],
+        flow: &FlowOptions,
+        context: &RunContext,
+    ) -> Result<Transported> {
+        let Some(last) = path.last() else {
+            return Err(Error::InvalidInput("an empty transport path".into()));
+        };
+        let mut points = vec![source.clone()];
+        points.extend(path.iter().cloned());
+        for pair in points.windows(2) {
+            self.check_segment(&pair[0], &pair[1])?;
+        }
+        let mut current = values.to_vec();
+        let mut seconds = StageSeconds::default();
+        let mut result = None;
+        for pair in points.windows(2) {
+            let step = self.transport(&pair[0], &current, &pair[1], flow, context)?;
+            seconds.pullback += step.seconds.pullback;
+            seconds.prepare += step.seconds.prepare;
+            seconds.compile += step.seconds.compile;
+            seconds.transport += step.seconds.transport;
+            current = step.values.clone();
+            result = Some(step);
+        }
+        let mut result = result.expect("at least one segment");
+        debug_assert!(points.last() == Some(last));
+        result.seconds = seconds;
+        Ok(result)
+    }
+}
+
+/// Agreement of two coefficient tables, `a[k][i]` against `b[k][i]`.
+#[derive(Clone, Debug, Serialize)]
+pub struct Agreement {
+    /// `min over (k, i) of -log10(|a - b| / max(1, |b|))`: digits agreeing in the
+    /// convention of verified digits.
+    pub digits: f64,
+    /// `min over (k, i) of -log10(|a - b| / max_k' |b_(k', i)|)`: digits relative to the
+    /// size of each master.
+    pub digits_master_scale: f64,
+    /// The same per order `k`.
+    pub digits_per_order: Vec<f64>,
+    /// `(order, master)` of the worst coefficient.
+    pub worst: (usize, usize),
+    /// Number of coefficients compared that are not both exactly zero.
+    pub compared: usize,
+}
+
+/// Compare transported values with reference values.
+pub fn agreement(a: &[Vec<ComplexFloat>], b: &[Vec<ComplexFloat>], precision: Precision) -> Agreement {
+    let orders = a.len().min(b.len());
+    let masters = a.first().map_or(0, Vec::len);
+    let norm = |x: &ComplexFloat| precision.norm(x).to_f64();
+    let scale: Vec<f64> = (0..masters)
+        .map(|i| (0..orders).map(|k| norm(&b[k][i])).fold(0.0, f64::max))
+        .collect();
+    let mut digits = f64::INFINITY;
+    let mut digits_master_scale = f64::INFINITY;
+    let mut digits_per_order = vec![f64::INFINITY; orders];
+    let mut worst = (0, 0);
+    let mut compared = 0;
+    for k in 0..orders {
+        for i in 0..masters {
+            let reference = norm(&b[k][i]);
+            let difference = norm(&precision.sub(&a[k][i], &b[k][i]));
+            if reference == 0.0 && difference == 0.0 {
+                continue;
+            }
+            compared += 1;
+            let d = -(difference / reference.max(1.0)).log10();
+            if d < digits {
+                digits = d;
+                worst = (k, i);
+            }
+            digits_per_order[k] = digits_per_order[k].min(d);
+            if scale[i] > 0.0 {
+                digits_master_scale = digits_master_scale.min(-(difference / scale[i]).log10());
+            }
+        }
+    }
+    Agreement {
+        digits,
+        digits_master_scale,
+        digits_per_order,
+        worst,
+        compared,
+    }
+}
+
+/// `values[i][k]` of a grid record as `out[k][i]` at `bits` binary digits.
+pub fn grid_values(record: &super::grid::GridRecord, bits: u32) -> Vec<Vec<ComplexFloat>> {
+    let orders = record.values.first().map_or(0, Vec::len);
+    (0..orders)
+        .map(|k| {
+            record
+                .values
+                .iter()
+                .map(|row| Complex::new(row[k].re.to_float(bits), row[k].im.to_float(bits)))
+                .collect()
+        })
+        .collect()
+}
+
+/// A zero of the right precision, for callers that build tables by hand.
+pub fn zero(bits: u32) -> ComplexFloat {
+    Complex::new(Float::with_val(bits, 0), Float::with_val(bits, 0))
+}

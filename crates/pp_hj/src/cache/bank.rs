@@ -603,6 +603,15 @@ pub struct RecordInfo {
     pub digest: [u8; 16],
 }
 
+/// A file of a bank directory that [`PointBank::load_dir`] did not load.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SkippedFile {
+    /// The file.
+    pub path: PathBuf,
+    /// Why it was skipped.
+    pub reason: String,
+}
+
 /// Result of [`PointBank::load`] and its variants, and of [`PointBank::recover`].
 #[derive(Clone, Debug)]
 pub struct LoadReport {
@@ -1673,8 +1682,16 @@ impl PointBank {
     /// Load every `*.pphj` file of a directory, in the order of their names. Empty files
     /// are reported as banks without records (see [`PointBank::load`]); temporary files
     /// of writers in progress or killed (`<name>.tmp-<pid>-<n>`) are not `*.pphj` files
-    /// and are ignored.
+    /// and are ignored. Point banks of another schema version (the QCD banks of schema
+    /// version 2, which belong in a `qcd/` subdirectory) are skipped:
+    /// [`PointBank::load_dir_noting`] says which.
     pub fn load_dir(&self, directory: impl AsRef<Path>) -> Result<Vec<LoadReport>> {
+        Ok(self.load_dir_noting(directory)?.0)
+    }
+
+    /// Like [`PointBank::load_dir`], and also return the files that were skipped because
+    /// they are point banks of another schema version, with the reason.
+    pub fn load_dir_noting(&self, directory: impl AsRef<Path>) -> Result<(Vec<LoadReport>, Vec<SkippedFile>)> {
         let mut paths = Vec::new();
         for entry in std::fs::read_dir(directory.as_ref())? {
             let path = entry?.path();
@@ -1687,7 +1704,23 @@ impl PointBank {
             }
         }
         paths.sort();
-        paths.iter().map(|path| self.load(path)).collect()
+        let mut reports = Vec::new();
+        let mut skipped = Vec::new();
+        for path in paths {
+            if let Some(what) = format::other_schema(&path) {
+                skipped.push(SkippedFile {
+                    reason: format!(
+                        "{what}, not an electroweak bank of schema version {}; QCD banks belong in the \
+                         qcd/ subdirectory",
+                        format::SCHEMA_VERSION
+                    ),
+                    path,
+                });
+                continue;
+            }
+            reports.push(self.load(&path)?);
+        }
+        Ok((reports, skipped))
     }
 
     /// Merge the bank held in `bytes` (the content of a bank file) into this bank,

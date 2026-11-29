@@ -30,6 +30,28 @@ pub(crate) const FOOTER_PREFIX: u64 = 1 + 8;
 /// Largest payload of a string or record frame.
 pub(crate) const MAX_FRAME_LEN: u32 = 1 << 28;
 
+/// If the file at `path` is a point bank of a schema version other than
+/// [`SCHEMA_VERSION`], a description of it (`None` for anything else, including files
+/// that cannot be read: those are left to the loader's own errors).
+pub(crate) fn other_schema(path: &std::path::Path) -> Option<String> {
+    use std::io::Read;
+    let mut head = [0u8; 14];
+    let mut file = File::open(path).ok()?;
+    file.read_exact(&mut head).ok()?;
+    if &head[..8] != MAGIC {
+        return None;
+    }
+    let version = u32::from_le_bytes(head[8..12].try_into().expect("four bytes"));
+    if version == SCHEMA_VERSION {
+        return None;
+    }
+    let family = (version == super::v2::SCHEMA_VERSION)
+        .then(|| super::v2::Layout::for_code(u16::from_le_bytes([head[12], head[13]])).ok())
+        .flatten()
+        .map_or_else(String::new, |layout| format!(" of family {}", layout.name));
+    Some(format!("a point bank of schema version {version}{family}"))
+}
+
 fn bad(what: impl AsRef<str>) -> Error {
     Error::Cache(format!("invalid point-bank file: {}", what.as_ref()))
 }

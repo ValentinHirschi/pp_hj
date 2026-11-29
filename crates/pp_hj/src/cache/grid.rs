@@ -132,7 +132,7 @@ fn power_of_ten(exponent: u64) -> Integer {
 }
 
 /// `round(numerator / denominator)` for a positive denominator, ties away from zero.
-pub(super) fn round_quotient(numerator: &Integer, denominator: &Integer) -> Integer {
+pub(crate) fn round_quotient(numerator: &Integer, denominator: &Integer) -> Integer {
     let negative = numerator.is_negative();
     let magnitude = numerator.abs();
     let (mut quotient, remainder) = magnitude.quot_rem(denominator);

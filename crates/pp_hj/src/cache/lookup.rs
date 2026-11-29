@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{BANK_DIR_VARIABLE, LoadReport, PointBank, default_bank_dir};
+use super::{BANK_DIR_VARIABLE, LoadReport, PointBank, SkippedFile, default_bank_dir};
 use crate::{Error, Result};
 
 /// Whether this build embeds the shipped bank (cargo feature `embedded-bank`, on by
@@ -49,12 +49,17 @@ pub struct DefaultBanks {
     pub bank: PointBank,
     /// What was loaded from where.
     pub sources: Vec<LoadReport>,
+    /// Files of the directories that were not loaded because they are point banks of
+    /// another schema version (e.g. a QCD bank placed next to the electroweak ones).
+    pub skipped: Vec<SkippedFile>,
 }
 
 /// Load `path`: a bank file, or every `*.pphj` file of a directory.
-fn load_path(bank: &PointBank, path: &Path) -> Result<Vec<LoadReport>> {
+fn load_path(bank: &PointBank, path: &Path, skipped: &mut Vec<SkippedFile>) -> Result<Vec<LoadReport>> {
     if path.is_dir() {
-        bank.load_dir(path)
+        let (reports, other) = bank.load_dir_noting(path)?;
+        skipped.extend(other);
+        Ok(reports)
     } else {
         Ok(vec![bank.load(path)?])
     }
@@ -69,7 +74,9 @@ fn load_path(bank: &PointBank, path: &Path) -> Result<Vec<LoadReport>> {
 /// 2. every `*.pphj` file of the directory named by the environment variable
 ///    `PP_HJ_CACHE_DIR`, if it is set and not empty (this is where downloaded banks, such
 ///    as the converted grid of the old implementation, and banks grown by earlier runs
-///    belong). A value that is not a directory is an [`Error::InvalidInput`];
+///    belong). A value that is not a directory is an [`Error::InvalidInput`]. Point banks
+///    of another schema version there (QCD banks, whose place is `$PP_HJ_CACHE_DIR/qcd/`)
+///    are skipped and listed in [`DefaultBanks::skipped`];
 /// 3. the shipped bank embedded in the library (cargo feature `embedded-bank`, on by
 ///    default). Without the feature, `data/cache` of the source tree the crate was built
 ///    from takes its place if `PP_HJ_CACHE_DIR` is not set and the directory exists.
@@ -81,8 +88,9 @@ fn load_path(bank: &PointBank, path: &Path) -> Result<Vec<LoadReport>> {
 pub fn default_banks(explicit: &[PathBuf]) -> Result<DefaultBanks> {
     let bank = PointBank::new();
     let mut sources = Vec::new();
+    let mut skipped = Vec::new();
     for path in explicit {
-        sources.extend(load_path(&bank, path)?);
+        sources.extend(load_path(&bank, path, &mut skipped)?);
     }
     let environment = std::env::var_os(BANK_DIR_VARIABLE).filter(|value| !value.is_empty());
     if let Some(directory) = &environment {
@@ -93,15 +101,15 @@ pub fn default_banks(explicit: &[PathBuf]) -> Result<DefaultBanks> {
                 directory.display()
             )));
         }
-        sources.extend(bank.load_dir(directory)?);
+        sources.extend(load_path(&bank, directory, &mut skipped)?);
     }
     if EMBEDDED_BANK {
         sources.extend(load_embedded(&bank)?);
     } else if environment.is_none() {
         let directory = default_bank_dir();
         if directory.is_dir() {
-            sources.extend(bank.load_dir(directory)?);
+            sources.extend(load_path(&bank, &directory, &mut skipped)?);
         }
     }
-    Ok(DefaultBanks { bank, sources })
+    Ok(DefaultBanks { bank, sources, skipped })
 }

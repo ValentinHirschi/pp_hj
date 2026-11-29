@@ -27,7 +27,7 @@ pub(crate) const MAX_INTEGER_BYTES: usize = 1 << 16;
 pub(crate) const MAX_VERIFIED_DIGITS: u32 = 4096;
 
 /// Read the verified-digits field of a head, rejecting claims beyond the bound.
-fn read_verified_digits(reader: &mut Reader<'_>) -> Result<u32> {
+pub(crate) fn read_verified_digits(reader: &mut Reader<'_>) -> Result<u32> {
     let digits = reader.varint_u32()?;
     if digits > MAX_VERIFIED_DIGITS {
         return Err(corrupt(format!(
@@ -37,7 +37,7 @@ fn read_verified_digits(reader: &mut Reader<'_>) -> Result<u32> {
     Ok(digits)
 }
 
-fn corrupt(what: impl AsRef<str>) -> Error {
+pub(crate) fn corrupt(what: impl AsRef<str>) -> Error {
     Error::Cache(format!("corrupt record: {}", what.as_ref()))
 }
 
@@ -336,7 +336,7 @@ pub(crate) fn float_of(negative: bool, mantissa: &[u8], exponent: i64, bits: u32
 
 /// Append a dyadic whose exponent is written relative to `exponent_base` (which must not
 /// exceed the exponent of any non-zero value written with it).
-fn put_dyadic(out: &mut Vec<u8>, value: &Dyadic, exponent_base: i64) {
+pub(crate) fn put_dyadic(out: &mut Vec<u8>, value: &Dyadic, exponent_base: i64) {
     if value.is_zero() {
         out.push(u8::from(value.negative));
         return;
@@ -354,7 +354,7 @@ fn put_dyadic(out: &mut Vec<u8>, value: &Dyadic, exponent_base: i64) {
 }
 
 /// Read a dyadic written by [`put_dyadic`]: sign, mantissa bytes, absolute exponent.
-fn read_dyadic<'a>(reader: &mut Reader<'a>, exponent_base: i64) -> Result<(bool, &'a [u8], i64)> {
+pub(crate) fn read_dyadic<'a>(reader: &mut Reader<'a>, exponent_base: i64) -> Result<(bool, &'a [u8], i64)> {
     let tag = reader.u8()?;
     if tag < 2 {
         return Ok((tag == 1, &[], 0));
@@ -488,7 +488,7 @@ pub(crate) fn heads_equal(a: &RecordHead, b: &RecordHead) -> bool {
 }
 
 /// An upper bound of a non-negative finite number in double precision.
-fn upper_f64(value: &Float) -> f64 {
+pub(crate) fn upper_f64(value: &Float) -> f64 {
     let nearest = value.to_f64();
     if !nearest.is_finite() {
         return f64::MAX;
@@ -583,7 +583,7 @@ pub(crate) fn validate_accuracy(record: &BoundaryRecord) -> Result<()> {
 }
 
 /// Number of bits per entry of the packed error-palette index.
-fn index_width(palette: usize) -> u32 {
+pub(crate) fn index_width(palette: usize) -> u32 {
     match palette {
         0 | 1 => 0,
         2 => 1,
@@ -595,7 +595,7 @@ fn index_width(palette: usize) -> u32 {
     }
 }
 
-fn pack_indices(out: &mut Vec<u8>, indices: &[u32], width: u32) {
+pub(crate) fn pack_indices(out: &mut Vec<u8>, indices: &[u32], width: u32) {
     match width {
         0 => {}
         1 | 2 | 4 => {
@@ -618,7 +618,7 @@ fn pack_indices(out: &mut Vec<u8>, indices: &[u32], width: u32) {
     }
 }
 
-fn unpack_indices(reader: &mut Reader<'_>, count: usize, width: u32) -> Result<Vec<u32>> {
+pub(crate) fn unpack_indices(reader: &mut Reader<'_>, count: usize, width: u32) -> Result<Vec<u32>> {
     let mut indices = Vec::with_capacity(count);
     match width {
         0 => indices.resize(count, 0),
