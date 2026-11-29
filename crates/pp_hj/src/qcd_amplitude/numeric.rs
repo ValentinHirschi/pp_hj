@@ -232,6 +232,7 @@ pub fn zeta<T: QcdReal>(p: &T, n: u32) -> T {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use symbolica::domains::float::FloatLike;
 
     #[test]
     fn zeta_values() {

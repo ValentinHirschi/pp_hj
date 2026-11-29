@@ -21,7 +21,9 @@
 use symbolica::domains::float::{Complex, DoubleFloat, Float, Real, SingleFloat};
 
 use super::coefficients::{AmplitudeSet, CompiledAmplitude, CounterTermSettings, PieceFormFactors, QcdPiece, QcdPoint};
-use super::masters::MasterValues;
+use super::labels::MassLabel;
+use super::masters::{DiffExpVector, MasterRules, MasterValues};
+use symbolica::domains::rational::Rational;
 use super::numeric::QcdReal;
 use crate::{Error, Result};
 
@@ -98,6 +100,31 @@ impl QcdFormFactors {
                 .map(|z| Complex::new(z.re * yukawa * fudge, z.im * yukawa * fudge))
                 .collect(),
         )
+    }
+
+    /// The largest coefficient outside `eps^lowest..` and `L^0..=max_log`, relative to its
+    /// form factor's scale: what a consumer that keeps only those orders drops (the
+    /// two-loop `eps^-3` and `L^3`, `L^4` coefficients vanish in exact arithmetic).
+    pub fn dropped(&self, lowest: i32, max_log: usize) -> f64 {
+        let n_ff = self.coefficients.first().and_then(|r| r.first()).map_or(0, Vec::len);
+        let mut worst = 0.0f64;
+        for i in 0..n_ff {
+            let mut scale = 0.0f64;
+            let mut outside = 0.0f64;
+            for (k, rows) in self.coefficients.iter().enumerate() {
+                for (n, row) in rows.iter().enumerate() {
+                    let v = row[i].re.hypot(row[i].im);
+                    scale = scale.max(v);
+                    if self.leading_order + (k as i32) < lowest || n > max_log {
+                        outside = outside.max(v);
+                    }
+                }
+            }
+            if scale > 0.0 {
+                worst = worst.max(outside / scale);
+            }
+        }
+        worst
     }
 
     /// The largest relative error of a coefficient against the largest coefficient of the
@@ -340,4 +367,41 @@ fn meets(values: &[Vec<Vec<Complex<f64>>>], rounding: &[Vec<Vec<f64>>], target: 
         }
         error <= target * scale
     })
+}
+
+/// The master values of one phase-space point from the transported DiffExp vectors:
+/// `top` and `bottom` are the (one-loop, two-loop) vectors at `(s, t, mH^2)` divided by
+/// `mt^2` and `mb^2` (either loop may be missing); He follows when both one-loop vectors
+/// are given. For the amplitude-set invariants `(s, u)`, use [`MasterValues::swap_tu`].
+///
+/// # Errors
+/// As [`MasterRules::one_loop`]; vectors of one mass at different points.
+pub fn masters_from_vectors(
+    rules: &MasterRules,
+    top: (Option<&DiffExpVector<Float>>, Option<&DiffExpVector<Float>>),
+    bottom: (Option<&DiffExpVector<Float>>, Option<&DiffExpVector<Float>>),
+    mt2: &Rational,
+    mb2: &Rational,
+) -> Result<MasterValues<Float>> {
+    let mut out = MasterValues::default();
+    let mut one = [None, None];
+    for (k, (pair, mass)) in [(top, MassLabel::Top), (bottom, MassLabel::Bottom)].into_iter().enumerate() {
+        if let (Some(a), Some(b)) = pair
+            && a.point != b.point
+        {
+            return Err(Error::InvalidInput("one- and two-loop vectors of different points".into()));
+        }
+        if let Some(v) = pair.0 {
+            let m = rules.one_loop(v, mass)?;
+            one[k] = Some(m.clone());
+            out.extend(m);
+        }
+        if let Some(v) = pair.1 {
+            out.extend(rules.two_loop(v, mass)?);
+        }
+    }
+    if let [Some(t), Some(b)] = &one {
+        out.extend(MasterValues::he(t, b, mt2, mb2, rules.he_factors())?);
+    }
+    Ok(out)
 }

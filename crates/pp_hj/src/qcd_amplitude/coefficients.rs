@@ -512,6 +512,13 @@ impl CompiledAmplitude {
             )));
         }
         let (name, swap) = piece.source();
+        let needs = piece.needs();
+        if (needs[1] || needs[3]) && point.mb2.is_zero() || (needs[0] || needs[2]) && point.mt2.is_zero() {
+            return Err(Error::InvalidInput(format!(
+                "the piece {} needs a non-zero mass of every quark it involves",
+                piece.plugin_name()
+            )));
+        }
         let compiled = self
             .pieces
             .get(name)

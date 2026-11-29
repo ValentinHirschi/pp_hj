@@ -7,8 +7,7 @@ use std::io::Read;
 
 use pp_hj::qcd_amplitude::coefficients::{AmplitudeSet, CompiledAmplitude, CounterTermSettings, QcdPiece, QcdPoint};
 use pp_hj::qcd_amplitude::data::DiffExpVectorRecord;
-use pp_hj::qcd_amplitude::form_factors::{QcdFormFactorEvaluator, QcdFormFactors, QcdRequest};
-use pp_hj::qcd_amplitude::labels::MassLabel;
+use pp_hj::qcd_amplitude::form_factors::{QcdFormFactorEvaluator, QcdFormFactors, QcdRequest, masters_from_vectors};
 use pp_hj::qcd_amplitude::masters::{DiffExpVector, MasterRules, MasterValues};
 use pp_hj::symbolica::domains::float::{Float, RealLike, SingleFloat};
 use pp_hj::symbolica::domains::rational::Rational;
@@ -34,10 +33,8 @@ fn validation_masters(bits: u32) -> (MasterValues<Float>, QcdPoint) {
     let p = Float::new(bits);
     let rules = MasterRules::shared().unwrap();
     let load = |name: &str| DiffExpVector::from_record(&read::<DiffExpVectorRecord>(name), &p).unwrap();
-    let mut top = rules.one_loop(&load("cache_1L_423f.json.gz"), MassLabel::Top).unwrap();
-    top.extend(rules.two_loop(&load("cache_2L_423f.json.gz"), MassLabel::Top).unwrap());
-    let mut bottom = rules.one_loop(&load("cache_1L_2d6b.json.gz"), MassLabel::Bottom).unwrap();
-    bottom.extend(rules.two_loop(&load("cache_2L_2d6b.json.gz"), MassLabel::Bottom).unwrap());
+    let (t1, t2) = (load("cache_1L_423f.json.gz"), load("cache_2L_423f.json.gz"));
+    let (b1, b2) = (load("cache_1L_2d6b.json.gz"), load("cache_2L_2d6b.json.gz"));
     let (mt, mb) = (rational(MT), rational(MB));
     let point = QcdPoint {
         s: rational("1000000"),
@@ -46,10 +43,7 @@ fn validation_masters(bits: u32) -> (MasterValues<Float>, QcdPoint) {
         mt2: &mt * &mt,
         mb2: &mb * &mb,
     };
-    let he = MasterValues::he(&top, &bottom, &point.mt2, &point.mb2, rules.he_factors()).unwrap();
-    let mut all = top;
-    all.extend(bottom);
-    all.extend(he);
+    let all = masters_from_vectors(&rules, (Some(&t1), Some(&t2)), (Some(&b1), Some(&b2)), &point.mt2, &point.mb2).unwrap();
     (all, point)
 }
 
@@ -128,6 +122,8 @@ fn two_loop_poles_have_the_expected_structure() {
         ] {
             let f = evaluator.evaluate(set, piece, &point, &masters, &request).unwrap();
             assert_eq!(f.leading_order, -3);
+            // what a consumer of eps^-2..eps^0 and L^0..L^2 drops vanishes
+            assert!(f.dropped(-2, 2) < 1e-25, "{set:?} {piece:?}: dropped {}", f.dropped(-2, 2));
             for i in 0..set.form_factors() {
                 let s = scale(&f, i);
                 // eps^-3 vanishes for every piece; the bubble pieces have no poles at all
