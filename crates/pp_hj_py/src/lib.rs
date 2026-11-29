@@ -477,15 +477,20 @@ impl PyQcdOptions {
 
     fn __repr__(&self) -> String {
         format!(
-            "QcdOptions(nf={}, mu_r={:?}, mu_m={:?}, mass_scheme='{}', yukawa_scheme='{}', output='{}')",
+            "QcdOptions(nf={}, mu_r={}, mu_m={}, mass_scheme='{}', yukawa_scheme='{}', output='{}')",
             self.inner.nf,
-            self.inner.mu_r,
-            self.inner.mu_m,
+            python_float(self.inner.mu_r),
+            python_float(self.inner.mu_m),
             self.inner.scheme_label(false),
             self.inner.scheme_label(true),
             self.inner.output.label()
         )
     }
+}
+
+/// An optional number as Python writes it (`None`, `80.0`).
+fn python_float(value: Option<f64>) -> String {
+    value.map_or_else(|| "None".to_string(), |v| format!("{v:?}"))
 }
 
 fn helicity_of(value: Option<&Bound<'_, PyAny>>) -> PyResult<HelicitySelection> {
