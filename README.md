@@ -478,14 +478,18 @@ let values = calc.evaluate_subprocess(Subprocess::QgHq, &[NamedTerm::parse("top2
     &points, AlphaS::Reference, RenormalisationScale::Reference, HelicitySelection::Summed)?;
 ```
 
-**Validation of the two-loop pieces at grid nodes.** The poles of `ytqcd` and `ybqcd`
-equal Catani's operator on the one-loop amplitude and those of the closed-loop pieces
-vanish, for every subprocess, top and bottom, `nf = 3..5`, both schemes and scales from 62.5
-to 500 GeV (`tests/qcd_ir.rs`); the old worker's form factors at the campaign's grid nodes
-and the printed two-loop validation numbers are reproduced (with the old worker's
-transported masters at the validation point, which is off the grid); the scale dependence
-follows the renormalisation group (`alpha_s`, and the masses and Yukawa couplings in
-MSbar: the on-shell counterterms are the mass derivative of the one-loop amplitude).
+**Validation of the two-loop pieces at grid nodes** (`tests/qcd_ir.rs`). The poles of
+`ytqcd` and `ybqcd` equal Catani's operator on the one-loop amplitude (to `2e-13` of the form
+factors' scale, mostly `1e-15`) and those of the closed-loop pieces vanish, for every
+subprocess, top and bottom, `nf = 3..5`, both schemes and scales from 62.5 to 500 GeV. The
+old worker's form factors at four exact grid nodes (all pieces, `eps` orders, `nf`, scales
+and schemes; 9216 values) agree to `7e-14`, every output mode built from them to `7e-12`;
+the printed two-loop validation numbers are reproduced to `2.3e-14` (with the old worker's
+transported masters at the validation point, which is off the grid), its Laurent
+coefficients of `2Re(A2 A1*)` too; the one-loop `g g > h g` at `eps^1, eps^2` to `5e-15`. The
+scale dependence follows the renormalisation group (`alpha_s`, and the masses and Yukawa
+couplings in MSbar; the on-shell counterterms are `-C_F (4 + 3 ln(mu^2/m^2))` times the
+one-loop amplitude and times its mass derivative).
 
 **Validation so far.** The one-loop form factors reproduce the plugin's own (its final
 amplitude files with its processed master integrals at exact grid points) to `2.3e-13`

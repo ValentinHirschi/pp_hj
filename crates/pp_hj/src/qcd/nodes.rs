@@ -101,6 +101,8 @@ struct Bank {
     mass: MassLabel,
     loops: u8,
     pp4: Rational,
+    /// `(s, t)/m^2` of every record in binary64, for the lookup of binary64 points.
+    coordinates: Vec<[f64; 2]>,
     file: BankFile,
     name: String,
 }
@@ -293,10 +295,12 @@ impl NodeProvider {
                 path.display()
             )));
         }
+        let coordinates = file.index.iter().map(|e| [e.head.point[1].to_f64(), e.head.point[2].to_f64()]).collect();
         self.banks.push(Bank {
             mass,
             loops,
             pp4,
+            coordinates,
             name: path.display().to_string(),
             file,
         });
@@ -366,12 +370,11 @@ impl NodeProvider {
             for bank in self.banks.iter().filter(|b| b.mass == mass && b.loops == loops && &b.pp4 == pp4) {
                 let index = match (s, &target_t) {
                     (Point::Exact(a), Point::Exact(b)) => bank.file.find(&[pp4.clone(), a.clone(), b.clone()]),
+                    // the stored point within the snap (the bank holds one mass ratio)
                     _ => {
-                        let target = [pp4.clone(), s.rational()?, target_t.rational()?];
-                        bank.file.nearest(&target, None, 1).first().map(|(i, _)| *i).filter(|&i| {
-                            let head = &bank.file.index[i].head;
-                            s.matches(&head.point[1], true, self.snap) && target_t.matches(&head.point[2], true, self.snap)
-                        })
+                        let (x, y) = (s.value(), target_t.value());
+                        let close = |a: f64, b: f64| (a - b).abs() <= self.snap * b.abs().max(f64::MIN_POSITIVE);
+                        bank.coordinates.iter().position(|&[a, b]| close(x, a) && close(y, b))
                     }
                 };
                 if let Some(i) = index {
@@ -553,12 +556,11 @@ impl Point {
         }
     }
 
-    fn rational(&self) -> Result<Rational> {
+    /// The value in binary64.
+    fn value(&self) -> f64 {
         match self {
-            Point::Exact(x) => Ok(x.clone()),
-            Point::Approximate(x) => {
-                Rational::try_from(*x).map_err(|_| Error::InvalidInput(format!("{x} is not finite")))
-            }
+            Point::Exact(r) => r.to_f64(),
+            Point::Approximate(v) => *v,
         }
     }
 
