@@ -151,20 +151,39 @@ pub struct SmInputs {
     pub ymb: Rational,
 }
 
-/// The top-quark mass of the QCD boundary grid, `MT = 125 sqrt(23/12)` GeV (so that
-/// `mt^2 / mH^2 = 23/12` with `MH = 125`), to 40 significant digits. The grid's masses are
-/// exactly `mH^2/mt^2 = 12/23`; the 40-digit decimal reproduces that ratio to 1e-39.
+/// The top-quark mass of the QCD boundary grid and the default `MT = ymt`:
+/// `125 sqrt(23/12)` GeV, so that `mt^2 / mH^2 = 23/12` with `MH = 125`, as 40 significant
+/// digits.
+///
+/// The grid's records use the exact ratio (`mH^2/mt^2 = 12/23`, `MT^2 = 359375/12 GeV^2`).
+/// The inputs of pp_hj are exact rationals and cannot hold the square root, so the default
+/// is the exact value rounded to 40 digits: its `mt^2/mH^2` is `23/12` to `1e-39`, far below
+/// the 25 to 30 significant digits of the grid, and [`SmInputs::top_on_qcd_grid`]
+/// recognises it (any `MT` within [`QCD_GRID_RATIO_TOLERANCE`] of the exact ratio) as the
+/// grid's mass.
 pub const QCD_GRID_MT: &str = "173.0546638107932260955054738522394168798";
 
-/// The bottom-quark mass of the QCD boundary grid, `MB = 4.2` GeV (`mH^2/mb^2 = 390625/441`).
+/// The bottom-quark mass of the QCD boundary grid and the default `MB = ymb`: `4.2 = 21/5`
+/// GeV exactly (`mH^2/mb^2 = 390625/441`).
 pub const QCD_GRID_MB: &str = "4.2";
 
-/// The Higgs mass of the QCD boundary grid, `MH = 125` GeV.
+/// The Higgs mass of the QCD boundary grid and the default `MH`: `125` GeV exactly.
 pub const QCD_GRID_MH: &str = "125";
+
+/// `mt^2 / mH^2` of the QCD boundary grid, `23/12`, as (numerator, denominator).
+pub const QCD_GRID_MT2_OVER_MH2: (i64, i64) = (23, 12);
+
+/// `mb^2 / mH^2` of the QCD boundary grid, `441/390625`, as (numerator, denominator).
+pub const QCD_GRID_MB2_OVER_MH2: (i64, i64) = (441, 390_625);
+
+/// The largest relative distance of `m^2/mH^2` from the grid's exact ratio at which
+/// [`SmInputs::top_on_qcd_grid`] and [`SmInputs::bottom_on_qcd_grid`] recognise a mass as
+/// the grid's (the 40-digit [`QCD_GRID_MT`] is `2e-40` away).
+pub const QCD_GRID_RATIO_TOLERANCE: f64 = 1e-35;
 
 impl SmInputs {
     /// Build the inputs from decimal strings, in the order
-    /// `aEWM1, Gf, MZ, MH, MT, ymt, aS`; `MB` and `ymb` take the grid value `4.2`
+    /// `aEWM1, Gf, MZ, MH, MT, ymt, aS`; `MB` and `ymb` take their default `4.2`
     /// (change them with [`Self::with_bottom`]).
     pub fn from_decimals(values: [&str; 7]) -> Result<Self> {
         let [aewm1, gf, mz, mh, mt, ymt, alpha_s] = values;
@@ -205,37 +224,52 @@ impl SmInputs {
         Ok(self)
     }
 
-    /// The masses of the QCD boundary grid with the other inputs of
-    /// [`Self::pp_hj_default`]: `MH = 125`, `MT = ymt = 125 sqrt(23/12)`
-    /// ([`QCD_GRID_MT`]), `MB = ymb = 4.2`. QCD evaluations at these masses start their
-    /// transports on the grid itself; they are the defaults of the QCD interfaces
-    /// ([`crate::qcd`]).
-    pub fn qcd_grid() -> Self {
-        let mut inputs = Self::pp_hj_default();
-        inputs.mh = decimal(QCD_GRID_MH).expect("a decimal");
-        inputs.mt = decimal(QCD_GRID_MT).expect("a decimal");
-        inputs.ymt = decimal(QCD_GRID_MT).expect("a decimal");
-        inputs.mb = decimal(QCD_GRID_MB).expect("a decimal");
-        inputs.ymb = decimal(QCD_GRID_MB).expect("a decimal");
-        inputs
-    }
-
-    /// The defaults of `pp_hj`: `aEWM1 = 132.2319487142026`, `Gf = 1.16639e-5`,
-    /// `MZ = 91.1876`, `MH = 125.09`, `MT = ymt = 173`, `aS = 0.118`, `MB = ymb = 4.2`. They give
-    /// `MW = 80.385` to better than 1e-15, so that `MH^2/MW^2` and `MH^2/MZ^2` agree with
-    /// the rational ratios 13074/5399 and 14631/7775 of the shipped boundary cache to
-    /// 7.3e-10 and 3.3e-9 respectively.
+    /// The one default parameter set of pp_hj (Rust, command line and Python alike, for
+    /// every term): the masses of the QCD boundary grid, `MH = 125`,
+    /// `MT = ymt = 125 sqrt(23/12)` ([`QCD_GRID_MT`]) and `MB = ymb = 4.2`, with the
+    /// electroweak inputs `aEWM1 = 132.2319487142026`, `Gf = 1.16639e-5`, `MZ = 91.1876`
+    /// (which give `MW = 80.385` to better than 1e-15) and `aS = 0.118`.
+    ///
+    /// Default QCD evaluations thus sit on the QCD grid. The electroweak bank was built at
+    /// `MH = 125.09` ([`Self::electroweak_reference`]): at `MH = 125` the electroweak engine
+    /// also transports in the mass ratio `mH^2/mV^2` (the README has the cost).
     pub fn pp_hj_default() -> Self {
         Self::from_decimals([
             "132.2319487142026",
             "1.16639e-5",
             "91.1876",
-            "125.09",
-            "173",
-            "173",
+            QCD_GRID_MH,
+            QCD_GRID_MT,
+            QCD_GRID_MT,
             "0.118",
         ])
         .expect("the built-in default inputs are valid decimals")
+    }
+
+    /// The masses of the old electroweak code and of the shipped electroweak bank:
+    /// [`Self::pp_hj_default`] with `MH = 125.09` and `MT = ymt = 173`. Its `MH^2/MW^2` and
+    /// `MH^2/MZ^2` agree with the rational ratios 13074/5399 and 14631/7775 of the bank to
+    /// 7.3e-10 and 3.3e-9. The old electroweak plugin's own card also truncates `aEWM1` to
+    /// `132.2319` (`MW = 80.38499404477372`).
+    pub fn electroweak_reference() -> Self {
+        Self {
+            mh: decimal("125.09").expect("a decimal"),
+            mt: decimal("173").expect("a decimal"),
+            ymt: decimal("173").expect("a decimal"),
+            ..Self::pp_hj_default()
+        }
+    }
+
+    /// Whether `mt^2/mH^2` is the QCD grid's `23/12` (to [`QCD_GRID_RATIO_TOLERANCE`],
+    /// in exact arithmetic), so that the top-mass records of the grid apply as they are.
+    pub fn top_on_qcd_grid(&self) -> bool {
+        on_grid(&self.mt, &self.mh, QCD_GRID_MT2_OVER_MH2)
+    }
+
+    /// Whether `mb^2/mH^2` is the QCD grid's `441/390625` (to
+    /// [`QCD_GRID_RATIO_TOLERANCE`], in exact arithmetic).
+    pub fn bottom_on_qcd_grid(&self) -> bool {
+        on_grid(&self.mb, &self.mh, QCD_GRID_MB2_OVER_MH2)
     }
 
     /// The inputs with their model names.
@@ -258,6 +292,17 @@ impl Default for SmInputs {
     fn default() -> Self {
         Self::pp_hj_default()
     }
+}
+
+/// Whether `m^2 / mh^2` lies within [`QCD_GRID_RATIO_TOLERANCE`] of the exact `ratio`.
+fn on_grid(m: &Rational, mh: &Rational, ratio: (i64, i64)) -> bool {
+    if mh.is_zero() {
+        return false;
+    }
+    let exact = Rational::from(ratio);
+    let requested = m.clone() * m / (mh.clone() * mh);
+    let tolerance = Rational::try_from(QCD_GRID_RATIO_TOLERANCE).expect("a finite tolerance");
+    ((requested - &exact) / &exact).abs() <= tolerance
 }
 
 /// Inputs and derived electroweak parameters at one working precision. None of them
@@ -500,8 +545,8 @@ pub struct Parameters {
 impl Parameters {
     /// Derive all parameters from the inputs.
     ///
-    /// Fails if an input is not positive or if the inputs do not admit a real W mass
-    /// below the Z mass.
+    /// Fails if an input is not positive (`MB` and `ymb` may be zero: no bottom loop, no
+    /// bottom Yukawa coupling) or if the inputs do not admit a real W mass below the Z mass.
     ///
     /// # Errors
     /// [`Error::InvalidInput`] as above; [`Error::Unsupported`] without a Symbolica
@@ -509,9 +554,14 @@ impl Parameters {
     /// ([`crate::symbolic_guard`]).
     pub fn new(inputs: SmInputs) -> Result<Self> {
         for (name, value) in inputs.named() {
+            let may_vanish = matches!(name, "MB" | "ymb");
+            if may_vanish && value.is_zero() {
+                continue;
+            }
             if !(*value > Rational::zero()) {
                 return Err(Error::InvalidInput(format!(
-                    "the input {name} must be positive, got {value}"
+                    "the input {name} must be positive{}, got {value}",
+                    if may_vanish { " or zero" } else { "" }
                 )));
             }
         }
@@ -866,13 +916,21 @@ mod tests {
                 0.118
             ])
             .unwrap(),
-            SmInputs::pp_hj_default()
+            SmInputs::electroweak_reference()
         );
     }
 
     #[test]
     fn defaults_give_the_w_mass_of_the_shipped_cache() {
-        let parameters = Parameters::default();
+        // The defaults and the electroweak reference share MW = 80.385.
+        let defaults = Parameters::default();
+        assert!(close(defaults.values().mw, 80.385, 1e-15), "MW = {}", defaults.values().mw);
+        assert_eq!((defaults.mh(), defaults.mb()), (125.0, 4.2));
+        assert!(close(defaults.mt(), 125.0 * (23.0_f64 / 12.0).sqrt(), 3e-16));
+        assert_eq!(defaults.values().ymt, defaults.mt());
+        assert!(defaults.inputs().top_on_qcd_grid() && defaults.inputs().bottom_on_qcd_grid());
+        let parameters = Parameters::new(SmInputs::electroweak_reference()).unwrap();
+        assert!(!parameters.inputs().top_on_qcd_grid());
         let v = parameters.values();
         assert!(close(v.mw, 80.385, 1e-15), "MW = {}", v.mw);
         // The rational mass ratios the boundary cache was built for.
@@ -907,7 +965,7 @@ mod tests {
         // The old plugin's param_card.dat truncates aEWM1 to 132.2319.
         let parameters = Parameters::new(SmInputs {
             aewm1: decimal("132.2319").unwrap(),
-            ..SmInputs::pp_hj_default()
+            ..SmInputs::electroweak_reference()
         })
         .unwrap();
         let v = parameters.values();
@@ -1017,17 +1075,38 @@ mod tests {
         assert!(
             matches!(Parameters::new(inputs), Err(Error::InvalidInput(m)) if m.contains("no real W mass"))
         );
+        // MB = 0 and ymb = 0 are accepted (no bottom loop, no bottom Yukawa), negative not.
+        let inputs = SmInputs::pp_hj_default().with_bottom("0", "0").unwrap();
+        let parameters = Parameters::new(inputs).unwrap();
+        assert_eq!((parameters.mb(), parameters.values().yb), (0.0, 0.0));
+        let p = parameters.prefactor(Contribution::BottomLoop);
+        assert!(p.re == 0.0 && p.im == 0.0);
+        let negative = SmInputs::pp_hj_default().with_bottom("-4.2", "4.2").unwrap();
+        assert!(matches!(Parameters::new(negative), Err(Error::InvalidInput(m)) if m.contains("MB must be positive or zero")));
+        let mut inputs = SmInputs::pp_hj_default();
+        inputs.mt = Rational::zero();
+        assert!(matches!(Parameters::new(inputs), Err(Error::InvalidInput(m)) if m.contains("MT must be positive,")));
     }
 
     #[test]
     fn qcd_prefactors_and_grid_masses() {
-        let parameters = Parameters::new(SmInputs::qcd_grid()).unwrap();
+        let parameters = Parameters::default();
         // mt^2 / mH^2 = 23/12 and mH^2 / mb^2 = 390625/441 on the grid.
         let ratio = parameters.inputs().mt.clone() * &parameters.inputs().mt
             / (parameters.inputs().mh.clone() * &parameters.inputs().mh);
         let exact = Rational::from((23_i64, 12_i64));
         let defect = (ratio - &exact) / &exact;
         assert!(defect.to_f64().abs() < 1e-38, "{}", defect.to_f64());
+        // Recognised as the grid's ratio within 1e-35, not beyond.
+        let mut off = SmInputs::pp_hj_default();
+        off.mt = decimal("173.05466381079322609550547385223941688").unwrap();
+        assert!(off.top_on_qcd_grid());
+        off.mt = decimal("173.0546638107932260955054738522394").unwrap();
+        assert!(!off.top_on_qcd_grid());
+        off.mt = decimal("173.0547").unwrap();
+        assert!(!off.top_on_qcd_grid() && off.bottom_on_qcd_grid());
+        off.mb = decimal("4.7").unwrap();
+        assert!(!off.bottom_on_qcd_grid());
         assert_eq!(parameters.mb(), 4.2);
         let values = parameters.values();
         assert!(close(values.yb, values.yt * 4.2 / values.ymt, 1e-15));

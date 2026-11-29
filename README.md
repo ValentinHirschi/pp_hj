@@ -206,7 +206,8 @@ use pp_hj::calculator::{Calculator, NamedTerm};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
 
 fn main() -> pp_hj::Result<()> {
-    // The pp_hj defaults (MW = 80.385); see "Parameters and mass ratios" for other inputs.
+    // The pp_hj defaults (MH = 125, MT = ymt = 125 sqrt(23/12), MW = 80.385); see
+    // "Parameters and mass ratios" for other inputs.
     let calculator = Calculator::new()?;
     let terms: Vec<NamedTerm> = ["GGGHEFT^2==2", "|top|^2", "ew2", "2Re(EW HEFT*)"]
         .iter()
@@ -245,7 +246,7 @@ for `g g > H`) are public as well. `cargo doc -p pp_hj --no-deps` documents ever
 import numpy as np
 import pp_hj
 
-calc = pp_hj.Calculator()                         # MW = 80.385; inputs: pp_hj.Parameters
+calc = pp_hj.Calculator()                         # the defaults; inputs: pp_hj.Parameters
 momenta = pp_hj.check_momenta()[None]               # shape (1, 4, 4): MadGraph's check point
 out = calc.evaluate(momenta, terms=["|HEFT|^2", "GGGHQCD^2==2", "ew2", "ew_heft"], detailed=True)
 print(out["values"]["ew_heft"], out["relative_errors"]["ew_heft"], out["point_met"])
@@ -272,14 +273,15 @@ Symbolica is not licensed and another thread or process holds its allowance, or
 ### Command line
 
 `pp_hj check` prints the evaluation at MadGraph's standalone check point in the layout of
-the old `check` program; `--aEWM1 132.2319` sets the input of the old plugin's
-`param_card.dat` that differs from the defaults:
+the old `check` program. The old plugin's `param_card.dat` has the masses of
+`--electroweak-reference` (`MH = 125.09`, `MT = ymt = 173`) and truncates `aEWM1` to
+`132.2319`:
 
 ```sh
-pp_hj check --aEWM1 132.2319
-pp_hj check --aEWM1 132.2319 --process "g g > H g GGGHQCD^2==2"
-pp_hj check --aEWM1 132.2319 --process "g g > H GGHEFT^2==1 GGHEW^2==1 QCD^2==6"
-pp_hj check --aEWM1 132.2319 --process "GGGHQCD^2==2" --helicity all
+pp_hj check --electroweak-reference --aEWM1 132.2319
+pp_hj check --electroweak-reference --aEWM1 132.2319 --process "g g > H g GGGHQCD^2==2"
+pp_hj check --electroweak-reference --aEWM1 132.2319 --process "g g > H GGHEFT^2==1 GGHEW^2==1 QCD^2==6"
+pp_hj check --electroweak-reference --aEWM1 132.2319 --process "GGGHQCD^2==2" --helicity all
 ```
 
 The first command prints
@@ -333,24 +335,31 @@ with columns `s`, `t` (and `u`; other columns are then ignored with a notice) or
 columns `index` and `id` (any text, ignored), and at least one data row; a UTF-8
 byte-order mark, as spreadsheet programs write it, is accepted. Lines starting with `#`
 are comments only before the header; after it every non-empty line is a data row, so a
-label such as `#1` keeps its row and a stray comment line is an error. `mu_r` is passed through
-to the output (the strong coupling is not run: give `alpha_s(mu_r)` with it). Malformed
-input (an `alpha_s` or `mu_r` column of the wrong length, a header that is not a list of
-column names, no points) is an error before anything is evaluated. The output has, for every quantity, the values,
-the estimated absolute errors, the relative errors (JSON) and the target flags, plus a
-flag and a failure message per point. Points that fail are reported, not fatal.
+label such as `#1` keeps its row and a stray comment line is an error. `mu_r` is the
+renormalisation scale of the QCD pieces at each point (it replaces `--qcd-mu-r`, which
+may then not be given) and is passed through to the output; the strong coupling is not
+run, so give `alpha_s(mu_r)` with it. Malformed input (an `alpha_s` or `mu_r` column of
+the wrong length, a header that is not a list of column names, no points) is an error
+before anything is evaluated. The output has the inputs used (JSON: `"inputs"`, with the
+masses and the QCD options; CSV: a `#` comment line before the header), and for every
+quantity the values, the estimated absolute errors, the relative errors (JSON) and the
+target flags, plus a flag and a failure message per point. Points that fail are
+reported, not fatal.
 
 Form factors, optionally in the layout of the old Mathematica scripts (`expew.wls`,
 `exphj1l.wls`: four real parts, then four imaginary parts):
 
 ```sh
-pp_hj form-factors --aEWM1 132.2319 --s 1.00000000000000000e+06 --t -2.95745822106593405e+05 --contribution w --old-layout
+pp_hj form-factors --electroweak-reference --aEWM1 132.2319 --s 1.00000000000000000e+06 --t -2.95745822106593405e+05 --contribution w --old-layout
 pp_hj form-factors --s 4e5 --t -1e5 --contribution top --json
 ```
 
 Global options (before or after the command): `--param-card PATH` (a MadGraph
-`param_card.dat`: `Block SMINPUTS` 1-3, `MASS` 6, 23, 25, `YUKAWA` 6), single inputs
-`--aEWM1 --Gf --MZ --MH --MT --ymt --alpha-s`, `--precision TARGET`, `--threads N`,
+`param_card.dat`: `Block SMINPUTS` 1-3, `MASS` 5, 6, 23, 25, `YUKAWA` 5, 6, and `MU_R`
+and `PPHJ_nf` as the defaults of `--qcd-mu-r` and `--nf`), `--electroweak-reference`
+(start from `MH = 125.09`, `MT = ymt = 173` instead of the defaults), single inputs
+`--aEWM1 --Gf --MZ --MH --MT --ymt --MB --ymb --alpha-s` (each replaces that input only,
+after the card), the QCD options of the next section, `--precision TARGET`, `--threads N`,
 `--bank PATH` (repeatable), `--no-default-banks`, `--momentum-tolerance`,
 `--work-budget UNITS` (see [Precision target](#precision-target-and-error-estimates)).
 `pp_hj terms` lists the named quantities, `pp_hj licence` the licence state, `pp_hj
@@ -383,14 +392,34 @@ Groups: `qcd1l = top + bottom`, `qcd2l` (all six two-loop pieces), `qcd2lt`, `qc
 two-loop output with every switch on; the plugin's coupling orders (`GGHG1LQCD^2==2`,
 `QQHG1LQCD^2==1 QQHG2LQCD^2==1`, ...) are accepted too.
 
-**Steering** (`QcdOptions`): `nf` (default 5), `mu_r` (default `MH`), the mass and Yukawa
-schemes (`msbar` default, `on-shell`) and the output: `orders:a,b` (the plugin's
+**Steering** (`QcdOptions`; command line `--nf`, `--qcd-mu-r`, `--mass-scheme`,
+`--yukawa-scheme`, `--qcd-output`): `nf` (default 5, or the card's `PPHJ_nf`), `mu_r`
+(default `MH`, or the card's `MU_R`; per point: the `mu_r` column of `eval`, the `mu_r`
+argument of Python's `evaluate`, `RenormalisationScale::PerPoint` in Rust), the mass and
+Yukawa schemes (`msbar` default, `on-shell`) and the output: `orders:a,b` (the plugin's
 `eps^a` of every one-loop and `eps^b` of every two-loop amplitude, renormalised and not
 IR-subtracted; default `orders:0,0`), `laurent:k` (`eps^k` of the squared terms, cross
-terms included) or `remainder` (the Catani-subtracted finite remainder). **Masses:** QCD
-evaluations default to the masses of the QCD boundary grid, `MH = 125`,
-`MT = ymt = 125 sqrt(23/12)`, `MB = ymb = 4.2`, so that they start on the grid; every
-mass and Yukawa mass can be changed (`--MH`, `--MT`, `--ymt`, `--MB`, `--ymb`).
+terms included) or `remainder` (the Catani-subtracted finite remainder). A bottom-mass
+piece (`bottom`, `ytmb`, `ybqcd`, `ybmb`, `ybmt`) with `nf = 5` counts the bottom quark
+both as a massless flavour and as a massive loop; pp_hj then records a warning (printed
+once, `Calculator::warnings`).
+
+**Masses.** The defaults of pp_hj are the masses of the QCD boundary grid, `MH = 125`,
+`MT = ymt = 125 sqrt(23/12)` and `MB = ymb = 4.2` (see
+[Parameters and mass ratios](#parameters-and-mass-ratios)), so that default evaluations
+start on the grid; every mass and Yukawa mass can be changed (`--MH`, `--MT`, `--ymt`,
+`--MB`, `--ymb`, one at a time). `MB = 0` removes the bottom loop (its pieces vanish; the
+two-loop pieces with a massive bottom loop are then refused) and `ymb = 0` the bottom
+Yukawa coupling.
+
+**Precision.** The one-loop quark amplitudes are evaluated to `0.25 x` the precision
+target with bounds that include the rounding of every cancelling sum: binary64 in
+general, double-double and MPFR (256 to 1024 bits) where needed, in practice next to the
+soft limit `s12 -> mH^2` of the quark line (binary64 loses about three digits per decade
+of `(s12 - mH^2)/mH^2`). Next to the threshold `s12 = 4 m^2` the amplitudes vary like
+`sqrt(4 m^2 - s12)`, and the bounds include the effect of the rounding of `s12` itself
+(about `1e-10` relative at `|s12/(4 m^2) - 1| = 1e-12`), which no arithmetic removes.
+`g g > h g` uses the top loop's own escalation.
 
 ```sh
 pp_hj eval points.json --process "d g > h d" --term top2 --term "2Re(top HEFT*)"
@@ -401,20 +430,23 @@ pp_hj qcd-check        # the plugin's validation numbers next to pp_hj's
 
 ```python
 import pp_hj
-calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=5))        # grid masses
-calc.evaluate(momenta, terms=["top2", "|qcd1l|^2"], process="d g > h d")
+calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4))     # the defaults: grid masses
+calc.evaluate(momenta, terms=["top2", "|qcd1l|^2"], process="d g > h d", mu_r=250.0)
 calc.qcd_form_factors("bottom", momenta, process="d d~ > h g", eps_order=2, plugin=True)
+calc.inputs()                                           # the masses and options in use
+calc = pp_hj.Calculator(pp_hj.Parameters(mt=173))       # one mass changed, the rest default
 ```
 
 ```rust
 use pp_hj::calculator::{Calculator, NamedTerm};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
-use pp_hj::qcd::{QcdOptions, Subprocess};
+use pp_hj::qcd::{QcdOptions, RenormalisationScale, Subprocess};
 
-let calc = Calculator::builder().qcd_options(QcdOptions::default()).build()?;
+let calc = Calculator::builder().qcd_options(QcdOptions { nf: 4, ..QcdOptions::default() })
+    .mt("173")?.build()?;                                  // one mass changed
 let points = calc.momenta(&rows)?;
 let values = calc.evaluate_subprocess(Subprocess::QgHq, &[NamedTerm::parse("top2")?],
-    &points, AlphaS::Reference, HelicitySelection::Summed)?;
+    &points, AlphaS::Reference, RenormalisationScale::Reference, HelicitySelection::Summed)?;
 ```
 
 **Validation so far.** The one-loop form factors reproduce the plugin's own (its final
@@ -423,7 +455,9 @@ for all channels, `eps^0..eps^2`, top and bottom loops and two scales. The plugi
 one-loop validation numbers (`pphj_validation_results.txt`, `pp_hj qcd-check`) are
 reproduced to `2e-15`; note that they were produced with `MT = ymt = 173.0547` GeV, not
 with the `173.05466381079324` of the `restrict_validation.dat` printed next to them (which
-moves them by `-2.6e-7`..`-5.4e-7`). Helicity-resolved values are available for every
+moves them by `-2.6e-7`..`-5.4e-7`; `pp_hj --MT 173.05466381079324 --ymt
+173.05466381079324 qcd-check` shows them, single inputs apply on top of the validation
+card). Helicity-resolved values are available for every
 subprocess (the configuration `(l1, l2, l4)` gives the helicities of `p1`, `p2`, `p4`).
 Conventions: the module documentation of `pp_hj::qcd`.
 
@@ -457,7 +491,9 @@ electroweak two- and three-loop amplitudes with HEFT (`GGHEFT^2==1 GGHEW^2==1` w
 `QCD^2==4` or `QCD^2==6`, optionally `WW^2==1` or `ZZ^2==1`), with the old switches
 `eps_order_HEFT` and `n_loops_EW`. They use the old analytic constants, valid at the
 masses `mH = 125.09`, `mW = 80.385`, `mZ = 91.1876` (to 1e-4) and at `muR = mH` only;
-elsewhere they return an `Unsupported` error.
+elsewhere they return an `Unsupported` error. The default `MH = 125` is outside: use
+`--electroweak-reference` (`SmInputs::electroweak_reference`,
+`pp_hj.Parameters.electroweak_reference()`) for the electroweak `g g > H` pieces.
 
 ## Conventions
 
@@ -493,32 +529,42 @@ elsewhere they return an `Unsupported` error.
 ## Parameters and mass ratios
 
 **Parameters.** The inputs are those of the `(aEWM1, Gf, MZ)` scheme of the Standard
-Model UFO with `MH`, `MT`, `ymt` and `aS`; every derived quantity (`MW`, `sw2`, `vev`,
-couplings) is taken symbolically from FeynKIT's model. The pp_hj defaults are
+Model UFO with `MH`, `MT`, `ymt`, `aS` and the bottom mass `MB` and Yukawa mass `ymb` of
+the QCD pieces; every derived quantity (`MW`, `sw2`, `vev`, couplings) is taken
+symbolically from FeynKIT's model. pp_hj has **one default parameter set**, the same in
+Rust (`SmInputs::pp_hj_default`, `Calculator::new()`), Python (`pp_hj.Parameters()`,
+`pp_hj.Calculator()`) and on the command line (no input options), whatever is
+evaluated: the masses of the QCD boundary grid, **`MH = 125`**,
+**`MT = ymt = 125 sqrt(23/12)`** (`mt^2/mH^2 = 23/12`) and **`MB = ymb = 4.2`**, with
 `aEWM1 = 132.2319487142026`, chosen so that **`MW = 80.385`** (to better than 1e-15),
-`Gf = 1.16639e-5`, `MZ = 91.1876`, `MH = 125.09`, `MT = ymt = 173` and `aS = 0.118`
-(`Calculator::new()`, `pp_hj.Calculator()`, the command line without input options).
-Other inputs are set explicitly:
+`Gf = 1.16639e-5`, `MZ = 91.1876` and `aS = 0.118`. The inputs are exact rationals, so
+the default `MT` is `125 sqrt(23/12)` to 40 significant digits
+(`173.0546638107932260955054738522394168798`): its `mt^2/mH^2` is `23/12` to `1e-39`,
+far below the 25-30 digits of the grid, and pp_hj recognises it (any mass within `1e-35`
+of the grid's ratio, `SmInputs::top_on_qcd_grid`) as the grid's mass. Other inputs are
+set explicitly, each option changing that input only:
 
 | | Rust | Python | command line |
 |---|---|---|---|
-| single inputs | `CalculatorBuilder::inputs(SmInputs { aewm1: decimal("132.2319")?, ..SmInputs::pp_hj_default() })` | `pp_hj.Calculator(pp_hj.Parameters(aewm1="132.2319"))` | `--aEWM1 132.2319` (and `--Gf`, `--MZ`, `--MH`, `--MT`, `--ymt`, `--alpha-s`) |
-| a MadGraph `param_card.dat` | `calculator::madgraph::parse_param_card` | `pp_hj.Parameters.from_param_card(path)` | `--param-card PATH` |
+| single inputs | `CalculatorBuilder::mt("173")?` (and `mh`, `ymt`, `mb`, `ymb`), or `inputs(SmInputs { aewm1: decimal("132.2319")?, ..SmInputs::pp_hj_default() })` | `pp_hj.Calculator(pp_hj.Parameters(mt=173))` | `--MT 173` (and `--aEWM1`, `--Gf`, `--MZ`, `--MH`, `--ymt`, `--MB`, `--ymb`, `--alpha-s`) |
+| the old electroweak code's masses (`MH = 125.09`, `MT = ymt = 173`) | `SmInputs::electroweak_reference()` | `pp_hj.Parameters.electroweak_reference()` | `--electroweak-reference` |
+| a MadGraph `param_card.dat` | `calculator::madgraph::parse_param_card` | `pp_hj.Parameters.from_param_card(path)`, `pp_hj.QcdOptions.from_param_card(path)` | `--param-card PATH` |
 
-The old plugin's `param_card.dat` truncates `aEWM1` to `132.2319` (`MW =
-80.38499404477372`); its other inputs are the defaults. The electroweak values move by
-about 3e-7 between the two values of `aEWM1`; HEFT and top do not move.
+`eval` echoes the inputs it used, `Calculator.inputs()` returns them in Python. The old
+electroweak plugin's `param_card.dat` has the masses of `electroweak_reference` and
+truncates `aEWM1` to `132.2319` (`MW = 80.38499404477372`). The electroweak values move
+by about 3e-7 between the two values of `aEWM1`; HEFT and top do not move.
 
 **Mass ratios.** The electroweak master integrals depend on `s`, `t`, `u` and the ratio
 `b = mH^2/mV^2` (`V = W, Z`). The point bank stores boundary values at two fixed ratios
-(those of the old code's grid, `13074/5399` and `14631/7775`). The electroweak engine
-evaluates every point at the exact ratio of your parameters: when it differs from the
-stored one, the transport also moves in `b`. This costs about 10% more CPU per point
-with the full grid and nothing measurable (within 1%) with the shipped bank, and the
-error estimate refers to the point you asked for.
+(those of the old code's grid, `13074/5399` and `14631/7775`, i.e. `MH = 125.09`). The
+electroweak engine evaluates every point at the exact ratio of your parameters: when it
+differs from the stored one, as at the default `MH = 125`, the transport also moves in
+`b`, and the error estimate refers to the point you asked for. EWCOST_PLACEHOLDER
 
-**Comparison with the old numbers.** With the old plugin's `param_card.dat`, HEFT and
-the top loop agree with the old numbers to about 1e-15. The electroweak ones differ by
+**Comparison with the old numbers.** With the old plugin's `param_card.dat`
+(`--electroweak-reference --aEWM1 132.2319`), HEFT and the top loop agree with the old
+numbers to about 1e-15. The electroweak ones differ by
 about 1e-7 at the check point: the old code evaluated the electroweak amplitudes at the
 mass ratios of its grid instead of its masses, keeping `s` and `t`, which moved `u` by
 `2.3e-3 GeV^2` with its card. On the old Monte Carlo table this changes

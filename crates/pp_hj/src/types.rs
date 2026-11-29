@@ -171,6 +171,19 @@ impl Contribution {
         }
     }
 
+    /// Whether the contribution has a massive bottom quark in a loop: the bottom loop and
+    /// the two-loop pieces `ytmb`, `ybqcd`, `ybmb`, `ybmt`.
+    pub fn has_massive_bottom(self) -> bool {
+        matches!(
+            self,
+            Contribution::BottomLoop
+                | Contribution::TopTwoLoopBottomBubble
+                | Contribution::BottomTwoLoopQcd
+                | Contribution::BottomTwoLoopBottomBubble
+                | Contribution::BottomTwoLoopTopBubble
+        )
+    }
+
     /// The plugin's name of a QCD piece (`yt`, `yb`, `ytqcd`, ...), or `None` for the
     /// other contributions.
     pub fn plugin_switch(self) -> Option<&'static str> {

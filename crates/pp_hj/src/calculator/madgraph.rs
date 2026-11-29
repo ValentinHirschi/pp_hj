@@ -642,10 +642,15 @@ pub struct ParamCard {
     /// The inputs: `aEWM1`, `Gf`, `aS` from `Block SMINPUTS` (1, 2, 3), `MT`, `MZ`, `MH`
     /// from `Block MASS` (6, 23, 25) and `ymt` from `Block YUKAWA` (6); inputs the card
     /// lacks keep the values of the base inputs. `MB` (`Block MASS` 5) and `ymb`
-    /// (`Block YUKAWA` 5) are read when present and never reported missing.
+    /// (`Block YUKAWA` 5) are read when present (zero allowed: no bottom loop or Yukawa
+    /// coupling) and never reported missing.
     pub inputs: SmInputs,
-    /// `MU_R` of `Block LOOP` (1), if present.
+    /// `MU_R` of `Block LOOP` (1), if present: the renormalisation scale of the
+    /// `g g > H` pieces and the default one of the QCD pieces.
     pub mu_r: Option<f64>,
+    /// `PPHJ_nf` of `Block PPHJ` (10010; the QCD plugin's light flavours), rounded, if
+    /// present.
+    pub nf: Option<u8>,
     /// `n_loops_EW` of `Block GGHEW` (22011), if present.
     pub n_loops_ew: Option<f64>,
     /// `eps_order_HEFT` of `Block GGHHEFT` (19999), if present.
@@ -729,9 +734,22 @@ pub fn parse_param_card(text: &str, base: &SmInputs) -> Result<ParamCard> {
             })
             .transpose()
     };
+    let nf = match number("PPHJ", 10010)? {
+        Some(value) => {
+            let rounded = value.round();
+            if !(0.0..=6.0).contains(&rounded) {
+                return Err(Error::InvalidInput(format!(
+                    "param_card: PPHJ_nf (Block PPHJ 10010) must be 0..6, got {value}"
+                )));
+            }
+            Some(rounded as u8)
+        }
+        None => None,
+    };
     Ok(ParamCard {
         inputs,
         mu_r: number("LOOP", 1)?,
+        nf,
         n_loops_ew: number("GGHEW", 22011)?,
         eps_order_heft: number("GGHHEFT", 19999)?,
         missing,

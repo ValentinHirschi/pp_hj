@@ -1,6 +1,8 @@
 //! The QCD pieces through the public API: subprocess routing, crossing and charge
-//! conjugation of the one-loop amplitudes, the output modes, the grid masses, the term
-//! names and the "not yet available" errors of the two-loop pieces.
+//! conjugation of the one-loop amplitudes, the output modes, the one default parameter
+//! set, the term names, the renormalisation scale per point, a massless bottom loop, the
+//! flavour-counting warning, the kinds of per-point failures and the "not yet available"
+//! errors of the two-loop pieces.
 //!
 //! The tests pass with and without `SYMBOLICA_LICENSE`: without a licence only one
 //! thread may use Symbolica (deriving the parameters of a calculator uses it), so every
@@ -9,9 +11,14 @@
 use std::sync::OnceLock;
 use std::sync::mpsc;
 
+use std::sync::Arc;
+
 use pp_hj::calculator::{Calculator, NamedTerm, Points};
+use pp_hj::kinematics::KinematicsBatch;
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
-use pp_hj::qcd::{QcdOptions, QcdOutput, Subprocess};
+use pp_hj::params::SmInputs;
+use pp_hj::qcd::provider::{LaurentFormFactors, QcdFormFactorProvider, TwoLoopInputs};
+use pp_hj::qcd::{QcdOptions, QcdOutput, RenormalisationScale, Subprocess};
 use pp_hj::{Contribution, Error};
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -69,6 +76,7 @@ fn values(calculator: &Calculator, subprocess: Subprocess, term: &str, points: &
             &[NamedTerm::parse(term).unwrap()],
             points,
             AlphaS::Reference,
+            RenormalisationScale::Reference,
             HelicitySelection::Summed,
         )
         .unwrap()
@@ -76,19 +84,46 @@ fn values(calculator: &Calculator, subprocess: Subprocess, term: &str, points: &
 }
 
 #[test]
-fn defaults_use_the_grid_masses() {
-    symbolic(defaults_use_the_grid_masses_body);
+fn one_default_parameter_set() {
+    symbolic(one_default_parameter_set_body);
 }
 
-fn defaults_use_the_grid_masses_body() {
-    let calculator = calculator(QcdOutput::default());
-    let parameters = calculator.parameters();
-    assert_eq!(parameters.mh(), 125.0);
-    assert!((parameters.mt() * parameters.mt() / (parameters.mh2() * 23.0 / 12.0) - 1.0).abs() < 1e-15);
-    assert_eq!(parameters.mb(), 4.2);
-    // Without QCD options the pp_hj defaults are unchanged.
-    let plain = Calculator::builder().default_banks(false).build().unwrap();
-    assert_eq!(plain.parameters().mh(), 125.09);
+fn one_default_parameter_set_body() {
+    // With or without QCD options: the grid masses of SmInputs::pp_hj_default.
+    for calculator in [
+        calculator(QcdOutput::default()),
+        Calculator::builder().default_banks(false).build().unwrap(),
+    ] {
+        let parameters = calculator.parameters();
+        assert_eq!(parameters.inputs(), &SmInputs::pp_hj_default());
+        assert_eq!(parameters.mh(), 125.0);
+        assert!((parameters.mt() * parameters.mt() / (parameters.mh2() * 23.0 / 12.0) - 1.0).abs() < 1e-15);
+        assert_eq!((parameters.mb(), parameters.values().ymb), (4.2, 4.2));
+        assert!(parameters.inputs().top_on_qcd_grid() && parameters.inputs().bottom_on_qcd_grid());
+    }
+    // One mass on top of the defaults changes that mass only.
+    let one = Calculator::builder().mt("173").unwrap().default_banks(false).build().unwrap();
+    let inputs = one.parameters().inputs();
+    assert_eq!(inputs.mt, pp_hj::params::decimal("173").unwrap());
+    let defaults = SmInputs::pp_hj_default();
+    assert_eq!((&inputs.mh, &inputs.ymt, &inputs.mb, &inputs.ymb), (&defaults.mh, &defaults.ymt, &defaults.mb, &defaults.ymb));
+    // A term's value does not depend on the other terms requested.
+    let c = calculator(QcdOutput::default());
+    let p = points(&c);
+    for subprocess in [Subprocess::GgHg, Subprocess::QgHq] {
+        let alone = values(&c, subprocess, "|top|^2", &p);
+        let together = c
+            .evaluate_subprocess(
+                subprocess,
+                &[NamedTerm::parse("|top|^2").unwrap(), NamedTerm::parse("|bottom|^2").unwrap()],
+                &p,
+                AlphaS::Reference,
+                RenormalisationScale::Reference,
+                HelicitySelection::Summed,
+            )
+            .unwrap();
+        assert_eq!(alone, together[0], "{subprocess}");
+    }
 }
 
 #[test]
@@ -137,7 +172,14 @@ fn crossings_and_charge_conjugation_of_the_one_loop_amplitudes_body() {
     let evaluator = calculator.qcd_evaluator().unwrap();
     let Points::Invariants(batch) = &p else { unreachable!() };
     let qcd = evaluator
-        .evaluate(Subprocess::GgHg, &NamedTerm::parse("|qcd1l|^2").unwrap().terms().to_vec(), batch, AlphaS::Reference, HelicitySelection::Summed)
+        .evaluate(
+            Subprocess::GgHg,
+            &NamedTerm::parse("|qcd1l|^2").unwrap().terms().to_vec(),
+            batch,
+            AlphaS::Reference,
+            RenormalisationScale::Reference,
+            HelicitySelection::Summed,
+        )
         .unwrap();
     for (x, y) in generic.iter().zip(&qcd.values[0]) {
         assert!((x / y - 1.0).abs() < 1e-9, "{x} vs {y}");
@@ -173,6 +215,7 @@ fn output_modes_body() {
         &[NamedTerm::parse("|top|^2").unwrap()],
         &p(&laurent(1)),
         AlphaS::Reference,
+        RenormalisationScale::Reference,
         HelicitySelection::Summed,
     );
     assert!(matches!(gg, Err(Error::Unsupported(message)) if message.contains("not yet available")));
@@ -184,6 +227,7 @@ fn output_modes_body() {
                 &[NamedTerm::parse("2Re(qcd2l qcd1l*)").unwrap()],
                 &p(&c),
                 AlphaS::Reference,
+                RenormalisationScale::Reference,
                 HelicitySelection::Summed,
             );
             assert!(
@@ -242,6 +286,7 @@ fn helicity_configurations_add_up_to_the_sum_body() {
                         &[NamedTerm::parse(term).unwrap()],
                         &p,
                         AlphaS::Reference,
+                        RenormalisationScale::Reference,
                         HelicitySelection::Configuration(configuration),
                     )
                     .unwrap()
@@ -260,4 +305,190 @@ fn helicity_configurations_add_up_to_the_sum_body() {
             }
         }
     }
+}
+
+#[test]
+fn renormalisation_scale_per_point() {
+    symbolic(renormalisation_scale_per_point_body);
+}
+
+fn renormalisation_scale_per_point_body() {
+    // eps^1 of the one-loop amplitudes depends on mu_R: a per-point scale gives the
+    // values of a calculator whose QcdOptions carry that scale.
+    let output = QcdOutput::AmplitudeOrders { one_loop: 1, two_loop: 0 };
+    let base = calculator(output);
+    let p = points(&base);
+    let scales = [62.5, 125.0, 250.0, 500.0];
+    let per_point = base
+        .evaluate_subprocess(
+            Subprocess::QQbarHg,
+            &[NamedTerm::parse("|top|^2").unwrap()],
+            &p,
+            AlphaS::Reference,
+            RenormalisationScale::PerPoint(&scales),
+            HelicitySelection::Summed,
+        )
+        .unwrap()
+        .remove(0);
+    for (i, mu) in scales.iter().enumerate() {
+        let fixed = Calculator::builder()
+            .qcd_options(QcdOptions { output, mu_r: Some(*mu), ..QcdOptions::default() })
+            .default_banks(false)
+            .build()
+            .unwrap();
+        let value = values(&fixed, Subprocess::QQbarHg, "|top|^2", &p)[i];
+        assert_eq!(per_point[i], value, "mu_r = {mu}");
+    }
+    // The scale matters at eps^1 (and not at eps^0).
+    assert!((per_point[0] / values(&base, Subprocess::QQbarHg, "|top|^2", &p)[0] - 1.0).abs() > 1e-3);
+    let eps0 = calculator(QcdOutput::default());
+    let at_scales = eps0
+        .evaluate_subprocess(
+            Subprocess::QQbarHg,
+            &[NamedTerm::parse("|top|^2").unwrap()],
+            &p,
+            AlphaS::Reference,
+            RenormalisationScale::PerPoint(&scales),
+            HelicitySelection::Summed,
+        )
+        .unwrap()
+        .remove(0);
+    assert_eq!(at_scales, values(&eps0, Subprocess::QQbarHg, "|top|^2", &p));
+    // Wrong lengths and non-positive scales are refused.
+    for bad in [&[125.0][..], &[125.0, 125.0, -1.0, 125.0][..]] {
+        let result = base.evaluate_subprocess(
+            Subprocess::QQbarHg,
+            &[NamedTerm::parse("|top|^2").unwrap()],
+            &p,
+            AlphaS::Reference,
+            RenormalisationScale::PerPoint(bad),
+            HelicitySelection::Summed,
+        );
+        assert!(matches!(result, Err(Error::InvalidInput(_))), "{bad:?}");
+    }
+}
+
+#[test]
+fn massless_bottom_and_vanishing_bottom_yukawa() {
+    symbolic(massless_bottom_and_vanishing_bottom_yukawa_body);
+}
+
+fn massless_bottom_and_vanishing_bottom_yukawa_body() {
+    let reference = calculator(QcdOutput::default());
+    let p = points(&reference);
+    for (mb, ymb) in [("0", "4.2"), ("4.2", "0"), ("0", "0")] {
+        let c = Calculator::builder()
+            .mb(mb)
+            .unwrap()
+            .ymb(ymb)
+            .unwrap()
+            .default_banks(false)
+            .build()
+            .unwrap();
+        for subprocess in [Subprocess::GgHg, Subprocess::QQbarHg, Subprocess::GqHq] {
+            // The bottom pieces vanish, the top pieces are those of the defaults.
+            assert!(values(&c, subprocess, "|bottom|^2", &p).iter().all(|x| *x == 0.0), "{subprocess} MB={mb} ymb={ymb}");
+            assert_eq!(values(&c, subprocess, "|top|^2", &p), values(&reference, subprocess, "|top|^2", &p));
+            assert_eq!(values(&c, subprocess, "|top+bottom|^2", &p), values(&reference, subprocess, "|top|^2", &p));
+        }
+    }
+    // A two-loop piece with a massive bottom loop needs MB > 0, and says so.
+    let massless = Calculator::builder().mb("0").unwrap().default_banks(false).build().unwrap();
+    let result = massless.evaluate_subprocess(
+        Subprocess::QgHq,
+        &[NamedTerm::parse("2Re(ybqcd bottom*)").unwrap()],
+        &p,
+        AlphaS::Reference,
+        RenormalisationScale::Reference,
+        HelicitySelection::Summed,
+    );
+    assert!(matches!(&result, Err(Error::InvalidInput(m)) if m.contains("positive bottom mass")), "{result:?}");
+}
+
+#[test]
+fn bottom_pieces_at_nf_5_warn() {
+    symbolic(bottom_pieces_at_nf_5_warn_body);
+}
+
+fn bottom_pieces_at_nf_5_warn_body() {
+    let five = calculator(QcdOutput::default());
+    let p = points(&five);
+    values(&five, Subprocess::QgHq, "|top|^2", &p);
+    assert!(five.warnings().iter().all(|w| !w.contains("nf = 5")));
+    values(&five, Subprocess::QgHq, "|top+bottom|^2", &p);
+    values(&five, Subprocess::GgHg, "2Re(bottom top*)", &p);
+    let warnings: Vec<String> = five.warnings().into_iter().filter(|w| w.contains("nf = 5")).collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(warnings[0].contains("bottom") && warnings[0].contains("double counting"));
+    let four = Calculator::builder()
+        .qcd_options(QcdOptions { nf: 4, ..QcdOptions::default() })
+        .default_banks(false)
+        .build()
+        .unwrap();
+    values(&four, Subprocess::QgHq, "|top+bottom|^2", &p);
+    assert!(four.warnings().iter().all(|w| !w.contains("nf = 5")));
+}
+
+/// A two-loop source that fails at the second point with a kinematics error.
+#[derive(Debug)]
+struct FailingProvider;
+
+impl QcdFormFactorProvider for FailingProvider {
+    fn two_loop(
+        &self,
+        _contribution: Contribution,
+        _subprocess: Subprocess,
+        points: &KinematicsBatch<f64>,
+        _inputs: &TwoLoopInputs,
+    ) -> pp_hj::Result<Vec<pp_hj::Result<LaurentFormFactors>>> {
+        let zero = symbolica::domains::float::Complex::new(0.0, 0.0);
+        Ok((0..points.len())
+            .map(|i| {
+                if i == 1 {
+                    Err(Error::Kinematics("outside the grid".into()))
+                } else {
+                    Ok(LaurentFormFactors {
+                        leading_order: -2,
+                        coefficients: vec![[[zero; 4]; 3]; 3],
+                        errors: vec![[[0.0; 4]; 3]; 3],
+                    })
+                }
+            })
+            .collect())
+    }
+}
+
+#[test]
+fn failures_at_points_keep_their_kind() {
+    symbolic(failures_at_points_keep_their_kind_body);
+}
+
+fn failures_at_points_keep_their_kind_body() {
+    let c = Calculator::builder()
+        .qcd_two_loop(Arc::new(FailingProvider))
+        .default_banks(false)
+        .build()
+        .unwrap();
+    let p = points(&c);
+    let term = [NamedTerm::parse("2Re(ytqcd top*)").unwrap()];
+    let result = c.evaluate_subprocess(
+        Subprocess::QgHq,
+        &term,
+        &p,
+        AlphaS::Reference,
+        RenormalisationScale::Reference,
+        HelicitySelection::Summed,
+    );
+    assert!(matches!(&result, Err(Error::Kinematics(m)) if m.contains("point 1") && m.contains("outside the grid")), "{result:?}");
+    let detailed = c
+        .evaluate_subprocess_detailed(
+            Subprocess::QgHq,
+            &term,
+            &p,
+            AlphaS::Reference,
+            RenormalisationScale::Reference,
+            HelicitySelection::Summed,
+        )
+        .unwrap();
+    assert!(detailed.failures[1].is_some() && detailed.failures[0].is_none() && !detailed.met[1]);
 }

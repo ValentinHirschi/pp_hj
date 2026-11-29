@@ -12,8 +12,10 @@
 //! | `output`         | `UPDATE_LINLO_EPSORD`          | [`QcdOutput::AmplitudeOrders`] `{0, 0}` |
 //!
 //! The masses and Yukawa couplings are those of the [`crate::params::Parameters`]
-//! (`MT`, `ymt`, `MB`, `ymb`, `MH`); [`crate::params::SmInputs::qcd_grid`] gives the masses
-//! of the QCD boundary grid, the defaults of the QCD interfaces. In the MSbar schemes the
+//! (`MT`, `ymt`, `MB`, `ymb`, `MH`); the defaults of pp_hj
+//! ([`crate::params::SmInputs::pp_hj_default`]) are the masses of the QCD boundary grid.
+//! A param_card's `MU_R` and `PPHJ_nf` (`crate::calculator::madgraph::ParamCard`) are the
+//! command line's defaults of `mu_r` and `nf`. In the MSbar schemes the
 //! masses and Yukawa masses are the running values at `mu_r`, as in the plugin (nothing is
 //! run). `alpha_s` is given per evaluation, as for every other contribution.
 
@@ -151,15 +153,62 @@ impl QcdOutput {
     }
 }
 
+/// The renormalisation scale of the QCD pieces in one evaluation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RenormalisationScale<'a> {
+    /// The scale of the options ([`QcdOptions::mu_r`], default `MH`) at every point.
+    Reference,
+    /// One scale per point in GeV (the `mu_r` column of an input).
+    PerPoint(&'a [f64]),
+}
+
+impl RenormalisationScale<'_> {
+    /// The scale at point `index`, `reference` for [`Self::Reference`].
+    #[inline]
+    pub fn value(&self, reference: f64, index: usize) -> f64 {
+        match self {
+            RenormalisationScale::Reference => reference,
+            RenormalisationScale::PerPoint(values) => values[index],
+        }
+    }
+
+    /// Check one positive, finite value per point.
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] otherwise.
+    pub fn check(&self, points: usize) -> Result<()> {
+        if let RenormalisationScale::PerPoint(values) = self {
+            if values.len() != points {
+                return Err(Error::InvalidInput(format!(
+                    "{} renormalisation scales for {points} points",
+                    values.len()
+                )));
+            }
+            if let Some((index, mu)) = values
+                .iter()
+                .enumerate()
+                .find(|(_, mu)| !(**mu > 0.0 && mu.is_finite()))
+            {
+                return Err(Error::InvalidInput(format!(
+                    "the renormalisation scale of point {index} must be positive and finite, got {mu}"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The options of the QCD pieces (module documentation).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QcdOptions {
     /// Number of massless quark flavours `n_l` in the strong coupling and the loops
     /// (`PPHJ_nf`): the heavy quarks are decoupled. With a bottom-mass piece and `nf = 5`
     /// the bottom quark is counted twice (massless and massive), as in the plugin's
-    /// validation card.
+    /// validation card; [`crate::calculator::Calculator`] warns about it
+    /// ([`QcdOptions::bottom_counted_twice`]).
     pub nf: u8,
-    /// Renormalisation scale in GeV; `None` means `MH`.
+    /// Renormalisation scale in GeV; `None` means `MH`. A per-point scale
+    /// ([`RenormalisationScale::PerPoint`]) replaces it point by point.
     pub mu_r: Option<f64>,
     /// Scheme of the heavy-quark masses in the propagators.
     pub mass_scheme: Scheme,
@@ -203,6 +252,36 @@ impl QcdOptions {
     /// The renormalisation scale for a Higgs mass `mh`.
     pub fn mu_r_or(&self, mh: f64) -> f64 {
         self.mu_r.unwrap_or(mh)
+    }
+
+    /// The warning for terms with a bottom-mass piece ([`crate::Contribution::has_massive_bottom`])
+    /// at `nf = 5`: the bottom quark is then also one of the massless flavours (possible
+    /// double counting, DESIGN 1.5); `None` otherwise.
+    pub fn bottom_counted_twice(
+        &self,
+        contributions: impl IntoIterator<Item = crate::Contribution>,
+    ) -> Option<String> {
+        if self.nf != 5 {
+            return None;
+        }
+        let pieces: Vec<&str> = {
+            let mut list: Vec<&str> = contributions
+                .into_iter()
+                .filter(|c| c.has_massive_bottom())
+                .filter_map(|c| c.plugin_switch().map(|s| if s == "yb" { "bottom" } else { s }))
+                .collect();
+            list.sort_unstable();
+            list.dedup();
+            list
+        };
+        (!pieces.is_empty()).then(|| {
+            format!(
+                "the bottom-mass piece(s) {} are used with nf = 5: the bottom quark is then both \
+                 one of the five massless flavours and a massive loop (possible double \
+                 counting); use nf = 4 for a consistent four-flavour treatment",
+                pieces.join(", ")
+            )
+        })
     }
 
     /// Whether the options are those of the one-loop amplitudes as the generic

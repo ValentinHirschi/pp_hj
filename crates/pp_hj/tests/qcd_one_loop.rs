@@ -221,7 +221,14 @@ fn validation_one_loop(mt: &str) -> Vec<(Subprocess, f64, f64)> {
         .iter()
         .map(|&(subprocess, _)| {
             let result = evaluator
-                .evaluate(subprocess, std::slice::from_ref(&term), &points, AlphaS::Reference, HelicitySelection::Summed)
+                .evaluate(
+                    subprocess,
+                    std::slice::from_ref(&term),
+                    &points,
+                    AlphaS::Reference,
+                    pp_hj::qcd::RenormalisationScale::Reference,
+                    HelicitySelection::Summed,
+                )
                 .unwrap();
             let value = result.values[0][0];
             (subprocess, value, result.errors[0][0] / value)
@@ -250,5 +257,74 @@ fn one_loop_validation_numbers_of_the_plugin() {
     {
         let difference = value / reference - 1.0;
         assert!((2e-7..6e-7).contains(&-difference), "{subprocess}: {difference:+.3e} at the card's MT");
+    }
+}
+
+/// The quark form factors `F^(0..2)` (pp_hj's normalisation) at edge points, from a
+/// 50-digit evaluation of the same formula with the one-scale integrals by mpmath
+/// quadrature (`(label, s12, m, mu_r, [F0, F1, F2])`, `mH^2 = 15625`).
+#[allow(clippy::type_complexity)]
+const EDGE_REFERENCES: [(&str, f64, f64, f64, [(f64, f64); 3]); 8] = [
+    ("soft, top", 15625.000156249998, 173.0, 125.0, [(0.0, -3.3955018361510868202e-9), (0.0, -4.7139005435459049608e-9), (0.0, -6.0680141281810772595e-9)]),
+    ("soft, bottom", 15625.156250000002, 4.2, 125.0, [(1.3689701190296895094e-9, 2.5205051567679782264e-9), (4.0467691329197008301e-9, 1.6954858491353249799e-8), (4.6538227864311716802e-9, 5.5266836521118444918e-8)]),
+    ("soft, top, mu 250", 15640.624999999998, 173.0, 250.0, [(0.0, -3.3922954065105546863e-9), (0.0, -9.4123594827824082806e-9), (0.0, -1.5851176735676580602e-8)]),
+    ("below threshold", 119715.9999880284, 173.0, 125.0, [(0.0, -1.2778510699490623572e-9), (0.0, -4.3606993719226132997e-9), (0.0, -1.1185126076601839014e-8)]),
+    ("above threshold", 119716.0000119716, 173.0, 62.5, [(2.2095347340358704195e-14, -1.2778731643806845821e-9), (5.2050264228185141874e-13, -2.5896727259741950176e-9), (6.1204429587112211539e-12, -6.3724021895753788977e-9)]),
+    ("spacelike, bottom, large", -4000000000.0, 4.2, 125.0, [(-1.0003170512679767268e-19, 9.5786882733413529241e-19), (-6.615943946493877542e-19, 2.4136524204139621346e-18), (-2.2925850970527632893e-18, 1.2049025133378041826e-17)]),
+    ("timelike, bottom, large", 5000000000.0, 4.2, 125.0, [(1.6943698519974584552e-19, 6.0851583318063598117e-19), (-4.3081458933013932312e-19, 1.7267469345728139966e-18), (1.7435896701785452162e-18, 7.1005376359808741414e-18)]),
+    ("spacelike, top", -300000.0, 173.0, 125.0, [(0.0, 9.8547177695466635538e-11), (0.0, 8.5483538117446697591e-11), (0.0, 1.2423937222924846208e-10)]),
+];
+
+/// Next to the soft limit (where binary64 loses three digits per decade), at the threshold
+/// `s12 = 4 m^2` (where the old form divided by `4 - z` and rounded `z` before forming the
+/// distance) and at large `|s12|/m^2` the binary64 bounds hold, and the escalation through
+/// double-double and MPFR reaches a tolerance of `1e-12`.
+#[test]
+fn quark_bounds_hold_and_escalation_reaches_the_tolerance() {
+    use pp_hj::qcd::one_loop::{Precision, QuarkLoop};
+    let mut escalated = std::collections::BTreeSet::new();
+    for (label, s12, m, mu, reference) in EDGE_REFERENCES {
+        let kernel = QuarkLoop::new(m, MH2);
+        let scale = reference.iter().map(|(re, im)| re.hypot(*im)).fold(0.0, f64::max);
+        for tolerance in [f64::INFINITY, 1e-12] {
+            let (list, precision) = kernel.form_factors(s12, 0.0, mu, 2, tolerance).unwrap();
+            for (n, ((value, bound), (re, im))) in list.iter().zip(reference).enumerate() {
+                let want = Complex::new(re, im);
+                let error = relative(*value, want) * want.re.hypot(want.im);
+                assert!(
+                    error <= *bound + 2e-16 * scale,
+                    "{label} eps^{n} tolerance {tolerance:e} ({precision:?}): error {error:e} above the bound {bound:e}"
+                );
+                if tolerance.is_finite() {
+                    assert!(*bound <= tolerance * want.re.hypot(want.im), "{label} eps^{n}: bound {bound:e} ({precision:?})");
+                }
+            }
+            if tolerance.is_finite() {
+                escalated.insert(precision);
+            } else {
+                assert_eq!(precision, Precision::Double);
+            }
+        }
+    }
+    // The soft points need double-double and MPFR.
+    assert!(escalated.contains(&Precision::DoubleDouble) && escalated.iter().any(|p| matches!(p, Precision::Multi(_))), "{escalated:?}");
+}
+
+/// The rounding of the quark-line invariant next to the threshold is part of the bound.
+#[test]
+fn the_input_rounding_next_to_the_threshold_is_bounded() {
+    use pp_hj::qcd::one_loop::QuarkLoop;
+    let m = 173.0;
+    let kernel = QuarkLoop::new(m, MH2);
+    for distance in [1e-12, -1e-12, 1e-8, -1e-8] {
+        let s12 = 4.0 * m * m * (1.0 + distance);
+        let uncertainty = 4.0 * f64::EPSILON * s12;
+        let (list, _) = kernel.form_factors(s12, uncertainty, 125.0, 2, f64::INFINITY).unwrap();
+        for shifted in [s12 + uncertainty, s12 - uncertainty] {
+            let (other, _) = kernel.form_factors(shifted, 0.0, 125.0, 2, f64::INFINITY).unwrap();
+            for ((a, bound), (b, _)) in list.iter().zip(&other) {
+                assert!(relative(*a, *b) * b.re.hypot(b.im) <= *bound, "distance {distance:e}");
+            }
+        }
     }
 }

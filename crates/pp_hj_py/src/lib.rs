@@ -23,7 +23,7 @@ use pp_hj::calculator::{
 use pp_hj::ggh::{EpsOrder, EwBosons, EwLoops};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
 use pp_hj::params::{Parameters, SmInputs, decimal, decimal_from_f64};
-use pp_hj::qcd::{QcdOptions, QcdOutput, Scheme, Subprocess};
+use pp_hj::qcd::{QcdOptions, QcdOutput, RenormalisationScale, Scheme, Subprocess};
 use pp_hj::symbolic_guard;
 use pp_hj::tensor::HelicityConfiguration;
 use pp_hj::{Contribution, Error};
@@ -145,11 +145,15 @@ mod symbolica_rational {
 
 /// Standard Model inputs and derived parameters.
 ///
-/// ``Parameters()`` gives the pp_hj defaults (aEWM1 = 132.2319487142026, so that
-/// MW = 80.385 exactly; Gf = 1.16639e-5, MZ = 91.1876, MH = 125.09, MT = ymt = 173,
-/// alpha_s = 0.118). Keywords override single inputs (floats or decimal strings), e.g.
-/// ``Parameters(aewm1="132.2319")`` for the aEWM1 of the old plugin's param_card;
-/// ``Parameters.from_param_card`` reads a whole card.
+/// ``Parameters()`` gives the one default parameter set of pp_hj, the same as the Rust
+/// library's and the command line's: MH = 125, MT = ymt = 125 sqrt(23/12) and
+/// MB = ymb = 4.2 (the masses of the QCD boundary grid), aEWM1 = 132.2319487142026 (so
+/// that MW = 80.385), Gf = 1.16639e-5, MZ = 91.1876, alpha_s = 0.118. Keywords override
+/// single inputs (floats or decimal strings) and nothing else, e.g. ``Parameters(mt=173)``;
+/// ``Parameters.electroweak_reference()`` gives the masses of the old electroweak code and
+/// of the shipped electroweak bank (MH = 125.09, MT = ymt = 173), and
+/// ``Parameters.from_param_card`` reads a whole card. MB = 0 (no bottom loop) and ymb = 0
+/// (no bottom Yukawa coupling) are allowed.
 #[pyclass(frozen, name = "Parameters", module = "pp_hj")]
 struct PyParameters {
     inner: Parameters,
@@ -158,7 +162,7 @@ struct PyParameters {
 #[pymethods]
 impl PyParameters {
     #[new]
-    #[pyo3(signature = (*, aewm1=None, gf=None, mz=None, mh=None, mt=None, ymt=None, alpha_s=None, mb=None, ymb=None, qcd_grid=false))]
+    #[pyo3(signature = (*, aewm1=None, gf=None, mz=None, mh=None, mt=None, ymt=None, alpha_s=None, mb=None, ymb=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         aewm1: Option<Bound<'_, PyAny>>,
@@ -170,15 +174,8 @@ impl PyParameters {
         alpha_s: Option<Bound<'_, PyAny>>,
         mb: Option<Bound<'_, PyAny>>,
         ymb: Option<Bound<'_, PyAny>>,
-        qcd_grid: bool,
     ) -> PyResult<Self> {
-        // qcd_grid=True starts from the masses of the QCD boundary grid (MH = 125,
-        // MT = ymt = 125 sqrt(23/12), MB = ymb = 4.2).
-        let mut inputs = if qcd_grid {
-            SmInputs::qcd_grid()
-        } else {
-            SmInputs::pp_hj_default()
-        };
+        let mut inputs = SmInputs::pp_hj_default();
         let fields = [
             (aewm1, &mut inputs.aewm1, "aewm1"),
             (gf, &mut inputs.gf, "gf"),
@@ -200,8 +197,19 @@ impl PyParameters {
         })
     }
 
-    /// Read a MadGraph param_card.dat (Block SMINPUTS 1-3, MASS 6/23/25, YUKAWA 6);
-    /// inputs it lacks keep the pp_hj defaults.
+    /// The masses of the old electroweak code and of the shipped electroweak bank: the
+    /// defaults with MH = 125.09 and MT = ymt = 173 (the old electroweak plugin's own card
+    /// also truncates aEWM1 to 132.2319).
+    #[staticmethod]
+    fn electroweak_reference() -> PyResult<Self> {
+        Ok(Self {
+            inner: derive(SmInputs::electroweak_reference())?,
+        })
+    }
+
+    /// Read a MadGraph param_card.dat (Block SMINPUTS 1-3, MASS 5/6/23/25, YUKAWA 5/6);
+    /// inputs it lacks keep the pp_hj defaults (``QcdOptions.from_param_card`` reads its
+    /// MU_R and PPHJ_nf).
     #[staticmethod]
     fn from_param_card(path: PathBuf) -> PyResult<Self> {
         let text = std::fs::read_to_string(&path)
@@ -263,6 +271,30 @@ impl PyParameters {
         self.inner.mb()
     }
 
+    /// Top Yukawa mass in GeV.
+    #[getter]
+    fn ymt(&self) -> f64 {
+        self.inner.values().ymt
+    }
+
+    /// Bottom Yukawa mass in GeV.
+    #[getter]
+    fn ymb(&self) -> f64 {
+        self.inner.values().ymb
+    }
+
+    /// Whether MT and MH are the QCD grid's (mt^2/mH^2 = 23/12 to 1e-35).
+    #[getter]
+    fn top_on_qcd_grid(&self) -> bool {
+        self.inner.inputs().top_on_qcd_grid()
+    }
+
+    /// Whether MB and MH are the QCD grid's (mb^2/mH^2 = 441/390625 to 1e-35).
+    #[getter]
+    fn bottom_on_qcd_grid(&self) -> bool {
+        self.inner.inputs().bottom_on_qcd_grid()
+    }
+
     /// Higgs vacuum expectation value in GeV (derived).
     #[getter]
     fn vev(&self) -> f64 {
@@ -276,12 +308,16 @@ impl PyParameters {
     }
 
     fn __repr__(&self) -> String {
+        let values = self.inner.values();
         format!(
-            "Parameters(mh={}, mw={}, mz={}, mt={}, alpha_s={})",
+            "Parameters(mh={}, mw={}, mz={}, mt={}, ymt={}, mb={}, ymb={}, alpha_s={})",
             self.inner.mh(),
             self.inner.mw(),
             self.inner.mz(),
             self.inner.mt(),
+            values.ymt,
+            self.inner.mb(),
+            values.ymb,
             self.inner.alpha_s()
         )
     }
@@ -363,6 +399,43 @@ impl PyQcdOptions {
     #[getter]
     fn output(&self) -> String {
         self.inner.output.label()
+    }
+
+    /// The scheme of the heavy-quark masses: ``"msbar"`` or ``"on-shell"``.
+    #[getter]
+    fn mass_scheme(&self) -> &'static str {
+        self.inner.mass_scheme.name()
+    }
+
+    /// The scheme of the Yukawa couplings: ``"msbar"`` or ``"on-shell"``.
+    #[getter]
+    fn yukawa_scheme(&self) -> &'static str {
+        self.inner.yukawa_scheme.name()
+    }
+
+    /// The options with a MadGraph param_card's ``MU_R`` (Block LOOP 1) and ``PPHJ_nf``
+    /// (Block PPHJ 10010) as ``mu_r`` and ``nf`` where it has them; keywords as in the
+    /// constructor (``nf`` and ``mu_r`` given here take precedence over the card).
+    #[staticmethod]
+    #[pyo3(signature = (path, *, nf=None, mu_r=None, mass_scheme="msbar", yukawa_scheme="msbar", output="orders"))]
+    fn from_param_card(
+        path: PathBuf,
+        nf: Option<u8>,
+        mu_r: Option<f64>,
+        mass_scheme: &str,
+        yukawa_scheme: &str,
+        output: &str,
+    ) -> PyResult<Self> {
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| PyOSError::new_err(format!("cannot read {}: {e}", path.display())))?;
+        let card = parse_param_card(&text, &SmInputs::pp_hj_default()).py_err()?;
+        Self::new(
+            nf.or(card.nf).unwrap_or(QcdOptions::default().nf),
+            mu_r.or(card.mu_r),
+            mass_scheme,
+            yukawa_scheme,
+            output,
+        )
     }
 
     fn __repr__(&self) -> String {
@@ -664,7 +737,7 @@ impl PyCalculator {
         if let Some(parameters) = parameters {
             builder = builder.parameters(parameters.inner.clone());
         }
-        // With QCD options and no parameters, the calculator uses the QCD grid's masses.
+        // The QCD options do not change the inputs (the defaults are those of Parameters()).
         if let Some(qcd) = qcd {
             builder = builder.qcd_options(qcd.inner);
         }
@@ -696,13 +769,17 @@ impl PyCalculator {
     /// ``terms``: names (``"|EW|^2"``, ``"2Re(EW HEFT*)"``), identifiers (``"ew2"``) or
     /// old coupling orders (``"GGGHEW^2==1 GGGHEFT^2==1"``). ``alpha_s``: None (the
     /// reference value), a number or one value per point. ``helicity``: None (summed), an
-    /// index 0..7, a tuple (l1, l2, l4) or a pattern such as ``"+-+"``.
+    /// index 0..7, a tuple (l1, l2, l4) or a pattern such as ``"+-+"``. ``process``: the
+    /// partonic subprocess (``"d g > h d"``, ...; MadGraph order, ``t = (p1 - p4)^2``).
+    /// ``mu_r``: the renormalisation scale of the QCD pieces, None (the ``QcdOptions``'
+    /// ``mu_r``, default MH), a number or one value per point (the other contributions
+    /// depend on it only through the alpha_s given).
     ///
     /// Returns ``{term: values}``; with ``detailed=True`` a dict with ``values``,
     /// ``errors``, ``relative_errors`` and ``met`` (each ``{term: array}``),
-    /// ``point_met``, ``failures``, ``names``, ``precision_target`` and
-    /// ``rerequested_points``.
-    #[pyo3(signature = (momenta=None, *, s=None, t=None, u=None, terms, alpha_s=None, helicity=None, detailed=false, process="g g > h g"))]
+    /// ``point_met``, ``failures``, ``names``, ``precision_target``,
+    /// ``rerequested_points`` and ``inputs`` (the masses and QCD options used).
+    #[pyo3(signature = (momenta=None, *, s=None, t=None, u=None, terms, alpha_s=None, helicity=None, detailed=false, process="g g > h g", mu_r=None))]
     #[allow(clippy::too_many_arguments)]
     fn evaluate<'py>(
         &self,
@@ -716,6 +793,7 @@ impl PyCalculator {
         helicity: Option<Bound<'py, PyAny>>,
         detailed: bool,
         process: &str,
+        mu_r: Option<Bound<'py, PyAny>>,
     ) -> PyResult<Bound<'py, PyDict>> {
         let subprocess = Subprocess::parse(process).py_err()?;
         let keys = term_list(&terms)?;
@@ -734,6 +812,26 @@ impl PyCalculator {
             t.as_ref(),
             u.as_ref(),
         )?;
+        let scales: Option<Vec<f64>> = match mu_r.as_ref() {
+            None => None,
+            Some(value) if value.is_none() => None,
+            Some(value) => {
+                require_real(value, "mu_r")?;
+                if let Ok(number) = value.extract::<f64>() {
+                    Some(vec![number; points.len()])
+                } else {
+                    let array: PyArrayLike1<'_, f64, AllowTypeChange> =
+                        value.extract().map_err(|_| {
+                            PyValueError::new_err("mu_r must be None, a number or a 1-d array")
+                        })?;
+                    Some(array.as_array().to_vec())
+                }
+            }
+        };
+        let scale = match &scales {
+            Some(values) => RenormalisationScale::PerPoint(values),
+            None => RenormalisationScale::Reference,
+        };
         // Releasing the GIL keeps the evaluation on this thread (without a licence the
         // electroweak engine must run on the thread that owns Symbolica).
         let result = PyDict::new(py);
@@ -745,6 +843,7 @@ impl PyCalculator {
                         &quantities,
                         &points,
                         coupling.get(),
+                        scale,
                         helicity,
                     )
                 })
@@ -761,6 +860,7 @@ impl PyCalculator {
                     &quantities,
                     &points,
                     coupling.get(),
+                    scale,
                     helicity,
                 )
             })
@@ -786,6 +886,7 @@ impl PyCalculator {
         result.set_item("names", names)?;
         result.set_item("precision_target", evaluation.precision_target)?;
         result.set_item("rerequested_points", evaluation.rerequested_points)?;
+        result.set_item("inputs", inputs_dict(py, &calculator, scales.is_some())?)?;
         Ok(result)
     }
 
@@ -1125,15 +1226,69 @@ impl PyCalculator {
         self.read().bank_ready()
     }
 
-    /// Warnings recorded so far (licence, electroweak engine).
+    /// Warnings recorded so far (licence, electroweak engine, a bottom-mass QCD piece at
+    /// nf = 5).
     #[getter]
     fn warnings(&self) -> Vec<String> {
         self.read().warnings()
     }
 
+    /// The QCD options.
+    #[getter]
+    fn qcd(&self) -> PyQcdOptions {
+        PyQcdOptions {
+            inner: *self.read().qcd_options(),
+        }
+    }
+
+    /// The masses and inputs the calculator evaluates with (floats) and its QCD options:
+    /// ``MH``, ``MT``, ``ymt``, ``MB``, ``ymb``, ``MZ``, ``MW``, ``aEWM1``, ``Gf``, ``aS``
+    /// and ``qcd`` (``nf``, ``mu_r``, ``mass_scheme``, ``yukawa_scheme``, ``output``).
+    fn inputs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        inputs_dict(py, &self.read(), false)
+    }
+
     fn __repr__(&self) -> String {
         format!("{:?}", *self.read())
     }
+}
+
+/// The inputs of a calculator as a dict (see ``Calculator.inputs``).
+fn inputs_dict<'py>(
+    py: Python<'py>,
+    calculator: &Calculator,
+    per_point_mu_r: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let parameters = calculator.parameters();
+    let inputs = parameters.inputs();
+    let dict = PyDict::new(py);
+    for (name, value) in [
+        ("aEWM1", &inputs.aewm1),
+        ("Gf", &inputs.gf),
+        ("MZ", &inputs.mz),
+        ("MH", &inputs.mh),
+        ("MT", &inputs.mt),
+        ("ymt", &inputs.ymt),
+        ("MB", &inputs.mb),
+        ("ymb", &inputs.ymb),
+        ("aS", &inputs.alpha_s),
+    ] {
+        dict.set_item(name, value.to_f64())?;
+    }
+    dict.set_item("MW", parameters.mw())?;
+    let options = calculator.qcd_options();
+    let qcd = PyDict::new(py);
+    qcd.set_item("nf", options.nf)?;
+    if per_point_mu_r {
+        qcd.set_item("mu_r", "per point")?;
+    } else {
+        qcd.set_item("mu_r", options.mu_r_or(parameters.mh()))?;
+    }
+    qcd.set_item("mass_scheme", options.mass_scheme.name())?;
+    qcd.set_item("yukawa_scheme", options.yukawa_scheme.name())?;
+    qcd.set_item("output", options.output.label())?;
+    dict.set_item("qcd", qcd)?;
+    Ok(dict)
 }
 
 fn ggh_options(
@@ -1214,10 +1369,12 @@ fn term_name(text: &str) -> PyResult<String> {
 }
 
 /// The phase-space point of MadGraph's standalone check program (RAMBO at sqrt(s) =
-/// 1000 GeV with the RANMAR seeds 1802, 9373), shape (4, 4), MadGraph order. ``mh``
-/// must satisfy 0 <= mh < 1000 GeV (ValueError otherwise).
+/// 1000 GeV with the RANMAR seeds 1802, 9373), shape (4, 4), MadGraph order, for the
+/// Higgs mass ``mh`` (default 125, that of ``Parameters()``; 125.09 for the old
+/// electroweak code's point). ``mh`` must satisfy 0 <= mh < 1000 GeV (ValueError
+/// otherwise).
 #[pyfunction]
-#[pyo3(signature = (mh=125.09))]
+#[pyo3(signature = (mh=125.0))]
 fn check_momenta(py: Python<'_>, mh: f64) -> PyResult<Bound<'_, PyAny>> {
     if !(mh.is_finite() && (0.0..CHECK_SQRT_S).contains(&mh)) {
         return Err(PyValueError::new_err(format!(

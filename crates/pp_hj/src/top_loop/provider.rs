@@ -34,6 +34,7 @@ use crate::matrix_element::{
 };
 use crate::params::Parameters;
 use crate::{Contribution, Error, FormFactors, Result};
+use symbolica::domains::float::Complex;
 
 /// Smallest batch that a provider call spreads over the current rayon pool.
 const PARALLEL_POINTS: usize = 64;
@@ -216,6 +217,23 @@ impl TopLoopProvider {
                 points.u.len(),
                 tolerance.len()
             )));
+        }
+        if self.mt == 0.0 {
+            // A massless loop (MB = 0 for the bottom loop) gives no amplitude: the heavy-quark
+            // loop needs a mass insertion, its form factors vanish like m log^2 m.
+            let zero = FormFactors {
+                values: [Complex::new(0.0, 0.0); 4],
+            };
+            return Ok((0..n)
+                .map(|_| {
+                    Ok(Evaluation {
+                        form_factors: zero.clone(),
+                        relative_error: 0.0,
+                        form_factor_errors: [0.0; 4],
+                        precision: Precision::Double,
+                    })
+                })
+                .collect());
         }
         let template = self.template()?;
         let point = |index: usize| Point::MassAndTransfers {

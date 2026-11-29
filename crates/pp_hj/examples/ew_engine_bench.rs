@@ -27,8 +27,10 @@
 //! * `rows` \[`random:500:3`\]: `random:N:SEED`, `first:N`, `list:I,J,..`.
 //! * `threads` \[16\] (comma-separated list: one measurement per entry), `tolerance`
 //!   \[1e-6\], `card` \[`old`\] or `default` (the inputs of the old plugin's parameter
-//!   card, `aEWM1 = 132.2319` and `MW = 80.38499404477372`, or the defaults with
-//!   `MW = 80.385`), `memo` \[1024\] (boundary memo capacity), `evaluators`
+//!   card, `MH = 125.09`, `aEWM1 = 132.2319` and `MW = 80.38499404477372`, or the pp_hj
+//!   defaults, `MH = 125` and `MW = 80.385`), `mh` (replaces the Higgs mass of the card;
+//!   the rows keep their `t` and `u` and `s` absorbs the change, so that `s - mH^2` is the
+//!   table's), `memo` \[1024\] (boundary memo capacity), `evaluators`
 //!   \[6\] (largest number of projection evaluators of each arithmetic), `work`
 //!   (`EngineOptions::work_budget`, default the engine's) and `cap` (the wall-time cap
 //!   `EngineOptions::escalation_budget` in seconds, default the engine's).
@@ -236,25 +238,40 @@ fn main() {
             std::time::Duration::from_secs_f64(v.parse().unwrap())
         });
     let tolerance: f64 = text("tolerance", "1e-6").parse().unwrap();
-    let parameters = match text("card", "old").as_str() {
-        "old" => Parameters::new(SmInputs {
+    let mut inputs = match text("card", "old").as_str() {
+        "old" => SmInputs {
             aewm1: decimal("132.2319").unwrap(),
-            ..SmInputs::pp_hj_default()
-        })
-        .unwrap(),
-        "default" => Parameters::default(),
+            ..SmInputs::electroweak_reference()
+        },
+        "default" => SmInputs::pp_hj_default(),
         other => panic!("card={other}"),
     };
+    if let Some(mh) = arguments.get("mh") {
+        inputs.mh = decimal(mh).unwrap();
+    }
+    let parameters = Parameters::new(inputs).unwrap();
+    // The table's momenta are at the old code's Higgs mass.
+    let table_mh2 = 125.09_f64 * 125.09;
     let mut json = arguments
         .get("json")
         .map(|p| std::fs::File::create(p).unwrap());
     let selection = select(&text("rows", "random:500:3"), 29175);
     let rows = load_rows(&selection);
     let flat: Vec<f64> = rows.momenta.iter().flatten().copied().collect();
-    let kinematics = MomentumBatch::from_rows(&flat)
+    let table = MomentumBatch::from_rows(&flat)
         .unwrap()
-        .mandelstam(&parameters.mh2(), &1e-9)
+        .mandelstam(&table_mh2, &1e-9)
         .unwrap();
+    // At another Higgs mass the rows keep t and u; s absorbs the change of mH^2.
+    let kinematics = if parameters.mh2() == table_mh2 {
+        table
+    } else {
+        let mh2 = parameters.mh2();
+        let t: Vec<f64> = table.t.clone();
+        let u: Vec<f64> = table.u.clone();
+        let s: Vec<f64> = t.iter().zip(&u).map(|(t, u)| mh2 - t - u).collect();
+        pp_hj::kinematics::KinematicsBatch::from_s_t_u(s, t, u, mh2).unwrap()
+    };
     let mut points = Vec::new();
     for i in 0..kinematics.len() {
         let k = kinematics.get(i);

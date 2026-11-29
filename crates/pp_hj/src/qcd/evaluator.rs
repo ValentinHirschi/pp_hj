@@ -24,18 +24,28 @@
 //! * [`QcdOutput::FiniteRemainder`]: terms of one-loop and HEFT pieces only, at `eps^0`
 //!   (the two-loop remainder needs the two-loop amplitudes).
 //!
-//! # Errors
+//! # Errors and precision
 //!
 //! Every value comes with a bound on its absolute error from the bounds on the form
 //! factors (triangle and Cauchy-Schwarz inequalities in the Gram norm), with
-//! `||delta A|| <= sum_k |delta C_k| sqrt(G_kk)`.
+//! `||delta A|| <= sum_k |delta C_k| sqrt(G_kk)`. The one-loop amplitudes are evaluated to
+//! the evaluator's tolerance ([`QcdEvaluator::with_tolerance`], relative to each
+//! amplitude): the quark channels escalate from binary64 to double-double and MPFR
+//! ([`super::one_loop::QuarkLoop`]), `g g > H g` through [`crate::top_loop::TopLoop`].
+//! HEFT carries only its rounding; the two-loop bounds are the provider's.
+//!
+//! # Renormalisation scale
+//!
+//! The scale is [`QcdOptions::mu_r`] (default `MH`) or one value per point
+//! ([`RenormalisationScale::PerPoint`]); it enters the one-loop amplitudes beyond `eps^0`
+//! and the two-loop amplitudes.
 
 use std::sync::Arc;
 
 use symbolica::domains::float::Complex;
 
-use super::one_loop::{self, OneLoopInputs};
-use super::options::{QcdOptions, QcdOutput};
+use super::one_loop::{self, OneLoopInputs, QuarkLoop};
+use super::options::{QcdOptions, QcdOutput, RenormalisationScale};
 use super::provider::{QcdFormFactorProvider, TwoLoopInputs, TwoLoopUnavailable};
 use super::quark_tensor::{configuration_weights, gram_diagonal};
 use super::subprocess::Subprocess;
@@ -62,10 +72,17 @@ pub struct QcdEvaluation {
     pub scales: Vec<Vec<f64>>,
     /// The failure at every point, if any.
     pub failures: Vec<Option<String>>,
+    /// The kind of the error behind each failure ([`crate::ErrorKind::with_message`]
+    /// raises it again).
+    pub failure_kinds: Vec<Option<crate::ErrorKind>>,
 }
 
 /// One contribution at one order and one point: pp_hj's form factors and their bounds.
 type Amplitude = ([C; 4], [f64; 4]);
+
+/// The default amplitude tolerance of [`QcdEvaluator`]: `0.25` times pp_hj's default
+/// precision target, the share the generic evaluator asks its providers for.
+pub const DEFAULT_AMPLITUDE_TOLERANCE: f64 = 0.25 * crate::matrix_element::DEFAULT_PRECISION_TARGET;
 
 /// The evaluator of the QCD pieces (module documentation).
 #[derive(Clone)]
@@ -73,6 +90,7 @@ pub struct QcdEvaluator {
     parameters: Parameters,
     options: QcdOptions,
     two_loop: Arc<dyn QcdFormFactorProvider>,
+    tolerance: f64,
 }
 
 impl std::fmt::Debug for QcdEvaluator {
@@ -80,6 +98,7 @@ impl std::fmt::Debug for QcdEvaluator {
         f.debug_struct("QcdEvaluator")
             .field("parameters", &self.parameters)
             .field("options", &self.options)
+            .field("tolerance", &self.tolerance)
             .finish()
     }
 }
@@ -105,7 +124,29 @@ impl QcdEvaluator {
             parameters,
             options,
             two_loop: Arc::new(TwoLoopUnavailable),
+            tolerance: DEFAULT_AMPLITUDE_TOLERANCE,
         })
+    }
+
+    /// The same evaluator with another amplitude tolerance: the relative error to which
+    /// the one-loop amplitudes are evaluated (default [`DEFAULT_AMPLITUDE_TOLERANCE`];
+    /// `f64::INFINITY` takes the first binary64 value).
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] unless positive.
+    pub fn with_tolerance(mut self, tolerance: f64) -> Result<Self> {
+        if !(tolerance > 0.0) {
+            return Err(Error::InvalidInput(format!(
+                "the amplitude tolerance must be positive, got {tolerance}"
+            )));
+        }
+        self.tolerance = tolerance;
+        Ok(self)
+    }
+
+    /// The amplitude tolerance.
+    pub fn tolerance(&self) -> f64 {
+        self.tolerance
     }
 
     /// The same evaluator with a source of the two-loop form factors.
@@ -135,6 +176,7 @@ impl QcdEvaluator {
 
     fn two_loop_inputs(&self) -> TwoLoopInputs {
         let values = self.parameters.values();
+        let inputs = self.parameters.inputs();
         TwoLoopInputs {
             mh2: self.parameters.mh2(),
             mt: values.mt,
@@ -144,6 +186,8 @@ impl QcdEvaluator {
             nf: self.options.nf,
             mass_scheme: self.options.mass_scheme,
             yukawa_scheme: self.options.yukawa_scheme,
+            top_on_grid: inputs.top_on_qcd_grid(),
+            bottom_on_grid: inputs.bottom_on_qcd_grid(),
         }
     }
 
@@ -176,7 +220,14 @@ impl QcdEvaluator {
     ) -> Result<Vec<Result<Amplitude>>> {
         self.check(points)?;
         let points = points.closed();
-        let mut table = self.amplitudes(contribution, subprocess, &points, order, order)?;
+        let mut table = self.amplitudes(
+            contribution,
+            subprocess,
+            &points,
+            order,
+            order,
+            RenormalisationScale::Reference,
+        )?;
         Ok(table.pop().expect("one order"))
     }
 
@@ -204,7 +255,14 @@ impl QcdEvaluator {
         };
         self.check(points)?;
         let closed = points.closed();
-        let table = self.amplitudes(contribution, subprocess, &closed, order, order)?;
+        let table = self.amplitudes(
+            contribution,
+            subprocess,
+            &closed,
+            order,
+            order,
+            RenormalisationScale::Reference,
+        )?;
         Ok(table
             .into_iter()
             .next()
@@ -234,7 +292,10 @@ impl QcdEvaluator {
         points: &KinematicsBatch<f64>,
         low: i8,
         high: i8,
+        scale: RenormalisationScale<'_>,
     ) -> Result<Vec<Vec<Result<Amplitude>>>> {
+        scale.check(points.len())?;
+        let reference_mu = self.mu_r();
         let n = points.len();
         let zero = C::new(0.0, 0.0);
         let orders: Vec<i8> = (low..=high).collect();
@@ -279,30 +340,59 @@ impl QcdEvaluator {
                     )));
                 }
                 let inputs = self.one_loop_inputs();
+                let (m, _) = inputs.loop_of(contribution)?;
                 let mut table: Vec<Vec<Result<Amplitude>>> =
                     orders.iter().map(|_| Vec::with_capacity(n)).collect();
+                // One kernel per batch: the quark loop's integrals at mH^2/m^2, or one
+                // top-loop evaluator (N5 of the review).
+                let quark = subprocess.has_quarks().then(|| QuarkLoop::new(m, points.mh2));
+                let mut top_loop = if subprocess.has_quarks() {
+                    None
+                } else {
+                    Some(crate::top_loop::TopLoop::new()?)
+                };
                 for i in 0..n {
                     let k = points.get(i);
-                    match one_loop::form_factors_all_orders(
-                        contribution,
-                        subprocess,
-                        k.s,
-                        k.t,
-                        k.u,
-                        &inputs,
-                        high as u8,
-                    ) {
+                    let result = match (&quark, top_loop.as_mut()) {
+                        (Some(quark), _) => {
+                            let slots = subprocess.slot_invariants(k.s, k.t, k.u).expect("a quark subprocess");
+                            // The closure s = mH^2 - t - u rounds s by up to an ulp of
+                            // |t| + |u| (the other invariants are inputs or derived alike).
+                            let uncertainty = 2.0 * f64::EPSILON * (k.s.abs() + k.t.abs() + k.u.abs());
+                            quark
+                                .form_factors(
+                                    slots.s12,
+                                    uncertainty,
+                                    scale.value(reference_mu, i),
+                                    high as u8,
+                                    self.tolerance,
+                                )
+                                .map(|(list, _)| one_loop::quark_list(&list))
+                        }
+                        (None, Some(top_loop)) => one_loop::gg_form_factors(
+                            contribution,
+                            top_loop,
+                            k.s,
+                            k.t,
+                            points.mh2,
+                            m,
+                            high as u8,
+                            self.tolerance,
+                        ),
+                        (None, None) => unreachable!("a kernel per subprocess"),
+                    };
+                    match result {
                         Ok(all) => {
                             for (slot, &order) in orders.iter().enumerate() {
                                 let f = &all[order as usize];
                                 table[slot].push(Ok((f.values, f.errors)));
                             }
                         }
-                        Err(error @ Error::Unsupported(_)) => return Err(error),
+                        Err(error @ (Error::Unsupported(_) | Error::InvalidInput(_))) => return Err(error),
                         Err(error) => {
-                            let message = error.to_string();
+                            let (kind, message) = (error.kind(), error.message());
                             for row in table.iter_mut() {
-                                row.push(Err(Error::Accuracy(message.clone())));
+                                row.push(Err(kind.with_message(message.clone())));
                             }
                         }
                     }
@@ -319,6 +409,13 @@ impl QcdEvaluator {
                          eps^{low}..eps^{high}"
                     )));
                 }
+                if contribution.has_massive_bottom() && !(self.parameters.mb() > 0.0) {
+                    return Err(Error::InvalidInput(format!(
+                        "the two-loop QCD piece {} has a massive bottom loop and needs a \
+                         positive bottom mass MB (got MB = 0)",
+                        contribution.plugin_switch().unwrap_or("?")
+                    )));
+                }
                 let results = self.two_loop.two_loop(
                     contribution,
                     subprocess,
@@ -331,19 +428,24 @@ impl QcdEvaluator {
                         results.len()
                     )));
                 }
-                let log = (self.mu_r() * self.mu_r() / self.parameters.mh2()).ln();
+                let mh2 = points.mh2;
                 Ok(orders
                     .iter()
                     .map(|&order| {
                         results
                             .iter()
-                            .map(|result| match result {
-                                Ok(laurent) => laurent.at(order, log).ok_or_else(|| {
+                            .enumerate()
+                            .map(|(i, result)| match result {
+                                Ok(laurent) => {
+                                    let mu = scale.value(reference_mu, i);
+                                    let log = (mu * mu / mh2).ln();
+                                    laurent.at(order, log).ok_or_else(|| {
                                     Error::Unsupported(format!(
                                         "the two-loop provider has no eps^{order} coefficient"
                                     ))
-                                }),
-                                Err(error) => Err(Error::Accuracy(error.to_string())),
+                                    })
+                                }
+                                Err(error) => Err(error.kind().with_message(error.message())),
                             })
                             .collect()
                     })
@@ -376,7 +478,8 @@ impl QcdEvaluator {
     /// module documentation of [`super::subprocess`]), summed over the helicities or for
     /// one configuration `(l1, l2, l4)` of the parton helicities of `p1`, `p2`, `p4`
     /// (normalised so that the eight configurations add up to the sum; for a quark
-    /// subprocess [`super::quark_tensor::configuration_weights`]).
+    /// subprocess [`super::quark_tensor::configuration_weights`]), at the renormalisation
+    /// scale `mu_r` (module documentation).
     ///
     /// # Errors
     /// Invalid points or options, an electroweak contribution, or a contribution or order
@@ -388,6 +491,7 @@ impl QcdEvaluator {
         terms: &[Term],
         points: &KinematicsBatch<f64>,
         alpha_s: AlphaS<'_>,
+        mu_r: RenormalisationScale<'_>,
         helicity: HelicitySelection,
     ) -> Result<QcdEvaluation> {
         if terms.is_empty() {
@@ -395,6 +499,7 @@ impl QcdEvaluator {
         }
         self.check(points)?;
         alpha_s.check(points.len())?;
+        mu_r.check(points.len())?;
         let points = points.closed();
         let points = points.as_ref();
         let n = points.len();
@@ -405,7 +510,7 @@ impl QcdEvaluator {
             tables.push((
                 contribution,
                 low,
-                self.amplitudes(contribution, subprocess, points, low, high)?,
+                self.amplitudes(contribution, subprocess, points, low, high, mu_r)?,
             ));
         }
         let find = |contribution: Contribution| {
@@ -420,6 +525,7 @@ impl QcdEvaluator {
             errors: vec![vec![f64::INFINITY; n]; terms.len()],
             scales: vec![vec![f64::NAN; n]; terms.len()],
             failures: vec![None; n],
+            failure_kinds: vec![None; n],
         };
         for i in 0..n {
             let k = points.get(i);
@@ -451,9 +557,9 @@ impl QcdEvaluator {
                 let (values, errors) = match &row[i] {
                     Ok(amplitude) => amplitude.clone(),
                     Err(error) => {
-                        return Err(Error::Accuracy(format!(
-                            "{contribution:?} at eps^{order}: {error}"
-                        )));
+                        return Err(error
+                            .kind()
+                            .with_message(format!("{contribution:?} at eps^{order}: {}", error.message())));
                     }
                 };
                 let stripped = self.parameters.stripped_prefactor(contribution);
@@ -517,7 +623,10 @@ impl QcdEvaluator {
                         evaluation.scales[t][i] = scale;
                     }
                 }
-                Err(error) => evaluation.failures[i] = Some(format!("point {i}: {error}")),
+                Err(error) => {
+                    evaluation.failures[i] = Some(format!("point {i}: {error}"));
+                    evaluation.failure_kinds[i] = Some(error.kind());
+                }
             }
         }
         Ok(evaluation)

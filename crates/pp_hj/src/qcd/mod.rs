@@ -35,9 +35,15 @@
 //! * Form-factor normalisations and the one-loop amplitudes: [`one_loop`].
 //! * Renormalisation and output modes: [`options`]; assembly: [`evaluator`].
 //!
-//! The masses are those of [`crate::params::Parameters`]; the defaults of the QCD
-//! interfaces are the masses of the QCD boundary grid, `MH = 125`,
-//! `MT = ymt = 125 sqrt(23/12)`, `MB = ymb = 4.2` ([`crate::params::SmInputs::qcd_grid`]).
+//! The masses are those of [`crate::params::Parameters`]; the one default parameter set of
+//! pp_hj ([`crate::params::SmInputs::pp_hj_default`]) has the masses of the QCD boundary
+//! grid, `MH = 125`, `MT = ymt = 125 sqrt(23/12)`, `MB = ymb = 4.2`. `MB = 0` removes the
+//! bottom loop (its one-loop piece vanishes, the two-loop pieces with a massive bottom loop
+//! are refused), `ymb = 0` the bottom Yukawa coupling.
+//!
+//! The one-loop amplitudes are evaluated to a tolerance, escalating the arithmetic where
+//! binary64 does not reach it ([`one_loop`], [`evaluator`]); a bottom-mass piece with
+//! `nf = 5` is flagged ([`options::QcdOptions::bottom_counted_twice`]).
 //!
 //! The finite remainder ([`options::QcdOutput::FiniteRemainder`]) will subtract Catani's
 //! operator `I^(1)(eps)` acting on the full one-loop amplitude in MSbar with
@@ -56,7 +62,7 @@ pub mod quark_tensor;
 pub mod subprocess;
 
 pub use evaluator::{QcdEvaluation, QcdEvaluator};
-pub use options::{QcdOptions, QcdOutput, Scheme};
+pub use options::{QcdOptions, QcdOutput, RenormalisationScale, Scheme};
 pub use provider::{LaurentFormFactors, QcdFormFactorProvider, TwoLoopInputs};
 pub use subprocess::{Channel, Subprocess};
 

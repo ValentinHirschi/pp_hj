@@ -22,7 +22,7 @@ pub mod top_loop;
 pub mod types;
 
 pub use calculator::{Calculator, CalculatorBuilder, NamedTerm, Points};
-pub use error::{Error, Result};
+pub use error::{Error, ErrorKind, Result};
 pub use types::{Contribution, FormFactors, HeavyQuark, Invariants};
 
 pub use symbolica;

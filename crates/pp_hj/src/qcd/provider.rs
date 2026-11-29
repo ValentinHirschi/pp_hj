@@ -23,7 +23,8 @@ pub struct TwoLoopInputs {
     pub mh2: f64,
     /// Top-quark mass in GeV.
     pub mt: f64,
-    /// Bottom-quark mass in GeV.
+    /// Bottom-quark mass in GeV (positive for the pieces with a massive bottom loop: the
+    /// evaluator rejects them at `MB = 0`).
     pub mb: f64,
     /// Top Yukawa coupling.
     pub yt: f64,
@@ -35,6 +36,12 @@ pub struct TwoLoopInputs {
     pub mass_scheme: Scheme,
     /// Scheme of the Yukawa couplings.
     pub yukawa_scheme: Scheme,
+    /// Whether `mt^2/mH^2` is the QCD grid's `23/12` exactly (to `1e-35`,
+    /// [`crate::params::SmInputs::top_on_qcd_grid`]): the grid's top records apply as they
+    /// are, although the binary64 `mt` and `mh2` reproduce the ratio only to rounding.
+    pub top_on_grid: bool,
+    /// Whether `mb^2/mH^2` is the QCD grid's `441/390625` exactly (to `1e-35`).
+    pub bottom_on_grid: bool,
 }
 
 /// Laurent and logarithm coefficients of one contribution's form factors at one point,
