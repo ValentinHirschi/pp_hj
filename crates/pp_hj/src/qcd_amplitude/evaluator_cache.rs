@@ -6,11 +6,12 @@
 //! `$PP_HJ_EVALUATOR_CACHE`, `$XDG_CACHE_HOME/pp_hj` or `~/.cache/pp_hj`; `off` disables it)
 //! as `qcd-<name>-<key>.bin`. The key covers the embedded data, the Symbolica and pp_hj
 //! versions, the build recipe (the source of [`super::coefficients`] and of this file), the
-//! piece and the architecture. A loaded evaluator is accepted only if the file's digest
-//! matches and its program ([`super::numeric::Program`]) reproduces, bit for bit, the
-//! binary64 values of all outputs at a fixed parameter point recorded when it was built;
-//! otherwise it is rebuilt. The evaluator is returned as that program (the instruction list
-//! of the evaluator is not kept).
+//! piece and the architecture. The file holds the compact program
+//! ([`super::numeric::Program`], exported from the compiled evaluator) rather than the
+//! evaluator, so that loading needs no export (Symbolica's takes about 10 s for the
+//! two-loop `g g > H g` program). A loaded program is accepted only if the file's digest
+//! matches, it is well formed and it reproduces, bit for bit, the binary64 values of all
+//! outputs at a fixed parameter point recorded when it was built; otherwise it is rebuilt.
 
 use std::path::{Path, PathBuf};
 
@@ -21,7 +22,7 @@ use symbolica::evaluate::ExpressionEvaluator;
 use super::numeric::Program;
 use crate::{Error, Result};
 
-const MAGIC: &[u8] = b"pp_hj compiled qcd coefficients v2\n";
+const MAGIC: &[u8] = b"pp_hj compiled qcd program v1\n";
 const RECIPE: &str = concat!(include_str!("coefficients.rs"), include_str!("evaluator_cache.rs"), include_str!("numeric.rs"));
 
 /// Where a compiled evaluator came from.
@@ -101,10 +102,13 @@ fn load(path: &Path, key: &str, n_params: usize, n_outputs: usize) -> std::resul
         return Err("truncated cache file".into());
     }
     let (payload, check) = rest.split_at(len);
-    let (template, _): (ExpressionEvaluator<Complex<Rational>>, usize) =
+    let ((operations, program), _): ((u64, Program), usize) =
         bincode::serde::decode_from_slice(payload, bincode::config::standard()).map_err(|e| format!("cache payload: {e}"))?;
-    let compiled = compiled(&template).map_err(|e| e.to_string())?;
-    drop(template);
+    program.validate().map_err(|e| e.to_string())?;
+    let compiled = Compiled {
+        program,
+        operations: operations as usize,
+    };
     if compiled.program.params() != n_params
         || compiled.program.outputs() != n_outputs
         || check_bytes(&compiled.program, n_params, n_outputs) != check
@@ -114,17 +118,11 @@ fn load(path: &Path, key: &str, n_params: usize, n_outputs: usize) -> std::resul
     Ok(Some(compiled))
 }
 
-fn store(
-    dir: &Path,
-    path: &Path,
-    key: &str,
-    template: &ExpressionEvaluator<Complex<Rational>>,
-    program: &Program,
-    n_params: usize,
-    n_outputs: usize,
-) -> std::result::Result<(), String> {
+fn store(dir: &Path, path: &Path, key: &str, compiled: &Compiled, n_params: usize, n_outputs: usize) -> std::result::Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let payload = bincode::serde::encode_to_vec(template, bincode::config::standard()).map_err(|e| format!("encoding the evaluator: {e}"))?;
+    let payload = bincode::serde::encode_to_vec((compiled.operations as u64, &compiled.program), bincode::config::standard())
+        .map_err(|e| format!("encoding the program: {e}"))?;
+    let program = &compiled.program;
     let mut body = Vec::with_capacity(payload.len() + 16 * n_outputs + 128);
     body.extend_from_slice(MAGIC);
     body.extend_from_slice(key.as_bytes());
@@ -172,8 +170,9 @@ pub fn cached(
     }
     let template = build()?;
     let result = compiled(&template)?;
+    drop(template);
     let stored = match (&dir, &file) {
-        (Some(d), Some(path)) => match store(d, path, &key, &template, &result.program, n_params, n_outputs) {
+        (Some(d), Some(path)) => match store(d, path, &key, &result, n_params, n_outputs) {
             Ok(()) => Some(path.clone()),
             Err(problem) => {
                 note = Some(format!("cache file not written: {problem}"));

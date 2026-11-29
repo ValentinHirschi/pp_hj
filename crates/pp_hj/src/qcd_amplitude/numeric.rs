@@ -57,7 +57,7 @@ pub const MULTIPLE_PRECISIONS: usize = 4;
 /// Operand flag: an index into the constants rather than the working stack.
 const CONSTANT: u32 = 1 << 31;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Kind {
     Add,
     Mul,
@@ -68,7 +68,7 @@ enum Kind {
 /// One operation: `out = op(args[start..start + len])`; for `Pow` the base is the operand
 /// `start` and the exponent `exponents[len]`; for `Assign` the source is the operand
 /// `start`. Operands with the [`CONSTANT`] flag index the constants.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct Op {
     kind: Kind,
     out: u32,
@@ -77,8 +77,10 @@ struct Op {
 }
 
 /// The instruction list of a compiled evaluator in a compact, immutable form, with its
-/// exact constants. Working-stack layout: parameters, temporaries, outputs.
-#[derive(Debug)]
+/// exact constants. Working-stack layout: parameters, temporaries, outputs. It serialises
+/// with serde (the on-disk cache stores it, [`super::evaluator_cache`]); a deserialised
+/// program must pass [`Program::validate`].
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Program {
     params: usize,
     constants: Vec<Complex<Rational>>,
@@ -188,6 +190,45 @@ impl Program {
             args,
             exponents,
         })
+    }
+
+    /// Check that every operand and target lies inside the working stack or the constants
+    /// (for a deserialised program).
+    ///
+    /// # Errors
+    /// [`Error::Unsupported`] for a malformed program.
+    pub fn validate(&self) -> Result<()> {
+        let size = self.stack_size();
+        let bad = || Error::Unsupported("malformed QCD program".into());
+        if size >= CONSTANT as usize || self.constants.len() >= CONSTANT as usize || self.params == 0 {
+            return Err(bad());
+        }
+        let operand_ok = |x: u32| {
+            if x & CONSTANT != 0 {
+                ((x & !CONSTANT) as usize) < self.constants.len()
+            } else {
+                (x as usize) < size
+            }
+        };
+        if !self.args.iter().all(|&x| operand_ok(x)) {
+            return Err(bad());
+        }
+        for op in &self.ops {
+            if (op.out as usize) < self.params || (op.out as usize) >= size {
+                return Err(bad());
+            }
+            let ok = match op.kind {
+                Kind::Add | Kind::Mul => {
+                    op.len > 0 && (op.start as usize).checked_add(op.len as usize).is_some_and(|end| end <= self.args.len())
+                }
+                Kind::Pow => operand_ok(op.start) && (op.len as usize) < self.exponents.len(),
+                Kind::Assign => operand_ok(op.start),
+            };
+            if !ok {
+                return Err(bad());
+            }
+        }
+        Ok(())
     }
 
     /// Size of a working stack (values): parameters, temporaries and outputs.
