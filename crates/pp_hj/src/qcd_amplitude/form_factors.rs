@@ -51,8 +51,9 @@ pub struct QcdFormFactors {
     pub errors: Vec<Vec<Vec<f64>>>,
     /// The part of `errors` due to the master errors.
     pub master_errors: Vec<Vec<Vec<f64>>>,
-    /// `log10(sum |contributions| / |value|)` of each coefficient: digits lost to
-    /// cancellations (0 for a coefficient without cancellation; infinite for a vanishing one).
+    /// `log10(sum |contributions| / scale)` of each coefficient, with `scale` the largest
+    /// coefficient of the same form factor: the digits lost to cancellations on the form
+    /// factor's scale (0 without loss).
     pub cancellation_digits: Vec<Vec<Vec<f64>>>,
     /// The arithmetic of the returned values.
     pub arithmetic: Arithmetic,
@@ -252,19 +253,25 @@ impl QcdFormFactorEvaluator {
             .zip(&master_errors)
             .map(|(r, m)| r.iter().zip(m).map(|(a, b)| a.iter().zip(b).map(|(x, y)| x + y).collect()).collect())
             .collect();
-        let cancellation_digits = values
+        // digits lost to cancellations on the scale of each form factor
+        let n_ff = values.first().and_then(|r| r.first()).map_or(0, Vec::len);
+        let scales: Vec<f64> = (0..n_ff)
+            .map(|i| {
+                values
+                    .iter()
+                    .flatten()
+                    .fold(0.0f64, |a, row| a.max(row[i].re.hypot(row[i].im)))
+            })
+            .collect();
+        let cancellation_digits = sizes
             .iter()
-            .zip(&sizes)
-            .map(|(rows, srows)| {
-                rows.iter()
-                    .zip(srows)
-                    .map(|(row, size)| {
-                        row.iter()
-                            .zip(size)
-                            .map(|(z, s)| {
-                                let v = z.re.hypot(z.im);
-                                if *s == 0.0 { 0.0 } else if v == 0.0 { f64::INFINITY } else { (s / v).log10().max(0.0) }
-                            })
+            .map(|srows| {
+                srows
+                    .iter()
+                    .map(|size| {
+                        size.iter()
+                            .zip(&scales)
+                            .map(|(s, scale)| if *scale > 0.0 && *s > *scale { (s / scale).log10() } else { 0.0 })
                             .collect()
                     })
                     .collect()

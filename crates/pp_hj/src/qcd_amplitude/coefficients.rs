@@ -249,6 +249,7 @@ struct CompiledPiece {
     lo: i32,
     max_log: u32,
     instructions: usize,
+    origin: super::evaluator_cache::Origin,
 }
 
 /// The compiled coefficients of one amplitude set at one loop order.
@@ -272,6 +273,8 @@ pub struct CompiledStatistics {
     pub roots: usize,
     pub kernels: usize,
     pub build_time: Duration,
+    /// Pieces whose evaluator was loaded from the on-disk cache.
+    pub loaded: usize,
 }
 
 fn data_bytes(set: AmplitudeSet, loops: u8) -> &'static [u8] {
@@ -418,16 +421,28 @@ impl CompiledAmplitude {
             entry.1.push(t.coefficient);
         }
         let mut pieces = HashMap::new();
-        for (name, (terms, outputs)) in grouped {
-            let atoms = outputs
-                .iter()
-                .map(|&c| parse(&record.coefficients[c]))
-                .collect::<Result<Vec<_>>>()?;
-            let template = Atom::evaluator_multiple(&atoms, &params)
-                .horner_iterations(horner)
-                .cores(1)
-                .build()
-                .map_err(|e| Error::Unsupported(format!("amplitude coefficients: {e:?}")))?;
+        let mut names: Vec<String> = grouped.keys().cloned().collect();
+        names.sort();
+        for name in names {
+            let (terms, outputs) = grouped.remove(&name).expect("present");
+            let (template, origin) = super::evaluator_cache::cached(
+                data_bytes(set, loops),
+                &format!("{}-{}l-{name}", set.name(), loops),
+                horner,
+                params.len(),
+                outputs.len(),
+                || {
+                    let atoms = outputs
+                        .iter()
+                        .map(|&c| parse(&record.coefficients[c]))
+                        .collect::<Result<Vec<_>>>()?;
+                    Atom::evaluator_multiple(&atoms, &params)
+                        .horner_iterations(horner)
+                        .cores(1)
+                        .build()
+                        .map_err(super::evaluator_cache::compile_error)
+                },
+            )?;
             let count = template.count_operations();
             let lo = terms.iter().map(|t| t.eps_power).min().unwrap_or(0);
             let max_log = terms.iter().map(|t| t.log_power).max().unwrap_or(0);
@@ -435,10 +450,11 @@ impl CompiledAmplitude {
                 name,
                 CompiledPiece {
                     terms,
-                    cache: EvaluatorCache::new(template, atoms.len()),
+                    cache: EvaluatorCache::new(template, outputs.len()),
                     lo,
                     max_log,
                     instructions: count.additions + count.multiplications + count.inversions,
+                    origin,
                 },
             );
         }
@@ -461,6 +477,11 @@ impl CompiledAmplitude {
             roots: self.roots.len(),
             kernels: self.kernels.len(),
             build_time: self.build_time,
+            loaded: self
+                .pieces
+                .values()
+                .filter(|p| matches!(p.origin, super::evaluator_cache::Origin::Loaded(_)))
+                .count(),
         }
     }
 

@@ -13,6 +13,7 @@
 
 pub mod coefficients;
 pub mod data;
+pub mod evaluator_cache;
 pub mod form_factors;
 pub mod labels;
 pub mod masters;
