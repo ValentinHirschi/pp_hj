@@ -875,3 +875,147 @@ cargo test --release -p pp_hj -j 16 --test cache_bank --test cache_grid \
 The schema version covers the layout and the encodings of this document. A reader
 accepts exactly the versions it knows; version 1 readers reject everything else. The
 flags byte and the reserved bytes of the header are zero in version 1.
+
+## 14. Schema version 2: banks of any family (the QCD masters)
+
+Version 1 is tied to the two electroweak families: three coordinates `(s, t, b)`, the
+orders `eps^0..eps^4`, the electroweak chambers. The pure-QCD masters (the one- and
+two-loop bases of the `linlo_pp_hj` plugin) need six orders `eps^0..eps^5`, 447 masters and
+35 roots, so their banks use version 2. Version 2 keeps the frames, the footer and trailer,
+the number encodings and every integrity check of version 1 (sections 2.2-2.4) and makes
+the shape a property of the family. The Rust API is `pp_hj::cache::v2`; the command-line
+tool is `pp_hj_cache qcd`. Version-1 files and code are unchanged; a version-1 reader
+refuses a version-2 file by its schema number when asked to load it. The QCD banks belong
+in `$PP_HJ_CACHE_DIR/qcd/` (`pp_hj::masters::banks::default_bank_dirs`, which falls back to
+the shipped subset in `data/cache/qcd/`); a version-2 file found in a directory that
+`PointBank::load_dir` reads (such as `$PP_HJ_CACHE_DIR` itself) is skipped with a note
+(`PointBank::load_dir_noting`, `DefaultBanks::skipped`, `pp_hj_cache defaults`), so a
+misplaced download does not stop the electroweak banks from loading.
+
+### 14.1 Header
+
+| offset | size | content |
+|---:|---:|---|
+| 0 | 8 | magic `PPHJBANK` |
+| 8 | 4 | schema version, `2` |
+| 12 | 2 | family code (registry below) |
+| 14 | 1 | number of coordinates |
+| 15 | 1 | number of registered square roots |
+| 16 | 2 | number of masters |
+| 18 | 1 | leading power of `eps` (signed) |
+| 19 | 1 | number of `eps` orders |
+| 20 | 2 | length of the fingerprint text (at most 64) |
+| 22 | 64 | mathematical fingerprint, ASCII, padded with zero bytes |
+| 86 | 8 | identity of the cell polynomials: the first 8 bytes of their fingerprint |
+| 94 | 1 | reserved, `0` |
+| 95 | 1 | number of cell polynomials |
+| 96 | 32 | BLAKE3 hash of bytes 0..96 |
+
+Family registry:
+
+| code | family | coordinates | roots | masters | orders | cell polynomials | fingerprint |
+|---:|---|---|---:|---:|---|---:|---|
+| 1, 2 | planar, non-planar electroweak | reserved: version 1 | | | | | |
+| 16 | `qcd-1l`, one-loop basis `1LCombined` | `pp4, s, t` | 11 | 14 | `eps^0..eps^5` | 14 | `a2ee236a5747a9b64458485c7c7ff0559e0a5c298adaf1be5c0e600a03d218d6` |
+| 17 | `qcd-2l`, two-loop basis `2LCombined` | `pp4, s, t` | 35 | 447 | `eps^0..eps^5` | 56 | `6a32a113bdab4f7a02abc084baa02f6082fe0013e1487c671bac4332ae86cf6c` |
+
+The coordinates are in units of the loop mass squared: `pp4 = mH^2/m^2`, `s/m^2`,
+`t/m^2`. The fingerprint is that of the shipped differential-equation system
+(`data/qcd/systems/README.md`), so a bank stops loading if the mathematics of its system
+changes. The cell polynomials are the factors of the system's singular set
+(`data/qcd/systems/{1l,2l}-singular.json`, section 14.2), identified by the first 8 bytes
+of its fingerprint: `bc6c251f00abc31c` (one loop, full fingerprint
+`bc6c251f00abc31c2a8c79907c804c518f9707cfc61949cd97414551bb214eac`) and `cd1e800c100811d3`
+(two loops, `cd1e800c100811d3b8bb4ec0cd1b37e512f442e5c5a2435dd19484a834070df4`). A
+reader rejects a header whose shape, code, fingerprint or cell polynomials differ from its
+own build's (a bank with other cells must be converted again).
+
+### 14.2 Record payload
+
+```text
+point            C rationals (C = number of coordinates), in the order of the layout
+root sheets      ceil(R / 8) bytes; bit k set: root k+1 on the sheet opposite to the principal one
+cell             ceil(2 P / 8) bytes; two bits per cell polynomial: its sign + 1 (3 is invalid)
+varint           verified digits
+8 bytes          provenance hash
+varint           precision of all coefficient parts, in bits
+error section    as in version 1, with O x N entries [order][master]
+coefficient section  as in version 1, with 2 O N dyadics [order][master][real, imaginary]
+```
+
+with `R` roots, `P` cell polynomials, `O` orders and `N` masters. Unused bits are zero.
+
+The *cell* of a QCD record holds the signs, at the point, of the factors of the system's
+singular set (`pp_hj::masters::singular`), in the order of
+`data/qcd/systems/{1l,2l}-singular.json`: the distinct irreducible factors of every
+denominator of the matrices `A_v^(k)` and of every radicand, 14 for the one-loop system
+(13 in denominators) and 56 for the two-loop system (50 in denominators). The plugin's 35
+`+i0` prescription polynomials are the radicands and miss denominator factors that vanish
+inside the physical region, so they are not used. Records in different cells cannot be
+joined by a real path that avoids the singular set; records in the same cell are only
+candidates: `pp_hj::masters::singular::select_source` admits a source only after an exact
+test of the straight segment against every factor (no zero at either end or inside, by
+Sturm sequences in rational arithmetic), and falls back to two straight segments through a
+waypoint of the same cell. A target whose cell holds no record can be reached only along a
+path through complex kinematics (a prescribed `+i0` contour), which the error names.
+`pp_hj_cache qcd cells` counts the records per cell (section 14.4).
+
+The root sheets of the grid's records are all principal: at a real point, the plugin's
+`+i0` continuation of every radicand is the principal branch.
+
+The footer's record heads are `point | root sheets | cell | verified digits | provenance
+hash | precision | largest error (binary64, upper bound)`. Everything else (frames,
+provenance texts, footer, trailer, uniqueness rules of the encodings) is as in
+section 2.
+
+### 14.3 Writing and reading
+
+`v2::Writer` writes a new file sequentially to `<name>.<ext>.tmp-<pid>`, refuses a second
+record at the same point and root sheets, and renames the file into place once footer and
+trailer are written and synced. `v2::BankFile::open` reads header, trailer and footer and
+verifies them; a record's payload is read, checked against the footer and decoded when it
+is requested (`record`, `payload`); `verify` reads every frame in order and re-checks every
+accuracy claim, and checks that the frames fill the file from the header to the footer
+exactly (record frames of the index, and provenance frames of texts the footer lists, each
+once and before its first record) and that every text of the footer has its frame.
+`candidates(target, cell)` orders the records of the target's mass ratio (and cell) by a
+logarithmic distance; it does not test segments. Appending, merging and locking
+(section 3) are not implemented for version 2: the QCD banks are written once by the
+converter.
+
+### 14.4 The QCD banks
+
+`pp_hj_cache qcd import-grid` converts the `DataPoints` of the plugin's grid (one system and
+one mass per call) into one bank file, records sorted by `(s, t)`. The accuracy model is
+described in `pp_hj::masters::banks`: every coefficient of a master gets the error
+`rho * max_k |c_(i,k)|` with `rho` ten times the largest error, relative to its master's
+largest coefficient, that the plugin's solver estimated for the 24 skeleton records of the
+same system and mass; precision marks only ever raise it. Values are rounded 24 bits below
+that error, and the stored error `2^E (1 + 2^-24)` covers the rounding. A value below half
+a rounding step is stored as zero with its non-zero error (about 100 coefficients per
+two-loop record, of about `1e-250`, `1e-165` or `1e-50..1e-30` relative to their master's
+largest coefficient, many with 90-100-digit precision marks; none in the one-loop banks):
+like every stored value it states `|value| <= error`, not that the value vanishes. Exact
+numbers of the grid (the exact zeros) stay exact with error zero.
+`pp_hj_cache qcd check-grid` compares records with their source files: every part within
+half a rounding step, every exact zero kept.
+
+| file | records | size | `rho` | verified digits | cells (records per cell) |
+|---|---:|---:|---|---|---|
+| `qcd-1l-top.pphj` | 41,800 | 60.5 MB | 7.39e-23 | 19-21 | 2 (1,606 below and 40,194 above `s = 4 MT^2`) |
+| `qcd-1l-bottom.pphj` | 41,800 | 72.3 MB | 3.08e-24 | 20-21 | 1 |
+| `qcd-2l-top.pphj` | 41,800 | 1.64 GB | 4.56e-25 | 17-22 | 50 (1 to 9,362) |
+| `qcd-2l-bottom.pphj` | 41,800 | 1.72 GB | 1.83e-20 | 11-15 | 4 (9,500 or 11,400: the sides of `z = 1/2` and `z = (3 -+ sqrt 3)/6`) |
+
+The loci between the cells are listed in `pp_hj::masters::singular` (`t = u`,
+`z = (3 -+ sqrt 3)/6`, the top threshold, and for the top mass three pairs of lines of
+constant `t` and `u`); `pp_hj_cache qcd cells --scan ENERGIES,ANGLES` lists the records per
+cell and the cells of a fine scan of the physical region that hold no record (at 4000 x 400
+points: none inside the grid's range; outside it, below `sqrt(s) = 129 GeV` and slivers at
+`z < 0.005` and `z > 0.995` just above the top threshold).
+
+They are published as release assets (each under 2 GB) with `QCD_MANIFEST.json` and
+`SHA256SUMS`, to be installed into `$PP_HJ_CACHE_DIR/qcd/`; `data/cache/qcd/` ships a
+subset around the validation point, the corner `sqrt(s) = 129 GeV`, a high-energy line and
+both sides of the two-loop loci and of the top threshold, for the tests. The licence of the
+converted data is to be confirmed by the owner; cite arXiv:2206.10490.
