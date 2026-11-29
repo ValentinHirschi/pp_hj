@@ -40,6 +40,19 @@
 //! added with ` + `), is evaluated as the sum of the fewest terms that cover it
 //! ([`NamedTerm::terms`]); pieces that form one coherent square are merged
 //! (`|W|^2 + |Z|^2 + 2Re(W Z*)` is `|EW|^2`).
+//!
+//! # QCD pieces
+//!
+//! The pure-QCD pieces of [`crate::qcd`] take part in readable names and identifiers:
+//! `bottom` (`b`), the two-loop pieces `ytqcd`, `ytmt`, `ytmb`, `ybqcd`, `ybmb`, `ybmt`, and
+//! the groups `qcd1l` (`top + bottom`), `qcd2l` (the six two-loop pieces), `qcd2lt`
+//! (`ytqcd + ytmt + ytmb`) and `qcd2lb` (`ybqcd + ybmb + ybmt`), for example
+//! `2Re((ytqcd+ytmt) top*)`, `2Re(qcd2l qcd1l*)`, `|qcd1l|^2` or `qcd1l2`. The plugin's
+//! coupling orders select the corresponding terms: `GGHG1LQCD^2==2` (or `QQHG1LQCD`) is
+//! `|qcd1l|^2`, `GGHG1LQCD^2==1 GGHG2LQCD^2==1` is `2Re(qcd2l qcd1l*)` and
+//! `GGHG2LQCD^2==2` is `|qcd2l|^2` (`PPHJ^2==2`, present in the plugin's commands, is
+//! accepted). Sums with QCD pieces are kept as the listed terms (no merging), and their
+//! coupling orders are not reported ([`NamedTerm::orders`] gives `None`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -236,6 +249,8 @@ fn short_name(contribution: Contribution) -> &'static str {
         Contribution::TopLoop => "top",
         Contribution::EwW => "W",
         Contribution::EwZ => "Z",
+        Contribution::BottomLoop => "bottom",
+        other => other.plugin_switch().expect("a QCD piece"),
     }
 }
 
@@ -245,7 +260,57 @@ fn identifier_name(contribution: Contribution) -> &'static str {
         Contribution::TopLoop => "top",
         Contribution::EwW => "w",
         Contribution::EwZ => "z",
+        Contribution::BottomLoop => "bottom",
+        other => other.plugin_switch().expect("a QCD piece"),
     }
+}
+
+/// The QCD groups of [`crate::qcd`] with their names, largest first.
+const QCD_GROUPS: [(&str, &[Contribution]); 4] = [
+    ("qcd2l", &Contribution::QCD_TWO_LOOP),
+    (
+        "qcd2lt",
+        &[
+            Contribution::TopTwoLoopQcd,
+            Contribution::TopTwoLoopTopBubble,
+            Contribution::TopTwoLoopBottomBubble,
+        ],
+    ),
+    (
+        "qcd2lb",
+        &[
+            Contribution::BottomTwoLoopQcd,
+            Contribution::BottomTwoLoopBottomBubble,
+            Contribution::BottomTwoLoopTopBubble,
+        ],
+    ),
+    ("qcd1l", &[Contribution::TopLoop, Contribution::BottomLoop]),
+];
+
+/// The contributions of a name of [`parse_side`] that is not one of the four
+/// `g g > H g` amplitudes: the QCD pieces and groups.
+fn qcd_name(name: &str) -> Option<Vec<Contribution>> {
+    if let Some((_, members)) = QCD_GROUPS.iter().find(|(group, _)| *group == name) {
+        return Some(members.to_vec());
+    }
+    let single = match name {
+        "bottom" | "b" | "bottomloop" | "bottom-loop" | "bottom_loop" => Contribution::BottomLoop,
+        "ytqcd" => Contribution::TopTwoLoopQcd,
+        "ytmt" => Contribution::TopTwoLoopTopBubble,
+        "ytmb" => Contribution::TopTwoLoopBottomBubble,
+        "ybqcd" => Contribution::BottomTwoLoopQcd,
+        "ybmb" => Contribution::BottomTwoLoopBottomBubble,
+        "ybmt" => Contribution::BottomTwoLoopTopBubble,
+        _ => return None,
+    };
+    Some(vec![single])
+}
+
+/// Whether any contribution of a term is a QCD piece beyond the original `top`.
+fn has_qcd_piece(term: &Term) -> bool {
+    term.contributions()
+        .iter()
+        .any(|c| c.is_qcd() && *c != Contribution::TopLoop)
 }
 
 /// The names of a set of contributions, with `W` and `Z` together written `EW`.
@@ -256,7 +321,18 @@ fn side_names<'a>(
 ) -> Vec<&'a str> {
     let both = side.contains(&Contribution::EwW) && side.contains(&Contribution::EwZ);
     let mut names = Vec::new();
+    // QCD groups contained in the side are written with their group names.
+    let mut grouped: BTreeSet<Contribution> = BTreeSet::new();
+    for (group, members) in QCD_GROUPS {
+        if members.iter().all(|c| side.contains(c) && !grouped.contains(c)) {
+            grouped.extend(members.iter().copied());
+            names.push(group);
+        }
+    }
     for &contribution in side {
+        if grouped.contains(&contribution) {
+            continue;
+        }
         match contribution {
             Contribution::EwW | Contribution::EwZ if both => {
                 if contribution == Contribution::EwW {
@@ -281,6 +357,13 @@ fn rank(contribution: Contribution) -> u32 {
         Contribution::TopLoop => 1,
         Contribution::EwZ => 2,
         Contribution::EwW => 3,
+        Contribution::BottomLoop => 4,
+        Contribution::TopTwoLoopQcd => 5,
+        Contribution::TopTwoLoopTopBubble => 6,
+        Contribution::TopTwoLoopBottomBubble => 7,
+        Contribution::BottomTwoLoopQcd => 8,
+        Contribution::BottomTwoLoopBottomBubble => 9,
+        Contribution::BottomTwoLoopTopBubble => 10,
     }
 }
 
@@ -497,12 +580,17 @@ fn parse_side(text: &str) -> Result<BTreeSet<Contribution>> {
                 side.insert(Contribution::EwW);
                 side.insert(Contribution::EwZ);
             }
-            _ => {
-                return Err(Error::InvalidInput(format!(
-                    "unknown amplitude '{}' in '{text}' (known: HEFT, top, W, Z, EW)",
-                    name.trim()
-                )));
-            }
+            other => match qcd_name(other) {
+                Some(members) => side.extend(members),
+                None => {
+                    return Err(Error::InvalidInput(format!(
+                        "unknown amplitude '{}' in '{text}' (known: HEFT, top, W, Z, EW, \
+                         bottom, ytqcd, ytmt, ytmb, ybqcd, ybmb, ybmt, qcd1l, qcd2l, qcd2lt, \
+                         qcd2lb)",
+                        name.trim()
+                    )));
+                }
+            },
         }
     }
     Ok(side)
@@ -578,7 +666,7 @@ fn parse_readable(text: &str) -> Result<Term> {
     if !compact.is_empty()
         && compact
             .chars()
-            .all(|c| c.is_ascii_lowercase() || c == '_' || c == '2')
+            .all(|c| c.is_ascii_lowercase() || c == '_' || c.is_ascii_digit())
     {
         if let Some(names) = compact.strip_suffix('2') {
             let side = parse_side(&names.replace('_', "+"))?;
@@ -599,8 +687,58 @@ fn parse_readable(text: &str) -> Result<Term> {
     Err(invalid())
 }
 
-/// A matrix-element quantity of `g g -> H g`: one [`Term`] or a sum of terms, with its
-/// readable name (module documentation).
+/// The plugin's coupling orders (`GGHG1LQCD`, `GGHG2LQCD`, `QQHG1LQCD`, `QQHG2LQCD`,
+/// `PPHJ`) as a term, or `None` if the text has none of them (module documentation).
+fn parse_qcd_orders(text: &str) -> Result<Option<Term>> {
+    let upper = text.to_ascii_uppercase();
+    if !["GGHG1LQCD", "GGHG2LQCD", "QQHG1LQCD", "QQHG2LQCD"]
+        .iter()
+        .any(|order| upper.contains(order))
+    {
+        return Ok(None);
+    }
+    let mut one = None;
+    let mut two = None;
+    for token in upper.split_whitespace() {
+        let normalised = token.replace("^2", "").replace("==", "=");
+        let Some((order, value)) = normalised.split_once('=') else {
+            return Err(Error::InvalidInput(format!(
+                "'{token}' in '{text}' is not a coupling-order constraint"
+            )));
+        };
+        let value: u32 = value.parse().map_err(|_| {
+            Error::InvalidInput(format!("'{token}' in '{text}' is not a coupling-order constraint"))
+        })?;
+        match order {
+            "GGHG1LQCD" | "QQHG1LQCD" => one = Some(value),
+            "GGHG2LQCD" | "QQHG2LQCD" => two = Some(value),
+            "PPHJ" | "QCD" | "QED" => {}
+            other => {
+                return Err(Error::InvalidInput(format!(
+                    "the coupling order {other} cannot be combined with the plugin's QCD orders \
+                     in '{text}'"
+                )));
+            }
+        }
+    }
+    let one_loop: Vec<Contribution> = vec![Contribution::TopLoop, Contribution::BottomLoop];
+    let two_loop: Vec<Contribution> = Contribution::QCD_TWO_LOOP.to_vec();
+    let term = match (one.unwrap_or(0), two.unwrap_or(0)) {
+        (2, 0) => Term::squared(&one_loop)?,
+        (1, 1) => Term::interference(&two_loop, &one_loop)?,
+        (0, 2) => Term::squared(&two_loop)?,
+        (a, b) => {
+            return Err(Error::InvalidInput(format!(
+                "'{text}' selects no QCD term: the one- and two-loop orders must add up to 2 \
+                 (got {a} and {b})"
+            )));
+        }
+    };
+    Ok(Some(term))
+}
+
+/// A matrix-element quantity: one [`Term`] or a sum of terms, with its readable name
+/// (module documentation).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NamedTerm {
     terms: Vec<Term>,
@@ -616,6 +754,11 @@ impl NamedTerm {
     /// that select no product of amplitudes.
     pub fn parse(text: &str) -> Result<Self> {
         let trimmed = text.trim();
+        if trimmed.contains('=')
+            && let Some(term) = parse_qcd_orders(trimmed)?
+        {
+            return Ok(Self::from_term(term));
+        }
         if trimmed.contains('=') {
             let constraints = parse_order_constraints(trimmed)?;
             let pairs = select_pairs(&constraints);
@@ -646,10 +789,23 @@ impl NamedTerm {
             return Ok(Self::from_term(parse_readable(trimmed)?));
         }
         let mut pairs: BTreeMap<Pair, u32> = BTreeMap::new();
-        for part in parts {
+        for part in &parts {
             for (pair, count) in term_pairs(&parse_readable(part)?) {
                 *pairs.entry(pair).or_insert(0) += count;
             }
+        }
+        let terms: Vec<Term> = parts
+            .iter()
+            .map(|part| parse_readable(part))
+            .collect::<Result<_>>()?;
+        if terms.iter().any(has_qcd_piece) {
+            if pairs.values().any(|&count| count != 1) {
+                return Err(Error::InvalidInput(format!(
+                    "'{trimmed}' counts a product of amplitudes twice"
+                )));
+            }
+            let name = terms.iter().map(term_name).collect::<Vec<_>>().join(" + ");
+            return Ok(Self { terms, name });
         }
         if pairs.values().all(|&count| count == 1) {
             Self::from_pairs(&pairs.keys().copied().collect())
@@ -905,11 +1061,49 @@ mod tests {
             "QCD^2==4",
             "|HEFT|^3",
             "2Re(EW EW*)",
-            "|bottom|^2",
+            "|charm|^2",
+            "2Re(qcd1l top*)",
+            "GGHG1LQCD^2==1",
+            "GGHG1LQCD^2==2 GGGHEW^2==1",
             "nonsense",
         ] {
             let error = NamedTerm::parse(text).unwrap_err();
             assert!(matches!(error, Error::InvalidInput(_)), "{text}: {error}");
         }
+    }
+
+    #[test]
+    fn qcd_names_groups_and_plugin_orders() {
+        let validation = NamedTerm::parse("2Re((ytqcd+ytmt) top*)").unwrap();
+        assert_eq!(validation.terms().len(), 1);
+        let term = &validation.terms()[0];
+        assert_eq!(
+            term.left(),
+            &BTreeSet::from([Contribution::TopTwoLoopQcd, Contribution::TopTwoLoopTopBubble])
+        );
+        assert_eq!(term.right(), &BTreeSet::from([Contribution::TopLoop]));
+        assert_eq!(validation.name(), "2Re((ytqcd+ytmt) top*)");
+        assert_eq!(validation.orders(), None);
+        // Groups, identifiers and the plugin's coupling orders.
+        let full = NamedTerm::parse("2Re(qcd2l qcd1l*)").unwrap();
+        assert_eq!(full.name(), "2Re(qcd2l qcd1l*)");
+        assert_eq!(
+            NamedTerm::parse("GGHG1LQCD^2==1 GGHG2LQCD^2==1 PPHJ^2==2").unwrap().terms(),
+            full.terms()
+        );
+        assert_eq!(
+            NamedTerm::parse("QQHG1LQCD^2==2").unwrap().terms(),
+            NamedTerm::parse("qcd1l2").unwrap().terms()
+        );
+        assert_eq!(NamedTerm::parse("|top+bottom|^2").unwrap().name(), "|qcd1l|^2");
+        assert_eq!(NamedTerm::parse("bottom2").unwrap().name(), "|bottom|^2");
+        assert_eq!(NamedTerm::parse("ytmb_bottom").unwrap().identifier().as_deref(), Some("ytmb_bottom"));
+        assert_eq!(NamedTerm::parse("|qcd2lt|^2").unwrap().terms()[0].left().len(), 3);
+        // Sums with QCD pieces keep their terms.
+        let sum = NamedTerm::parse("|top|^2 + |bottom|^2").unwrap();
+        assert_eq!(sum.terms().len(), 2);
+        assert!(NamedTerm::parse("|top|^2 + |qcd1l|^2").is_err());
+        // The four old terms are unchanged.
+        assert_eq!(NamedTerm::parse("GGGHQCD^2==2").unwrap().name(), "|top|^2");
     }
 }

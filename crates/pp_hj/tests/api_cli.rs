@@ -95,9 +95,10 @@ fn relative(value: f64, reference: f64) -> f64 {
     (value / reference - 1.0).abs()
 }
 
-/// The `aEWM1` of the old plugin's `param_card.dat`, with which the old numbers were
-/// produced (the other inputs are the defaults).
-const OLD_AEWM1: [&str; 2] = ["--aEWM1", "132.2319"];
+/// The inputs of the old plugin's `param_card.dat`, with which the old numbers were
+/// produced: the masses of `--electroweak-reference` (`MH = 125.09`, `MT = ymt = 173`)
+/// and `aEWM1` truncated to `132.2319` (the other inputs are the defaults).
+const OLD_CARD: [&str; 3] = ["--electroweak-reference", "--aEWM1", "132.2319"];
 
 /// Largest relative change of an electroweak quantity at the check point between the old
 /// code's evaluation (at its grid's mass ratio) and the card's masses (about `1.7e-7`).
@@ -109,8 +110,9 @@ fn check_reproduces_the_old_standalone_output() {
         "check",
         "--precision",
         "1e-12",
-        OLD_AEWM1[0],
-        OLD_AEWM1[1],
+        OLD_CARD[0],
+        OLD_CARD[1],
+        OLD_CARD[2],
     ]));
     println!("{text}");
     // The momentum table of the old output, digit for digit.
@@ -175,6 +177,7 @@ fn check_reproduces_the_old_standalone_output() {
 fn check_of_the_top_loop_and_per_helicity() {
     let text = stdout(&run(&[
         "check",
+        "--electroweak-reference",
         "--precision",
         "1e-12",
         "--process",
@@ -185,6 +188,7 @@ fn check_of_the_top_loop_and_per_helicity() {
     // Eight configurations and their sum.
     let all = stdout(&run(&[
         "check",
+        "--electroweak-reference",
         "--precision",
         "1e-12",
         "--process",
@@ -244,8 +248,9 @@ fn check_of_the_gg_to_h_processes() {
     for (process, label, reference) in cases {
         let text = stdout(&run(&[
             "check",
-            OLD_AEWM1[0],
-            OLD_AEWM1[1],
+            OLD_CARD[0],
+            OLD_CARD[1],
+            OLD_CARD[2],
             "--process",
             process,
         ]));
@@ -293,12 +298,20 @@ fn eval_reads_json_and_csv_and_writes_both() {
         "2Re(top HEFT*)",
         "--output",
         json_out.to_str().unwrap(),
-        OLD_AEWM1[0],
-        OLD_AEWM1[1],
+        OLD_CARD[0],
+        OLD_CARD[1],
+        OLD_CARD[2],
     ]));
     let document: Value =
         serde_json::from_str(&std::fs::read_to_string(&json_out).unwrap()).unwrap();
     assert_eq!(document["points"], 2);
+    // The inputs used are echoed.
+    assert_eq!(document["inputs"]["MH"], 125.09);
+    assert_eq!(document["inputs"]["MT"], 173.0);
+    assert_eq!(document["inputs"]["aEWM1"], 132.2319);
+    assert_eq!(document["inputs"]["MB"], 4.2);
+    assert_eq!(document["inputs"]["qcd"]["mu_r"], "per point");
+    assert_eq!(document["process"], "g g > H g");
     let terms = document["terms"].as_array().unwrap();
     assert_eq!(terms[1]["name"], "|top|^2");
     assert_eq!(terms[1]["key"], "top2");
@@ -332,8 +345,9 @@ fn eval_reads_json_and_csv_and_writes_both() {
     stdout(&run(&[
         "eval",
         csv_in.to_str().unwrap(),
-        OLD_AEWM1[0],
-        OLD_AEWM1[1],
+        OLD_CARD[0],
+        OLD_CARD[1],
+        OLD_CARD[2],
         "--term",
         "heft2",
         "--term",
@@ -343,6 +357,9 @@ fn eval_reads_json_and_csv_and_writes_both() {
     ]));
     let text = std::fs::read_to_string(&csv_out).unwrap();
     let mut lines = text.lines();
+    // The inputs as a comment line before the header.
+    let comment = lines.next().unwrap();
+    assert!(comment.starts_with("# pp_hj g g > H g inputs: ") && comment.contains("MH=125.09"), "{comment}");
     let header: Vec<&str> = lines.next().unwrap().split(',').collect();
     assert_eq!(
         header,
@@ -394,7 +411,16 @@ fn eval_reads_json_and_csv_and_writes_both() {
     let output = child.wait_with_output().unwrap();
     drop(turn);
     let text = stdout(&output);
-    assert!(text.starts_with("index,heft2,heft2_error,heft2_met,met,failure"));
+    let mut lines = text.lines();
+    let comment = lines.next().unwrap();
+    assert!(
+        comment.starts_with("# pp_hj g g > H g inputs: ")
+            && comment.contains(" MH=125.0 ")
+            && comment.contains(" MT=173.05466381079322 ")
+            && comment.contains(" MB=4.2 "),
+        "{text}"
+    );
+    assert!(lines.next().unwrap().starts_with("index,heft2,heft2_error,heft2_met,met,failure"));
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
@@ -405,8 +431,9 @@ fn eval_reads_json_and_csv_and_writes_both() {
 fn form_factors_in_the_old_script_layout() {
     let output = stdout(&run(&[
         "form-factors",
-        OLD_AEWM1[0],
-        OLD_AEWM1[1],
+        OLD_CARD[0],
+        OLD_CARD[1],
+        OLD_CARD[2],
         "--s",
         "1.00000000000000000e+06",
         "--t",
@@ -496,6 +523,62 @@ fn a_param_card_sets_the_inputs() {
         "GGGHQCD^2==2",
     ]));
     assert!(relative(matrix_element(&heavier, "GGGHQCD=2"), 1.1756452683972119e-3) > 1e-3);
+    // MB = 0 and ymb = 0 in a card are accepted: the electroweak and top-loop values do
+    // not change, the bottom loop vanishes.
+    let massless = directory.join("massless.dat");
+    write(
+        &massless,
+        &format!(
+            "{}Block MASS\n    5 0.000000e+00 # MB\nBlock YUKAWA\n    5 0.0 # ymb\n",
+            std::fs::read_to_string(&card).unwrap()
+        ),
+    );
+    let text = stdout(&run(&[
+        "check",
+        "--param-card",
+        massless.to_str().unwrap(),
+        "--process",
+        "GGGHQCD^2==2",
+        "--precision",
+        "1e-12",
+    ]));
+    assert!(relative(matrix_element(&text, "GGGHQCD=2"), 1.1756452683972119e-3) < 1e-12);
+    let points = directory.join("points.json");
+    write(&points, r#"{"s": [1.0e6], "t": [-3.0e5]}"#);
+    let output: Value = serde_json::from_str(&stdout(&run(&[
+        "eval",
+        points.to_str().unwrap(),
+        "--param-card",
+        massless.to_str().unwrap(),
+        "--process",
+        "d g > h d",
+        "--term",
+        "|bottom|^2",
+    ])))
+    .unwrap();
+    assert_eq!(output["terms"][0]["values"][0], 0.0);
+    assert_eq!(output["inputs"]["MB"], 0.0);
+    // The card's MU_R (Block LOOP) and PPHJ_nf (Block PPHJ) are the QCD defaults.
+    let scaled = directory.join("scaled.dat");
+    write(
+        &scaled,
+        &format!(
+            "{}Block LOOP\n    1 2.500000e+02 # MU_R\nBlock PPHJ\n  10010 4.00000033e+00 # PPHJ_nf\n",
+            std::fs::read_to_string(&card).unwrap()
+        ),
+    );
+    let at = |extra: &[&str]| -> Value {
+        let mut arguments = vec!["--qcd-output", "orders:1,0", "eval", points.to_str().unwrap(), "--process", "d d~ > h g", "--term", "top2"];
+        arguments.extend_from_slice(extra);
+        serde_json::from_str(&stdout(&run(&arguments))).unwrap()
+    };
+    let from_card = at(&["--param-card", scaled.to_str().unwrap()]);
+    assert_eq!(from_card["inputs"]["qcd"]["mu_r"], 250.0);
+    assert_eq!(from_card["inputs"]["qcd"]["nf"], 4);
+    let explicit = at(&["--param-card", card.to_str().unwrap(), "--qcd-mu-r", "250"]);
+    assert_eq!(from_card["terms"][0]["values"], explicit["terms"][0]["values"]);
+    let default_scale = at(&["--param-card", card.to_str().unwrap()]);
+    assert_ne!(from_card["terms"][0]["values"], default_scale["terms"][0]["values"]);
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
@@ -532,7 +615,7 @@ fn listing_commands_and_error_exits() {
     let output = run(&["eval", bad.to_str().unwrap(), "--term", "heft2"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("alpha_s"));
-    let unknown = run(&["eval", bad.to_str().unwrap(), "--term", "|bottom|^2"]);
+    let unknown = run(&["eval", bad.to_str().unwrap(), "--term", "|charm|^2"]);
     assert_eq!(unknown.status.code(), Some(1));
     std::fs::remove_dir_all(&directory).unwrap();
 }
@@ -606,10 +689,12 @@ fn eval_rejects_malformed_input_before_evaluating() {
         "heft2",
         "--format",
         "csv",
-        OLD_AEWM1[0],
-        OLD_AEWM1[1],
+        OLD_CARD[0],
+        OLD_CARD[1],
+        OLD_CARD[2],
     ]));
-    let values: Vec<&str> = text.lines().nth(1).unwrap().split(',').collect();
+    // The inputs comment, the header, then the rows.
+    let values: Vec<&str> = text.lines().nth(2).unwrap().split(',').collect();
     assert!(relative(values[2].parse().unwrap(), 2.1754014903880943e-3) < 1e-12);
     let extra = file(
         "momenta17.csv",
@@ -629,8 +714,9 @@ fn eval_rejects_malformed_input_before_evaluating() {
         &weights,
         "--term",
         "heft2",
-        OLD_AEWM1[0],
-        OLD_AEWM1[1],
+        OLD_CARD[0],
+        OLD_CARD[1],
+        OLD_CARD[2],
     ]);
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("weight are ignored"));
@@ -647,11 +733,13 @@ fn eval_rejects_malformed_input_before_evaluating() {
         "heft2",
         "--format",
         "csv",
-        OLD_AEWM1[0],
-        OLD_AEWM1[1],
+        OLD_CARD[0],
+        OLD_CARD[1],
+        OLD_CARD[2],
     ]));
-    let header: Vec<&str> = text.lines().next().unwrap().split(',').collect();
-    let values: Vec<&str> = text.lines().nth(1).unwrap().split(',').collect();
+    // After the inputs comment: the header and the row.
+    let header: Vec<&str> = text.lines().nth(1).unwrap().split(',').collect();
+    let values: Vec<&str> = text.lines().nth(2).unwrap().split(',').collect();
     let column = header.iter().position(|&name| name == "heft2").unwrap();
     assert!(relative(values[column].parse().unwrap(), 2.1754014903880943e-3) < 1e-12);
     let marked = file(
@@ -678,10 +766,12 @@ fn eval_rejects_malformed_input_before_evaluating() {
         "heft2",
         "--format",
         "csv",
-        OLD_AEWM1[0],
-        OLD_AEWM1[1],
+        OLD_CARD[0],
+        OLD_CARD[1],
+        OLD_CARD[2],
     ]));
-    let rows: Vec<&str> = text.lines().skip(1).collect();
+    // After the inputs comment and the header.
+    let rows: Vec<&str> = text.lines().skip(2).collect();
     assert_eq!(rows.len(), 3, "{text}");
     assert_eq!(rows[0].split(',').next(), Some("0"));
     assert_eq!(rows[2].split(',').next(), Some("2"));
@@ -705,11 +795,11 @@ fn eval_rejects_malformed_input_before_evaluating() {
 #[test]
 fn work_budget_option() {
     fails_with(
-        &["--work-budget", "0", "check", OLD_AEWM1[0], OLD_AEWM1[1]],
+        &["--work-budget", "0", "check", OLD_CARD[0], OLD_CARD[1], OLD_CARD[2]],
         "work budget must be at least one unit",
     );
     let check = |extra: &[&str]| {
-        let mut arguments = vec!["check", OLD_AEWM1[0], OLD_AEWM1[1]];
+        let mut arguments = vec!["check", OLD_CARD[0], OLD_CARD[1], OLD_CARD[2]];
         arguments.extend_from_slice(extra);
         let text = stdout(&run(&arguments));
         matrix_element(&text, "QCD=6 GGGHEW=1 GGGHEFT=1")
@@ -722,7 +812,7 @@ fn check_validates_the_point_and_the_inputs() {
     // An outgoing gluon of mass 400 GeV and a Higgs boson of 600 GeV: rejected before
     // anything is evaluated, with any inputs.
     let bad = "500,0,0,500,500,0,0,-500,600,0,0,0,400,0,0,0";
-    for card in [&[][..], &OLD_AEWM1[..]] {
+    for card in [&[][..], &OLD_CARD[..]] {
         let mut arguments = vec!["check", "--process", "GGGHQCD^2==2", "--point", bad];
         arguments.extend_from_slice(card);
         fails_with(&arguments, "--point: kinematics");
@@ -735,6 +825,7 @@ fn check_validates_the_point_and_the_inputs() {
     let point = point.join(",");
     let text = stdout(&run(&[
         "check",
+        "--electroweak-reference",
         "--process",
         "GGGHQCD^2==2",
         "--point",
@@ -836,7 +927,8 @@ fn readme_command_line_examples_run_as_written() {
             .unwrap();
     assert_eq!(values["points"], 2);
     let csv = std::fs::read_to_string(directory.join("values.csv")).unwrap();
-    assert!(csv.starts_with("index,heft2,heft2_error,heft2_met,top2,"));
+    let header = csv.lines().find(|line| !line.starts_with('#')).unwrap();
+    assert!(header.starts_with("index,heft2,heft2_error,heft2_met,top2,"));
     // The printed output of the first `pp_hj check` command: the README's text block is
     // the beginning of the first block's output, lines without numbers verbatim and the
     // matrix elements to 1e-12.
@@ -869,4 +961,115 @@ fn readme_command_line_examples_run_as_written() {
         }
     }
     std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn qcd_check_subprocesses_and_form_factors() {
+    // The QCD plugin's validation numbers: one loop to rounding (at the top mass of the
+    // printed numbers, MT = ymt = 173.0547), two loop not yet available.
+    let text = stdout(&run(&["qcd-check"]));
+    assert!(text.contains("MT = 173.0547"), "{text}");
+    for label in ["P50 g g > h g", "P60 d d~ > h g", "P70 d g > h d", "P80 g d > h d"] {
+        let line = text.lines().find(|line| line.starts_with(label)).unwrap();
+        let relative: f64 = line.split_whitespace().last().unwrap().parse().unwrap();
+        assert!(relative.abs() < 1e-12, "{line}");
+    }
+    assert!(text.contains("not yet available"));
+    // eval with a quark subprocess (grid masses by default) and an output mode.
+    let directory = scratch("qcd");
+    let input = directory.join("points.json");
+    std::fs::write(&input, r#"{"s": [1.0e6, 2.0e5], "t": [-3.0e5, -5.0e4]}"#).unwrap();
+    let input = input.to_str().unwrap();
+    let values = |arguments: &[&str]| -> Vec<f64> {
+        let output: Value = serde_json::from_str(&stdout(&run(arguments))).unwrap();
+        output["terms"][0]["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect()
+    };
+    let qg = values(&["eval", input, "--process", "d g > h d", "--term", "qcd1l2"]);
+    let qbarg = values(&["eval", input, "--process", "d~ g > h d~", "--term", "|top+bottom|^2"]);
+    assert_eq!(qg.len(), 2);
+    for (a, b) in qg.iter().zip(&qbarg) {
+        assert!((a / b - 1.0).abs() < 1e-13, "{a} vs {b}");
+    }
+    let laurent = values(&["--qcd-output", "laurent:2", "eval", input, "--process", "u u~ > h g", "--term", "top2"]);
+    assert!(laurent.iter().all(|x| x.is_finite()));
+    fails_with(
+        &["eval", input, "--process", "d g > h d", "--term", "2Re(ytqcd top*)"],
+        "not yet available",
+    );
+    fails_with(&["eval", input, "--process", "d u~ > h g", "--term", "top2"], "flavours");
+    fails_with(&["--qcd-output", "orders:5,0", "eval", input, "--term", "top2"], "amplitude orders");
+    // Form factors in both normalisations.
+    let ff: Value = serde_json::from_str(&stdout(&run(&[
+        "qcd-form-factors", "--process", "g d > h d", "--s", "1e6", "--t", "-2.9575e5",
+        "--contribution", "bottom", "--eps-order", "2", "--plugin",
+    ])))
+    .unwrap();
+    assert_eq!(ff["channel"], "qqhg2");
+    assert_eq!(ff["MH"], 125.0);
+    assert_eq!(ff["ymb"], 4.2);
+    assert_eq!(ff["form_factors"].as_array().unwrap().len(), 2);
+    fails_with(
+        &["qcd-form-factors", "--s", "1e6", "--t", "-3e5", "--eps-order", "1"],
+        "not yet available",
+    );
+    std::fs::remove_dir_all(&directory).ok();
+}
+
+/// One default parameter set whatever the terms, single inputs on top of the base, echoed
+/// inputs, the per-point scale and the help texts.
+#[test]
+fn one_default_parameter_set_and_echoed_inputs() {
+    let directory = scratch("defaults");
+    let input = directory.join("points.json");
+    std::fs::write(&input, r#"{"s": [1.0e6, 2.0e5], "t": [-2.9575258459929121e5, -5.0e4]}"#).unwrap();
+    let input = input.to_str().unwrap();
+    let evaluate = |arguments: &[&str]| -> Value { serde_json::from_str(&stdout(&run(arguments))).unwrap() };
+    for process in ["g g > h g", "d g > h d"] {
+        let alone = evaluate(&["eval", input, "--process", process, "--term", "|top|^2"]);
+        let together = evaluate(&["eval", input, "--process", process, "--term", "|top|^2", "--term", "|bottom|^2"]);
+        assert_eq!(alone["terms"][0]["values"], together["terms"][0]["values"], "{process}");
+        assert_eq!(alone["inputs"]["MH"], 125.0);
+        // 125 sqrt(23/12), correctly rounded to binary64.
+        assert_eq!(alone["inputs"]["MT"], 173.05466381079322);
+        // The coupling orders are those of the g g > H g plugin only.
+        let orders = &alone["terms"][0]["orders"];
+        if process == "g g > h g" {
+            assert_eq!(orders, "GGGHQCD^2==2");
+        } else {
+            assert!(orders.is_null(), "{orders}");
+        }
+    }
+    // One mass option changes that mass only.
+    let one = evaluate(&["--MT", "173.0547", "eval", input, "--process", "d g > h d", "--term", "top2"]);
+    assert_eq!((one["inputs"]["MH"].as_f64(), one["inputs"]["MT"].as_f64()), (Some(125.0), Some(173.0547)));
+    assert_eq!(one["inputs"]["ymt"], 173.05466381079322);
+    // qcd-check with the card's top mass: single inputs apply on top of the validation card.
+    let text = stdout(&run(&["--MT", "173.05466381079324", "--ymt", "173.05466381079324", "qcd-check"]));
+    assert!(text.contains("MH = 125,"), "{text}");
+    for label in ["P50 g g > h g", "P60 d d~ > h g", "P70 d g > h d", "P80 g d > h d"] {
+        let line = text.lines().find(|line| line.starts_with(label)).unwrap();
+        let relative: f64 = line.split_whitespace().last().unwrap().parse().unwrap();
+        assert!((2e-7..6e-7).contains(&-relative), "{line}");
+    }
+    fails_with(&["--electroweak-reference", "qcd-check"], "does not apply");
+    // A mu_r column sets the QCD scale point by point; with --qcd-mu-r it is refused.
+    let scaled = directory.join("scaled.json");
+    std::fs::write(&scaled, r#"{"s": [1.0e6, 2.0e5], "t": [-2.9575258459929121e5, -5.0e4], "alpha_s": [0.118, 0.118], "mu_r": [250.0, 250.0]}"#).unwrap();
+    let scaled = scaled.to_str().unwrap();
+    let column = evaluate(&["--qcd-output", "orders:1,0", "eval", scaled, "--process", "d d~ > h g", "--term", "top2"]);
+    let option = evaluate(&["--qcd-output", "orders:1,0", "--qcd-mu-r", "250", "eval", input, "--process", "d d~ > h g", "--term", "top2"]);
+    assert_eq!(column["terms"][0]["values"], option["terms"][0]["values"]);
+    assert_eq!(column["inputs"]["qcd"]["mu_r"], "per point");
+    fails_with(&["--qcd-mu-r", "125", "eval", scaled, "--process", "d d~ > h g", "--term", "top2"], "mu_r column");
+    // The help texts.
+    let help = stdout(&run(&["--help"])).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(help.contains("p p > H j") && help.contains("--electroweak-reference"), "{help}");
+    assert!(!help.contains("qcd-grid"));
+    assert!(help.contains("MT, MZ, MH, ymt, MB and ymb"), "{help}");
+    std::fs::remove_dir_all(&directory).ok();
 }

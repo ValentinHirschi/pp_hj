@@ -3,7 +3,10 @@
 HEFT, the finite-top one-loop amplitude and the two-loop mixed QCD-electroweak
 amplitude (W and Z), with all their squares and interferences, per helicity or
 helicity-summed, to a requested relative precision. This is the Python interface of
-the Rust crate pp_hj; it reproduces the old MadGraph plugin ``higgsew``.
+the Rust crate pp_hj; it reproduces the old MadGraph plugin ``higgsew``. The pure-QCD
+pieces with exact top and bottom masses of the plugin ``linlo_pp_hj``, for every
+partonic subprocess, are in development (``QcdOptions``, ``evaluate(process=...)``,
+``Calculator.qcd_form_factors``; the two-loop pieces raise UnsupportedError for now).
 
 >>> import pp_hj
 >>> calc = pp_hj.Calculator()
@@ -27,6 +30,7 @@ from ._pp_hj import (
     LicenceError,
     Parameters,
     PpHjError,
+    QcdOptions,
     UnsupportedError,
     __version__,
     check_momenta,
@@ -61,6 +65,7 @@ __all__ = [
     "LicenceError",
     "Parameters",
     "PpHjError",
+    "QcdOptions",
     "UnsupportedError",
     "__version__",
     "check_momenta",

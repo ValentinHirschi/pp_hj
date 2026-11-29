@@ -34,6 +34,7 @@ use crate::matrix_element::{
 };
 use crate::params::Parameters;
 use crate::{Contribution, Error, FormFactors, Result};
+use symbolica::domains::float::Complex;
 
 /// Smallest batch that a provider call spreads over the current rayon pool.
 const PARALLEL_POINTS: usize = 64;
@@ -101,6 +102,18 @@ impl TopLoopProvider {
     pub fn new(parameters: &Parameters) -> Self {
         Self {
             mt: parameters.mt(),
+            options: Options::default(),
+            template: OnceLock::new(),
+            counters: Counters::default(),
+        }
+    }
+
+    /// The provider of the bottom loop ([`Contribution::BottomLoop`]): the same form
+    /// factors with the bottom mass `MB` of `parameters` in the loop (the normalisation of
+    /// [`crate::types`] with `mt -> mb`).
+    pub fn bottom(parameters: &Parameters) -> Self {
+        Self {
+            mt: parameters.mb(),
             options: Options::default(),
             template: OnceLock::new(),
             counters: Counters::default(),
@@ -205,6 +218,23 @@ impl TopLoopProvider {
                 tolerance.len()
             )));
         }
+        if self.mt == 0.0 {
+            // A massless loop (MB = 0 for the bottom loop) gives no amplitude: the heavy-quark
+            // loop needs a mass insertion, its form factors vanish like m log^2 m.
+            let zero = FormFactors {
+                values: [Complex::new(0.0, 0.0); 4],
+            };
+            return Ok((0..n)
+                .map(|_| {
+                    Ok(Evaluation {
+                        form_factors: zero.clone(),
+                        relative_error: 0.0,
+                        form_factor_errors: [0.0; 4],
+                        precision: Precision::Double,
+                    })
+                })
+                .collect());
+        }
         let template = self.template()?;
         let point = |index: usize| Point::MassAndTransfers {
             mh2: points.mh2,
@@ -231,7 +261,9 @@ impl TopLoopProvider {
     }
 
     fn check(contribution: Contribution) -> Result<()> {
-        if contribution == Contribution::TopLoop {
+        // The provider serves the one-loop heavy-quark loop of its mass: the top loop, or
+        // the bottom loop when built with the bottom mass ([`Self::bottom`]).
+        if matches!(contribution, Contribution::TopLoop | Contribution::BottomLoop) {
             Ok(())
         } else {
             Err(Error::Unsupported(format!(

@@ -2,9 +2,10 @@
 //! compare with its numbers. Nothing here is part of the library, which evaluates every
 //! point at the masses it is given.
 //!
-//! * [`card`]: the inputs of the old plugin's `param_card.dat`, which truncates `aEWM1` to
-//!   `132.2319` (`MW = 80.38499404477372`); the old reference numbers were produced with
-//!   it.
+//! * [`card`]: the inputs of the old plugin's `param_card.dat`: the masses of
+//!   [`SmInputs::electroweak_reference`] (`MH = 125.09`, `MT = ymt = 173`) with `aEWM1`
+//!   truncated to `132.2319` (`MW = 80.38499404477372`); the old reference numbers were
+//!   produced with it.
 //! * [`grid_point`]: the electroweak point the old code evaluated. Its boundary grid sits
 //!   at the mass ratios `13074/5399` (W) and `14631/7775` (Z), and it replaced a requested
 //!   `mH^2 / mV^2` within [`GRID_RATIO_TOLERANCE`] of one of them by that ratio, keeping
@@ -34,12 +35,12 @@ pub const MW: f64 = 80.38499404477372;
 /// the old code replaced by the grid's ratio (its `Rationalize` tolerance).
 pub const GRID_RATIO_TOLERANCE: f64 = 1e-4;
 
-/// The inputs of the old plugin's `param_card.dat`: the pp_hj defaults with `aEWM1`
-/// truncated to `132.2319`.
+/// The inputs of the old plugin's `param_card.dat`: [`SmInputs::electroweak_reference`]
+/// (`MH = 125.09`, `MT = ymt = 173`) with `aEWM1` truncated to `132.2319`.
 pub fn card() -> SmInputs {
     SmInputs {
         aewm1: decimal("132.2319").expect("a decimal"),
-        ..SmInputs::pp_hj_default()
+        ..SmInputs::electroweak_reference()
     }
 }
 

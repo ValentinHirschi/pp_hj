@@ -13,6 +13,8 @@ from conftest import (
     GRID_RATIO_SHIFT,
     HEFT2,
     OLD_AEWM1,
+    OLD_MASSES,
+    OLD_MH,
     REPOSITORY,
     S,
     T,
@@ -40,15 +42,38 @@ def test_module_helpers():
     assert names["|EW|^2"]["identifier"] == "ew2"
     assert pp_hj.term_name("GGGHQCD^2==2") == "|top|^2"
     assert pp_hj.term_name("w_heft") == "2Re(W HEFT*)"
-    momenta = pp_hj.check_momenta()
+    momenta = pp_hj.check_momenta(OLD_MH)
     assert momenta.shape == (4, 4)
     assert np.allclose(momenta[2], [507.8238, 109.1886, 437.8703, -196.4304], atol=5e-5)
+    # The default Higgs mass is that of Parameters(): MH = 125.
+    assert abs(pp_hj.check_momenta()[2, 0] - (1.0e6 + 125.0**2) / 2000.0) < 1e-9
 
 
 def test_parameters():
+    # One default parameter set: the QCD grid's masses with MW = 80.385.
     default = pp_hj.Parameters()
     assert abs(default.mw - 80.385) < 1e-12
-    old = pp_hj.Parameters(aewm1=OLD_AEWM1)
+    assert default.mh == 125.0 and default.mb == 4.2 and default.ymb == 4.2
+    assert abs(default.mt / (125.0 * (23.0 / 12.0) ** 0.5) - 1.0) < 3e-16
+    assert default.ymt == default.mt
+    assert default.top_on_qcd_grid and default.bottom_on_qcd_grid
+    from fractions import Fraction
+
+    ratio = Fraction(default.inputs()["mt"]) ** 2 / Fraction(default.inputs()["mh"]) ** 2
+    assert abs(ratio / Fraction(23, 12) - 1) < Fraction(1, 10**38)
+    # One keyword changes one input.
+    one = pp_hj.Parameters(mt=173)
+    assert one.mt == 173.0 and one.ymt == default.ymt and one.mh == 125.0 and one.mb == 4.2
+    assert not one.top_on_qcd_grid and one.bottom_on_qcd_grid
+    reference = pp_hj.Parameters.electroweak_reference()
+    assert (reference.mh, reference.mt, reference.ymt) == (125.09, 173.0, 173.0)
+    assert abs(reference.mw - 80.385) < 1e-12
+    # MB = 0 and ymb = 0 are accepted (no bottom loop, no bottom Yukawa coupling).
+    massless = pp_hj.Parameters(mb=0, ymb=0)
+    assert massless.mb == 0.0 and massless.ymb == 0.0
+    with pytest.raises(ValueError):
+        pp_hj.Parameters(mb=-4.2)
+    old = pp_hj.Parameters(aewm1=OLD_AEWM1, **OLD_MASSES)
     assert abs(old.mw - 80.38499404477372) < 1e-11
     assert old.inputs()["aewm1"] == "1322319/10000"
     custom = pp_hj.Parameters(mt="172.5", alpha_s=0.12, aewm1=OLD_AEWM1)
@@ -77,7 +102,7 @@ def test_check_sa_matrix_elements(old_card):
     assert out["failures"] == [None]
     assert out["precision_target"] == 1e-12
     # The same from MadGraph's check momenta, as (n, 4, 4) and as (n, 16).
-    momenta = pp_hj.check_momenta()
+    momenta = pp_hj.check_momenta(OLD_MH)
     for shaped in (momenta[None], momenta.reshape(1, 16), momenta, momenta.reshape(16)):
         values = old_card.evaluate(shaped, terms=terms)
         for term, reference, limit in zip(terms, references, allowed):
@@ -124,10 +149,11 @@ def test_form_factors(old_card):
     assert relative(heft["values"][0, 0].real, -4.0 / T) < 1e-15
 
 
-def random_points(n, seed=1, sqrt_s=(150.0, 3000.0)):
-    """Physical invariants: s log-uniform, cos(theta) uniform."""
+def random_points(n, seed=1, sqrt_s=(150.0, 3000.0), mh=125.0):
+    """Physical invariants at the Higgs mass mh (default that of Parameters()): s
+    log-uniform, cos(theta) uniform."""
     rng = np.random.default_rng(seed)
-    mh2 = 125.09**2
+    mh2 = mh**2
     s = np.exp(rng.uniform(np.log(sqrt_s[0] ** 2), np.log(sqrt_s[1] ** 2), n))
     cos = rng.uniform(-0.98, 0.98, n)
     t = -(s - mh2) * (1.0 - cos) / 2.0
@@ -157,7 +183,7 @@ def test_batch_shapes_and_alpha_s(default):
 
 
 def test_helicity_sums(old_card):
-    momenta = pp_hj.check_momenta()[None]
+    momenta = pp_hj.check_momenta(OLD_MH)[None]
     terms = ["heft2", "top2", "top_heft", "ew2", "ew_heft"]
     summed = old_card.evaluate(momenta, terms=terms)
     sums = {term: 0.0 for term in terms}
@@ -183,7 +209,7 @@ def test_helicity_sums(old_card):
 
 def test_errors(default):
     with pytest.raises(ValueError):
-        default.evaluate(s=[S], t=[T], terms=["|bottom|^2"])
+        default.evaluate(s=[S], t=[T], terms=["|charm|^2"])
     with pytest.raises(ValueError):
         default.evaluate(s=[S], t=[T], terms=["QCD^2==4"])
     with pytest.raises(ValueError):
@@ -207,7 +233,7 @@ def test_errors(default):
     with pytest.raises(ValueError):
         default.helicity_amplitudes(["heft"], np.zeros(15))
     with pytest.raises(ValueError):
-        default.form_factors("bottom", s=S, t=T)
+        default.form_factors("charm", s=S, t=T)
     with pytest.raises(ValueError):
         pp_hj.Calculator(threads=0)
     with pytest.raises(ValueError):
@@ -275,7 +301,7 @@ def test_threads_give_identical_numbers(default):
 UNLICENSED_CHILD = r"""
 import json, numpy as np, pp_hj
 status = pp_hj.licence_status()
-calc = pp_hj.Calculator(pp_hj.Parameters(aewm1="132.2319"), threads=4, precision_target=1e-10)
+calc = pp_hj.Calculator(pp_hj.Parameters(aewm1="132.2319", mh="125.09", mt="173", ymt="173"), threads=4, precision_target=1e-10)
 rng = np.random.default_rng(5)
 s = np.exp(rng.uniform(np.log(150.0**2), np.log(3000.0**2), 1000))
 c = rng.uniform(-0.9, 0.9, 1000)
@@ -362,3 +388,99 @@ def test_bank_management(tmp_path):
     assert pp_hj.verify_bank(REPOSITORY / "data" / "cache" / "nonplanar.pphj")["live_records"] >= 1177
     path = tmp_path / "all_planar.pphj"
     assert calc.save_bank("planar", path)["records"] == stats[0]["records"] + planar
+
+
+# The QCD plugin's validation point (pphj_validation_results.txt) and card.
+QCD_MOMENTA = np.array(
+    [
+        [500.0, 0.0, 0.0, 500.0],
+        [500.0, 0.0, 0.0, -500.0],
+        [5.0781249999999989e2, 1.0919109249939791e2, 4.3788030840236956e2, -1.9643491540070883e2],
+        [4.9218750000000011e2, -1.0919109249939793e2, -4.3788030840236962e2, 1.9643491540070877e2],
+    ]
+)
+
+
+def test_qcd_one_loop_validation_numbers():
+    # The printed numbers were produced with MT = ymt = 173.0547 (not the card's
+    # 173.05466381079324, which moves them by -2.6e-7..-5.4e-7).
+    parameters = pp_hj.Parameters(
+        aewm1=OLD_AEWM1, mh="125", mt="173.0547", ymt="173.0547", mb="4.2", ymb="4.2"
+    )
+    calculator = pp_hj.Calculator(parameters, qcd=pp_hj.QcdOptions())
+    expected = {
+        "g g > h g": 1.1760899905579926e-3,
+        "d d~ > h g": 7.6556204223734661e-5,
+        "d g > h d": 2.9512722165391040e-4,
+        "g d > h d": 4.8478304668049021e-5,
+    }
+    for process, value in expected.items():
+        result = calculator.evaluate(QCD_MOMENTA[None], terms=["top2"], process=process)
+        assert relative(result["top2"][0], value) < 1e-12, process
+
+
+def test_qcd_options_defaults_and_unavailable_two_loop():
+    options = pp_hj.QcdOptions(nf=4, output="laurent:1", mass_scheme="on-shell")
+    assert options.nf == 4 and options.output == "laurent:1"
+    assert options.mass_scheme == "on-shell" and options.yukawa_scheme == "msbar"
+    assert "QcdOptions(nf=4" in repr(options)
+    with pytest.raises(ValueError):
+        pp_hj.QcdOptions(output="orders:3,0")
+    # QCD options do not change the masses: one default parameter set.
+    calculator = pp_hj.Calculator(qcd=pp_hj.QcdOptions())
+    plain = pp_hj.Calculator()
+    for c in (calculator, plain):
+        assert c.parameters.mh == 125.0
+        assert abs(c.parameters.mt / (125.0 * (23.0 / 12.0) ** 0.5) - 1.0) < 3e-16
+        inputs = c.inputs()
+        assert inputs["MH"] == 125.0 and inputs["MB"] == 4.2 and inputs["qcd"]["nf"] == 5
+        assert inputs["qcd"]["mu_r"] == 125.0
+    s, t = np.array([1.0e6]), np.array([-3.0e5])
+    for process in ("g g > h g", "d g > h d"):
+        alone = plain.evaluate(s=s, t=t, terms=["top2"], process=process)["top2"]
+        together = plain.evaluate(s=s, t=t, terms=["top2", "|bottom|^2"], process=process)["top2"]
+        assert np.array_equal(alone, together)
+        assert np.array_equal(alone, calculator.evaluate(s=s, t=t, terms=["top2"], process=process)["top2"])
+    values = calculator.evaluate(s=s, t=t, terms=["|qcd1l|^2", "2Re(top HEFT*)"], process="u~ g > h u~")
+    assert values["|qcd1l|^2"][0] > 0.0
+    with pytest.raises(pp_hj.UnsupportedError, match="not yet available"):
+        calculator.evaluate(s=s, t=t, terms=["2Re((ytqcd+ytmt) top*)"], process="d g > h d")
+    plugin = calculator.qcd_form_factors("bottom", s=s, t=t, process="d d~ > h g", eps_order=2, plugin=True)
+    assert plugin["values"].shape == (1, 2) and plugin["values"][0, 0] == plugin["values"][0, 1]
+    assert plugin["errors"][0, 0] < 1e-10 * abs(plugin["values"][0, 0])
+    gg = calculator.qcd_form_factors("top", s=s, t=t)
+    assert gg["values"].shape == (1, 4)
+
+
+def test_qcd_scale_per_point_massless_bottom_and_flavour_warning(tmp_path):
+    s = np.array([1.0e6, 9.0e4, 2.25e6])
+    t = np.array([-2.9575258459929121e5, -3.9e4, -3.3e5])
+    scales = np.array([62.5, 125.0, 250.0])
+    eps1 = pp_hj.QcdOptions(output="orders:1,0", nf=4)
+    base = pp_hj.Calculator(qcd=eps1)
+    per_point = base.evaluate(s=s, t=t, terms=["top2"], process="d d~ > h g", mu_r=scales, detailed=True)
+    assert per_point["inputs"]["qcd"]["mu_r"] == "per point"
+    for i, mu in enumerate(scales):
+        fixed = pp_hj.Calculator(qcd=pp_hj.QcdOptions(output="orders:1,0", nf=4, mu_r=float(mu)))
+        value = fixed.evaluate(s=s, t=t, terms=["top2"], process="d d~ > h g")["top2"][i]
+        assert per_point["values"]["top2"][i] == value
+    constant = base.evaluate(s=s, t=t, terms=["top2"], process="d d~ > h g", mu_r=250.0)["top2"]
+    assert constant[2] == per_point["values"]["top2"][2]
+    with pytest.raises(ValueError):
+        base.evaluate(s=s, t=t, terms=["top2"], process="d d~ > h g", mu_r=[125.0])
+    # MB = 0: the bottom loop vanishes.
+    massless = pp_hj.Calculator(pp_hj.Parameters(mb=0))
+    assert np.all(massless.evaluate(s=s, t=t, terms=["|bottom|^2"], process="d g > h d")["|bottom|^2"] == 0.0)
+    # A bottom-mass piece at nf = 5 records one warning; at nf = 4 none.
+    assert not [w for w in base.warnings if "nf = 5" in w]
+    five = pp_hj.Calculator()
+    five.evaluate(s=s, t=t, terms=["|top+bottom|^2"], process="d g > h d")
+    five.evaluate(s=s, t=t, terms=["2Re(bottom top*)"], process="g g > h g")
+    warnings = [w for w in five.warnings if "nf = 5" in w]
+    assert len(warnings) == 1 and "double counting" in warnings[0]
+    # A card's MU_R and PPHJ_nf.
+    card = tmp_path / "param_card.dat"
+    card.write_text("Block LOOP\n    1 2.5e+02 # MU_R\nBlock PPHJ\n  10010 4.00000033e+00 # PPHJ_nf\n")
+    options = pp_hj.QcdOptions.from_param_card(card)
+    assert options.mu_r == 250.0 and options.nf == 4
+    assert pp_hj.QcdOptions.from_param_card(card, nf=5).nf == 5

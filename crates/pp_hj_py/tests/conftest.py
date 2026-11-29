@@ -26,8 +26,11 @@ EW2 = 5.8687340870758073e-8
 EW_HEFT = 2.1698252286841051e-5
 HEFT2 = 2.1754014903880943e-3
 
-# The aEWM1 of the old plugin's param_card (its other inputs are the defaults).
+# The aEWM1 of the old plugin's param_card and its masses, those of
+# Parameters.electroweak_reference() (MH = 125.09, MT = ymt = 173).
 OLD_AEWM1 = "132.2319"
+OLD_MASSES = {"mh": "125.09", "mt": "173", "ymt": "173"}
+OLD_MH = 125.09
 
 # Largest relative change of an electroweak quantity at the check point between the old
 # code's evaluation (at its grid's mass ratio, which moves u by 2.3e-3 GeV^2) and the
@@ -40,7 +43,7 @@ def old_card():
     """One calculator with the old param_card at a tight target (the electroweak engine is
     built once)."""
     return pp_hj.Calculator(
-        pp_hj.Parameters(aewm1=OLD_AEWM1), precision_target=1e-12, threads=4
+        pp_hj.Parameters(aewm1=OLD_AEWM1, **OLD_MASSES), precision_target=1e-12, threads=4
     )
 
 

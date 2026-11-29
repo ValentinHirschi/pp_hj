@@ -641,10 +641,16 @@ pub fn split_orders(process: Process, constraints: &[OrderConstraint]) -> Result
 pub struct ParamCard {
     /// The inputs: `aEWM1`, `Gf`, `aS` from `Block SMINPUTS` (1, 2, 3), `MT`, `MZ`, `MH`
     /// from `Block MASS` (6, 23, 25) and `ymt` from `Block YUKAWA` (6); inputs the card
-    /// lacks keep the values of the base inputs.
+    /// lacks keep the values of the base inputs. `MB` (`Block MASS` 5) and `ymb`
+    /// (`Block YUKAWA` 5) are read when present (zero allowed: no bottom loop or Yukawa
+    /// coupling) and never reported missing.
     pub inputs: SmInputs,
-    /// `MU_R` of `Block LOOP` (1), if present.
+    /// `MU_R` of `Block LOOP` (1), if present: the renormalisation scale of the
+    /// `g g > H` pieces and the default one of the QCD pieces.
     pub mu_r: Option<f64>,
+    /// `PPHJ_nf` of `Block PPHJ` (10010; the QCD plugin's light flavours), rounded, if
+    /// present.
+    pub nf: Option<u8>,
     /// `n_loops_EW` of `Block GGHEW` (22011), if present.
     pub n_loops_ew: Option<f64>,
     /// `eps_order_HEFT` of `Block GGHHEFT` (19999), if present.
@@ -702,6 +708,20 @@ pub fn parse_param_card(text: &str, base: &SmInputs) -> Result<ParamCard> {
     set("MASS", 23, "MZ", &mut inputs.mz)?;
     set("MASS", 25, "MH", &mut inputs.mh)?;
     set("YUKAWA", 6, "ymt", &mut inputs.ymt)?;
+    // The bottom mass and Yukawa mass of the QCD pieces are optional (old electroweak cards
+    // carry MB = 4.7, which the electroweak and top-loop amplitudes do not use).
+    for (block, code, name, slot) in [
+        ("MASS", 5, "MB", &mut inputs.mb),
+        ("YUKAWA", 5, "ymb", &mut inputs.ymb),
+    ] {
+        if let Some(value) = entries.get(&(block.to_string(), code)) {
+            *slot = decimal(value).map_err(|_| {
+                Error::InvalidInput(format!(
+                    "param_card: '{value}' ({name}, Block {block} {code}) is not a number"
+                ))
+            })?;
+        }
+    }
     let number = |block: &str, code: i64| -> Result<Option<f64>> {
         entries
             .get(&(block.to_string(), code))
@@ -714,9 +734,22 @@ pub fn parse_param_card(text: &str, base: &SmInputs) -> Result<ParamCard> {
             })
             .transpose()
     };
+    let nf = match number("PPHJ", 10010)? {
+        Some(value) => {
+            let rounded = value.round();
+            if !(0.0..=6.0).contains(&rounded) {
+                return Err(Error::InvalidInput(format!(
+                    "param_card: PPHJ_nf (Block PPHJ 10010) must be 0..6, got {value}"
+                )));
+            }
+            Some(rounded as u8)
+        }
+        None => None,
+    };
     Ok(ParamCard {
         inputs,
         mu_r: number("LOOP", 1)?,
+        nf,
         n_loops_ew: number("GGHEW", 22011)?,
         eps_order_heft: number("GGHHEFT", 19999)?,
         missing,
@@ -841,10 +874,20 @@ mod tests {
         let parsed = parse_param_card(card, &SmInputs::pp_hj_default()).unwrap();
         let old_card = SmInputs {
             aewm1: decimal("132.2319").unwrap(),
-            ..SmInputs::pp_hj_default()
+            ..SmInputs::electroweak_reference()
         };
         assert_eq!(parsed.inputs, old_card);
         assert_eq!(parsed.mu_r, Some(125.09));
+        assert_eq!(parsed.nf, None);
+        // MB = 0, ymb = 0 and the QCD plugin's PPHJ_nf (rounded).
+        let qcd = parse_param_card(
+            "Block MASS\n 5 0.0 # MB\nBlock YUKAWA\n 5 0 # ymb\nBlock PPHJ\n 10010 5.00000033e+00 # PPHJ_nf\n",
+            &SmInputs::pp_hj_default(),
+        )
+        .unwrap();
+        assert!(qcd.inputs.mb.is_zero() && qcd.inputs.ymb.is_zero());
+        assert_eq!(qcd.nf, Some(5));
+        assert!(parse_param_card("Block PPHJ\n 10010 9\n", &SmInputs::pp_hj_default()).is_err());
         assert_eq!(parsed.n_loops_ew, Some(99.0));
         assert!(parsed.missing.is_empty());
         let partial =

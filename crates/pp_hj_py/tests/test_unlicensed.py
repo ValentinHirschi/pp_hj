@@ -36,7 +36,7 @@ def outcome(function):
 """
 
 IN_A_THREAD = PRELUDE + r"""
-calc = pp_hj.Calculator(pp_hj.Parameters(aewm1="132.2319"), precision_target=1e-9)
+calc = pp_hj.Calculator(pp_hj.Parameters(aewm1="132.2319", mh="125.09", mt="173", ymt="173"), precision_target=1e-9)
 result = {"main_ew2": ew2(calc)}
 
 def other():
@@ -46,7 +46,7 @@ def other():
     result["thread_form_factors"] = outcome(lambda: calc.form_factors("w", s=S, t=T))
     result["thread_calculator"] = outcome(lambda: pp_hj.Calculator())
     result["thread_parameters"] = outcome(lambda: pp_hj.Parameters())
-    result["thread_old_card"] = outcome(lambda: pp_hj.Parameters(aewm1="132.2319"))
+    result["thread_old_card"] = outcome(lambda: pp_hj.Parameters(aewm1="132.2319", mh="125.09", mt="173", ymt="173"))
     derived = pp_hj.Calculator(calc.parameters, threads=2)
     result["thread_derived_heft2"] = outcome(lambda: heft2(derived))
     result["thread_derived_ew2"] = outcome(lambda: ew2(derived))
@@ -63,7 +63,7 @@ THREAD_POOL = PRELUDE + r"""
 result = {}
 
 def build():
-    calc = pp_hj.Calculator(pp_hj.Parameters(aewm1="132.2319"), precision_target=1e-9)
+    calc = pp_hj.Calculator(pp_hj.Parameters(aewm1="132.2319", mh="125.09", mt="173", ymt="173"), precision_target=1e-9)
     return calc, ew2(calc), threading.get_ident()
 
 # One worker: every job runs on the same thread, which becomes the owner.
@@ -89,7 +89,7 @@ result = {}
 built = []
 
 def owner():
-    calc = pp_hj.Calculator(pp_hj.Parameters(aewm1="132.2319"), precision_target=1e-9)
+    calc = pp_hj.Calculator(pp_hj.Parameters(aewm1="132.2319", mh="125.09", mt="173", ymt="173"), precision_target=1e-9)
     result["owner_ew2"] = ew2(calc)
     built.append(calc)
 
@@ -98,7 +98,7 @@ thread.start()
 thread.join()
 result["usable_after_exit"] = pp_hj.licence_status()["usable_here"]
 result["main_ew2"] = outcome(lambda: ew2(built[0]))
-result["main_new_calculator"] = outcome(lambda: ew2(pp_hj.Calculator(pp_hj.Parameters(aewm1="132.2319"), precision_target=1e-9)))
+result["main_new_calculator"] = outcome(lambda: ew2(pp_hj.Calculator(pp_hj.Parameters(aewm1="132.2319", mh="125.09", mt="173", ymt="173"), precision_target=1e-9)))
 print("RESULT " + json.dumps(result))
 """
 

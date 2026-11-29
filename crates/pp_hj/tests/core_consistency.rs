@@ -52,7 +52,8 @@ fn point(rs: f64, cos_theta: f64, phi: f64, boost: f64) -> PhaseSpacePoint<f64> 
 
 #[test]
 fn evaluation_routes_agree_over_phase_space() {
-    let parameters = Parameters::default();
+    // The points are at the electroweak reference masses (MH = 125.09).
+    let parameters = Parameters::new(pp_hj::params::SmInputs::electroweak_reference()).unwrap();
     let heft_prefactor = parameters.prefactor(Contribution::Heft);
     let mut random = Uniform(0x1234_5678_9ABC_DEF0);
     let (mut gram_bulk, mut gram_all, mut explicit_sum, mut explicit_one) =

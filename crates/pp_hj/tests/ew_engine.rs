@@ -914,7 +914,7 @@ fn unservable_points_fail_fast_with_clear_errors() {
         Err(Error::InvalidInput(_))
     ));
     // A provider refuses contributions other than EwW and EwZ.
-    let provider = EwProvider::with_engine(&Parameters::default(), engine);
+    let provider = EwProvider::with_engine(&Parameters::new(pp_hj::params::SmInputs::electroweak_reference()).unwrap(), engine);
     let points = KinematicsBatch::from_s_t(vec![CHECK_SA_S], vec![CHECK_SA_T], MH * MH).unwrap();
     assert!(matches!(
         provider.form_factors(Contribution::Heft, &points),
@@ -1722,7 +1722,7 @@ fn failed_points_report_their_cost() {
 fn per_point_results_keep_the_servable_points() {
     let _threads = take_threads(threads());
     let mh2 = MH * MH;
-    let provider = EwProvider::with_engine(&Parameters::default(), shipped_engine());
+    let provider = EwProvider::with_engine(&Parameters::new(pp_hj::params::SmInputs::electroweak_reference()).unwrap(), shipped_engine());
     let s = vec![4.0e5, 1.0e6, 4.0e6, 9.0e5];
     let mut t = vec![-1.0e5, -3.0e5, 0.0, -4.0e5];
     t[2] = mh2 - s[2] + 1.0e-4; // u = -1e-4: outside the supported region

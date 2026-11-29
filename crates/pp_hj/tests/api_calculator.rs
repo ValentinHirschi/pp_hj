@@ -731,7 +731,7 @@ fn errors_name_what_is_wrong() {
     symbolic(|| {
         let calculator = Calculator::new().unwrap();
         // Term texts.
-        for text in ["|bottom|^2", "GGGHFOO^2==2", "QCD^2==4", ""] {
+        for text in ["|charm|^2", "GGGHFOO^2==2", "QCD^2==4", ""] {
             assert!(matches!(
                 NamedTerm::parse(text),
                 Err(Error::InvalidInput(_))

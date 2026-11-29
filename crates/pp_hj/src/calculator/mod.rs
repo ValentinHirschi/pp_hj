@@ -36,12 +36,18 @@
 //! `GGGHEW^2==1 GGGHEFT^2==1`), every other square or interference of HEFT, top, W and
 //! Z, or a sum of them; see [`terms`].
 //!
-//! # Mass ratios
+//! # Inputs and mass ratios
+//!
+//! Every calculator starts from the one default parameter set,
+//! [`SmInputs::pp_hj_default`] (`MH = 125`, `MT = ymt = 125 sqrt(23/12)`, `MB = ymb = 4.2`,
+//! `MW = 80.385`), whatever it evaluates; [`CalculatorBuilder::inputs`] replaces it.
 //!
 //! The electroweak point bank stores boundary values at two mass ratios
-//! `b = mH^2 / mV^2` (those of the old code's grid). Every point is evaluated at the
-//! masses of the parameters exactly: when their ratio differs from the stored ones, the
-//! transport moves in `b` as well, and the error estimates refer to the point asked for.
+//! `b = mH^2 / mV^2` (those of the old code's grid, at `MH = 125.09`,
+//! [`SmInputs::electroweak_reference`]). Every point is evaluated at the masses of the
+//! parameters exactly: when their ratio differs from the stored ones (as at the default
+//! `MH = 125`), the transport moves in `b` as well, and the error estimates refer to the
+//! point asked for.
 //!
 //! # Threads and the Symbolica licence
 //!
@@ -87,6 +93,8 @@ use crate::matrix_element::{
     AlphaS, DEFAULT_PRECISION_TARGET, DetailedEvaluation, HelicitySelection, MatrixElement, Term,
 };
 use crate::params::{Parameters, SmInputs, decimal_from_f64};
+use crate::qcd::provider::{QcdFormFactorProvider, TwoLoopUnavailable};
+use crate::qcd::{QcdEvaluator, QcdOptions, RenormalisationScale, Subprocess};
 use crate::{Contribution, Error, FormFactors, Result};
 
 pub mod madgraph;
@@ -202,6 +210,26 @@ impl Evaluation {
     }
 }
 
+/// Form factors of a QCD piece over a batch ([`Calculator::qcd_form_factors`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct QcdFormFactorEvaluation {
+    /// The contribution.
+    pub contribution: Contribution,
+    /// The subprocess.
+    pub subprocess: Subprocess,
+    /// The order in `eps`.
+    pub order: i8,
+    /// Whether the values are in the plugin's normalisation.
+    pub plugin: bool,
+    /// Per point: `F1..F4` (`g g > H g`) or `F1, F2` and two zeros (quark channels); NaN
+    /// at failures.
+    pub values: Vec<[Complex<f64>; 4]>,
+    /// Bounds on the absolute errors (infinite at failures).
+    pub errors: Vec<[f64; 4]>,
+    /// The failure at every point, if any.
+    pub failures: Vec<Option<String>>,
+}
+
 /// Form factors of one contribution over a batch, with error estimates.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FormFactorEvaluation {
@@ -280,6 +308,8 @@ pub struct GrownFile {
 #[derive(Clone, Debug)]
 pub struct CalculatorBuilder {
     inputs: SmInputs,
+    qcd: QcdOptions,
+    two_loop: Option<Arc<dyn QcdFormFactorProvider>>,
     parameters: Option<Parameters>,
     precision_target: f64,
     threads: usize,
@@ -293,6 +323,8 @@ impl Default for CalculatorBuilder {
     fn default() -> Self {
         Self {
             inputs: SmInputs::pp_hj_default(),
+            qcd: QcdOptions::default(),
+            two_loop: None,
             parameters: None,
             precision_target: DEFAULT_PRECISION_TARGET,
             threads: 1,
@@ -305,9 +337,11 @@ impl Default for CalculatorBuilder {
 }
 
 impl CalculatorBuilder {
-    /// The defaults: pp_hj inputs ([`SmInputs::pp_hj_default`], `MW = 80.385`),
-    /// precision target 1e-5, one thread, the default banks, the default electroweak
-    /// engine options and momentum tolerance [`crate::kinematics::DEFAULT_TOLERANCE`].
+    /// The defaults: pp_hj inputs ([`SmInputs::pp_hj_default`]: `MH = 125`,
+    /// `MT = ymt = 125 sqrt(23/12)`, `MB = ymb = 4.2`, `MW = 80.385`), the default QCD
+    /// options, precision target 1e-5, one thread, the default banks, the default
+    /// electroweak engine options and momentum tolerance
+    /// [`crate::kinematics::DEFAULT_TOLERANCE`].
     pub fn new() -> Self {
         Self::default()
     }
@@ -319,10 +353,77 @@ impl CalculatorBuilder {
         self
     }
 
+    /// The Higgs mass `MH` in GeV (a decimal), on top of the inputs so far: one mass
+    /// changes only that mass.
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] for a text that is not a decimal.
+    pub fn mh(self, value: &str) -> Result<Self> {
+        self.with_input(|inputs, v| inputs.mh = v, value)
+    }
+
+    /// The top mass of the loops `MT` in GeV (a decimal), on top of the inputs so far.
+    ///
+    /// # Errors
+    /// As [`Self::mh`].
+    pub fn mt(self, value: &str) -> Result<Self> {
+        self.with_input(|inputs, v| inputs.mt = v, value)
+    }
+
+    /// The top Yukawa mass `ymt` in GeV (a decimal), on top of the inputs so far.
+    ///
+    /// # Errors
+    /// As [`Self::mh`].
+    pub fn ymt(self, value: &str) -> Result<Self> {
+        self.with_input(|inputs, v| inputs.ymt = v, value)
+    }
+
+    /// The bottom mass of the loops `MB` in GeV (a decimal, zero allowed), on top of the
+    /// inputs so far.
+    ///
+    /// # Errors
+    /// As [`Self::mh`].
+    pub fn mb(self, value: &str) -> Result<Self> {
+        self.with_input(|inputs, v| inputs.mb = v, value)
+    }
+
+    /// The bottom Yukawa mass `ymb` in GeV (a decimal, zero allowed), on top of the inputs
+    /// so far.
+    ///
+    /// # Errors
+    /// As [`Self::mh`].
+    pub fn ymb(self, value: &str) -> Result<Self> {
+        self.with_input(|inputs, v| inputs.ymb = v, value)
+    }
+
+    fn with_input(
+        mut self,
+        set: impl FnOnce(&mut SmInputs, symbolica::domains::rational::Rational),
+        value: &str,
+    ) -> Result<Self> {
+        set(&mut self.inputs, crate::params::decimal(value)?);
+        self.parameters = None;
+        Ok(self)
+    }
+
     /// Parameters derived already (avoids deriving them again).
     pub fn parameters(mut self, parameters: Parameters) -> Self {
         self.inputs = parameters.inputs().clone();
         self.parameters = Some(parameters);
+        self
+    }
+
+    /// The options of the QCD pieces ([`crate::qcd`]; default [`QcdOptions::default`]).
+    /// They do not change the inputs.
+    pub fn qcd_options(mut self, options: QcdOptions) -> Self {
+        self.qcd = options;
+        self
+    }
+
+    /// A source of the two-loop QCD form factors (none by default: the two-loop pieces
+    /// are reported as not yet available).
+    pub fn qcd_two_loop(mut self, provider: Arc<dyn QcdFormFactorProvider>) -> Self {
+        self.two_loop = Some(provider);
         self
     }
 
@@ -434,6 +535,8 @@ impl CalculatorBuilder {
                 self.momentum_tolerance
             )));
         }
+        let qcd = self.qcd;
+        qcd.validate()?;
         let parameters = match self.parameters {
             Some(parameters) => parameters,
             None => Parameters::new(self.inputs)?,
@@ -475,6 +578,8 @@ impl CalculatorBuilder {
         engine_options.threads = if licensed { self.threads } else { 1 };
         Ok(Calculator {
             parameters,
+            qcd,
+            two_loop: self.two_loop.unwrap_or_else(|| Arc::new(TwoLoopUnavailable)),
             base,
             pool,
             threads: self.threads,
@@ -518,6 +623,8 @@ struct EwState {
 /// documentation, *Threads and the Symbolica licence*).
 pub struct Calculator {
     parameters: Parameters,
+    qcd: QcdOptions,
+    two_loop: Arc<dyn QcdFormFactorProvider>,
     base: MatrixElement,
     pool: Option<Arc<rayon::ThreadPool>>,
     threads: usize,
@@ -669,7 +776,8 @@ impl Calculator {
         &self.engine_options
     }
 
-    /// Warnings recorded so far (licence, electroweak engine).
+    /// Warnings recorded so far (licence, electroweak engine, a bottom-mass QCD piece at
+    /// `nf = 5`).
     pub fn warnings(&self) -> Vec<String> {
         self.warnings.lock().expect("warnings").clone()
     }
@@ -877,6 +985,208 @@ impl Calculator {
         let engine = self.matrix_element_for(plan.needs_ew())?;
         let detailed = self.detailed(&engine, &plan.terms, points, alpha_s, helicity)?;
         Ok(aggregate(quantities, &plan, detailed))
+    }
+
+    /// The options of the QCD pieces.
+    pub fn qcd_options(&self) -> &QcdOptions {
+        &self.qcd
+    }
+
+    /// The evaluator of the QCD pieces with this calculator's parameters, QCD options and
+    /// two-loop source ([`crate::qcd::evaluator`]), at the amplitude tolerance
+    /// `0.25 x` the precision target.
+    ///
+    /// # Errors
+    /// Invalid QCD options.
+    pub fn qcd_evaluator(&self) -> Result<QcdEvaluator> {
+        QcdEvaluator::new(self.parameters.clone(), self.qcd)?
+            .with_two_loop(self.two_loop.clone())
+            .with_tolerance(0.25 * self.precision_target())
+    }
+
+    /// Record a warning once (and print it to standard error the first time).
+    fn warn_once(&self, warning: Option<String>) {
+        if let Some(warning) = warning {
+            let mut warnings = self.warnings.lock().expect("warnings");
+            if !warnings.contains(&warning) {
+                eprintln!("pp_hj: warning: {warning}");
+                warnings.push(warning);
+            }
+        }
+    }
+
+    /// [`Self::evaluate`] for any partonic subprocess ([`Subprocess`]; the points use
+    /// pp_hj's convention `s = (p1+p2)^2`, `t = (p1-p4)^2` in MadGraph order for every
+    /// subprocess) at the renormalisation scale `mu_r` of the QCD pieces
+    /// ([`RenormalisationScale::Reference`] is [`QcdOptions::mu_r`], default `MH`).
+    /// `g g > H g` terms of HEFT, the one-loop and the electroweak pieces at `eps^0` are
+    /// evaluated with precision control by the generic evaluator (they do not depend on
+    /// the scale); every other request (quark subprocesses, other output modes of
+    /// [`QcdOptions`], two-loop pieces) by [`QcdEvaluator`], which evaluates the one-loop
+    /// amplitudes to `0.25 x` the precision target (escalating the arithmetic) and flags
+    /// what misses it. A helicity configuration `(l1, l2, l4)` gives the helicities of the
+    /// partons `p1`, `p2`, `p4` for every subprocess.
+    ///
+    /// Terms with a bottom-mass piece at `nf = 5` record a warning
+    /// ([`QcdOptions::bottom_counted_twice`], [`Self::warnings`]).
+    ///
+    /// # Errors
+    /// As [`Self::evaluate`] (a failure at a point is raised with its kind);
+    /// [`Error::Unsupported`] for pieces or orders that are not available yet (the two-loop
+    /// QCD pieces).
+    pub fn evaluate_subprocess(
+        &self,
+        subprocess: Subprocess,
+        quantities: &[NamedTerm],
+        points: &Points,
+        alpha_s: AlphaS<'_>,
+        mu_r: RenormalisationScale<'_>,
+        helicity: HelicitySelection,
+    ) -> Result<Vec<Vec<f64>>> {
+        let plan = Plan::new(quantities)?;
+        let contributions: Vec<Contribution> =
+            plan.terms.iter().flat_map(Term::contributions).collect();
+        self.warn_once(self.qcd.bottom_counted_twice(contributions.iter().copied()));
+        if crate::qcd::generic_evaluator_suffices(subprocess, contributions, &self.qcd) {
+            mu_r.check(points.len())?;
+            return self.evaluate(quantities, points, alpha_s, helicity);
+        }
+        let result = self.qcd_evaluate(subprocess, &plan, points, alpha_s, mu_r, helicity)?;
+        if let Some((failure, kind)) = result
+            .failures
+            .iter()
+            .zip(&result.failure_kinds)
+            .find_map(|(failure, kind)| failure.as_ref().zip(*kind))
+        {
+            return Err(kind.with_message(failure.clone()));
+        }
+        Ok(plan.values(&result.values))
+    }
+
+    fn qcd_evaluate(
+        &self,
+        subprocess: Subprocess,
+        plan: &Plan,
+        points: &Points,
+        alpha_s: AlphaS<'_>,
+        mu_r: RenormalisationScale<'_>,
+        helicity: HelicitySelection,
+    ) -> Result<crate::qcd::QcdEvaluation> {
+        let batch = self.kinematics(points)?;
+        self.qcd_evaluator()?
+            .evaluate(subprocess, &plan.terms, &batch, alpha_s, mu_r, helicity)
+    }
+
+    /// [`Self::evaluate_subprocess`] with error estimates and per-point failures
+    /// ([`Evaluation`]).
+    ///
+    /// # Errors
+    /// As [`Self::evaluate_subprocess`], except that failures at single points are
+    /// reported in [`Evaluation::failures`].
+    pub fn evaluate_subprocess_detailed(
+        &self,
+        subprocess: Subprocess,
+        quantities: &[NamedTerm],
+        points: &Points,
+        alpha_s: AlphaS<'_>,
+        mu_r: RenormalisationScale<'_>,
+        helicity: HelicitySelection,
+    ) -> Result<Evaluation> {
+        let plan = Plan::new(quantities)?;
+        let contributions: Vec<Contribution> =
+            plan.terms.iter().flat_map(Term::contributions).collect();
+        self.warn_once(self.qcd.bottom_counted_twice(contributions.iter().copied()));
+        if crate::qcd::generic_evaluator_suffices(subprocess, contributions, &self.qcd) {
+            mu_r.check(points.len())?;
+            return self.evaluate_detailed(quantities, points, alpha_s, helicity);
+        }
+        let result = self.qcd_evaluate(subprocess, &plan, points, alpha_s, mu_r, helicity)?;
+        let n = result.failures.len();
+        let target = self.precision_target();
+        let mut evaluation = Evaluation {
+            names: quantities.iter().map(|q| q.name().to_string()).collect(),
+            values: Vec::new(),
+            errors: Vec::new(),
+            relative_errors: Vec::new(),
+            term_met: Vec::new(),
+            met: vec![true; n],
+            failures: result.failures.clone(),
+            precision_target: target,
+            rerequested_points: 0,
+        };
+        for parts in &plan.parts {
+            let mut values = Vec::with_capacity(n);
+            let mut errors = Vec::with_capacity(n);
+            let mut relative = Vec::with_capacity(n);
+            let mut met = Vec::with_capacity(n);
+            for i in 0..n {
+                let value: f64 = parts.iter().map(|&p| result.values[p][i]).sum();
+                let error: f64 = parts.iter().map(|&p| result.errors[p][i]).sum();
+                let scale: f64 = parts.iter().map(|&p| result.scales[p][i]).sum();
+                let rel = if error == 0.0 { 0.0 } else { error / scale };
+                let ok = result.failures[i].is_none() && rel <= target;
+                values.push(value);
+                errors.push(error);
+                relative.push(rel);
+                met.push(ok);
+                evaluation.met[i] &= ok;
+            }
+            evaluation.values.push(values);
+            evaluation.errors.push(errors);
+            evaluation.relative_errors.push(relative);
+            evaluation.term_met.push(met);
+        }
+        Ok(evaluation)
+    }
+
+    /// The form factors of a QCD piece (or HEFT) for a subprocess at `eps^order`, in
+    /// pp_hj's normalisation or (with `plugin = true`, QCD pieces only) as the old plugin
+    /// returned them (its tensor basis, Yukawa coupling and overall factor included), with
+    /// bounds on their absolute errors; failures per point.
+    ///
+    /// # Errors
+    /// Invalid points, a contribution or order that is not available.
+    pub fn qcd_form_factors(
+        &self,
+        contribution: Contribution,
+        subprocess: Subprocess,
+        points: &Points,
+        order: i8,
+        plugin: bool,
+    ) -> Result<QcdFormFactorEvaluation> {
+        self.warn_once(self.qcd.bottom_counted_twice([contribution]));
+        let batch = self.kinematics(points)?;
+        let evaluator = self.qcd_evaluator()?;
+        let results = if plugin {
+            evaluator.plugin_form_factors(contribution, subprocess, &batch, order)?
+        } else {
+            evaluator.form_factors(contribution, subprocess, &batch, order)?
+        };
+        let nan = Complex::new(f64::NAN, f64::NAN);
+        let mut evaluation = QcdFormFactorEvaluation {
+            contribution,
+            subprocess,
+            order,
+            plugin,
+            values: Vec::with_capacity(results.len()),
+            errors: Vec::with_capacity(results.len()),
+            failures: Vec::with_capacity(results.len()),
+        };
+        for (index, result) in results.into_iter().enumerate() {
+            match result {
+                Ok((values, errors)) => {
+                    evaluation.values.push(values);
+                    evaluation.errors.push(errors);
+                    evaluation.failures.push(None);
+                }
+                Err(error) => {
+                    evaluation.values.push([nan; 4]);
+                    evaluation.errors.push([f64::INFINITY; 4]);
+                    evaluation.failures.push(Some(format!("point {index}: {error}")));
+                }
+            }
+        }
+        Ok(evaluation)
     }
 
     fn detailed(

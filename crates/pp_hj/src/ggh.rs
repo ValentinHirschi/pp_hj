@@ -193,7 +193,7 @@ fn check_ew_point(parameters: &Parameters, mu_r: f64) -> Result<()> {
         let deviation = (value - reference).abs() / value;
         if !(deviation <= EW_MASS_TOLERANCE) {
             return Err(Error::Unsupported(format!(
-                "the electroweak g g -> H constants exist only for mH = {EW_MH}, mW = {EW_MW}, mZ = {EW_MZ}: {name} = {value} deviates by {deviation:e} (allowed {EW_MASS_TOLERANCE:e})"
+                "the electroweak g g -> H constants exist only for mH = {EW_MH}, mW = {EW_MW}, mZ = {EW_MZ}: {name} = {value} deviates by {deviation:e} (allowed {EW_MASS_TOLERANCE:e}; the masses of the old electroweak code are SmInputs::electroweak_reference, --electroweak-reference on the command line)"
             )));
         }
     }
@@ -411,7 +411,7 @@ mod tests {
 
     #[test]
     fn pieces_scale_with_the_strong_coupling_as_documented() {
-        let base = Parameters::default();
+        let base = Parameters::new(SmInputs::electroweak_reference()).unwrap();
         let doubled = base.with_alpha_s(2.0 * base.alpha_s()).unwrap();
         let mu = base.mh();
         let ratio = |a: f64, b: f64| a / b;
@@ -452,7 +452,7 @@ mod tests {
 
     #[test]
     fn selections_split_the_totals() {
-        let p = Parameters::default();
+        let p = Parameters::new(SmInputs::electroweak_reference()).unwrap();
         let mu = p.mh();
         let born = |b| ew_heft_born(&p, mu, b, EwLoops::Both).unwrap();
         assert!((born(EwBosons::W) + born(EwBosons::Z) - born(EwBosons::Both)).abs() < 1e-18);
@@ -494,7 +494,7 @@ mod tests {
 
     #[test]
     fn validity_range_is_enforced() {
-        let p = Parameters::default();
+        let p = Parameters::new(SmInputs::electroweak_reference()).unwrap();
         let mu = p.mh();
         // Scale: 1e-4 for HEFT, 1e-5 for the electroweak pieces.
         assert!(heft_one_loop(&p, mu * (1.0 + 5e-5), EpsOrder::Finite).is_ok());
@@ -513,7 +513,7 @@ mod tests {
         assert!(heft_one_loop(&p, f64::NAN, EpsOrder::Finite).is_err());
         // Masses: a different Higgs, Z or (through aEWM1) W mass is rejected.
         let with = |change: &dyn Fn(&mut SmInputs)| {
-            let mut inputs = SmInputs::pp_hj_default();
+            let mut inputs = SmInputs::electroweak_reference();
             change(&mut inputs);
             Parameters::new(inputs).unwrap()
         };

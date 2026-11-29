@@ -48,11 +48,15 @@ class LicenceError(UnsupportedError, RuntimeError):
 class Parameters:
     """Standard Model inputs and derived parameters.
 
-    ``Parameters()`` gives the pp_hj defaults (aEWM1 = 132.2319487142026, so that
-    MW = 80.385 exactly; Gf = 1.16639e-5, MZ = 91.1876, MH = 125.09, MT = ymt = 173,
-    alpha_s = 0.118). Keywords override single inputs (floats or decimal strings, which
-    are kept exactly), e.g. ``Parameters(aewm1="132.2319")`` for the aEWM1 of the old
-    plugin's param_card; ``Parameters.from_param_card`` reads a whole card.
+    ``Parameters()`` gives the one default parameter set of pp_hj (the same as the Rust
+    library's and the command line's, whatever is evaluated): MH = 125,
+    MT = ymt = 125 sqrt(23/12) and MB = ymb = 4.2 (the masses of the QCD boundary grid),
+    aEWM1 = 132.2319487142026 (MW = 80.385), Gf = 1.16639e-5, MZ = 91.1876,
+    alpha_s = 0.118. Keywords override single inputs and nothing else (floats or decimal
+    strings, which are kept exactly), e.g. ``Parameters(mt=173)``;
+    ``Parameters.electroweak_reference()`` gives the masses of the old electroweak code
+    and of the shipped electroweak bank (MH = 125.09, MT = ymt = 173), and
+    ``Parameters.from_param_card`` reads a whole card.
     Deriving them uses Symbolica (without a licence: LicenceError on a thread that does
     not own it); a derived object can be passed to any thread.
     """
@@ -67,12 +71,20 @@ class Parameters:
         mt: _Number | None = None,
         ymt: _Number | None = None,
         alpha_s: _Number | None = None,
-    ) -> None: ...
+        mb: _Number | None = None,
+        ymb: _Number | None = None,
+    ) -> None:
+        """``mb``, ``ymb``: bottom mass and Yukawa mass of the QCD pieces (default 4.2;
+        0 means no bottom loop or no bottom Yukawa coupling)."""
+    @staticmethod
+    def electroweak_reference() -> Parameters:
+        """The defaults with MH = 125.09 and MT = ymt = 173 (the old electroweak code's
+        masses, those of the shipped electroweak bank)."""
     @staticmethod
     def from_param_card(path: _Path) -> Parameters:
         """Read a MadGraph param_card.dat; inputs it lacks keep the pp_hj defaults."""
     def inputs(self) -> dict[str, str]:
-        """The exact inputs as decimal strings: aewm1, gf, mz, mh, mt, ymt, alpha_s."""
+        """The exact inputs as decimal strings: aewm1, gf, mz, mh, mt, ymt, alpha_s, mb, ymb."""
     @property
     def mh(self) -> float:
         """Higgs mass in GeV."""
@@ -86,11 +98,75 @@ class Parameters:
     def mt(self) -> float:
         """Top mass in the loop in GeV."""
     @property
+    def mb(self) -> float:
+        """Bottom mass in the loop of the QCD pieces in GeV."""
+    @property
+    def ymt(self) -> float:
+        """Top Yukawa mass in GeV."""
+    @property
+    def ymb(self) -> float:
+        """Bottom Yukawa mass in GeV."""
+    @property
+    def top_on_qcd_grid(self) -> bool:
+        """Whether mt^2/mH^2 is the QCD grid's 23/12 (to 1e-35)."""
+    @property
+    def bottom_on_qcd_grid(self) -> bool:
+        """Whether mb^2/mH^2 is the QCD grid's 441/390625 (to 1e-35)."""
+    @property
     def vev(self) -> float:
         """Higgs vacuum expectation value in GeV."""
     @property
     def alpha_s(self) -> float:
         """Reference strong coupling."""
+
+class QcdOptions:
+    """Options of the QCD pieces (in development).
+
+    ``nf``: light flavours (default 5; a bottom-mass piece with nf = 5 records a warning,
+    ``Calculator.warnings``); ``mu_r``: renormalisation scale in GeV (None: MH; the
+    ``mu_r`` of ``Calculator.evaluate`` replaces it per call or per point);
+    ``mass_scheme``, ``yukawa_scheme``: ``"msbar"`` (default) or ``"on-shell"``;
+    ``output``: ``"orders"`` / ``"orders:a,b"`` (the plugin's eps orders of the one- and
+    two-loop amplitudes, default ``"orders:0,0"``), ``"laurent:k"`` (eps^k of the squared
+    terms) or ``"remainder"`` (Catani-subtracted finite remainder).
+    """
+
+    def __init__(
+        self,
+        *,
+        nf: int = 5,
+        mu_r: float | None = None,
+        mass_scheme: str = "msbar",
+        yukawa_scheme: str = "msbar",
+        output: str = "orders",
+    ) -> None: ...
+    @property
+    def nf(self) -> int: ...
+    @property
+    def mu_r(self) -> float | None: ...
+    @property
+    def output(self) -> str: ...
+    @property
+    def mass_scheme(self) -> str: ...
+    @property
+    def yukawa_scheme(self) -> str: ...
+    @staticmethod
+    def from_param_card(
+        path: _Path,
+        *,
+        nf: int | None = None,
+        mu_r: float | None = None,
+        mass_scheme: str = "msbar",
+        yukawa_scheme: str = "msbar",
+        output: str = "orders",
+    ) -> QcdOptions:
+        """The options with a param_card's MU_R (Block LOOP 1) and PPHJ_nf (Block PPHJ
+        10010) where the keywords do not give them."""
+
+class _QcdFormFactors(TypedDict):
+    values: _ComplexArray
+    errors: _FloatArray
+    failures: list[str | None]
 
 class _Detailed(TypedDict):
     values: dict[str, _FloatArray]
@@ -146,7 +222,10 @@ class Calculator:
         grow_bank: bool = False,
         momentum_tolerance: float = 1e-6,
         work_budget: int | None = None,
-    ) -> None: ...
+        qcd: QcdOptions | None = None,
+    ) -> None:
+        """``parameters``: None gives ``Parameters()``, the one default set; ``qcd``:
+        options of the QCD pieces (they do not change the masses)."""
     def evaluate(
         self,
         momenta: _ArrayLike | None = None,
@@ -158,8 +237,15 @@ class Calculator:
         alpha_s: float | _ArrayLike | None = None,
         helicity: _Helicity = None,
         detailed: bool = False,
+        process: str = "g g > h g",
+        mu_r: float | _ArrayLike | None = None,
     ) -> dict[str, Any]:
         """Evaluate quantities over a batch to the precision target.
+
+        ``process``: the partonic subprocess (``"g g > h g"``, ``"d d~ > h g"``,
+        ``"d g > h d"``, ``"g u~ > h u~"``, ...; MadGraph order, the same ``s``, ``t`` for
+        every subprocess). Quark subprocesses take HEFT and the QCD pieces (``top``,
+        ``bottom``, ...).
 
         ``momenta``: shape (n, 4, 4) or (n, 16), MadGraph order g g > H g, each
         (E, px, py, pz) in GeV; or ``s`` and ``t`` (and optionally ``u``) in GeV^2.
@@ -167,11 +253,14 @@ class Calculator:
         ``"ew_heft"``) or old coupling orders (``"GGGHEW^2==1 GGGHEFT^2==1"``).
         ``alpha_s``: None (reference), a number or one value per point. ``helicity``:
         None (summed), an index 0..7 in MadGraph order, ``(l1, l2, l4)`` or ``"+-+"``.
+        ``mu_r``: the renormalisation scale of the QCD pieces, None (the QcdOptions'
+        ``mu_r``, default MH), a number or one value per point.
 
         Returns ``{term: values}`` (float64 arrays, keys as given); with
         ``detailed=True`` a dict with ``values``, ``errors`` (absolute bounds),
         ``relative_errors``, ``met`` (each ``{term: array}``), ``point_met``,
-        ``failures``, ``names``, ``precision_target`` and ``rerequested_points``.
+        ``failures``, ``names``, ``precision_target``, ``rerequested_points`` and
+        ``inputs`` (as ``Calculator.inputs()``).
         Without ``detailed`` a point at which a provider fails raises (CacheError,
         AccuracyError, ... naming the point); with it the failure is reported per point.
         """
@@ -187,6 +276,22 @@ class Calculator:
     ) -> _FormFactors:
         """Form factors F1..F4 (complex, shape (n, 4)) in the old scripts' normalisation,
         with the relative error of the amplitude in the helicity-summed Gram norm."""
+    def qcd_form_factors(
+        self,
+        contribution: str,
+        momenta: _ArrayLike | None = None,
+        *,
+        s: _ArrayLike | None = None,
+        t: _ArrayLike | None = None,
+        u: _ArrayLike | None = None,
+        process: str = "g g > h g",
+        eps_order: int = 0,
+        plugin: bool = False,
+    ) -> _QcdFormFactors:
+        """Form factors of a QCD piece (``"top"``, ``"bottom"``, ``"ytqcd"``, ...,
+        ``"heft"``) for ``process`` at ``eps^eps_order``: pp_hj's normalisation, or the old
+        plugin's with ``plugin=True``; complex, shape (n, 4) for ``g g > h g`` and (n, 2)
+        for a quark subprocess, with absolute error bounds."""
     def helicity_amplitudes(
         self,
         contributions: _Contribution | Sequence[_Contribution],
@@ -257,7 +362,15 @@ class Calculator:
     @property
     def bank_ready(self) -> bool: ...
     @property
-    def warnings(self) -> list[str]: ...
+    def warnings(self) -> list[str]:
+        """Warnings recorded so far (licence, electroweak engine, a bottom-mass QCD piece
+        at nf = 5)."""
+    @property
+    def qcd(self) -> QcdOptions:
+        """The QCD options."""
+    def inputs(self) -> dict[str, Any]:
+        """The masses and inputs in use (MH, MT, ymt, MB, ymb, MZ, MW, aEWM1, Gf, aS) and
+        the QCD options (``qcd``: nf, mu_r, mass_scheme, yukawa_scheme, output)."""
 
 def version() -> str: ...
 def licence_status_dict() -> dict[str, Any]: ...
@@ -265,9 +378,9 @@ def terms() -> list[dict[str, str | None]]:
     """The named quantities: name, identifier and old coupling orders."""
 def term_name(text: str) -> str:
     """The readable name of a term given in any spelling."""
-def check_momenta(mh: float = 125.09) -> _FloatArray:
-    """MadGraph's standalone check point, shape (4, 4); ValueError unless
-    0 <= mh < 1000."""
+def check_momenta(mh: float = 125.0) -> _FloatArray:
+    """MadGraph's standalone check point for the Higgs mass ``mh`` (default that of
+    ``Parameters()``), shape (4, 4); ValueError unless 0 <= mh < 1000."""
 def merge_banks(inputs: Sequence[_Path], directory: _Path, stem: str) -> list[dict[str, Any]]:
     """Merge banks into <directory>/<stem>_{planar,nonplanar}.pphj."""
 def verify_bank(path: _Path, deep: bool = False) -> dict[str, Any]:
