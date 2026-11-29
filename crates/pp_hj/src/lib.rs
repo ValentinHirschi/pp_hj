@@ -13,6 +13,7 @@ pub mod ew;
 pub mod ggh;
 pub mod heft;
 pub mod kinematics;
+pub mod masters;
 pub mod matrix_element;
 pub mod params;
 pub mod qcd;
