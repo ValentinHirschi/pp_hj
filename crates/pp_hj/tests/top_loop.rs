@@ -72,7 +72,7 @@ fn check_sa_point() -> Invariants<f64> {
     }
 }
 
-/// Validation (1): the squared matrix element at the check_sa point with the legacy
+/// Validation (1): the squared matrix element at the check_sa point with the old
 /// parameter card (aS = 0.118, Gf = 1.16639e-5, MT = ymt = 173).
 #[test]
 fn check_sa_squared_matrix_element() {

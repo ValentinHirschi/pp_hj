@@ -30,11 +30,16 @@ use pp_hj::params::Parameters;
 use pp_hj::symbolic_guard;
 use pp_hj::{Contribution, Error, Result};
 
+mod old_code;
+
 const S: f64 = 1.0e6;
 const T: f64 = -2.957_458_221_065_934_05e5;
-/// The old code's check_sa numbers (legacy card).
+/// The old code's check_sa numbers (its parameter card).
 const TOP2: f64 = 1.1756452683972119e-3;
 const EW2: f64 = 5.8687340870758073e-8;
+/// `|EW|^2` at the card's masses differs from the old code's value (computed at its
+/// grid's mass ratio) by about `1.7e-7`.
+const EW2_SHIFT: f64 = 1e-6;
 const HEFT2: f64 = 2.1754014903880943e-3;
 
 /// The environment variable that selects the case in a child process.
@@ -95,9 +100,10 @@ fn heft_and_top(calculator: &Calculator) -> Result<(f64, f64)> {
     Ok((values[0][0], values[1][0]))
 }
 
-fn legacy_calculator() -> Result<Calculator> {
+/// A calculator with the old code's parameter card.
+fn old_card_calculator() -> Result<Calculator> {
     Calculator::builder()
-        .legacy_param_card()
+        .inputs(old_code::card())
         .precision_target(1e-9)
         .build()
 }
@@ -191,9 +197,9 @@ fn child_calculator_used_on_another_thread() {
         return;
     }
     let ((calculator, holder), release, handle) = spawn_holder(|| {
-        let calculator = Arc::new(legacy_calculator().expect("calculator on its own thread"));
+        let calculator = Arc::new(old_card_calculator().expect("calculator on its own thread"));
         let value = ew2(&calculator).expect("EW on the thread that built the calculator");
-        assert!(relative(value, EW2) < 1e-9, "{value}");
+        assert!(relative(value, EW2) < EW2_SHIFT, "{value}");
         (calculator, std::thread::current().id())
     });
     assert_eq!(symbolic_guard::owner(), Some(holder));
@@ -240,12 +246,11 @@ fn child_calculator_used_on_another_thread() {
     assert_eq!(symbolic_guard::owner(), None);
     assert!(symbolic_guard::usable_here());
     let value = ew2(&calculator).expect("EW on B after A has exited");
-    assert!(relative(value, EW2) < 1e-9, "{value}");
+    assert!(relative(value, EW2) < EW2_SHIFT, "{value}");
     assert_eq!(symbolic_guard::owner(), Some(std::thread::current().id()));
-    // The derived calculator is not in legacy mode: it evaluates at the requested masses
-    // (no snapping), about 1e-7 from the old number.
-    let value = ew2(&derived).expect("EW of the derived calculator on the owner");
-    assert!(relative(value, EW2) < 1e-6, "{value}");
+    // The derived calculator has the same parameters and gives the same number.
+    let derived_value = ew2(&derived).expect("EW of the derived calculator on the owner");
+    assert!(relative(derived_value, value) < 1e-9, "{derived_value}");
     Calculator::new().expect("a new calculator on the owner");
     println!(
         "symbolic_guard::enter on the owner thread without a licence: {:.1} ns per call",
@@ -268,7 +273,7 @@ fn child_parameters_then_provider_on_another_thread() {
     if !is_child(case) {
         return;
     }
-    let (parameters, release, handle) = spawn_holder(Parameters::legacy_param_card);
+    let (parameters, release, handle) = spawn_holder(old_code::parameters);
     refused(
         "EwProvider::new",
         EwProvider::new(&parameters, EngineOptions::default()),
@@ -315,8 +320,8 @@ fn child_symbolica_used_outside_pp_hj() {
     std::thread::spawn(|| {
         let atom = pp_hj::symbolica::parse!("x + 1");
         assert!(!atom.to_string().is_empty());
-        let calculator = legacy_calculator().expect("pp_hj after direct use on this thread");
-        assert!(relative(ew2(&calculator).unwrap(), EW2) < 1e-9);
+        let calculator = old_card_calculator().expect("pp_hj after direct use on this thread");
+        assert!(relative(ew2(&calculator).unwrap(), EW2) < EW2_SHIFT);
         assert_eq!(symbolic_guard::owner(), Some(std::thread::current().id()));
     })
     .join()
@@ -326,8 +331,8 @@ fn child_symbolica_used_outside_pp_hj() {
         symbolic_guard::claim().expect("claim before direct use");
         let atom = pp_hj::symbolica::parse!("y + 2");
         assert!(!atom.to_string().is_empty());
-        let calculator = legacy_calculator().expect("a calculator after claim");
-        assert!(relative(ew2(&calculator).unwrap(), EW2) < 1e-9);
+        let calculator = old_card_calculator().expect("a calculator after claim");
+        assert!(relative(ew2(&calculator).unwrap(), EW2) < EW2_SHIFT);
     });
     refused(
         "a calculator while the claiming thread lives",
@@ -340,8 +345,8 @@ fn child_symbolica_used_outside_pp_hj() {
     release.send(()).unwrap();
     handle.join().unwrap();
     // That thread has exited: this one takes over.
-    let calculator = legacy_calculator().expect("a calculator after the owner exited");
-    assert!(relative(ew2(&calculator).unwrap(), EW2) < 1e-9);
+    let calculator = old_card_calculator().expect("a calculator after the owner exited");
+    assert!(relative(ew2(&calculator).unwrap(), EW2) < EW2_SHIFT);
     println!("CASE OK {case}");
 }
 
@@ -363,7 +368,7 @@ fn child_another_process_holds_symbolica() {
     }
     // This process takes Symbolica's lock (deriving parameters), then starts a second
     // process with the same lock directory.
-    let calculator = legacy_calculator().expect("the first process");
+    let calculator = old_card_calculator().expect("the first process");
     let locks = std::env::var_os("SYMBOLICA_LOCK_DIR").expect("a private lock directory");
     let output = child_command("another_process_second", Path::new(&locks))
         .output()
@@ -377,7 +382,7 @@ fn child_another_process_holds_symbolica() {
         String::from_utf8_lossy(&output.stderr)
     );
     // The first process is not disturbed by the probe.
-    assert!(relative(ew2(&calculator).unwrap(), EW2) < 1e-9);
+    assert!(relative(ew2(&calculator).unwrap(), EW2) < EW2_SHIFT);
     println!("CASE OK {case}");
 }
 
@@ -430,7 +435,7 @@ fn child_low_level_functions_on_another_thread() {
         .expect("a stored record");
     // MadGraph's check point at the stored W mass ratio, which the shipped seeds serve.
     let mh2 = 125.09f64.powi(2);
-    let check = EwPoint::from_invariants(S, T, mh2 - S - T, mh2, 80.385f64.powi(2), 1e-6).unwrap();
+    let check = EwPoint::from_invariants(S, T, mh2 - S - T, mh2, 80.385f64.powi(2)).unwrap();
     let target = check.crossings()[1].clone();
     let messages = [
         refused("Projection::new", Projection::new(1).map(|_| ())),
@@ -499,7 +504,7 @@ fn child_owner_exiting_hands_over() {
         return;
     }
     for round in 0..20 {
-        let (parameters, release, holder) = spawn_holder(Parameters::legacy_param_card);
+        let (parameters, release, holder) = spawn_holder(old_code::parameters);
         // A second thread asks while the owner lives (refused after the wait), then
         // releases the owner and asks at once, without joining it: the owner's exit is
         // under way, and the second thread takes over. It exits in turn, so that the

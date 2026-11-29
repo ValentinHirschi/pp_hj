@@ -308,30 +308,6 @@ impl<T: Scalar> PhaseSpacePoint<T> {
         })
     }
 
-    /// Invariants exactly as the old plugin formed them: `s = (p1 + p2)^2` and
-    /// `t = (p1 - pg)^2` from all four components, `u` implied by `mh2 - s - t`.
-    ///
-    /// Provided to reproduce old numbers digit by digit; it is inaccurate near the
-    /// collinear limits.
-    pub fn legacy_invariants(&self, mh2: &T) -> Invariants<T> {
-        let combine = |a: &[T; 4], b: &[T; 4], sign: bool| -> [T; 4] {
-            std::array::from_fn(|k| {
-                if sign {
-                    a[k].clone() + &b[k]
-                } else {
-                    a[k].clone() - &b[k]
-                }
-            })
-        };
-        let sum = combine(self.p1(), self.p2(), true);
-        let difference = combine(self.p1(), self.gluon(), false);
-        Invariants {
-            s: minkowski_dot(&sum, &sum),
-            t: minkowski_dot(&difference, &difference),
-            mh2: mh2.clone(),
-        }
-    }
-
     /// The squared invariant mass of the Higgs momentum.
     pub fn higgs_mass_squared(&self) -> T {
         minkowski_dot(self.higgs(), self.higgs())
@@ -752,9 +728,6 @@ mod tests {
         let t_ref = -2.95745822106593405e+05;
         assert!((k.t / t_ref - 1.0).abs() < 2e-7, "t = {}", k.t);
         assert!(k.closure_defect().abs() < 2e-7);
-        let legacy = point.legacy_invariants(&mh2);
-        assert_eq!(legacy.s, 1.0e6);
-        assert!((legacy.t / t_ref - 1.0).abs() < 2e-7);
     }
 
     #[test]

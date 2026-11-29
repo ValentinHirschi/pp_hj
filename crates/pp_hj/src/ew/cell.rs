@@ -20,7 +20,7 @@
 //! In the physical region of `g g -> H g` and its crossings with `0 < b < 4`, the cell of
 //! a point coincides with its [`Chamber`](super::germ::Chamber) (signs of `s`, `t`, `u`,
 //! `b`, `4 - b` and, non-planar only, `4 - b + s`); the tests check this on the old Monte
-//! Carlo sample and on the full legacy banks. The cell is nevertheless the criterion used
+//! Carlo sample and on the full grid. The cell is nevertheless the criterion used
 //! for source selection, so that any further surface of the systems is honoured.
 //!
 //! # Cost coordinates

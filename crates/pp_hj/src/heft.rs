@@ -10,7 +10,7 @@
 //!
 //! where the second form of `F4` follows from `u = mh2 - s - t`. [`form_factors`] uses the
 //! second form, which has no cancellation in the soft and collinear limits;
-//! [`form_factors_legacy`] is the literal first form.
+//! [`form_factors_from_s_t`] is the first form, from `s`, `t` and `mh2` alone.
 //!
 //! With the coupling prefactor `-CHEFT G / 2` (see [`crate::params`]) the helicity
 //! coefficients of [`crate::tensor::helicity_coefficients`] are
@@ -69,8 +69,9 @@ pub fn outgoing_opposite_combination<T: FloatLike>(k: &Mandelstam<T>) -> Complex
     Complex::new(value, k.s.zero())
 }
 
-/// The HEFT form factors exactly as the old plugin wrote them, from `(s, t, mh2)` alone.
-pub fn form_factors_legacy<T: FloatLike>(invariants: &Invariants<T>) -> FormFactors<T> {
+/// The HEFT form factors in the first form of the module documentation, from
+/// `(s, t, mh2)` alone, operation for operation as the old plugin evaluated them.
+pub fn form_factors_from_s_t<T: FloatLike>(invariants: &Invariants<T>) -> FormFactors<T> {
     let (s, t, mh2) = (&invariants.s, &invariants.t, &invariants.mh2);
     let zero = s.zero();
     let four = s.from_usize(4);
@@ -151,7 +152,7 @@ mod tests {
     #[test]
     fn both_forms_of_f4_agree_exactly() {
         let k = rational_point();
-        assert_eq!(form_factors(&k), form_factors_legacy(&k.invariants()));
+        assert_eq!(form_factors(&k), form_factors_from_s_t(&k.invariants()));
     }
 
     #[test]

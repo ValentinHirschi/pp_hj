@@ -95,9 +95,23 @@ fn relative(value: f64, reference: f64) -> f64 {
     (value / reference - 1.0).abs()
 }
 
+/// The `aEWM1` of the old plugin's `param_card.dat`, with which the old numbers were
+/// produced (the other inputs are the defaults).
+const OLD_AEWM1: [&str; 2] = ["--aEWM1", "132.2319"];
+
+/// Largest relative change of an electroweak quantity at the check point between the old
+/// code's evaluation (at its grid's mass ratio) and the card's masses (about `1.7e-7`).
+const GRID_RATIO_SHIFT: f64 = 1e-6;
+
 #[test]
 fn check_reproduces_the_old_standalone_output() {
-    let text = stdout(&run(&["check", "--legacy-card"]));
+    let text = stdout(&run(&[
+        "check",
+        "--precision",
+        "1e-12",
+        OLD_AEWM1[0],
+        OLD_AEWM1[1],
+    ]));
     println!("{text}");
     // The momentum table of the old output, digit for digit.
     for line in [
@@ -111,30 +125,33 @@ fn check_reproduces_the_old_standalone_output() {
     ] {
         assert!(text.lines().any(|l| l == line), "missing line '{line}'");
     }
-    // The three entries and the total, to 1e-12 of the old numbers, and the old prefix
-    // of every line up to the first 15 significant digits.
+    // The three entries and the total against the old numbers (the electroweak ones
+    // within the old code's shift of the mass ratio, HEFT to 1e-12), and the old prefix
+    // of every line (HEFT up to the first 15 significant digits).
     let entries = [
         (
             "QCD=6 GGGHEW=2 GGGHEFT=0",
             5.8687340870758073e-8,
-            " 1) Matrix element for (QCD=6 GGGHEW=2 GGGHEFT=0) =    5.86873408707580",
+            GRID_RATIO_SHIFT,
+            " 1) Matrix element for (QCD=6 GGGHEW=2 GGGHEFT=0) =    5.86873",
         ),
         (
             "QCD=6 GGGHEW=1 GGGHEFT=1",
             2.1698252286841051e-5,
-            " 2) Matrix element for (QCD=6 GGGHEW=1 GGGHEFT=1) =    2.16982522868410",
+            GRID_RATIO_SHIFT,
+            " 2) Matrix element for (QCD=6 GGGHEW=1 GGGHEFT=1) =    2.16982",
         ),
         (
             "QCD=6 GGGHEW=0 GGGHEFT=2",
             2.1754014903880943e-3,
+            1e-12,
             " 3) Matrix element for (QCD=6 GGGHEW=0 GGGHEFT=2) =    2.17540149038809",
         ),
     ];
-    for (label, reference, prefix) in entries {
-        assert!(
-            relative(matrix_element(&text, label), reference) < 1e-12,
-            "{label}"
-        );
+    for (label, reference, allowed, prefix) in entries {
+        let value = matrix_element(&text, label);
+        println!("{label}: deviation {:.2e}", relative(value, reference));
+        assert!(relative(value, reference) < allowed, "{label}");
         assert!(text.lines().any(|l| l.starts_with(prefix)), "{prefix}");
     }
     let total = text
@@ -150,14 +167,16 @@ fn check_reproduces_the_old_standalone_output() {
         .replace('E', "e")
         .parse()
         .unwrap();
-    assert!(relative(value, 2.1698252286841051e-5) < 1e-12);
+    assert!(relative(value, 2.1698252286841051e-5) < GRID_RATIO_SHIFT);
+    assert_eq!(value, matrix_element(&text, "QCD=6 GGGHEW=1 GGGHEFT=1"));
 }
 
 #[test]
 fn check_of_the_top_loop_and_per_helicity() {
     let text = stdout(&run(&[
         "check",
-        "--legacy-card",
+        "--precision",
+        "1e-12",
         "--process",
         "generate g g > H g GGGHQCD^2==2",
     ]));
@@ -166,7 +185,8 @@ fn check_of_the_top_loop_and_per_helicity() {
     // Eight configurations and their sum.
     let all = stdout(&run(&[
         "check",
-        "--legacy-card",
+        "--precision",
+        "1e-12",
         "--process",
         "GGGHQCD^2==2",
         "--helicity",
@@ -189,7 +209,6 @@ fn check_of_the_top_loop_and_per_helicity() {
     assert!(relative(sum, 1.1756452683972119e-3) < 1e-12);
     let one = stdout(&run(&[
         "check",
-        "--legacy-card",
         "--process",
         "GGGHQCD^2==2",
         "--helicity",
@@ -223,7 +242,13 @@ fn check_of_the_gg_to_h_processes() {
         ),
     ];
     for (process, label, reference) in cases {
-        let text = stdout(&run(&["check", "--legacy-card", "--process", process]));
+        let text = stdout(&run(&[
+            "check",
+            OLD_AEWM1[0],
+            OLD_AEWM1[1],
+            "--process",
+            process,
+        ]));
         assert!(
             relative(matrix_element(&text, label), reference) < 1e-12,
             "{process}"
@@ -268,7 +293,8 @@ fn eval_reads_json_and_csv_and_writes_both() {
         "2Re(top HEFT*)",
         "--output",
         json_out.to_str().unwrap(),
-        "--legacy-card",
+        OLD_AEWM1[0],
+        OLD_AEWM1[1],
     ]));
     let document: Value =
         serde_json::from_str(&std::fs::read_to_string(&json_out).unwrap()).unwrap();
@@ -306,7 +332,8 @@ fn eval_reads_json_and_csv_and_writes_both() {
     stdout(&run(&[
         "eval",
         csv_in.to_str().unwrap(),
-        "--legacy-card",
+        OLD_AEWM1[0],
+        OLD_AEWM1[1],
         "--term",
         "heft2",
         "--term",
@@ -371,11 +398,15 @@ fn eval_reads_json_and_csv_and_writes_both() {
     std::fs::remove_dir_all(&directory).unwrap();
 }
 
+/// The W form factors at the check point with the old card, in the old scripts' layout:
+/// within the old code's shift of the mass ratio of the old numbers (the old code
+/// evaluated at its grid's mass ratio, here the card's masses are used).
 #[test]
 fn form_factors_in_the_old_script_layout() {
     let output = stdout(&run(&[
         "form-factors",
-        "--legacy-card",
+        OLD_AEWM1[0],
+        OLD_AEWM1[1],
         "--s",
         "1.00000000000000000e+06",
         "--t",
@@ -401,12 +432,12 @@ fn form_factors_in_the_old_script_layout() {
         -7.28554176367769e-14,
     ];
     let scale = old.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+    let mut largest: f64 = 0.0;
     for (value, reference) in values.iter().zip(old) {
-        assert!(
-            (value - reference).abs() < 1e-12 * scale,
-            "{value} vs {reference}"
-        );
+        largest = largest.max((value - reference).abs() / scale);
     }
+    println!("largest deviation from the old numbers: {largest:.2e} of the largest");
+    assert!(largest > 1e-10 && largest < GRID_RATIO_SHIFT, "{largest}");
     // JSON with every contribution.
     let json = stdout(&run(&[
         "form-factors",
@@ -420,6 +451,16 @@ fn form_factors_in_the_old_script_layout() {
     ]));
     let document: Value = serde_json::from_str(&json).unwrap();
     assert_eq!(document["form_factors"][0]["contribution"], "TopLoop");
+    let mut keys: Vec<&String> = document["form_factors"][0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        ["contribution", "im", "re", "relative_error", "tolerance"]
+    );
     assert_eq!(
         document["form_factors"][0]["re"].as_array().unwrap().len(),
         4
@@ -565,7 +606,8 @@ fn eval_rejects_malformed_input_before_evaluating() {
         "heft2",
         "--format",
         "csv",
-        "--legacy-card",
+        OLD_AEWM1[0],
+        OLD_AEWM1[1],
     ]));
     let values: Vec<&str> = text.lines().nth(1).unwrap().split(',').collect();
     assert!(relative(values[2].parse().unwrap(), 2.1754014903880943e-3) < 1e-12);
@@ -582,7 +624,14 @@ fn eval_rejects_malformed_input_before_evaluating() {
         "weights.csv",
         "s,t,weight\n1e6,-2.95745822106593405e5,0.5\n",
     );
-    let output = run(&["eval", &weights, "--term", "heft2", "--legacy-card"]);
+    let output = run(&[
+        "eval",
+        &weights,
+        "--term",
+        "heft2",
+        OLD_AEWM1[0],
+        OLD_AEWM1[1],
+    ]);
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("weight are ignored"));
     // "CSV UTF-8" from a spreadsheet: a byte-order mark before the header; the label
@@ -598,7 +647,8 @@ fn eval_rejects_malformed_input_before_evaluating() {
         "heft2",
         "--format",
         "csv",
-        "--legacy-card",
+        OLD_AEWM1[0],
+        OLD_AEWM1[1],
     ]));
     let header: Vec<&str> = text.lines().next().unwrap().split(',').collect();
     let values: Vec<&str> = text.lines().nth(1).unwrap().split(',').collect();
@@ -628,7 +678,8 @@ fn eval_rejects_malformed_input_before_evaluating() {
         "heft2",
         "--format",
         "csv",
-        "--legacy-card",
+        OLD_AEWM1[0],
+        OLD_AEWM1[1],
     ]));
     let rows: Vec<&str> = text.lines().skip(1).collect();
     assert_eq!(rows.len(), 3, "{text}");
@@ -654,11 +705,11 @@ fn eval_rejects_malformed_input_before_evaluating() {
 #[test]
 fn work_budget_option() {
     fails_with(
-        &["--work-budget", "0", "check", "--legacy-card"],
+        &["--work-budget", "0", "check", OLD_AEWM1[0], OLD_AEWM1[1]],
         "work budget must be at least one unit",
     );
     let check = |extra: &[&str]| {
-        let mut arguments = vec!["check", "--legacy-card"];
+        let mut arguments = vec!["check", OLD_AEWM1[0], OLD_AEWM1[1]];
         arguments.extend_from_slice(extra);
         let text = stdout(&run(&arguments));
         matrix_element(&text, "QCD=6 GGGHEW=1 GGGHEFT=1")
@@ -668,30 +719,28 @@ fn work_budget_option() {
 
 #[test]
 fn check_validates_the_point_and_the_inputs() {
-    // An outgoing gluon of mass 400 GeV and a Higgs boson of 600 GeV: rejected in the
-    // legacy mode too, before its invariants are taken.
+    // An outgoing gluon of mass 400 GeV and a Higgs boson of 600 GeV: rejected before
+    // anything is evaluated, with any inputs.
     let bad = "500,0,0,500,500,0,0,-500,600,0,0,0,400,0,0,0";
-    for legacy in [true, false] {
+    for card in [&[][..], &OLD_AEWM1[..]] {
         let mut arguments = vec!["check", "--process", "GGGHQCD^2==2", "--point", bad];
-        if legacy {
-            arguments.push("--legacy-card");
-        }
+        arguments.extend_from_slice(card);
         fails_with(&arguments, "--point: kinematics");
     }
-    // A valid user point gives the check-point value in both modes.
+    // A valid user point gives the check-point value.
     let p = pp_hj::calculator::madgraph::check_point(125.09)
         .momenta
         .concat();
     let point: Vec<String> = p.iter().map(|x| format!("{x:e}")).collect();
     let point = point.join(",");
-    for legacy in [true, false] {
-        let mut arguments = vec!["check", "--process", "GGGHQCD^2==2", "--point", &point];
-        if legacy {
-            arguments.push("--legacy-card");
-        }
-        let text = stdout(&run(&arguments));
-        assert!(relative(matrix_element(&text, "GGGHQCD=2"), 1.1756452683972119e-3) < 1e-9);
-    }
+    let text = stdout(&run(&[
+        "check",
+        "--process",
+        "GGGHQCD^2==2",
+        "--point",
+        &point,
+    ]));
+    assert!(relative(matrix_element(&text, "GGGHQCD=2"), 1.1756452683972119e-3) < 1e-9);
     // The check point needs mH < sqrt(s) = 1000 GeV (RAMBO gave NaN momenta).
     fails_with(
         &["check", "--process", "GGGHQCD^2==2", "--MH", "2000"],
@@ -716,74 +765,6 @@ fn check_validates_the_point_and_the_inputs() {
         ],
         "tolerance",
     );
-}
-
-#[test]
-fn snap_convention_option() {
-    // W form factors at the check point with the legacy card: the exact mass ratio and
-    // the old code's snapping (keep s and t) differ by about the relative shift of
-    // mH^2/mW^2 (1.5e-7), and the legacy mode is the old code's convention.
-    let form_factors = |extra: &[&str]| -> Vec<f64> {
-        let mut arguments = vec![
-            "form-factors",
-            "--legacy-card",
-            "--s",
-            "1.00000000000000000e+06",
-            "--t",
-            "-2.95745822106593405e+05",
-            "--contribution",
-            "w",
-            "--json",
-            "--tolerance",
-            "1e-10",
-        ];
-        arguments.extend_from_slice(extra);
-        let document: Value = serde_json::from_str(&stdout(&run(&arguments))).unwrap();
-        let entry = &document["form_factors"][0];
-        ["re", "im"]
-            .iter()
-            .flat_map(|part| entry[part].as_array().unwrap().clone())
-            .map(|x| x.as_f64().unwrap())
-            .collect()
-    };
-    let legacy = form_factors(&[]);
-    let keep_st = form_factors(&["--snap-convention", "keep-st"]);
-    let exact = form_factors(&["--snap-convention", "exact"]);
-    let scale = legacy.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
-    let distance = |a: &[f64], b: &[f64]| {
-        a.iter()
-            .zip(b)
-            .fold(0.0_f64, |m, (x, y)| m.max((x - y).abs()))
-            / scale
-    };
-    assert!(distance(&legacy, &keep_st) < 1e-12);
-    let shift = distance(&legacy, &exact);
-    assert!(shift > 1e-10 && shift < 1e-5, "{shift}");
-    // The JSON output reports the snapping shift (a bound on the change from the snapped
-    // point to the requested masses), zero without snapping.
-    let snapping_shift = |extra: &[&str]| -> f64 {
-        let mut arguments = vec![
-            "form-factors",
-            "--legacy-card",
-            "--s",
-            "1e6",
-            "--t",
-            "-2.95745822106593405e5",
-            "--contribution",
-            "w",
-            "--json",
-        ];
-        arguments.extend_from_slice(extra);
-        let document: Value = serde_json::from_str(&stdout(&run(&arguments))).unwrap();
-        document["form_factors"][0]["snapping_shift"]
-            .as_f64()
-            .unwrap()
-    };
-    let bound = snapping_shift(&[]);
-    assert!(bound >= shift && bound < 1e-5, "{bound} against {shift}");
-    assert_eq!(snapping_shift(&["--snap-convention", "exact"]), 0.0);
-    let output = run(&["terms", "--snap-convention", "sideways"]);
-    assert_eq!(output.status.code(), Some(2));
 }
 
 /// The fenced blocks of `language` in the section of README.md that starts with the
@@ -856,8 +837,8 @@ fn readme_command_line_examples_run_as_written() {
     assert_eq!(values["points"], 2);
     let csv = std::fs::read_to_string(directory.join("values.csv")).unwrap();
     assert!(csv.starts_with("index,heft2,heft2_error,heft2_met,top2,"));
-    // The printed output of `pp_hj check --legacy-card`: the README's text block is the
-    // beginning of the first block's output, lines without numbers verbatim and the
+    // The printed output of the first `pp_hj check` command: the README's text block is
+    // the beginning of the first block's output, lines without numbers verbatim and the
     // matrix elements to 1e-12.
     let printed = &readme_blocks("### Command line", "text")[0];
     let actual: Vec<&str> = outputs[0].lines().collect();

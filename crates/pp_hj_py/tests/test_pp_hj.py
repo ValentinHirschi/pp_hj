@@ -10,7 +10,9 @@ import pp_hj
 from conftest import (
     EW2,
     EW_HEFT,
+    GRID_RATIO_SHIFT,
     HEFT2,
+    OLD_AEWM1,
     REPOSITORY,
     S,
     T,
@@ -46,25 +48,28 @@ def test_module_helpers():
 def test_parameters():
     default = pp_hj.Parameters()
     assert abs(default.mw - 80.385) < 1e-12
-    legacy = pp_hj.Parameters.legacy_param_card()
-    assert abs(legacy.mw - 80.38499404477372) < 1e-11
-    assert legacy.inputs()["aewm1"] == "1322319/10000"
-    custom = pp_hj.Parameters(mt="172.5", alpha_s=0.12, base="legacy")
+    old = pp_hj.Parameters(aewm1=OLD_AEWM1)
+    assert abs(old.mw - 80.38499404477372) < 1e-11
+    assert old.inputs()["aewm1"] == "1322319/10000"
+    custom = pp_hj.Parameters(mt="172.5", alpha_s=0.12, aewm1=OLD_AEWM1)
     assert custom.mt == 172.5 and custom.alpha_s == 0.12
     assert custom.inputs()["mt"] == "345/2"
+    assert custom.inputs()["aewm1"] == "1322319/10000"
     with pytest.raises(ValueError):
         pp_hj.Parameters(mz=-1.0)
-    with pytest.raises(ValueError):
-        pp_hj.Parameters(base="other")
 
 
-def test_check_sa_matrix_elements(legacy):
+def test_check_sa_matrix_elements(old_card):
+    # HEFT and top reproduce the old numbers; the electroweak quantities are evaluated at
+    # the card's masses, the old code's at its grid's mass ratio.
     terms = ["GGGHQCD^2==2", "GGGHEW^2==2", "GGGHEW^2==1 GGGHEFT^2==1", "GGGHEFT^2==2"]
-    out = legacy.evaluate(s=[S], t=[T], terms=terms, detailed=True)
-    for term, reference in zip(terms, [TOP2, EW2, EW_HEFT, HEFT2]):
+    references = [TOP2, EW2, EW_HEFT, HEFT2]
+    allowed = [1e-12, GRID_RATIO_SHIFT, GRID_RATIO_SHIFT, 1e-12]
+    out = old_card.evaluate(s=[S], t=[T], terms=terms, detailed=True)
+    for term, reference, limit in zip(terms, references, allowed):
         value = out["values"][term][0]
         print(f"{term:<28} {value:.16e} deviation {relative(value, reference):.2e}")
-        assert relative(value, reference) < 1e-12
+        assert relative(value, reference) < limit
         assert out["relative_errors"][term][0] <= 1e-12
         assert out["met"][term][0]
     assert out["point_met"].tolist() == [True]
@@ -74,12 +79,13 @@ def test_check_sa_matrix_elements(legacy):
     # The same from MadGraph's check momenta, as (n, 4, 4) and as (n, 16).
     momenta = pp_hj.check_momenta()
     for shaped in (momenta[None], momenta.reshape(1, 16), momenta, momenta.reshape(16)):
-        values = legacy.evaluate(shaped, terms=terms)
-        for term, reference in zip(terms, [TOP2, EW2, EW_HEFT, HEFT2]):
-            assert relative(values[term][0], reference) < 1e-12
+        values = old_card.evaluate(shaped, terms=terms)
+        for term, reference, limit in zip(terms, references, allowed):
+            assert relative(values[term][0], reference) < limit
+            assert relative(values[term][0], out["values"][term][0]) < 1e-12
 
 
-def test_gg_to_h(legacy):
+def test_gg_to_h(old_card):
     cases = [
         ("heft_born", "both", "GGHEFT^2==2 QCD^2==4", 9.8921556514387915e-3),
         ("heft_virtual", "both", "GGHEFT^2==2 QCD^2==6", 7.5442032032723176e-3),
@@ -89,31 +95,31 @@ def test_gg_to_h(legacy):
         ("ew_heft_virtual", "w", "GGHEFT^2==1 GGHEW^2==1 QCD^2==6 WW^2==1", 2.5807066674117947e-4),
     ]
     for piece, bosons, orders, reference in cases:
-        value = legacy.ggh(piece, bosons=bosons)
+        value = old_card.ggh(piece, bosons=bosons)
         assert relative(value, reference) < 1e-12, piece
-        assert relative(legacy.ggh_orders(orders), value) < 1e-14, orders
+        assert relative(old_card.ggh_orders(orders), value) < 1e-14, orders
     with pytest.raises(pp_hj.UnsupportedError):
-        legacy.ggh("ew_heft_born", mu_r=200.0)
+        old_card.ggh("ew_heft_born", mu_r=200.0)
     with pytest.raises(ValueError):
-        legacy.ggh("nonsense")
+        old_card.ggh("nonsense")
 
 
-def test_form_factors(legacy):
+def test_form_factors(old_card):
     old_w = [1.4975814776786e-14, 8.165537650467662e-15, -2.0295037707602994e-14,
              2.337502335716104e-14, -6.85770425950888e-14, -1.6960500322174485e-14,
              1.1779994961757748e-14, -7.28554176367769e-14]
-    out = legacy.form_factors("w", s=S, t=T, tolerance=1e-13)
+    out = old_card.form_factors("w", s=S, t=T, tolerance=1e-13)
+    assert set(out) == {"values", "relative_errors", "failures", "tolerance"}
     values = out["values"]
     assert values.shape == (1, 4) and values.dtype == np.complex128
     reference = np.array(old_w[:4]) + 1j * np.array(old_w[4:])
-    assert np.max(np.abs(values[0] - reference)) < 1e-12 * np.max(np.abs(old_w))
+    # At the card's masses: within the old code's shift of the mass ratio.
+    deviation = np.max(np.abs(values[0] - reference)) / np.max(np.abs(old_w))
+    print(f"W form factors: largest deviation {deviation:.2e} of the largest")
+    assert 1e-10 < deviation < GRID_RATIO_SHIFT
     assert out["relative_errors"][0] <= 1e-13
-    # Legacy mode snaps the mass ratio on purpose: the estimate refers to the snapped
-    # point, and the shift to the requested masses is reported apart.
-    assert legacy.snap_convention == "keep_st"
-    assert 1e-10 < out["snapping_shifts"][0] < 1e-4
-    heft = legacy.form_factors("heft", s=[S, 4e5], t=[T, -1e5])
-    assert heft["snapping_shifts"].tolist() == [0.0, 0.0]
+    heft = old_card.form_factors("heft", s=[S, 4e5], t=[T, -1e5])
+    assert heft["relative_errors"].tolist() == [0.0, 0.0]
     assert heft["values"].shape == (2, 4)
     assert relative(heft["values"][0, 0].real, -4.0 / T) < 1e-15
 
@@ -150,28 +156,28 @@ def test_batch_shapes_and_alpha_s(default):
     assert list(single) == ["heft2"]
 
 
-def test_helicity_sums(legacy):
+def test_helicity_sums(old_card):
     momenta = pp_hj.check_momenta()[None]
     terms = ["heft2", "top2", "top_heft", "ew2", "ew_heft"]
-    summed = legacy.evaluate(momenta, terms=terms)
+    summed = old_card.evaluate(momenta, terms=terms)
     sums = {term: 0.0 for term in terms}
     for index in range(8):
-        values = legacy.evaluate(momenta, terms=terms, helicity=index)
+        values = old_card.evaluate(momenta, terms=terms, helicity=index)
         for term in terms:
             sums[term] += values[term][0]
     for term in terms:
         assert relative(sums[term], summed[term][0]) < 1e-12, term
     # Tuple and pattern spellings of one configuration.
-    by_index = legacy.evaluate(momenta, terms=["heft2"], helicity=5)["heft2"]
-    assert by_index == legacy.evaluate(momenta, terms=["heft2"], helicity=(1, -1, 1))["heft2"]
-    assert by_index == legacy.evaluate(momenta, terms=["heft2"], helicity="+-+")["heft2"]
+    by_index = old_card.evaluate(momenta, terms=["heft2"], helicity=5)["heft2"]
+    assert by_index == old_card.evaluate(momenta, terms=["heft2"], helicity=(1, -1, 1))["heft2"]
+    assert by_index == old_card.evaluate(momenta, terms=["heft2"], helicity="+-+")["heft2"]
     # Complex amplitudes: (24/256) |A|^2 per configuration.
-    amplitudes = legacy.helicity_amplitudes(["heft", "top"], momenta)
+    amplitudes = old_card.helicity_amplitudes(["heft", "top"], momenta)
     assert amplitudes.shape == (1, 8) and amplitudes.dtype == np.complex128
-    coherent = legacy.evaluate(momenta, terms=["|HEFT+top|^2"])["|HEFT+top|^2"][0]
+    coherent = old_card.evaluate(momenta, terms=["|HEFT+top|^2"])["|HEFT+top|^2"][0]
     assert relative(24.0 / 256.0 * np.sum(np.abs(amplitudes[0]) ** 2), coherent) < 1e-12
     for index in range(8):
-        value = legacy.evaluate(momenta, terms=["heft_top2"], helicity=index)["heft_top2"][0]
+        value = old_card.evaluate(momenta, terms=["heft_top2"], helicity=index)["heft_top2"][0]
         assert abs(24.0 / 256.0 * abs(amplitudes[0, index]) ** 2 - value) <= 1e-12 * coherent
 
 
@@ -206,10 +212,6 @@ def test_errors(default):
         pp_hj.Calculator(threads=0)
     with pytest.raises(ValueError):
         pp_hj.Calculator(precision_target=-1.0)
-    with pytest.raises(ValueError):
-        pp_hj.Calculator(snap_convention="other")
-    assert pp_hj.Calculator(default.parameters, snap_convention="exact").snap_convention == "exact"
-    assert default.snap_convention == "exact"
     # The deterministic work budget of the electroweak points.
     with pytest.raises(ValueError, match="work budget"):
         pp_hj.Calculator(default.parameters, work_budget=0)
@@ -273,7 +275,7 @@ def test_threads_give_identical_numbers(default):
 UNLICENSED_CHILD = r"""
 import json, numpy as np, pp_hj
 status = pp_hj.licence_status()
-calc = pp_hj.Calculator(legacy=True, threads=4, precision_target=1e-10)
+calc = pp_hj.Calculator(pp_hj.Parameters(aewm1="132.2319"), threads=4, precision_target=1e-10)
 rng = np.random.default_rng(5)
 s = np.exp(rng.uniform(np.log(150.0**2), np.log(3000.0**2), 1000))
 c = rng.uniform(-0.9, 0.9, 1000)
@@ -311,8 +313,8 @@ def test_threads_without_a_licence_fall_back_to_one_electroweak_thread():
     assert unlicensed["max_threads"] == 1
     assert unlicensed["threads"] == 4 and unlicensed["ew_threads"] == 1
     assert any("not licensed" in w for w in unlicensed["warnings"])
-    assert relative(unlicensed["ew2"], EW2) < 1e-10
-    assert relative(unlicensed["ew_heft"], EW_HEFT) < 1e-10
+    assert relative(unlicensed["ew2"], EW2) < GRID_RATIO_SHIFT
+    assert relative(unlicensed["ew_heft"], EW_HEFT) < GRID_RATIO_SHIFT
 
 
 def test_threads_with_a_licence():
@@ -323,7 +325,7 @@ def test_threads_with_a_licence():
     licensed = child_result(run_python(UNLICENSED_CHILD, dict(os.environ)))
     assert licensed["licensed"] and licensed["ew_threads"] == 4
     assert licensed["warnings"] == []
-    assert relative(licensed["ew2"], EW2) < 1e-10
+    assert relative(licensed["ew2"], EW2) < GRID_RATIO_SHIFT
 
 
 def test_bank_management(tmp_path):

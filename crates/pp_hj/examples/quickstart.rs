@@ -1,6 +1,6 @@
-//! Quick start: the check_sa matrix elements of the old plugin, a batch from momenta with
-//! a per-point strong coupling, error estimates, one helicity configuration and the
-//! complex helicity amplitudes.
+//! Quick start: the check_sa matrix elements of the old plugin (with the `aEWM1` of its
+//! parameter card), a batch from momenta with a per-point strong coupling, error
+//! estimates, one helicity configuration and the complex helicity amplitudes.
 //!
 //! ```text
 //! cargo run --release -p pp_hj --example quickstart
@@ -9,14 +9,20 @@
 use pp_hj::calculator::madgraph::check_point;
 use pp_hj::calculator::{Calculator, NamedTerm};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
+use pp_hj::params::{SmInputs, decimal};
 use pp_hj::tensor::HelicityConfiguration;
 use pp_hj::{Contribution, Result};
 
 fn main() -> Result<()> {
-    // The old plugin's parameter card reproduces the old numbers; Calculator::new() uses
-    // the pp_hj defaults (MW = 80.385 exactly).
+    // The old plugin's parameter card truncates aEWM1 to 132.2319 (MW = 80.38499404477372);
+    // Calculator::new() uses the pp_hj defaults (MW = 80.385 exactly). The electroweak
+    // amplitudes are evaluated at these masses.
+    let old_card = SmInputs {
+        aewm1: decimal("132.2319")?,
+        ..SmInputs::pp_hj_default()
+    };
     let calculator = Calculator::builder()
-        .legacy_param_card()
+        .inputs(old_card)
         .precision_target(1e-10)
         .build()?;
 

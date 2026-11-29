@@ -537,8 +537,9 @@ mod tests {
             )
             .is_err()
         );
-        // The legacy card (MW = 80.384994) is inside the tolerance.
-        let legacy = Parameters::legacy_param_card();
-        assert!(ew_heft_born(&legacy, legacy.mh(), EwBosons::Both, EwLoops::Both).is_ok());
+        // The old plugin's param_card (aEWM1 = 132.2319, MW = 80.384994) is inside the
+        // tolerance.
+        let old_card = with(&|i| i.aewm1 = decimal("132.2319").unwrap());
+        assert!(ew_heft_born(&old_card, old_card.mh(), EwBosons::Both, EwLoops::Both).is_ok());
     }
 }

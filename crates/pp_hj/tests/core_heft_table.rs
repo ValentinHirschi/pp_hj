@@ -16,8 +16,9 @@ use pp_hj::kinematics::{Mandelstam, MomentumBatch, PhaseSpacePoint};
 use pp_hj::matrix_element::{
     AlphaS, HelicitySelection, MatrixElement, Term, product_from_gram, tensor_coefficients,
 };
-use pp_hj::params::Parameters;
 use pp_hj::{Contribution, heft};
+
+mod old_code;
 
 struct Table {
     momenta: MomentumBatch<f64>,
@@ -76,7 +77,7 @@ fn maximum(values: impl Iterator<Item = f64>) -> f64 {
 #[test]
 fn heft_table_of_the_old_plugin() {
     let table = load();
-    let parameters = Parameters::legacy_param_card();
+    let parameters = old_code::parameters();
     let mh2 = parameters.mh2();
     let engine = MatrixElement::new(parameters.clone());
 
@@ -192,10 +193,11 @@ fn heft_table_of_the_old_plugin() {
     // literal F4, Gram matrix) deviates by its rounding in the same places.
     let old_route: Vec<f64> = (0..points.len())
         .map(|index| {
-            let k = Mandelstam::from_invariants(&table.momenta.get(index).legacy_invariants(&mh2));
+            let k =
+                Mandelstam::from_invariants(&old_code::invariants(&table.momenta.get(index), mh2));
             let prefactor =
                 parameters.prefactor_with_alpha_s(Contribution::Heft, table.alpha_s[index]);
-            let c = tensor_coefficients(&prefactor, &heft::form_factors_legacy(&k.invariants()));
+            let c = tensor_coefficients(&prefactor, &heft::form_factors_from_s_t(&k.invariants()));
             (product_from_gram(&c, &c, &k) / table.old[index] - 1.0).abs()
         })
         .collect();

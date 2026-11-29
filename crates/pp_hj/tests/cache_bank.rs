@@ -1,12 +1,12 @@
 //! Tests of the point bank: on-disk format, integrity, nearest search, concurrency,
 //! merging, thinning, the JSON seed bundle and the bank shipped in `data/cache`.
 //!
-//! The tests marked `#[ignore]` need the banks converted from the complete grid of the
-//! old implementation, which are too large to ship. Create them with
-//! `pp_hj_cache convert-legacy` (see `docs/cache-format.md`) and run
+//! The tests marked `#[ignore]` need the full grid (the banks converted from the complete
+//! grid of the old implementation), which is too large to ship. Download it (README) or
+//! create it with `pp_hj_cache convert-grid` (see `docs/cache-format.md`) and run
 //!
 //! ```text
-//! PPHJ_LEGACY_BANKS=/directory/with/legacy_planar.pphj/and/legacy_nonplanar.pphj \
+//! PPHJ_FULL_GRID=/directory/with/planar-full.pphj/and/nonplanar-full.pphj \
 //!     cargo test --release -p pp_hj --test cache_bank -- --ignored
 //! ```
 
@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pp_hj::Error;
-use pp_hj::cache::legacy::{legacy_b_w, legacy_b_z, physical_root_sheets};
+use pp_hj::cache::grid::{grid_b_w, grid_b_z, physical_root_sheets};
 use pp_hj::cache::thin::{self, CrossingGroup, ThinOptions};
 use pp_hj::cache::{
     Chamber, FAMILIES, InsertOutcome, PointBank, Query, Ranking, RecordInfo, SourceQuery,
@@ -146,9 +146,9 @@ fn synthetic_groups(seed: u64, count: usize) -> Vec<CrossingGroup> {
     (0..count)
         .map(|index| {
             let b = if index % 2 == 0 {
-                legacy_b_w()
+                grid_b_w()
             } else {
-                legacy_b_z()
+                grid_b_z()
             };
             physical_point(&mut rng, &b)
         })
@@ -286,9 +286,9 @@ fn search_targets(infos: &[RecordInfo], seed: u64, count: usize) -> Vec<[Rationa
             }
             _ => {
                 let b = if rng.below(2) == 0 {
-                    legacy_b_w()
+                    grid_b_w()
                 } else {
-                    legacy_b_z()
+                    grid_b_z()
                 };
                 let group = physical_point(&mut rng, &b);
                 group.crossings()[rng.below(4)].clone()
@@ -397,7 +397,7 @@ fn fingerprints_are_those_of_the_pinned_rustflow_systems() {
 
 #[test]
 fn chambers_follow_the_signs_of_the_invariants() {
-    let b = legacy_b_w();
+    let b = grid_b_w();
     let group = CrossingGroup {
         b: b.clone(),
         s: exact(50.0),
@@ -565,7 +565,7 @@ fn save_and_load_round_trip_is_bit_exact_and_deterministic() {
 #[test]
 fn invalid_records_are_refused() {
     let bank = PointBank::new();
-    let point = [exact(30.0), exact(-10.0), legacy_b_w()];
+    let point = [exact(30.0), exact(-10.0), grid_b_w()];
     let good = synthetic_record(Family::Planar, point.clone(), 1, 15);
     let mut short = good.clone();
     short.coefficients[2].pop();
@@ -612,7 +612,7 @@ fn invalid_records_are_refused() {
 
 #[test]
 fn the_more_accurate_record_wins_in_every_order() {
-    let point = [exact(30.0), exact(-10.0), legacy_b_w()];
+    let point = [exact(30.0), exact(-10.0), grid_b_w()];
     let coarse = synthetic_record(Family::Planar, point.clone(), 5, 12);
     let fine = synthetic_record(Family::Planar, point.clone(), 6, 20);
     let mut finer_errors = fine.clone();
@@ -965,7 +965,7 @@ fn nearest_equals_exhaustive_exact_search() {
         let found = bank.nearest_info(Family::Planar, &target, &same_boson);
         assert!(found.iter().all(|(_, info)| info.point[2] == target[2]));
         let any = bank.nearest_info(Family::Planar, &target, &Query::nearest(6));
-        if target[2] == legacy_b_w() || target[2] == legacy_b_z() {
+        if target[2] == grid_b_w() || target[2] == grid_b_z() {
             assert_eq!(found.len(), 6);
             assert!(found[0].0 >= any[0].0);
         } else {
@@ -1043,9 +1043,9 @@ fn concurrent_inserts_and_queries() {
         (0..3000)
             .map(|index| {
                 let b = if index % 2 == 0 {
-                    legacy_b_w()
+                    grid_b_w()
                 } else {
-                    legacy_b_z()
+                    grid_b_z()
                 };
                 let group = physical_point(&mut rng, &b);
                 (FAMILIES[index % 2], group.crossings()[rng.below(4)].clone())
@@ -1104,7 +1104,7 @@ fn thinning_keeps_complete_crossing_groups_and_every_cell() {
     insert_groups(&bank, &groups, &FAMILIES, 4000);
     // An incomplete group (one non-planar crossing missing) and a Euclidean point.
     let mut rng = Rng(1234);
-    let incomplete = physical_point(&mut rng, &legacy_b_w());
+    let incomplete = physical_point(&mut rng, &grid_b_w());
     for (crossing, point) in incomplete.crossings().into_iter().enumerate() {
         bank.insert_record(&synthetic_record(Family::Planar, point.clone(), 1, 15))
             .unwrap();
@@ -1328,7 +1328,7 @@ fn seed_bundle_round_trips_through_a_bank() {
     let plain = scratch.file("plain.json");
     let synthetic = synthetic_record(
         Family::Planar,
-        [exact(30.0), exact(-10.0), legacy_b_z()],
+        [exact(30.0), exact(-10.0), grid_b_z()],
         1,
         15,
     );
@@ -1389,7 +1389,7 @@ fn rounding_to_the_error_shrinks_records_without_breaking_their_claims() {
     // A record without error estimates is left alone.
     let mut exact = synthetic_record(
         Family::Planar,
-        [exact(30.0), exact(-10.0), legacy_b_w()],
+        [exact(30.0), exact(-10.0), grid_b_w()],
         3,
         15,
     );
@@ -1451,7 +1451,7 @@ fn shipped_bank_is_intact_and_usable() {
     // Both bosons populate the three physical chambers of the planar family and all five
     // of the non-planar family.
     for (family, chambers) in [(Family::Planar, 3), (Family::Nonplanar, 5)] {
-        for b in [legacy_b_w(), legacy_b_z()] {
+        for b in [grid_b_w(), grid_b_z()] {
             let populated = bank
                 .stats(family)
                 .by_b_and_chamber
@@ -1463,7 +1463,7 @@ fn shipped_bank_is_intact_and_usable() {
         assert_eq!(bank.len(family), 4 * arranged.complete.len() + 1);
     }
     // The default mass ratios of the grid make the shipped bank apply directly.
-    let target = [exact(40.0), exact(-12.5), legacy_b_w()];
+    let target = [exact(40.0), exact(-12.5), grid_b_w()];
     for family in FAMILIES {
         let nearest = bank.nearest(family, &target, 2).unwrap();
         assert_eq!(nearest.len(), 2);
@@ -1471,14 +1471,16 @@ fn shipped_bank_is_intact_and_usable() {
     }
 }
 
-fn legacy_banks() -> PointBank {
-    let directory = std::env::var_os("PPHJ_LEGACY_BANKS")
+fn full_grid() -> PointBank {
+    let directory = std::env::var_os("PPHJ_FULL_GRID")
         .map(PathBuf::from)
-        .expect("set PPHJ_LEGACY_BANKS to the directory holding legacy_planar.pphj and legacy_nonplanar.pphj");
+        .expect(
+            "set PPHJ_FULL_GRID to the directory holding planar-full.pphj and nonplanar-full.pphj",
+        );
     let bank = PointBank::new();
     for family in FAMILIES {
         bank.load_family(
-            directory.join(format!("legacy_{}.pphj", family_name(family))),
+            directory.join(format!("{}-full.pphj", family_name(family))),
             family,
         )
         .unwrap();
@@ -1487,9 +1489,9 @@ fn legacy_banks() -> PointBank {
 }
 
 #[test]
-#[ignore = "needs the converted legacy banks; set PPHJ_LEGACY_BANKS"]
-fn nearest_equals_exhaustive_exact_search_on_the_legacy_banks() {
-    let bank = legacy_banks();
+#[ignore = "needs the full grid; set PPHJ_FULL_GRID"]
+fn nearest_equals_exhaustive_exact_search_on_the_full_grid() {
+    let bank = full_grid();
     for (family, seed) in [(Family::Planar, 707), (Family::Nonplanar, 808)] {
         assert!(bank.len(family) > 32_000);
         assert_search_matches_brute_force(&bank, family, seed, 1000);
@@ -1497,9 +1499,9 @@ fn nearest_equals_exhaustive_exact_search_on_the_legacy_banks() {
 }
 
 #[test]
-#[ignore = "needs the converted legacy banks; set PPHJ_LEGACY_BANKS"]
-fn shipped_bank_covers_every_chamber_of_the_legacy_grid() {
-    let full = legacy_banks();
+#[ignore = "needs the full grid; set PPHJ_FULL_GRID"]
+fn shipped_bank_covers_every_chamber_of_the_full_grid() {
+    let full = full_grid();
     let shipped = PointBank::new();
     shipped.load_dir(repository("data/cache")).unwrap();
     let coverage = workers().install(|| thin::coverage(&full, &shipped));
@@ -1511,7 +1513,7 @@ fn shipped_bank_covers_every_chamber_of_the_legacy_grid() {
             assert_eq!(chamber.distance.count, chamber.records);
         }
     }
-    // Every legacy group is within this distance in (ln|t|, ln|u|) of a shipped group of
+    // Every group of the grid is within this distance in (ln|t|, ln|u|) of a shipped group of
     // its cell; the value is the covering radius reported in data/cache/MANIFEST.json.
     let manifest: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(repository("data/cache/MANIFEST.json")).unwrap(),
@@ -1524,14 +1526,14 @@ fn shipped_bank_covers_every_chamber_of_the_legacy_grid() {
         coverage.log_distance.max
     );
     assert!(documented < 3.0);
-    // Shipped records that came from the legacy grid are identical to the full bank's.
+    // Shipped records that came from the grid are identical to the full grid's.
     for family in FAMILIES {
         for info in shipped.infos(family) {
             if info.verified_digits == 24 {
                 let full_record = full
                     .record(&info)
                     .unwrap()
-                    .expect("shipped legacy record is in the full bank");
+                    .expect("a shipped grid record is in the full grid");
                 let shipped_record = shipped.record(&info).unwrap().unwrap();
                 assert!(records_identical(&full_record, &shipped_record));
             }

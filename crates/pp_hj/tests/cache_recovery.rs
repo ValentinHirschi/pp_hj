@@ -17,7 +17,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pp_hj::Error;
-use pp_hj::cache::legacy::{legacy_b_w, legacy_b_z, physical_root_sheets};
+use pp_hj::cache::grid::{grid_b_w, grid_b_z, physical_root_sheets};
 use pp_hj::cache::manifest::{self, DownloadManifest};
 use pp_hj::cache::thin::CrossingGroup;
 use pp_hj::cache::{Chamber, FAMILIES, PointBank, Query, SourceQuery, records_identical};
@@ -166,9 +166,9 @@ fn groups(seed: u64, count: usize) -> Vec<CrossingGroup> {
     (0..count)
         .map(|index| {
             let b = if index % 2 == 0 {
-                legacy_b_w()
+                grid_b_w()
             } else {
-                legacy_b_z()
+                grid_b_z()
             };
             physical_point(&mut rng, &b)
         })
@@ -638,7 +638,7 @@ fn stale_temporaries_are_removed() {
 /// write outside its output directory.
 #[test]
 fn manifest_names_must_be_plain_file_names() {
-    for name in ["legacy_planar.pphj", "a.pphj.gz", "x..y"] {
+    for name in ["planar-full.pphj", "a.pphj.gz", "x..y"] {
         manifest::check_entry_name(name).unwrap();
     }
     for name in [

@@ -51,7 +51,8 @@ class Parameters:
     ``Parameters()`` gives the pp_hj defaults (aEWM1 = 132.2319487142026, so that
     MW = 80.385 exactly; Gf = 1.16639e-5, MZ = 91.1876, MH = 125.09, MT = ymt = 173,
     alpha_s = 0.118). Keywords override single inputs (floats or decimal strings, which
-    are kept exactly); ``base="legacy"`` starts from the old plugin's param_card.
+    are kept exactly), e.g. ``Parameters(aewm1="132.2319")`` for the aEWM1 of the old
+    plugin's param_card; ``Parameters.from_param_card`` reads a whole card.
     Deriving them uses Symbolica (without a licence: LicenceError on a thread that does
     not own it); a derived object can be passed to any thread.
     """
@@ -66,14 +67,7 @@ class Parameters:
         mt: _Number | None = None,
         ymt: _Number | None = None,
         alpha_s: _Number | None = None,
-        base: Literal["default", "legacy"] = "default",
     ) -> None: ...
-    @staticmethod
-    def legacy_param_card() -> Parameters:
-        """The old plugin's param_card.dat (aEWM1 = 132.2319, MW = 80.38499404477372).
-
-        Raises LicenceError like ``Parameters()`` on a thread that may not use Symbolica.
-        """
     @staticmethod
     def from_param_card(path: _Path) -> Parameters:
         """Read a MadGraph param_card.dat; inputs it lacks keep the pp_hj defaults."""
@@ -112,7 +106,6 @@ class _Detailed(TypedDict):
 class _FormFactors(TypedDict):
     values: _ComplexArray
     relative_errors: _FloatArray
-    snapping_shifts: _FloatArray
     failures: list[str | None]
     tolerance: float
 
@@ -121,17 +114,11 @@ class Calculator:
     the point bank, the precision target and the threads.
 
     The electroweak engine (about 7 s to build once per process) and the point bank are
-    created on the first evaluation that needs an electroweak amplitude. ``legacy=True``
-    uses the old plugin's param_card and the old convention for snapping the electroweak
-    mass ratios (reproduces the old numbers). ``banks`` are searched before
-    ``$PP_HJ_CACHE_DIR`` and the shipped bank (``default_banks=False``: only ``banks``).
-    ``grow_bank=True`` lets the electroweak engine add its results to the bank (see
-    ``save_grown`` and ``append_grown``). ``snap_convention``: ``"exact"`` (the default:
-    the requested masses), ``"keep_tu"`` or ``"keep_st"`` (the old code's, used by
-    ``legacy=True``). A snapping convention is a deliberate choice to evaluate at the
-    snapped mass ratio: that point is the target of the error estimates (so legacy mode
-    meets tight precision targets and reproduces the old numbers), and the shift to the
-    requested masses is reported by ``form_factors`` as ``snapping_shifts``.
+    created on the first evaluation that needs an electroweak amplitude. Electroweak
+    amplitudes are evaluated at the exact masses of the parameters. ``banks`` are searched
+    before ``$PP_HJ_CACHE_DIR`` and the shipped bank (``default_banks=False``: only
+    ``banks``). ``grow_bank=True`` lets the electroweak engine add its results to the bank
+    (see ``save_grown`` and ``append_grown``).
     ``work_budget``: the deterministic work budget of every electroweak point in
     kernel-chart units (about 10 ms of one core each; None: the engine's default, 15000).
     It is counted from what the transports do, not from time, so results do not depend on
@@ -152,14 +139,12 @@ class Calculator:
         self,
         parameters: Parameters | None = None,
         *,
-        legacy: bool = False,
         precision_target: float = 1e-5,
         threads: int = 1,
         banks: Sequence[_Path] | None = None,
         default_banks: bool = True,
         grow_bank: bool = False,
         momentum_tolerance: float = 1e-6,
-        snap_convention: Literal["exact", "keep_tu", "keep_st"] | None = None,
         work_budget: int | None = None,
     ) -> None: ...
     def evaluate(
@@ -201,11 +186,7 @@ class Calculator:
         tolerance: float | None = None,
     ) -> _FormFactors:
         """Form factors F1..F4 (complex, shape (n, 4)) in the old scripts' normalisation,
-        with the relative error of the amplitude in the helicity-summed Gram norm.
-
-        ``snapping_shifts``: with a snapping convention, a bound on the relative change of
-        the amplitude between the snapped point (the target of ``relative_errors``) and
-        the requested masses, for information; 0 without snapping, NaN at failures."""
+        with the relative error of the amplitude in the helicity-summed Gram norm."""
     def helicity_amplitudes(
         self,
         contributions: _Contribution | Sequence[_Contribution],
@@ -267,9 +248,6 @@ class Calculator:
         """Threads of the electroweak engine (1 without a Symbolica licence)."""
     @property
     def licensed(self) -> bool: ...
-    @property
-    def snap_convention(self) -> Literal["exact", "keep_tu", "keep_st"]:
-        """The electroweak snapping convention."""
     @property
     def work_budget(self) -> int:
         """The deterministic work budget of every electroweak point (kernel-chart units)."""

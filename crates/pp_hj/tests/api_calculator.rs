@@ -2,24 +2,32 @@
 //! elements, the g g > H pieces, form factors, per-helicity sums, complex helicity
 //! amplitudes, laziness of the electroweak engine, bank growth and error paths.
 //!
+//! The calculator evaluates at the masses of its parameters (here the old code's
+//! parameter card, [`old_code::card`]). The old code evaluated the electroweak amplitudes
+//! at its grid's mass ratio instead, which moves them by about `1e-7`; the old numbers
+//! are reproduced to `1e-12` by the calculator's evaluator with the electroweak
+//! contributions at those points ([`old_code::GridPointProvider`]).
+//!
 //! The tests pass with and without `SYMBOLICA_LICENSE`: without a licence only one
 //! thread may use Symbolica, so every test body then runs on one shared thread
 //! ([`symbolic`]) while libtest's threads wait for it.
 
-use std::sync::OnceLock;
 use std::sync::mpsc;
+use std::sync::{Arc, OnceLock};
 
 use pp_hj::calculator::madgraph::check_point;
 use pp_hj::calculator::{Calculator, GgHOptions, GgHPiece, NamedTerm, Points, licence_status};
 use pp_hj::ggh::{EpsOrder, EwBosons, EwLoops};
-use pp_hj::matrix_element::{AlphaS, HelicitySelection};
+use pp_hj::matrix_element::{AlphaS, HelicitySelection, MatrixElement};
 use pp_hj::tensor::HelicityConfiguration;
 use pp_hj::{Contribution, Error};
+
+mod old_code;
 
 const S: f64 = 1.0e6;
 const T: f64 = -2.957_458_221_065_934_05e5;
 
-/// The old code's check_sa numbers (legacy card).
+/// The old code's check_sa numbers (its parameter card).
 const TOP2: f64 = 1.1756452683972119e-3;
 const EW2: f64 = 5.8687340870758073e-8;
 const EW_HEFT: f64 = 2.1698252286841051e-5;
@@ -96,17 +104,61 @@ fn symbolic<R: Send + 'static>(body: impl FnOnce() -> R + Send + 'static) -> R {
     }
 }
 
-/// One legacy calculator per test binary (the electroweak engine is built once).
-fn legacy() -> &'static Calculator {
+/// Largest relative change of an electroweak quantity at check_sa between the old code's
+/// point (its grid's mass ratio) and the card's masses: the shift of the mass ratio is
+/// `1.6e-7` relative; the amplitudes move by `8.6e-8` (W) and `1.3e-9` (Z).
+const GRID_RATIO_SHIFT: f64 = 1e-6;
+
+/// One calculator with the old code's parameter card per test binary (the electroweak
+/// engine is built once).
+fn old_card() -> &'static Calculator {
     static CALCULATOR: OnceLock<Calculator> = OnceLock::new();
     CALCULATOR.get_or_init(|| {
         Calculator::builder()
-            .legacy_param_card()
+            .inputs(old_code::card())
             .precision_target(1e-12)
             .threads(4)
             .build()
             .unwrap()
     })
+}
+
+/// The calculator's evaluator with `EwW` and `EwZ` evaluated by its engine at the points
+/// the old code evaluated ([`old_code::GridPointProvider`]).
+fn at_old_points(calculator: &Calculator) -> MatrixElement {
+    let engine = calculator.ew_provider().unwrap().engine().clone();
+    let provider = Arc::new(old_code::GridPointProvider::new(
+        engine,
+        calculator.parameters(),
+    ));
+    calculator
+        .matrix_element()
+        .clone()
+        .with_provider(Contribution::EwW, provider.clone())
+        .with_provider(Contribution::EwZ, provider)
+}
+
+/// Named quantities through an evaluator: each the sum of its terms, at the first point.
+fn named_values(evaluator: &MatrixElement, quantities: &[NamedTerm], points: &Points) -> Vec<f64> {
+    let Points::Invariants(batch) = points else {
+        panic!("invariants expected");
+    };
+    quantities
+        .iter()
+        .map(|quantity| {
+            evaluator
+                .evaluate(
+                    quantity.terms(),
+                    batch,
+                    AlphaS::Reference,
+                    HelicitySelection::Summed,
+                )
+                .unwrap()
+                .iter()
+                .map(|values| values[0])
+                .sum()
+        })
+        .collect()
 }
 
 fn terms(names: &[&str]) -> Vec<NamedTerm> {
@@ -116,13 +168,15 @@ fn terms(names: &[&str]) -> Vec<NamedTerm> {
 #[test]
 fn check_sa_matrix_elements_through_the_facade() {
     symbolic(|| {
-        let calculator = legacy();
+        let calculator = old_card();
         let quantities = terms(&[
             "GGGHQCD^2==2",
             "GGGHEW^2==2",
             "GGGHEW^2==1 GGGHEFT^2==1",
             "GGGHEFT^2==2",
         ]);
+        // Electroweak quantities move by the old code's shift of the mass ratio.
+        let allowed = [1e-12, GRID_RATIO_SHIFT, GRID_RATIO_SHIFT, 1e-12];
         let points = calculator.invariants(vec![S], vec![T]).unwrap();
         let evaluation = calculator
             .evaluate_detailed(
@@ -142,7 +196,7 @@ fn check_sa_matrix_elements_through_the_facade() {
                 evaluation.relative_errors[q][0]
             );
             assert!(
-                relative(value, *reference) < 1e-12,
+                relative(value, *reference) < allowed[q],
                 "{}",
                 evaluation.names[q]
             );
@@ -154,6 +208,20 @@ fn check_sa_matrix_elements_through_the_facade() {
             evaluation.names,
             ["|top|^2", "|EW|^2", "2Re(EW HEFT*)", "|HEFT|^2"]
         );
+        // At the old code's electroweak points the old numbers are reproduced.
+        let reproduced = named_values(&at_old_points(calculator), &quantities, &points);
+        for (q, reference) in references.iter().enumerate() {
+            println!(
+                "{:<16} at the old code's point: deviation {:.2e}",
+                evaluation.names[q],
+                relative(reproduced[q], *reference)
+            );
+            assert!(
+                relative(reproduced[q], *reference) < 1e-12,
+                "{}",
+                evaluation.names[q]
+            );
+        }
         // The values API gives the same numbers.
         let values = calculator
             .evaluate(
@@ -164,7 +232,7 @@ fn check_sa_matrix_elements_through_the_facade() {
             )
             .unwrap();
         for q in 0..4 {
-            assert!(relative(values[q][0], references[q]) < 1e-12);
+            assert!(relative(values[q][0], evaluation.values[q][0]) < 1e-14);
         }
         // MadGraph's check momenta (RAMBO, reproduced exactly) through the momentum path.
         let point = check_point(calculator.parameters().mh());
@@ -179,11 +247,14 @@ fn check_sa_matrix_elements_through_the_facade() {
             .unwrap();
         for q in 0..4 {
             println!(
-                "from momenta: {:<16} deviation {:.2e}",
+                "from momenta: {:<16} deviation {:.2e} from the old value, {:.2e} from the \
+                 invariants",
                 quantities[q].name(),
-                relative(from_momenta[q][0], references[q])
+                relative(from_momenta[q][0], references[q]),
+                relative(from_momenta[q][0], evaluation.values[q][0])
             );
-            assert!(relative(from_momenta[q][0], references[q]) < 1e-12);
+            assert!(relative(from_momenta[q][0], references[q]) < allowed[q]);
+            assert!(relative(from_momenta[q][0], evaluation.values[q][0]) < 1e-12);
         }
     });
 }
@@ -191,7 +262,7 @@ fn check_sa_matrix_elements_through_the_facade() {
 #[test]
 fn every_named_quantity_is_consistent() {
     symbolic(|| {
-        let calculator = legacy();
+        let calculator = old_card();
         let points = calculator.invariants(vec![S], vec![T]).unwrap();
         let standard = NamedTerm::standard();
         let values = calculator
@@ -234,11 +305,24 @@ fn every_named_quantity_is_consistent() {
             + get("2Re(EW HEFT*)")
             + get("2Re(EW top*)");
         assert!(close(all, get("|HEFT+top+EW|^2")));
-        // W-only and Z-only pieces of the old reference recomputation (core report).
-        assert!(relative(get("|W|^2"), 2.4205099393038633e-8) < 1e-12);
-        assert!(relative(get("|Z|^2"), 7.513705330459984e-9) < 1e-12);
-        assert!(relative(get("2Re(W HEFT*)"), 1.3928299283588819e-5) < 1e-12);
-        assert!(relative(get("2Re(Z HEFT*)"), 7.769953003252213e-6) < 1e-12);
+        // W-only and Z-only pieces of the old reference recomputation (core report): at
+        // the card's masses within the old code's shift of the mass ratio, at its points
+        // to 1e-12.
+        let pieces = [
+            ("|W|^2", 2.4205099393038633e-8),
+            ("|Z|^2", 7.513705330459984e-9),
+            ("2Re(W HEFT*)", 1.3928299283588819e-5),
+            ("2Re(Z HEFT*)", 7.769953003252213e-6),
+        ];
+        let reproduced = named_values(
+            &at_old_points(calculator),
+            &terms(&pieces.map(|(name, _)| name)),
+            &points,
+        );
+        for ((name, reference), at_old) in pieces.into_iter().zip(reproduced) {
+            assert!(relative(get(name), reference) < GRID_RATIO_SHIFT, "{name}");
+            assert!(relative(at_old, reference) < 1e-12, "{name}");
+        }
         // A sum of names is evaluated as the sum.
         let sum = calculator
             .evaluate(
@@ -255,7 +339,7 @@ fn every_named_quantity_is_consistent() {
 #[test]
 fn gg_to_h_pieces_through_the_facade() {
     symbolic(|| {
-        let calculator = legacy();
+        let calculator = old_card();
         let options = GgHOptions::default();
         let cases = [
             (
@@ -345,20 +429,12 @@ fn gg_to_h_pieces_through_the_facade() {
 #[test]
 fn form_factors_reproduce_the_old_scripts() {
     symbolic(|| {
-        let calculator = legacy();
+        let calculator = old_card();
         let points = calculator.invariants(vec![S], vec![T]).unwrap();
-        for (contribution, reference) in [
-            (Contribution::EwW, FF_W),
-            (Contribution::EwZ, FF_Z),
-            (Contribution::TopLoop, FF_TOP),
-        ] {
-            let evaluation = calculator
-                .form_factors(contribution, &points, Some(1e-13))
-                .unwrap();
-            assert!(evaluation.failures[0].is_none());
-            let values = evaluation.values[0];
+        let worst_of = |values: &[symbolica::domains::float::Complex<f64>; 4],
+                        reference: &[f64; 8]| {
             let scale = reference.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
-            let worst = (0..4)
+            (0..4)
                 .flat_map(|i| {
                     [
                         (values[i].re - reference[i]).abs(),
@@ -366,45 +442,55 @@ fn form_factors_reproduce_the_old_scripts() {
                     ]
                 })
                 .fold(0.0_f64, f64::max)
-                / scale;
+                / scale
+        };
+        let engine = calculator.ew_provider().unwrap().engine().clone();
+        let parameters = calculator.parameters();
+        for (contribution, reference) in [
+            (Contribution::EwW, FF_W),
+            (Contribution::EwZ, FF_Z),
+            (Contribution::TopLoop, FF_TOP),
+        ] {
+            // At the card's masses.
+            let evaluation = calculator
+                .form_factors(contribution, &points, Some(1e-13))
+                .unwrap();
+            assert!(evaluation.failures[0].is_none());
+            let worst = worst_of(&evaluation.values[0], &reference);
             println!(
                 "{contribution:?}: largest deviation {worst:.2e} of the largest form factor, \
-                 estimate {:.2e}, snapping shift {:.2e}",
-                evaluation.relative_errors[0], evaluation.snapping_shifts[0]
+                 estimate {:.2e}",
+                evaluation.relative_errors[0]
             );
-            assert!(worst < 1e-12, "{contribution:?}");
-            // Legacy mode snaps the mass ratio on purpose: the estimate refers to the
-            // snapped point and meets the tolerance; the shift to the requested masses is
-            // reported apart.
             assert!(evaluation.relative_errors[0] <= 1e-13);
             if contribution == Contribution::TopLoop {
-                assert_eq!(evaluation.snapping_shifts[0], 0.0);
-            } else {
-                assert!(evaluation.snapping_shifts[0] > 1e-10);
-                assert!(evaluation.snapping_shifts[0] < 1e-4);
+                assert!(worst < 1e-12, "{contribution:?}");
+                continue;
             }
+            assert!(worst < GRID_RATIO_SHIFT, "{contribution:?}");
+            // At the old code's point: its numbers.
+            let mv = if contribution == Contribution::EwW {
+                parameters.mw()
+            } else {
+                parameters.mz()
+            };
+            let point = old_code::grid_point_f64(S, T, parameters.mh2(), mv * mv);
+            let estimate = engine
+                .evaluate(&[point], &[1e-13])
+                .unwrap()
+                .pop()
+                .unwrap()
+                .unwrap();
+            let at_old = worst_of(&estimate.form_factors.values, &reference);
+            println!("{contribution:?} at the old code's point: largest deviation {at_old:.2e}");
+            assert!(at_old < 1e-12, "{contribution:?}");
+            assert!(estimate.relative_error() <= 1e-13);
         }
-        // The default calculator evaluates at the requested masses: no snapping shift.
-        let exact = Calculator::builder()
-            .parameters(calculator.parameters().clone())
-            .build()
-            .unwrap();
-        assert!(!exact.is_legacy());
-        let w = exact
-            .form_factors(Contribution::EwW, &points, Some(1e-8))
-            .unwrap();
-        println!(
-            "EwW at the requested masses: estimate {:.2e}, snapping shift {:.2e}",
-            w.relative_errors[0], w.snapping_shifts[0]
-        );
-        assert_eq!(w.snapping_shifts[0], 0.0);
-        assert!(w.relative_errors[0] <= 1e-8);
         // HEFT: the closed form F1 = -4/t, F2 = 4/s, F3 = -4/s, rounding only.
         let heft = calculator
             .form_factors(Contribution::Heft, &points, None)
             .unwrap();
         assert_eq!(heft.relative_errors[0], 0.0);
-        assert_eq!(heft.snapping_shifts[0], 0.0);
         assert!(relative(heft.values[0][0].re, -4.0 / T) < 1e-15);
         assert!(relative(heft.values[0][1].re, 4.0 / S) < 1e-15);
         assert!(relative(heft.values[0][2].re, -4.0 / S) < 1e-15);
@@ -414,7 +500,7 @@ fn form_factors_reproduce_the_old_scripts() {
 #[test]
 fn helicity_configurations_add_up_to_the_sum() {
     symbolic(|| {
-        let calculator = legacy();
+        let calculator = old_card();
         let point = check_point(calculator.parameters().mh());
         let points = calculator.momenta(&point.momenta.concat()).unwrap();
         let quantities = terms(&["heft2", "top2", "top_heft", "ew2", "ew_heft", "heft_top2"]);

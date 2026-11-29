@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use clap::{Parser, Subcommand};
-use pp_hj::cache::legacy::{self, LegacyOptions, boson_of};
+use pp_hj::cache::grid::{self, GridOptions, boson_of};
 use pp_hj::cache::manifest::{self, DownloadManifest};
 use pp_hj::cache::thin::{self, Quantiles, ThinOptions};
 use pp_hj::cache::{
@@ -52,7 +52,7 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Convert a boundary grid of the old Mathematica implementation into a bank file.
-    ConvertLegacy {
+    ConvertGrid {
         /// Family of the grid: planar (Planar_EW1) or nonplanar (NP_EW1).
         #[arg(long)]
         family: String,
@@ -227,7 +227,7 @@ enum Command {
     },
     /// Check bank files completely: checksums, index, and that every record decodes and
     /// satisfies its accuracy claim. With --manifest, check downloaded files (compressed
-    /// or not) against a download manifest such as data/cache/LEGACY_MANIFEST.json.
+    /// or not) against a download manifest such as data/cache/GRID_MANIFEST.json.
     Verify {
         /// Bank files, or with --manifest the downloaded files.
         #[arg(required = true)]
@@ -692,7 +692,7 @@ fn bench_queries(bank: &PointBank, family: Family, queries: usize, limit: usize)
 
 fn run(command: Command) -> Result<()> {
     match command {
-        Command::ConvertLegacy {
+        Command::ConvertGrid {
             family,
             grid,
             inventory,
@@ -703,13 +703,13 @@ fn run(command: Command) -> Result<()> {
             report,
         } => {
             let family = parse_family(&family)?;
-            let options = LegacyOptions {
+            let options = GridOptions {
                 guard_bits,
                 digits_cap,
             };
             let bank = PointBank::new();
             let started = Instant::now();
-            let conversion = legacy::convert_grid_with_threads(
+            let conversion = grid::convert_grid_with_threads(
                 family,
                 &grid,
                 inventory.as_deref(),
@@ -721,7 +721,7 @@ fn run(command: Command) -> Result<()> {
             let saved = bank.save(family, &output)?;
             say!(
                 "{}: {} grid files, {} converted, {} skipped, in {:.1} s",
-                legacy::legacy_family_name(family),
+                grid::grid_family_name(family),
                 conversion.files,
                 conversion.converted,
                 conversion.skipped.len(),

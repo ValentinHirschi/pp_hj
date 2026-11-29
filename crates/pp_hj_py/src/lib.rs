@@ -20,7 +20,6 @@ use pp_hj::calculator::madgraph::{CHECK_SQRT_S, check_point, parse_param_card};
 use pp_hj::calculator::{
     self, Calculator, GgHOptions, GgHPiece, NamedTerm, Points, licence_status,
 };
-use pp_hj::ew::engine::SnapConvention;
 use pp_hj::ggh::{EpsOrder, EwBosons, EwLoops};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
 use pp_hj::params::{Parameters, SmInputs, decimal, decimal_from_f64};
@@ -147,8 +146,9 @@ mod symbolica_rational {
 ///
 /// ``Parameters()`` gives the pp_hj defaults (aEWM1 = 132.2319487142026, so that
 /// MW = 80.385 exactly; Gf = 1.16639e-5, MZ = 91.1876, MH = 125.09, MT = ymt = 173,
-/// alpha_s = 0.118). Keywords override single inputs (floats or decimal strings);
-/// ``base="legacy"`` starts from the old plugin's param_card (aEWM1 = 132.2319).
+/// alpha_s = 0.118). Keywords override single inputs (floats or decimal strings), e.g.
+/// ``Parameters(aewm1="132.2319")`` for the aEWM1 of the old plugin's param_card;
+/// ``Parameters.from_param_card`` reads a whole card.
 #[pyclass(frozen, name = "Parameters", module = "pp_hj")]
 struct PyParameters {
     inner: Parameters,
@@ -157,7 +157,7 @@ struct PyParameters {
 #[pymethods]
 impl PyParameters {
     #[new]
-    #[pyo3(signature = (*, aewm1=None, gf=None, mz=None, mh=None, mt=None, ymt=None, alpha_s=None, base="default"))]
+    #[pyo3(signature = (*, aewm1=None, gf=None, mz=None, mh=None, mt=None, ymt=None, alpha_s=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         aewm1: Option<Bound<'_, PyAny>>,
@@ -167,17 +167,8 @@ impl PyParameters {
         mt: Option<Bound<'_, PyAny>>,
         ymt: Option<Bound<'_, PyAny>>,
         alpha_s: Option<Bound<'_, PyAny>>,
-        base: &str,
     ) -> PyResult<Self> {
-        let mut inputs = match base {
-            "default" => SmInputs::pp_hj_default(),
-            "legacy" => SmInputs::legacy_param_card(),
-            other => {
-                return Err(PyValueError::new_err(format!(
-                    "base must be 'default' or 'legacy', got '{other}'"
-                )));
-            }
-        };
+        let mut inputs = SmInputs::pp_hj_default();
         let fields = [
             (aewm1, &mut inputs.aewm1, "aewm1"),
             (gf, &mut inputs.gf, "gf"),
@@ -194,16 +185,6 @@ impl PyParameters {
         }
         Ok(Self {
             inner: derive(inputs)?,
-        })
-    }
-
-    /// The old plugin's param_card.dat (aEWM1 = 132.2319, MW = 80.38499404477372); the
-    /// old reference numbers were produced with it. Raises ``LicenceError`` like
-    /// ``Parameters()``.
-    #[staticmethod]
-    fn legacy_param_card() -> PyResult<Self> {
-        Ok(Self {
-            inner: derive(SmInputs::legacy_param_card())?,
         })
     }
 
@@ -577,24 +558,19 @@ impl PyCalculator {
 #[pymethods]
 impl PyCalculator {
     #[new]
-    #[pyo3(signature = (parameters=None, *, legacy=false, precision_target=1e-5, threads=1, banks=None, default_banks=true, grow_bank=false, momentum_tolerance=1e-6, snap_convention=None, work_budget=None))]
+    #[pyo3(signature = (parameters=None, *, precision_target=1e-5, threads=1, banks=None, default_banks=true, grow_bank=false, momentum_tolerance=1e-6, work_budget=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         parameters: Option<&PyParameters>,
-        legacy: bool,
         precision_target: f64,
         threads: usize,
         banks: Option<Vec<PathBuf>>,
         default_banks: bool,
         grow_bank: bool,
         momentum_tolerance: f64,
-        snap_convention: Option<&str>,
         work_budget: Option<u64>,
     ) -> PyResult<Self> {
         let mut builder = Calculator::builder();
-        if legacy {
-            builder = builder.legacy_param_card();
-        }
         if let Some(parameters) = parameters {
             builder = builder.parameters(parameters.inner.clone());
         }
@@ -609,17 +585,6 @@ impl PyCalculator {
         }
         if let Some(units) = work_budget {
             builder = builder.work_budget(units);
-        }
-        match snap_convention {
-            None => {}
-            Some("exact") => builder = builder.snap_convention(SnapConvention::Exact),
-            Some("keep_tu") => builder = builder.snap_convention(SnapConvention::KeepTU),
-            Some("keep_st") => builder = builder.snap_convention(SnapConvention::KeepST),
-            Some(other) => {
-                return Err(PyValueError::new_err(format!(
-                    "snap_convention must be 'exact', 'keep_tu' or 'keep_st', got '{other}'"
-                )));
-            }
         }
         // Parameters are derived symbolically on this thread (without a licence it must
         // be the thread that owns Symbolica in this process; LicenceError otherwise),
@@ -715,12 +680,7 @@ impl PyCalculator {
     /// The form factors F1..F4 of one contribution (``"heft"``, ``"top"``, ``"w"``,
     /// ``"z"``) in the old scripts' normalisation, with the provider's estimate of the
     /// amplitude's relative error. Returns ``values`` (complex, shape (n, 4)),
-    /// ``relative_errors``, ``snapping_shifts``, ``failures`` and ``tolerance``. With a
-    /// snapping convention (``legacy=True``, ``snap_convention="keep_st"`` or
-    /// ``"keep_tu"``) the snapped point is the target of ``relative_errors``, and
-    /// ``snapping_shifts`` bounds the relative change of the amplitude from the snapped
-    /// point to the requested masses, for information (0 without snapping, NaN at
-    /// failures).
+    /// ``relative_errors``, ``failures`` and ``tolerance``.
     #[pyo3(signature = (contribution, momenta=None, *, s=None, t=None, u=None, tolerance=None))]
     #[allow(clippy::too_many_arguments)]
     fn form_factors<'py>(
@@ -754,7 +714,6 @@ impl PyCalculator {
         let result = PyDict::new(py);
         result.set_item("values", PyArray1::from_vec(py, flat).reshape([n, 4])?)?;
         result.set_item("relative_errors", array(py, evaluation.relative_errors))?;
-        result.set_item("snapping_shifts", array(py, evaluation.snapping_shifts))?;
         result.set_item("failures", evaluation.failures)?;
         result.set_item("tolerance", evaluation.tolerance)?;
         Ok(result)
@@ -987,17 +946,6 @@ impl PyCalculator {
     #[getter]
     fn licensed(&self) -> bool {
         self.read().licensed()
-    }
-
-    /// The electroweak snapping convention: ``"exact"`` (default), ``"keep_tu"`` or
-    /// ``"keep_st"`` (legacy mode).
-    #[getter]
-    fn snap_convention(&self) -> &'static str {
-        match self.read().engine_options().snap_convention {
-            SnapConvention::Exact => "exact",
-            SnapConvention::KeepTU => "keep_tu",
-            SnapConvention::KeepST => "keep_st",
-        }
     }
 
     /// The deterministic work budget of every electroweak point, in kernel-chart units.

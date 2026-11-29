@@ -20,9 +20,10 @@ use symbolica_amflow::gg_hg::amplitude::HiggsJetAmplitude;
 
 use pp_hj::kinematics::Mandelstam;
 use pp_hj::matrix_element::{HelicitySelection, product, tensor_coefficients};
-use pp_hj::params::Parameters;
 use pp_hj::tensor::{LorentzProducts, contract_structures};
 use pp_hj::{Contribution, FormFactors, heft};
+
+mod old_code;
 
 fn extended_model() -> Arc<Model> {
     pp_hj::data::install();
@@ -245,7 +246,7 @@ fn squared_matrix_elements_agree_with_feynkit_state_sums() {
     let bits = 260;
     let float = |value: &Rational| value.to_multi_prec_float(bits);
     let real = |value: Float| Complex::new(value, Float::with_val(bits, 0));
-    let parameters = Parameters::legacy_param_card();
+    let parameters = old_code::parameters();
     let inputs = parameters.inputs();
     let alpha_s = float(&inputs.alpha_s);
     let prefactor = |contribution| parameters.prefactor_at(contribution, &alpha_s).unwrap();

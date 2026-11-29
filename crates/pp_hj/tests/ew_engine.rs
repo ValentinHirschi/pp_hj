@@ -22,7 +22,7 @@ use symbolica_amflow::transport_cache::{
 
 use pp_hj::cache::{PointBank, default_bank_dir};
 use pp_hj::ew::Family;
-use pp_hj::ew::engine::{EngineOptions, EwEngine, EwEstimate, Rung, SnapConvention, WriteBack};
+use pp_hj::ew::engine::{EngineOptions, EwEngine, EwEstimate, Rung, WriteBack};
 use pp_hj::ew::germ::{physical_root_sheets, plugin_kind, root_germ};
 use pp_hj::ew::projection::{Arithmetic, MasterValues, Projection};
 use pp_hj::ew::provider::EwProvider;
@@ -33,9 +33,9 @@ use pp_hj::matrix_element::{AlphaS, FormFactorProvider, HelicitySelection, Matri
 use pp_hj::params::Parameters;
 use pp_hj::{Contribution, Error};
 
+mod old_code;
+
 const MH: f64 = 125.09;
-/// W mass of the legacy parameter card (aEWM1 = 132.2319).
-const MW_LEGACY: f64 = 80.38499404477372;
 const MZ: f64 = 91.1876;
 const CHECK_SA_S: f64 = 1.0e6;
 const CHECK_SA_T: f64 = -2.957_458_221_065_934e5;
@@ -109,17 +109,15 @@ fn rational(x: f64) -> Rational {
     Rational::try_from(x).unwrap()
 }
 
-/// The check_sa point as the old code built it: exact `s` and `t`, the mass ratio
-/// snapped to the stored one.
+/// The check_sa point as the old code built it: exact `s` and `t`, the mass ratio of its
+/// grid ([`old_code::grid_point`]).
 fn check_sa(mv: f64) -> EwPoint {
-    EwPoint::from_rationals(
+    old_code::grid_point(
         Rational::from(1_000_000),
         Rational::from((-295_745_822_106_593_405i64, 1_000_000_000_000i64)),
         &rational(MH) * &rational(MH),
         &rational(mv) * &rational(mv),
-        1e-6,
     )
-    .unwrap()
 }
 
 fn shipped_bank() -> PointBank {
@@ -172,25 +170,19 @@ fn worst(estimate: &EwEstimate, reference: &[f64; 8]) -> f64 {
 fn check_sa_from_the_shipped_bank() {
     let _threads = take_threads(threads());
     let engine = shipped_engine();
-    for (mv, reference) in [(MW_LEGACY, &CHECK_SA_W), (MZ, &CHECK_SA_Z)] {
+    for (mv, reference) in [(old_code::MW, &CHECK_SA_W), (MZ, &CHECK_SA_Z)] {
         let estimate = evaluate(&engine, &check_sa(mv), 1e-13);
         let deviation = worst(&estimate, reference);
         println!(
-            "check_sa mV = {mv}: deviation {deviation:.2e}, estimate {:.2e} (evaluation) + {:.2e} \
-             (mass-ratio snapping, cost {:.2e}), rung {:?}, {:.3} CPU-s",
-            estimate.projection.relative_error,
-            estimate.displacement.relative,
-            estimate.displacement.cost,
+            "check_sa mV = {mv}: deviation {deviation:.2e}, estimate {:.2e}, rung {:?}, {:.3} CPU-s",
+            estimate.relative_error(),
             estimate.rung,
             estimate.cpu_seconds()
         );
         assert!(deviation < 1e-12, "{deviation}");
-        // The old code's point is snapped on purpose: it is the target, so the estimate
-        // and `met` exclude the shift to the requested masses, which is reported apart
-        // (the cost bound, not evaluated).
+        // The old code's point is an exact point: the estimate is the evaluation's.
         assert!(estimate.projection.relative_error <= 1e-13);
-        assert!(!estimate.displacement.counted && !estimate.displacement.evaluated);
-        assert!(estimate.displacement.relative > 1e-10);
+        assert_eq!(estimate.displacement, Default::default());
         assert_eq!(
             estimate.relative_error(),
             estimate.projection.relative_error
@@ -221,7 +213,7 @@ fn check_sa_from_the_native_seeds_only() {
         },
     )
     .unwrap();
-    for (mv, reference) in [(MW_LEGACY, &CHECK_SA_W), (MZ, &CHECK_SA_Z)] {
+    for (mv, reference) in [(old_code::MW, &CHECK_SA_W), (MZ, &CHECK_SA_Z)] {
         let estimate = evaluate(&engine, &check_sa(mv), 1e-13);
         let deviation = worst(&estimate, reference);
         println!(
@@ -245,48 +237,68 @@ fn check_sa_from_the_native_seeds_only() {
     }
 }
 
-/// `|EW|^2` and `2 Re(EW HEFT^*)` at check_sa through `MatrixElement` with the provider,
-/// against the old code's squared matrix elements (legacy card).
+/// `|EW|^2` and `2 Re(EW HEFT^*)` at check_sa through `MatrixElement`, against the old
+/// code's squared matrix elements (its parameter card): with the provider at the
+/// requested masses, and with the engine at the points the old code evaluated
+/// ([`old_code::GridPointProvider`]), which reproduces the old numbers.
 #[test]
 fn check_sa_squared_matrix_elements_through_the_provider() {
     let _threads = take_threads(threads());
-    let parameters = Parameters::legacy_param_card();
-    let provider = Arc::new(EwProvider::with_engine(&parameters, shipped_engine()));
-    // The plain form_factors uses the engine's default tolerance (1e-6) with the
-    // provider's default convention; the old code's numbers need its convention, so
-    // use a dedicated engine view through form_factors_estimated below.
+    let parameters = old_code::parameters();
     let points = KinematicsBatch::from_s_t(vec![CHECK_SA_S], vec![CHECK_SA_T], MH * MH).unwrap();
+    let terms = [Term::ew_squared(), Term::ew_heft_interference()];
+    let old = [5.8687340870758073e-8, 2.1698252286841051e-5];
+    let tight = Arc::new(
+        EwEngine::new(
+            Arc::new(shipped_bank()),
+            EngineOptions {
+                threads: threads(),
+                tolerance: 1e-13,
+                ..EngineOptions::default()
+            },
+        )
+        .unwrap(),
+    );
+    // The provider: the requested masses exactly.
+    let provider = Arc::new(EwProvider::with_engine(&parameters, tight.clone()));
     let estimated = provider
         .form_factors_estimated(Contribution::EwW, &points, &[1e-12])
         .unwrap();
     assert!(estimated[0].relative_error <= 1e-12);
-    let legacy = EwEngine::new(
-        Arc::new(shipped_bank()),
-        EngineOptions {
-            snap_convention: SnapConvention::KeepST,
-            threads: threads(),
-            tolerance: 1e-13,
-            ..EngineOptions::default()
-        },
-    )
-    .unwrap();
-    let provider = Arc::new(EwProvider::with_engine(&parameters, Arc::new(legacy)));
-    let engine = MatrixElement::new(parameters)
+    let exact = MatrixElement::new(parameters.clone())
         .with_provider(Contribution::EwW, provider.clone())
-        .with_provider(Contribution::EwZ, provider);
-    let values = engine
+        .with_provider(Contribution::EwZ, provider)
         .evaluate(
-            &[Term::ew_squared(), Term::ew_heft_interference()],
+            &terms,
             &points,
             AlphaS::Reference,
             HelicitySelection::Summed,
         )
         .unwrap();
-    let ew2 = values[0][0];
-    let interference = values[1][0];
-    println!("|EW|^2 = {ew2:.17e}, 2 Re(EW HEFT^*) = {interference:.17e}");
-    assert!((ew2 / 5.8687340870758073e-8 - 1.0).abs() < 1e-12);
-    assert!((interference / 2.1698252286841051e-5 - 1.0).abs() < 1e-12);
+    // The old code's points: its grid's mass ratio with s and t kept.
+    let grid = Arc::new(old_code::GridPointProvider::new(tight, &parameters));
+    let reproduced = MatrixElement::new(parameters)
+        .with_provider(Contribution::EwW, grid.clone())
+        .with_provider(Contribution::EwZ, grid)
+        .evaluate(
+            &terms,
+            &points,
+            AlphaS::Reference,
+            HelicitySelection::Summed,
+        )
+        .unwrap();
+    for (q, name) in ["|EW|^2", "2 Re(EW HEFT^*)"].iter().enumerate() {
+        let (at_exact, at_old) = (exact[q][0], reproduced[q][0]);
+        let shift = (at_exact / at_old - 1.0).abs();
+        println!(
+            "{name}: {at_old:.17e} at the old code's point (old {:.17e}), {at_exact:.17e} at the \
+             requested masses ({shift:.2e} apart)",
+            old[q]
+        );
+        assert!((at_old / old[q] - 1.0).abs() < 1e-12);
+        // The old code's shift of the mass ratio (1.6e-7 relative in b with its card).
+        assert!(shift > 1e-10 && shift < 1e-6, "{name}: {shift:e}");
+    }
 }
 
 /// Deterministic pseudo-random complex values in `[-1, 1]^2`.
@@ -389,25 +401,24 @@ fn projection_matches_rustflow_projector() {
     ];
     let mh2 = MH * MH;
     let cases: Vec<(&str, f64, f64, f64)> = vec![
-        ("check_sa W", CHECK_SA_S, CHECK_SA_T, MW_LEGACY),
+        ("check_sa W", CHECK_SA_S, CHECK_SA_T, old_code::MW),
         ("check_sa Z", CHECK_SA_S, CHECK_SA_T, MZ),
-        ("collinear t", 1.0e6, -1.0e2, MW_LEGACY),
+        ("collinear t", 1.0e6, -1.0e2, old_code::MW),
         ("collinear u", 1.0e6, -(1.0e6 - mh2 - 1.0e2), MZ),
-        ("near threshold", mh2 * (1.0 + 1e-3), -5.0, MW_LEGACY),
-        ("root-6 chamber", 1.0e6, -5.0e3, MW_LEGACY),
-        ("unsnapped mass ratio", 4.0e5, -1.5e5, 85.0),
+        ("near threshold", mh2 * (1.0 + 1e-3), -5.0, old_code::MW),
+        ("root-6 chamber", 1.0e6, -5.0e3, old_code::MW),
+        ("mass ratio off the grid", 4.0e5, -1.5e5, 85.0),
         ("multi-TeV", 1.6e7, -6.0e6, MZ),
     ];
     let bits = 320;
     for (label, s, t, mv) in cases {
-        let point = EwPoint::from_rationals(
+        // At the grid's mass ratio where it is near, as the old code evaluated.
+        let point = old_code::grid_point(
             rational(s),
             rational(t),
             rational(mh2),
             &rational(mv) * &rational(mv),
-            1e-6,
-        )
-        .unwrap();
+        );
         let crossed = crossings(point.point());
         let mut values = Values(label.len() as u64 * 7919);
         let planar: Vec<CachedBoundary> = crossed
@@ -473,15 +484,15 @@ fn bose_mirror_relations_hold() {
     let _threads = take_threads(threads());
     let engine = shipped_engine();
     let cases = [
-        (CHECK_SA_S, CHECK_SA_T, MW_LEGACY),
-        (1.0e6, -5.0e3, MW_LEGACY),
-        (1.0e6, -2.0e4, MW_LEGACY),
+        (CHECK_SA_S, CHECK_SA_T, old_code::MW),
+        (1.0e6, -5.0e3, old_code::MW),
+        (1.0e6, -2.0e4, old_code::MW),
         (1.0e6, -1.5e4, MZ),
         (2.5e4, -1.0e3, MZ),
     ];
     for (s, t, mv) in cases {
         let u = MH * MH - s - t;
-        let point = EwPoint::from_invariants(s, t, u, MH * MH, mv * mv, 0.0).unwrap();
+        let point = EwPoint::from_invariants(s, t, u, MH * MH, mv * mv).unwrap();
         let mirror = point.mirrored();
         let results = engine
             .evaluate(&[point.clone(), mirror], &[1e-12, 1e-12])
@@ -527,8 +538,8 @@ fn licensed_threads_give_identical_numbers() {
     let points: Vec<EwPoint> = [(4.0e5, -1.0e5), (9.0e5, -6.0e5), (2.0e5, -2.0e3)]
         .iter()
         .flat_map(|&(s, t)| {
-            [MW_LEGACY, MZ].map(|mv| {
-                EwPoint::from_invariants(s, t, MH * MH - s - t, MH * MH, mv * mv, 0.0).unwrap()
+            [old_code::MW, MZ].map(|mv| {
+                EwPoint::from_invariants(s, t, MH * MH - s - t, MH * MH, mv * mv).unwrap()
             })
         })
         .collect();
@@ -589,7 +600,7 @@ fn unlicensed_child() {
     assert_eq!(engine.warnings().len(), 1);
     assert_eq!(engine.owner_thread(), Some(std::thread::current().id()));
     assert!(engine.usable_here());
-    let points = [check_sa(MW_LEGACY), check_sa(MZ)];
+    let points = [check_sa(old_code::MW), check_sa(MZ)];
     let results = engine.evaluate(&points, &[1e-13, 1e-13]).unwrap();
     for (result, reference) in results.iter().zip([&CHECK_SA_W, &CHECK_SA_Z]) {
         assert!(worst(result.as_ref().unwrap(), reference) < 1e-12);
@@ -616,7 +627,7 @@ fn unlicensed_child() {
     let shared = single.clone();
     let point = check_sa(MZ);
     // Parameters are derived symbolically: build them on this thread.
-    let parameters = Parameters::legacy_param_card();
+    let parameters = old_code::parameters();
     let provider = Arc::new(EwProvider::with_engine(&parameters, single.clone()));
     let worker_provider = provider.clone();
     let worker_parameters = parameters.clone();
@@ -803,7 +814,7 @@ fn grown_bank_serves_later_evaluations() {
     .unwrap();
     let (s, t) = (3.3e5, -1.1e5);
     let first =
-        EwPoint::from_invariants(s, t, MH * MH - s - t, MH * MH, MW_LEGACY * MW_LEGACY, 0.0)
+        EwPoint::from_invariants(s, t, MH * MH - s - t, MH * MH, old_code::MW * old_code::MW)
             .unwrap();
     let written = evaluate(&writer, &first, 1e-8);
     let inserted = written.transports.iter().filter(|t| t.inserted).count();
@@ -844,8 +855,7 @@ fn grown_bank_serves_later_evaluations() {
         t2,
         MH * MH - s2 - t2,
         MH * MH,
-        MW_LEGACY * MW_LEGACY,
-        0.0,
+        old_code::MW * old_code::MW,
     )
     .unwrap();
     let grown = evaluate(&reader, &neighbour, 1e-8);
@@ -884,7 +894,7 @@ fn unservable_points_fail_fast_with_clear_errors() {
     let empty = EwEngine::new(Arc::new(PointBank::new()), EngineOptions::default()).unwrap();
     let started = std::time::Instant::now();
     let result = empty
-        .evaluate(&[check_sa(MW_LEGACY)], &[1e-6])
+        .evaluate(&[check_sa(old_code::MW)], &[1e-6])
         .unwrap()
         .pop()
         .unwrap();
@@ -915,8 +925,8 @@ fn unservable_points_fail_fast_with_clear_errors() {
 /// The point exactly as the old `expew.wls` built it: decimal `s`, `t` and `mV` as given
 /// on its command line (here the shortest decimals of the `f64` values), `mH` the `f64`
 /// 125.09, `s / mV^2` and `t / mV^2` rationalised within an absolute `1e-16`
-/// (`Rationalize[x, 10^-16]`), the mass ratio snapped. Near `u = 0` the choice of these
-/// roundings moves `u / mV^2` by up to `|s| / mV^2 1e-16`.
+/// (`Rationalize[x, 10^-16]`), the mass ratio of its grid ([`old_code::grid_point`]). Near
+/// `u = 0` the choice of these roundings moves `u / mV^2` by up to `|s| / mV^2 1e-16`.
 fn old_code_point(s: f64, t: f64, boson: &str) -> EwPoint {
     use pp_hj::params::{decimal, decimal_from_f64};
     let mv = decimal(if boson == "W" {
@@ -933,7 +943,7 @@ fn old_code_point(s: f64, t: f64, boson: &str) -> EwPoint {
     let s_over = rationalize(&decimal_from_f64(s).unwrap() / &mv2);
     let t_over = rationalize(&decimal_from_f64(t).unwrap() / &mv2);
     let mh = Rational::try_from(MH).unwrap();
-    EwPoint::from_rationals(&s_over * &mv2, &t_over * &mv2, &mh * &mh, mv2, 1e-6).unwrap()
+    old_code::grid_point(&s_over * &mv2, &t_over * &mv2, &mh * &mh, mv2)
 }
 
 fn reference_of<'a>(
@@ -949,7 +959,8 @@ fn reference_text(numbers: &[&'static str; 8], index: usize) -> &'static str {
 }
 
 /// One old-code result: `s`, `t` in GeV^2 and the four real then four imaginary parts of
-/// the W and of the Z form factors printed by the original `expew.wls` (legacy card).
+/// the W and of the Z form factors printed by the original `expew.wls` (its parameter
+/// card).
 struct OldCode {
     s: f64,
     t: f64,
@@ -957,7 +968,7 @@ struct OldCode {
     z: [&'static str; 8],
 }
 
-/// Old-code results (original `expew.wls`, Mathematica 15 on this host, legacy card,
+/// Old-code results (original `expew.wls`, Mathematica 15 on this host, its card,
 /// 2026-11-28; raw outputs in `SCRATCHPAD/work/ew2/oracle/`) at nine new points.
 const ORACLE_ROOT6: [OldCode; 9] = [
     OldCode {
@@ -1191,8 +1202,8 @@ const ORACLE_ROOT6: [OldCode; 9] = [
 /// `4 - b + s > 0` (`|t|` or `|u|` below `(4 - b) mV^2`, (101 GeV)^2 for the W and
 /// (133 GeV)^2 for the Z), which the seeds cannot reach and round 1 never validated:
 /// central, soft and collinear points for both bosons, and one point that lies on the
-/// other side for the W only. The engine uses the shipped bank, or the legacy banks
-/// when `PPHJ_LEGACY_BANKS` is set; points are built as the old code built them.
+/// other side for the W only. The engine uses the shipped bank, or the full grid when
+/// `PPHJ_FULL_GRID` is set; points are built as the old code built them.
 #[test]
 fn old_code_in_the_root6_chamber() {
     let _threads = take_threads(threads());
@@ -1211,10 +1222,10 @@ fn old_code_root6_disagreements_are_decided() {
 }
 
 fn compare_with_old_code_in_the_root6_chamber(decide: bool) {
-    let engine = match std::env::var("PPHJ_LEGACY_BANKS") {
+    let engine = match std::env::var("PPHJ_FULL_GRID") {
         Ok(directory) => {
             let bank = PointBank::new();
-            for file in ["legacy_planar.pphj", "legacy_nonplanar.pphj"] {
+            for file in ["planar-full.pphj", "nonplanar-full.pphj"] {
                 bank.load(format!("{directory}/{file}")).unwrap();
             }
             Arc::new(
@@ -1233,7 +1244,7 @@ fn compare_with_old_code_in_the_root6_chamber(decide: bool) {
     let mut failures = Vec::new();
     let mut root6 = 0;
     for point in &ORACLE_ROOT6 {
-        for (boson, mv, reference) in [("W", MW_LEGACY, &point.w), ("Z", MZ, &point.z)] {
+        for (boson, mv, reference) in [("W", old_code::MW, &point.w), ("Z", MZ, &point.z)] {
             let exact = old_code_point(point.s, point.t, boson);
             let u = MH * MH - point.s - point.t;
             let limit = (4.0 - MH * MH / (mv * mv)) * mv * mv;
@@ -1257,9 +1268,6 @@ fn compare_with_old_code_in_the_root6_chamber(decide: bool) {
                 estimate.cpu_seconds(),
                 estimate.rung
             );
-            // The comparison is at the old code's snapped point, so the error of the
-            // evaluation there is what counts (not the snapping shift to the requested
-            // masses, which the estimate adds on top).
             // Where the old code differs by more than ten times the estimate (and beyond the
             // digits it prints), decide with a much more precise evaluation of pp_hj
             // (MPFR kernel at 24 digits, or 22/20 where the sources do not allow 24,
@@ -1379,7 +1387,7 @@ fn hard_points_return_within_the_budget() {
     .unwrap();
     // Collinear u = -1e-4 GeV^2 at s = 4e6 GeV^2 (556-662 s in round 2).
     let (s, u) = (4.0e6, -1.0e-4);
-    let collinear = EwPoint::from_invariants(s, mh2 - s - u, u, mh2, mw2, 0.0).unwrap();
+    let collinear = EwPoint::from_invariants(s, mh2 - s - u, u, mh2, mw2).unwrap();
     // Built before the stopwatch starts (the first use builds the shared engine), so that
     // the timing does not depend on the order of the tests.
     let engine = shipped_engine();
@@ -1465,7 +1473,7 @@ fn hard_points_return_within_the_budget() {
     for side in [1.0 + 1e-12, 1.0 - 1e-12] {
         let s = 1.0e6;
         let t = -(4.0 - b) * mw2 * side;
-        let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mw2, 0.0).unwrap();
+        let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mw2).unwrap();
         let started = Instant::now();
         let outcome = shipped_engine()
             .evaluate(std::slice::from_ref(&point), &[1e-6])
@@ -1510,7 +1518,6 @@ fn hard_points_return_within_the_budget() {
         mh2 - CHECK_SA_S - CHECK_SA_T,
         mh2,
         mw2,
-        0.0,
     )
     .unwrap();
     for tolerance in [1e-300, 1e-40] {
@@ -1561,13 +1568,11 @@ fn work_budget_makes_hard_points_reproducible() {
         mh2 - CHECK_SA_S - CHECK_SA_T,
         mh2,
         mw2,
-        0.0,
     )
     .unwrap();
     let soft_s = mh2 * (1.0 + 3e-6);
     let soft_t = -(soft_s - mh2) / 3.0;
-    let soft =
-        EwPoint::from_invariants(soft_s, soft_t, mh2 - soft_s - soft_t, mh2, mw2, 0.0).unwrap();
+    let soft = EwPoint::from_invariants(soft_s, soft_t, mh2 - soft_s - soft_t, mh2, mw2).unwrap();
     let points = [check, soft];
     let tolerances = [1e-40, 1e-6];
     let describe = |outcome: &pp_hj::ew::engine::PointOutcome| match &outcome.result {
@@ -1639,7 +1644,7 @@ fn capped_steps_do_not_end_the_rung() {
     // Collinear, y = 2e-10 at s = 1e8 GeV^2: the production rung's transports need more
     // than the 33 steps a budget of 1,500 units pays for at RustFlow's MPFR fallback.
     let (s, t) = (1.0e8, -1.999687049838e-2);
-    let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mw2, 0.0).unwrap();
+    let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mw2).unwrap();
     let outcome = engine
         .evaluate_outcomes(std::slice::from_ref(&point), &[1e-6])
         .unwrap()
@@ -1665,7 +1670,7 @@ fn failed_points_report_their_cost() {
     let mh2 = MH * MH;
     let mw2 = MW_DEFAULT * MW_DEFAULT;
     let (s, t) = (5.1e5, -1.7e5);
-    let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mw2, 0.0).unwrap();
+    let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mw2).unwrap();
     // Fifty work units: one chart per transport (the allowance is priced at RustFlow's
     // MPFR fallback, 45 units a chart), not enough for this point.
     let starved = EwEngine::new(
@@ -1757,34 +1762,28 @@ fn per_point_results_keep_the_servable_points() {
     ));
 }
 
-/// Snapping the mass ratio on purpose makes the snapped point the target: its estimate
-/// excludes the shift, which is reported as the cost bound; the snapped values differ
-/// from those at the point the input describes by no more than that bound plus the two
-/// evaluations' own estimates. The exact default draws from sources at the stored ratio.
+/// Every point is evaluated at its exact mass ratio, from sources at the stored ratio. A
+/// shift of the mass ratio to the stored one (as the old code made: `s` and `t` kept, `u`
+/// absorbing it; or `t` and `u` kept; and the Bose mirror of the first) changes the
+/// amplitude by no more than the displacement bound (`DISPLACEMENT_SENSITIVITY` times
+/// the transport cost between the two points, what the engine adds to its estimate for an
+/// inconsistent closure) plus the two evaluations' own estimates.
 #[test]
-fn snapping_shift_is_part_of_the_estimate() {
+fn a_shift_of_the_mass_ratio_stays_within_the_displacement_bound() {
+    use pp_hj::ew::engine::DISPLACEMENT_SENSITIVITY;
     let _threads = take_threads(threads());
     let mh2 = MH * MH;
     let engine = shipped_engine();
     let mut largest_ratio: f64 = 0.0;
     for (card, mv) in [
-        ("legacy W", MW_LEGACY),
+        ("old card W", old_code::MW),
         ("default W", MW_DEFAULT),
         ("Z", MZ),
     ] {
         for (s, t) in [(1.0e6, -2.0e5), (2.0e4, -1.0e2), (1.6e4, -0.5)] {
             let u = mh2 - s - t;
             let mv2 = mv * mv;
-            let exact = EwPoint::from_invariants(s, t, u, mh2, mv2, 0.0).unwrap();
-            let keep_tu = EwPoint::from_invariants(s, t, u, mh2, mv2, 1e-6).unwrap();
-            let keep_st = EwPoint::from_rationals(
-                rational(s),
-                rational(t),
-                rational(mh2),
-                rational(mv2),
-                1e-6,
-            )
-            .unwrap();
+            let exact = EwPoint::from_invariants(s, t, u, mh2, mv2).unwrap();
             let exact_estimate = evaluate(&engine, &exact, 1e-8);
             assert_eq!(exact_estimate.displacement, Default::default());
             assert!(exact_estimate.met);
@@ -1793,49 +1792,55 @@ fn snapping_shift_is_part_of_the_estimate() {
                 exact_estimate.transports.iter().all(|r| r.same_mass_ratio),
                 "{card} ({s}, {t})"
             );
-            // The Bose mirror of a KeepST point keeps s and u: snapped on purpose too.
-            let keep_st_mirrored = keep_st.mirrored();
-            for (name, point) in [
-                ("KeepTU", &keep_tu),
-                ("KeepST", &keep_st),
-                ("KeepST mirrored", &keep_st_mirrored),
-            ] {
-                let described = point.described().unwrap();
-                let truth = evaluate(&engine, &described, 1e-12);
+            // Shifted points at the stored ratio and the points at the requested masses
+            // they shift.
+            let keep_st = old_code::grid_point_f64(s, t, mh2, mv2);
+            let at_masses =
+                EwPoint::from_rationals(rational(s), rational(t), rational(mh2), rational(mv2))
+                    .unwrap();
+            let cases = [
+                (
+                    "t and u kept",
+                    old_code::grid_point_keeping_t_u(t, u, mh2, mv2),
+                    exact.clone(),
+                ),
+                ("s and t kept", keep_st.clone(), at_masses.clone()),
+                (
+                    "s and t kept, mirrored",
+                    keep_st.mirrored(),
+                    at_masses.mirrored(),
+                ),
+            ];
+            for (name, shifted, requested) in cases {
+                let truth = evaluate(&engine, &requested, 1e-12);
+                let cost = engine.displacement_cost(&shifted, &requested);
+                assert!(cost > 0.0 && cost.is_finite(), "{card} {name}");
                 for tolerance in [1e-8, 1e-6] {
-                    let snapped = evaluate(&engine, point, tolerance);
+                    let estimate = evaluate(&engine, &shifted, tolerance);
+                    assert_eq!(estimate.displacement, Default::default());
                     let difference = gram_difference(
-                        &snapped.projection.values,
+                        &estimate.projection.values,
                         &truth.projection.values,
-                        described.point(),
+                        requested.point(),
                     );
-                    let ratio = difference / snapped.displacement.cost;
+                    let ratio = difference / cost;
                     largest_ratio = largest_ratio.max(ratio);
                     println!(
-                        "{card} ({s:.1e}, {t:.1e}) {name} at {tolerance:.0e}: |snapped - described| \
-                         {difference:.2e}, displacement {:.2e} ({}), cost {:.2e}, ratio to cost {ratio:.2}",
-                        snapped.displacement.relative,
-                        if snapped.displacement.evaluated {
-                            "evaluated"
-                        } else {
-                            "bound"
-                        },
-                        snapped.displacement.cost,
+                        "{card} ({s:.1e}, {t:.1e}) {name} at {tolerance:.0e}: difference \
+                         {difference:.2e}, cost {cost:.2e}, ratio to cost {ratio:.2}"
                     );
                     assert!(
                         difference
-                            <= snapped.displacement.relative
-                                + snapped.projection.relative_error
+                            <= DISPLACEMENT_SENSITIVITY * cost
+                                + estimate.relative_error()
                                 + truth.relative_error(),
                         "{card} {name} {tolerance}"
                     );
-                    assert!(!snapped.displacement.counted && !snapped.displacement.evaluated);
-                    assert_eq!(snapped.relative_error(), snapped.projection.relative_error);
                 }
             }
         }
     }
-    println!("largest |snapped - described| / cost: {largest_ratio:.2}");
+    println!("largest difference / cost: {largest_ratio:.2}");
     assert!(largest_ratio * 2.0 <= pp_hj::ew::engine::DISPLACEMENT_SENSITIVITY);
 }
 
@@ -1862,7 +1867,7 @@ fn points_outside_the_supported_region_fail_at_once() {
     ];
     let points: Vec<EwPoint> = outside
         .iter()
-        .map(|&(s, t, _)| EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mw2, 0.0).unwrap())
+        .map(|&(s, t, _)| EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mw2).unwrap())
         .collect();
     let started = std::time::Instant::now();
     let results = engine.evaluate(&points, &vec![1e-6; points.len()]).unwrap();
@@ -1875,8 +1880,7 @@ fn points_outside_the_supported_region_fail_at_once() {
     }
     assert!(elapsed.as_secs_f64() < 0.2, "{elapsed:?}");
     // Just inside: small t = -1e-2 at s = 1e6 (y = 1e-8).
-    let inside =
-        EwPoint::from_invariants(1.0e6, -1.0e-2, mh2 - 1.0e6 + 1.0e-2, mh2, mw2, 0.0).unwrap();
+    let inside = EwPoint::from_invariants(1.0e6, -1.0e-2, mh2 - 1.0e6 + 1.0e-2, mh2, mw2).unwrap();
     let estimate = evaluate(&engine, &inside, 1e-6);
     assert!(estimate.met, "{:?}", estimate.relative_error());
 }
@@ -1891,28 +1895,21 @@ fn inconsistent_closure_is_reported() {
     let engine = shipped_engine();
     let (s, t) = (6.0e5, -2.0e5);
     let u = mh2 - s - t;
-    let consistent = EwPoint::from_invariants(s, t, u, mh2, mw2, 0.0).unwrap();
-    let off = EwPoint::from_invariants(s * (1.0 + 1e-8), t, u, mh2, mw2, 0.0).unwrap();
-    // The same inconsistency with a snapped mass ratio, and mirrored: still an input
-    // defect (one invariant shared with the described point), counted in the estimate.
-    let off_snapped = EwPoint::from_invariants(s * (1.0 + 1e-8), t, u, mh2, mw2, 1e-6).unwrap();
-    let points = [
-        consistent,
-        off.clone(),
-        off.mirrored(),
-        off_snapped.clone(),
-        off_snapped.mirrored(),
-    ];
-    let results = engine.evaluate(&points, &[1e-6; 5]).unwrap();
+    let consistent = EwPoint::from_invariants(s, t, u, mh2, mw2).unwrap();
+    let off = EwPoint::from_invariants(s * (1.0 + 1e-8), t, u, mh2, mw2).unwrap();
+    // The mirrored inconsistency is an input defect too.
+    let points = [consistent, off.clone(), off.mirrored()];
+    let results = engine.evaluate(&points, &[1e-6; 3]).unwrap();
     let (a, b) = (results[0].as_ref().unwrap(), results[1].as_ref().unwrap());
     assert_eq!(a.displacement, Default::default());
     assert!(b.displacement.cost > 0.0 && b.displacement.relative > 0.0);
     assert_eq!(a.form_factors, b.form_factors);
     for (index, result) in results.iter().enumerate().skip(1) {
         let estimate = result.as_ref().unwrap();
-        assert!(estimate.displacement.counted, "point {index}");
-        assert!(
-            estimate.relative_error() >= estimate.displacement.relative,
+        assert!(estimate.displacement.cost > 0.0, "point {index}");
+        assert_eq!(
+            estimate.relative_error(),
+            estimate.projection.relative_error + estimate.displacement.relative,
             "point {index}"
         );
     }
@@ -1958,7 +1955,7 @@ fn compiled_projection_is_cached_on_disk() {
         HiggsJetIntegralSystem::load(plugin_kind(Family::Planar), NAMESPACE).unwrap(),
         HiggsJetIntegralSystem::load(plugin_kind(Family::Nonplanar), NAMESPACE).unwrap(),
     ];
-    let point = check_sa(MW_LEGACY);
+    let point = check_sa(old_code::MW);
     let crossed = crossings(point.point());
     let mut values = Values(17);
     let planar: Vec<CachedBoundary> = crossed
@@ -2036,8 +2033,7 @@ fn write_back_limits_and_trust_cap() {
     .unwrap();
     let mh2 = MH * MH;
     let (s, t) = (5.1e5, -1.7e5);
-    let point =
-        EwPoint::from_invariants(s, t, mh2 - s - t, mh2, MW_DEFAULT * MW_DEFAULT, 0.0).unwrap();
+    let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, MW_DEFAULT * MW_DEFAULT).unwrap();
     let estimate = evaluate(&engine, &point, 1e-8);
     let inserted = estimate.transports.iter().filter(|r| r.inserted).count();
     assert_eq!(inserted, 3);
@@ -2099,7 +2095,7 @@ fn tight_tolerance_at_a_soft_point_returns_the_best_value() {
     .unwrap();
     let s = mh2 * (1.0 + 3e-6);
     let t = -(s - mh2) / 3.0;
-    let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mw2, 0.0).unwrap();
+    let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mw2).unwrap();
     for tolerance in [1e-6, 1e-40] {
         let started = Instant::now();
         let estimate = evaluate(&engine, &point, tolerance);
@@ -2124,17 +2120,17 @@ fn tight_tolerance_at_a_soft_point_returns_the_best_value() {
 /// (small `t`, small `u`), at energies from the soft edge to `1e8` GeV^2, a point a
 /// factor 2 inside the collinear bound meets the tolerance `1e-6` within the default work
 /// budget, and a point a factor 2 outside is refused at once. With the shipped bank, or
-/// the legacy banks with `PPHJ_LEGACY_BANKS`.
+/// the full grid with `PPHJ_FULL_GRID`.
 #[test]
 #[ignore = "points at the supported region's edges: up to the work budget each"]
 fn supported_region_edges() {
     let _threads = take_threads(threads());
     use pp_hj::ew::engine::SupportedRegion;
     let mh2 = MH * MH;
-    let bank = match std::env::var("PPHJ_LEGACY_BANKS") {
+    let bank = match std::env::var("PPHJ_FULL_GRID") {
         Ok(directory) => {
             let bank = PointBank::new();
-            for file in ["legacy_planar.pphj", "legacy_nonplanar.pphj"] {
+            for file in ["planar-full.pphj", "nonplanar-full.pphj"] {
                 bank.load(std::path::Path::new(&directory).join(file))
                     .unwrap();
             }
@@ -2168,9 +2164,7 @@ fn supported_region_edges() {
                 let small = y * e;
                 let t = if small_t { -small } else { -(e - small) };
                 for mv in [MW_DEFAULT, MZ] {
-                    list.push(
-                        EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mv * mv, 0.0).unwrap(),
-                    );
+                    list.push(EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mv * mv).unwrap());
                 }
             }
         }

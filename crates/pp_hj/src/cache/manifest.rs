@@ -1,5 +1,6 @@
-//! Manifests of downloadable bank files, such as the full converted grid of the old
-//! implementation (`data/cache/LEGACY_MANIFEST.json`), and their verification.
+//! Manifests of downloadable bank files, such as the full grid (the complete converted
+//! boundary grid of the old implementation, `data/cache/GRID_MANIFEST.json`), and their
+//! verification.
 //!
 //! A bank that is too large for the repository is hosted as a gzip-compressed file. Its
 //! manifest entry states, for the compressed and the uncompressed file, the name, size and
@@ -17,7 +18,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::legacy::boson_of;
+use super::grid::boson_of;
 use super::{FAMILIES, PointBank, SCHEMA_VERSION, family_name, fingerprint, format_rational};
 use crate::{Error, Result};
 
@@ -45,13 +46,13 @@ pub struct DownloadManifest {
 /// One downloadable bank file.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ManifestEntry {
-    /// File name of the bank, e.g. `legacy_planar.pphj`.
+    /// File name of the bank, e.g. `planar-full.pphj`.
     pub name: String,
     /// Size of the bank in bytes.
     pub bytes: u64,
     /// SHA-256 of the bank, lower-case hexadecimal.
     pub sha256: String,
-    /// File name of the hosted, compressed file, e.g. `legacy_planar.pphj.gz`.
+    /// File name of the hosted, compressed file, e.g. `planar-full.pphj.gz`.
     pub compressed_name: String,
     /// Size of the compressed file in bytes.
     pub compressed_bytes: u64,

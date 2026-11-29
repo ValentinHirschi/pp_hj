@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use pp_hj::Error;
-use pp_hj::cache::legacy::{legacy_b_w, legacy_b_z, physical_root_sheets};
+use pp_hj::cache::grid::{grid_b_w, grid_b_z, physical_root_sheets};
 use pp_hj::cache::thin::{self, CrossingGroup, ThinOptions};
 use pp_hj::cache::{FAMILIES, MAX_VERIFIED_DIGITS, PointBank, family_name, records_identical};
 use pp_hj::ew::{BoundaryRecord, BoundarySource, Family};
@@ -127,9 +127,9 @@ fn synthetic_groups(seed: u64, count: usize) -> Vec<CrossingGroup> {
     (0..count)
         .map(|index| {
             let b = if index % 2 == 0 {
-                legacy_b_w()
+                grid_b_w()
             } else {
-                legacy_b_z()
+                grid_b_z()
             };
             physical_point(&mut rng, &b)
         })
@@ -483,7 +483,7 @@ fn compaction_drops_superseded_frames_and_keeps_concurrent_appends() {
 /// once, and records at the limit are checked quickly.
 #[test]
 fn verified_digits_are_bounded() {
-    let point = [exact(30.0), exact(-10.0), legacy_b_w()];
+    let point = [exact(30.0), exact(-10.0), grid_b_w()];
     let mut record = synthetic_record(Family::Planar, point, 1, 15);
     for error in record.errors.iter_mut().flatten() {
         *error = Float::with_val(53, 0);
@@ -582,13 +582,13 @@ fn coverage_takes_an_explicit_thread_count() {
 /// The fixed radicand table of the converter gives the same physical root sheets as the
 /// rule of the electroweak module, which is checked there against RustFlow's systems.
 #[test]
-fn legacy_and_electroweak_root_sheet_rules_agree() {
+fn grid_and_electroweak_root_sheet_rules_agree() {
     let mut rng = Rng(78);
     let mut compared = 0;
     for _ in 0..2000 {
         let b = match rng.below(3) {
-            0 => legacy_b_w(),
-            1 => legacy_b_z(),
+            0 => grid_b_w(),
+            1 => grid_b_z(),
             _ => exact(4.0 * rng.unit()),
         };
         let group = physical_point(&mut rng, &b);
@@ -732,7 +732,7 @@ fn default_banks_merge_explicit_paths_with_the_embedded_bank() {
     extra.insert_record(&improved).unwrap();
     let fresh = synthetic_record(
         Family::Planar,
-        [exact(33.0), exact(-11.0), legacy_b_w()],
+        [exact(33.0), exact(-11.0), grid_b_w()],
         5,
         15,
     );

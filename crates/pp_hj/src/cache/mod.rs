@@ -27,11 +27,11 @@
 //!   Loading is lazy: only the index is read, record payloads are fetched and verified
 //!   when a query returns them. Banks can also be loaded from memory
 //!   ([`PointBank::load_bytes`], [`PointBank::load_shared`], [`PointBank::load_static`]).
-//! * [`legacy`] parses the boundary grid of the old Mathematica implementation and converts
-//!   it into bank records.
+//! * [`grid`] parses the boundary grid of the old Mathematica implementation and converts
+//!   it into bank records (the provenance of the shipped and of the full grid).
 //! * [`thin`] selects a subset of a bank by farthest-point sampling of complete crossing
 //!   groups, which is how the bank shipped in `data/cache` is produced.
-//! * [`manifest`] describes and verifies downloadable banks (the full legacy cache).
+//! * [`manifest`] describes and verifies downloadable banks (the full grid).
 //! * [`json`] converts to and from the JSON seed bundle of `data/seeds`.
 //!
 //! # What a record is
@@ -65,9 +65,9 @@ use crate::{Error, Result};
 mod bank;
 mod codec;
 mod format;
+pub mod grid;
 pub mod json;
 mod kdtree;
-pub mod legacy;
 mod lookup;
 pub mod manifest;
 pub mod thin;
@@ -473,7 +473,7 @@ pub fn compact_errors(record: &mut BoundaryRecord, mantissa_bits: u32) -> Result
 /// The coefficients get the smallest multiple of 64 bits of precision that holds them.
 ///
 /// This is the rule by which the grid of the old implementation is stored (see
-/// [`legacy`]); applied to a transport result it shrinks a stored record from its
+/// [`grid`]); applied to a transport result it shrinks a stored record from its
 /// working precision to about `(guard_bits + log2(|value| / E)) / 8` bytes per part.
 /// Returns `q`, or `None` when all error estimates are zero and nothing was changed.
 pub fn round_to_error(record: &mut BoundaryRecord, guard_bits: u32) -> Result<Option<i64>> {
@@ -500,7 +500,7 @@ pub fn round_to_error(record: &mut BoundaryRecord, guard_bits: u32) -> Result<Op
     if largest.is_zero() {
         return Ok(None);
     }
-    let grid_bits = i64::from(guard_bits) - legacy::floor_log2(&largest);
+    let grid_bits = i64::from(guard_bits) - grid::floor_log2(&largest);
     let scale = |value: &Rational| -> (Integer, bool) {
         let mut numerator = value.numerator();
         let mut denominator = value.denominator();
@@ -509,7 +509,7 @@ pub fn round_to_error(record: &mut BoundaryRecord, guard_bits: u32) -> Result<Op
         } else {
             denominator = denominator << grid_bits.unsigned_abs();
         }
-        let rounded = legacy::round_quotient(&numerator, &denominator);
+        let rounded = grid::round_quotient(&numerator, &denominator);
         let exact = &rounded * &denominator == numerator;
         (rounded, exact)
     };

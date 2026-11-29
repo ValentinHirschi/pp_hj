@@ -24,10 +24,32 @@ use pp_hj::types::Invariants;
 use symbolica::domains::float::{Float, RealLike};
 use symbolica::domains::rational::Rational;
 
+mod old_code;
+
 const MH: f64 = 125.09;
-/// W mass of the legacy parameter card (aEWM1 = 132.2319, Gf = 1.16639e-5, MZ = 91.1876).
-const MW: f64 = 80.38499404477372;
+/// W mass of the old code's parameter card (aEWM1 = 132.2319, Gf = 1.16639e-5,
+/// MZ = 91.1876).
+const MW: f64 = old_code::MW;
 const MZ: f64 = 91.1876;
+
+/// The W and Z results of the evaluator at the points the old code evaluated for
+/// `invariants` ([`old_code::grid_point_rationalised`]), one pair per point.
+fn evaluate_old_points(
+    evaluator: &EwEvaluator,
+    invariants: &[Invariants<f64>],
+) -> Vec<[pp_hj::Result<EwResult>; 2]> {
+    let points: Vec<EwPoint> = invariants
+        .iter()
+        .flat_map(|k| {
+            [MW, MZ].map(|mv| old_code::grid_point_rationalised(k.s, k.t, k.mh2, mv * mv))
+        })
+        .collect();
+    let mut results = evaluator.evaluate_batch(&points).into_iter();
+    invariants
+        .iter()
+        .map(|_| [results.next().unwrap(), results.next().unwrap()])
+        .collect()
+}
 
 /// One old-code result: `s`, `t` in GeV^2, then four real and four imaginary parts for
 /// the W and for the Z, as printed by the original `expew.wls`.
@@ -111,7 +133,7 @@ fn assert_matches_old_code(
             mh2: MH * MH,
         })
         .collect();
-    let results = evaluator.evaluate_bosons(&invariants, MW * MW, MZ * MZ);
+    let results = evaluate_old_points(evaluator, &invariants);
     let mut failures = Vec::new();
     for (point, pair) in points.iter().zip(&results) {
         for (boson, result, reference) in [("W", &pair[0], &point.w), ("Z", &pair[1], &point.z)] {
@@ -216,9 +238,8 @@ fn physical_configurations_follow_the_crossing_and_germ_rules() {
             other => panic!("unknown family {other}"),
         };
         let mv2 = Rational::from(1) / &ratio.value();
-        let point =
-            EwPoint::from_rationals(s.clone(), t.clone(), Rational::from(1), mv2, 1e-6).unwrap();
-        assert_eq!(point.snapped(), Some(ratio));
+        let point = EwPoint::from_rationals(s.clone(), t.clone(), Rational::from(1), mv2).unwrap();
+        assert_eq!(point.mass_ratio(), &ratio.value());
         let permutation = case["permutation"].as_u64().unwrap() as usize;
         let coordinates = |key: &str| -> [Rational; 3] {
             let values: Vec<_> = case[key]
@@ -373,8 +394,9 @@ fn repeated_masters_are_a_cache_hit() {
     assert_eq!(result.record.coefficients, first.record.coefficients);
 }
 
-/// The sixteen reference numbers at the check_sa point, with mass-ratio snapping, and
-/// the pure cache hit of an immediate repeat of the full evaluation.
+/// The sixteen reference numbers at the check_sa point (at the old code's points, its
+/// grid's mass ratio), and the pure cache hit of an immediate repeat of the full
+/// evaluation.
 #[test]
 #[ignore = "fourteen transports from the shipped seeds: about 7 CPU-minutes"]
 fn check_sa_point_matches_the_old_code() {
@@ -388,7 +410,7 @@ fn check_sa_point_matches_the_old_code() {
         mh2: MH * MH,
     }];
     let started = std::time::Instant::now();
-    let second = evaluator.evaluate_bosons(&invariants, MW * MW, MZ * MZ);
+    let second = evaluate_old_points(&evaluator, &invariants);
     eprintln!(
         "repeat of W and Z as cache hits: {:.2}s",
         started.elapsed().as_secs_f64()
@@ -401,7 +423,7 @@ fn check_sa_point_matches_the_old_code() {
         assert!(b.transports.iter().all(|t| t.steps == 0 && t.inserted == 0));
         assert_eq!(a.form_factors, b.form_factors);
         assert_eq!(a.absolute_errors, b.absolute_errors);
-        assert_eq!(a.point.snapped(), Some(ratio));
+        assert_eq!(a.point.mass_ratio(), &ratio.value());
     }
     assert_eq!(evaluator.source().len(Family::Planar), 16);
     assert_eq!(evaluator.source().len(Family::Nonplanar), 14);
@@ -444,7 +466,6 @@ fn rustflow_validated_destination_reproduces() {
                 t.clone(),
                 Rational::from(1),
                 Rational::from(1) / &ratio.value(),
-                1e-6,
             )
             .unwrap()
         })
@@ -497,9 +518,14 @@ fn z_form_factors_from_w_seeds_transport_in_the_mass_ratio() {
     assert_eq!(source.len(Family::Planar), 4);
     assert_eq!(source.len(Family::Nonplanar), 4);
     let result = evaluator
-        .evaluate_f64(CHECK_SA.s, CHECK_SA.t, MH * MH, MZ * MZ)
+        .evaluate(&old_code::grid_point_rationalised(
+            CHECK_SA.s,
+            CHECK_SA.t,
+            MH * MH,
+            MZ * MZ,
+        ))
         .unwrap();
-    assert_eq!(result.point.snapped(), Some(MassRatio::Z));
+    assert_eq!(result.point.mass_ratio(), &MassRatio::Z.value());
     for transport in &result.transports {
         assert_eq!(transport.source[2], MassRatio::W.value());
         assert_eq!(transport.target[2], MassRatio::Z.value());
@@ -517,7 +543,7 @@ fn z_form_factors_from_w_seeds_transport_in_the_mass_ratio() {
 
 /// Five further points at moderate distance from the shipped seeds (sqrt(s) from 800 to
 /// 2000 GeV, central, forward and backward scattering), evaluated with the original
-/// `expew.wls` on this host (Mathematica 15, legacy parameter card, 2026-11-27).
+/// `expew.wls` on this host (Mathematica 15, its parameter card, 2026-11-27).
 const ORACLE: [OldCode; 5] = [
     OldCode {
         s: 6.4e5,
@@ -837,18 +863,18 @@ const ORACLE_VERIFIER: [OldCode; 2] = [
     },
 ];
 
-/// The round-1 reference points through the production engine with the full legacy
-/// banks as sources (old-code kinematics: `s`, `t` rationalised like `Rationalize`, the
-/// mass ratio snapped): every point is now reachable, including the five far ones that
-/// the sixteen seeds could not serve.
+/// The round-1 reference points through the production engine with the full grid as
+/// sources (the old code's kinematics: `s`, `t` rationalised like `Rationalize`, its
+/// grid's mass ratio, [`old_code::grid_point_rationalised`]): every point is now
+/// reachable, including the five far ones that the sixteen seeds could not serve.
 #[test]
-#[ignore = "needs PPHJ_LEGACY_BANKS (directory of legacy_planar.pphj and legacy_nonplanar.pphj)"]
-fn legacy_bank_reproduces_every_old_code_reference_point() {
+#[ignore = "needs PPHJ_FULL_GRID (directory of planar-full.pphj and nonplanar-full.pphj)"]
+fn full_grid_reproduces_every_old_code_reference_point() {
     use pp_hj::cache::PointBank;
     use pp_hj::ew::engine::{EngineOptions, EwEngine};
-    let directory = std::env::var("PPHJ_LEGACY_BANKS").expect("PPHJ_LEGACY_BANKS");
+    let directory = std::env::var("PPHJ_FULL_GRID").expect("PPHJ_FULL_GRID");
     let bank = PointBank::new();
-    for file in ["legacy_planar.pphj", "legacy_nonplanar.pphj"] {
+    for file in ["planar-full.pphj", "nonplanar-full.pphj"] {
         bank.load(format!("{directory}/{file}")).unwrap();
     }
     let engine = EwEngine::new(
@@ -859,7 +885,6 @@ fn legacy_bank_reproduces_every_old_code_reference_point() {
         },
     )
     .unwrap();
-    let policy = KinematicsPolicy::default();
     let mut failures = Vec::new();
     for point in ORACLE
         .iter()
@@ -868,7 +893,7 @@ fn legacy_bank_reproduces_every_old_code_reference_point() {
         .chain([&CHECK_SA])
     {
         for (boson, mv, reference) in [("W", MW, &point.w), ("Z", MZ, &point.z)] {
-            let exact = EwPoint::from_f64(point.s, point.t, MH * MH, mv * mv, &policy).unwrap();
+            let exact = old_code::grid_point_rationalised(point.s, point.t, MH * MH, mv * mv);
             let estimate = engine
                 .evaluate(std::slice::from_ref(&exact), &[1e-13])
                 .unwrap()
@@ -898,10 +923,10 @@ fn legacy_bank_reproduces_every_old_code_reference_point() {
     assert!(failures.is_empty(), "{failures:?}");
 }
 
-/// The far reference points are physical and each of their fourteen targets has a seed
-/// in its chamber; the transport distance cap rejects the far ones at once (among them
-/// `sqrt(s) = 300 GeV`, whose transport from the seeds exhausted the step budget in
-/// round 1), while the near reference points stay reachable.
+/// The far reference points (at the old code's points) are physical and each of their
+/// fourteen targets has a seed in its chamber; the transport distance cap rejects the far
+/// ones at once (among them `sqrt(s) = 300 GeV`, whose transport from the seeds exhausted
+/// the step budget in round 1), while the near reference points stay reachable.
 #[test]
 fn far_reference_points_lie_in_the_seed_chambers() {
     let evaluator = EwEvaluator::with_seeds(EwOptions::default()).unwrap();
@@ -913,8 +938,8 @@ fn far_reference_points_lie_in_the_seed_chambers() {
         .chain(ORACLE.iter().chain([&CHECK_SA]).map(|p| (false, p)))
     {
         for (mv, ratio, reference) in [(MW, MassRatio::W, &point.w), (MZ, MassRatio::Z, &point.z)] {
-            let exact = EwPoint::from_f64(point.s, point.t, MH * MH, mv * mv, &policy).unwrap();
-            assert_eq!(exact.snapped(), Some(ratio));
+            let exact = old_code::grid_point_rationalised(point.s, point.t, MH * MH, mv * mv);
+            assert_eq!(exact.mass_ratio(), &ratio.value());
             match evaluator.reachable(&exact) {
                 Ok(()) => {}
                 Err(Error::Cache(message)) if message.contains("beyond the transport distance") => {
@@ -1020,7 +1045,8 @@ fn single_pass_matches_the_old_code_at_check_sa() {
 
 /// With `insert_checkpoints` the verified intermediate endpoints of a multi-step
 /// transport are stored as well: they lie on the straight segment, carry the physical
-/// root sheets and are valid starting points.
+/// root sheets and are valid starting points. The point is the old code's check_sa point,
+/// at the seeds' W ratio, so that the transport moves in `s` and `t` only.
 #[test]
 fn checkpoints_of_a_multi_step_transport_are_stored() {
     let evaluator = EwEvaluator::with_seeds(EwOptions {
@@ -1028,14 +1054,7 @@ fn checkpoints_of_a_multi_step_transport_are_stored() {
         ..EwOptions::default()
     })
     .unwrap();
-    let point = EwPoint::from_f64(
-        CHECK_SA.s,
-        CHECK_SA.t,
-        MH * MH,
-        MW * MW,
-        &KinematicsPolicy::default(),
-    )
-    .unwrap();
+    let point = old_code::grid_point_rationalised(CHECK_SA.s, CHECK_SA.t, MH * MH, MW * MW);
     // Planar crossing (s, u, b): two accepted steps from the seed.
     let target = point.crossings()[0].clone();
     let masters = evaluator.masters(Family::Planar, &target).unwrap();

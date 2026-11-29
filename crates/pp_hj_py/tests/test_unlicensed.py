@@ -9,7 +9,7 @@ private ``SYMBOLICA_LOCK_DIR``; the tests pass with and without a licence in the
 import json
 import os
 
-from conftest import EW2, HEFT2, run_python, unlicensed_environment
+from conftest import EW2, GRID_RATIO_SHIFT, HEFT2, run_python, unlicensed_environment
 
 PRELUDE = r"""
 import json, threading
@@ -36,7 +36,7 @@ def outcome(function):
 """
 
 IN_A_THREAD = PRELUDE + r"""
-calc = pp_hj.Calculator(legacy=True, precision_target=1e-9)
+calc = pp_hj.Calculator(pp_hj.Parameters(aewm1="132.2319"), precision_target=1e-9)
 result = {"main_ew2": ew2(calc)}
 
 def other():
@@ -46,7 +46,7 @@ def other():
     result["thread_form_factors"] = outcome(lambda: calc.form_factors("w", s=S, t=T))
     result["thread_calculator"] = outcome(lambda: pp_hj.Calculator())
     result["thread_parameters"] = outcome(lambda: pp_hj.Parameters())
-    result["thread_legacy_param_card"] = outcome(lambda: pp_hj.Parameters.legacy_param_card())
+    result["thread_old_card"] = outcome(lambda: pp_hj.Parameters(aewm1="132.2319"))
     derived = pp_hj.Calculator(calc.parameters, threads=2)
     result["thread_derived_heft2"] = outcome(lambda: heft2(derived))
     result["thread_derived_ew2"] = outcome(lambda: ew2(derived))
@@ -63,7 +63,7 @@ THREAD_POOL = PRELUDE + r"""
 result = {}
 
 def build():
-    calc = pp_hj.Calculator(legacy=True, precision_target=1e-9)
+    calc = pp_hj.Calculator(pp_hj.Parameters(aewm1="132.2319"), precision_target=1e-9)
     return calc, ew2(calc), threading.get_ident()
 
 # One worker: every job runs on the same thread, which becomes the owner.
@@ -89,7 +89,7 @@ result = {}
 built = []
 
 def owner():
-    calc = pp_hj.Calculator(legacy=True, precision_target=1e-9)
+    calc = pp_hj.Calculator(pp_hj.Parameters(aewm1="132.2319"), precision_target=1e-9)
     result["owner_ew2"] = ew2(calc)
     built.append(calc)
 
@@ -98,7 +98,7 @@ thread.start()
 thread.join()
 result["usable_after_exit"] = pp_hj.licence_status()["usable_here"]
 result["main_ew2"] = outcome(lambda: ew2(built[0]))
-result["main_new_calculator"] = outcome(lambda: ew2(pp_hj.Calculator(legacy=True, precision_target=1e-9)))
+result["main_new_calculator"] = outcome(lambda: ew2(pp_hj.Calculator(pp_hj.Parameters(aewm1="132.2319"), precision_target=1e-9)))
 print("RESULT " + json.dumps(result))
 """
 
@@ -132,7 +132,8 @@ def run(code, env=None):
     return values
 
 
-def close(value, reference, tolerance=1e-9):
+def close(value, reference, tolerance=GRID_RATIO_SHIFT):
+    """By default within the old code's shift of the electroweak mass ratio."""
     return isinstance(value, float) and abs(value / reference - 1.0) < tolerance
 
 
@@ -142,7 +143,7 @@ def test_calculator_used_in_a_thread():
     assert r["thread_usable"] is False and r["main_usable"] is True
     assert close(r["thread_heft2"], HEFT2, 1e-12)
     for key in ("thread_ew2", "thread_form_factors", "thread_calculator", "thread_parameters",
-                "thread_legacy_param_card", "thread_derived_ew2"):
+                "thread_old_card", "thread_derived_ew2"):
         assert r[key] == "LicenceError", key
     assert close(r["thread_derived_heft2"], HEFT2, 1e-12)
     assert close(r["main_ew2_again"], EW2)
