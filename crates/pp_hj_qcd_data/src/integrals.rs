@@ -141,3 +141,86 @@ pub fn convert_processed(path: &Path) -> Result<MasterValuesRecord, String> {
     }
     Ok(MasterValuesRecord { values })
 }
+
+/// One coefficient of a cached form factor: form factor `ff` (1-based), piece (the
+/// plugin switch without `inc`), powers of `eps`, `log(mu)`, `nq`, `Kmos`, `Kyos`, value.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct CachedTerm {
+    pub ff: u8,
+    pub piece: String,
+    pub eps: i32,
+    pub log_mu: u32,
+    pub nq: u32,
+    pub kmos: u32,
+    pub kyos: u32,
+    pub re: f64,
+    pub im: f64,
+}
+
+/// Split at top-level occurrences of `sep`.
+fn split_top(text: &str, sep: char) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut cur = String::new();
+    let chars: Vec<char> = text.chars().collect();
+    for (k, &c) in chars.iter().enumerate() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        // a '+' inside a number exponent (e-11) is never at depth 0 here: numbers are in parentheses
+        if c == sep && depth == 0 && !(sep == '+' && k > 0 && (chars[k - 1] == 'e' || chars[k - 1] == 'E')) {
+            out.push(std::mem::take(&mut cur));
+        } else {
+            cur.push(c);
+        }
+    }
+    out.push(cur);
+    out
+}
+
+/// Parse the cached form factors of the old exact mode (`formfactors/*.json` of the export).
+pub fn convert_formfactors(path: &Path) -> Result<Vec<CachedTerm>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for (k, ff) in v["form_factors"].as_array().ok_or("form_factors")?.iter().enumerate() {
+        let ff = ff.as_str().ok_or("form factor text")?;
+        for term in split_top(ff, '+') {
+            let factors = split_top(&term, '*');
+            let num = factors[0].trim();
+            let inner = num.strip_prefix('(').and_then(|x| x.strip_suffix(')')).ok_or("numeric factor")?;
+            // re+(im)*𝑖
+            let parts = split_top(inner, '+');
+            if parts.len() != 2 {
+                return Err(format!("bad complex number {num}"));
+            }
+            let re: f64 = parts[0].parse().map_err(|_| format!("bad real part {}", parts[0]))?;
+            let im_text = parts[1].strip_suffix("*𝑖").ok_or("imaginary unit")?;
+            let im: f64 = im_text.trim_start_matches('(').trim_end_matches(')').parse().map_err(|_| format!("bad imaginary part {im_text}"))?;
+            let mut t = CachedTerm { ff: (k + 1) as u8, piece: String::new(), eps: 0, log_mu: 0, nq: 0, kmos: 0, kyos: 0, re, im };
+            for f in &factors[1..] {
+                let (base, power) = match f.split_once('^') {
+                    Some((b, p)) => {
+                        let p = p.trim_start_matches('(').trim_end_matches(')');
+                        (b.to_string(), p.parse::<i32>().map_err(|_| format!("bad power {f}"))?)
+                    }
+                    None => (f.to_string(), 1),
+                };
+                match base.as_str() {
+                    "eps" => t.eps = power,
+                    "log(mu)" => t.log_mu = power as u32,
+                    "nq" => t.nq = power as u32,
+                    "Kmos" => t.kmos = power as u32,
+                    "Kyos" => t.kyos = power as u32,
+                    "yt" | "yb" => {}
+                    s if s.starts_with("incy") => t.piece = s.trim_start_matches("inc").to_string(),
+                    other => return Err(format!("unexpected factor {other}")),
+                }
+            }
+            out.push(t);
+        }
+    }
+    Ok(out)
+}

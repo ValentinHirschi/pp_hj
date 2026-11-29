@@ -45,6 +45,10 @@ fn run() -> Result<(), String> {
             let record = amplitudes::generate(&PathBuf::from(&args[2]), &args[3], loops)?;
             write_json(&record, &PathBuf::from(&args[5]))
         }
+        Some("formfactors") if args.len() == 4 => {
+            let record = integrals::convert_formfactors(&PathBuf::from(&args[2]))?;
+            write_json(&record, &PathBuf::from(&args[3]))
+        }
         Some("processed") if args.len() == 4 => {
             let record = integrals::convert_processed(&PathBuf::from(&args[2]))?;
             write_json(&record, &PathBuf::from(&args[3]))

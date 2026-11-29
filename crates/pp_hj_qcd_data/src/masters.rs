@@ -551,7 +551,7 @@ pub fn rational_function(e: &Expr) -> Result<RationalFunctionRecord, String> {
     let var_map = std::sync::Arc::new(vars.iter().map(|s| PolyVariable::Symbol(*s)).collect::<Vec<_>>());
     let rp: symbolica::domains::rational_polynomial::RationalPolynomial<symbolica::domains::integer::IntegerRing, u16> =
         atom.to_rational_polynomial(&Q, &Z, Some(var_map));
-    let canonical = atom.together().to_string();
+    let canonical = plain(&atom.together());
     let record = RationalFunctionRecord {
         text: canonical,
         numerator: polynomial_record(&rp.numerator, &vars)?,
@@ -712,7 +712,7 @@ pub fn generate(dependencies: &Path) -> Result<MastersRecord, String> {
                         if let Some(r) = rational_constant(&c) {
                             orders.push(r);
                         } else {
-                            let s = c.to_string();
+                            let s = plain(&c);
                             let n = coefficients.len();
                             let id = *coefficient_index.entry(s.clone()).or_insert_with(|| {
                                 coefficients.push(s);
@@ -822,4 +822,9 @@ pub fn rational_constant(a: &Atom) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Symbolica input text without namespaces or colours.
+pub fn plain(a: &Atom) -> String {
+    format!("{}", a.printer(symbolica::printer::PrintOptions::file_no_namespace()))
 }

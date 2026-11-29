@@ -738,7 +738,7 @@ pub fn generate(dir: &Path, set: &str, loops: u8) -> Result<AmplitudeRecord, Str
                 gamma: k.gamma,
             })
             .collect(),
-        coefficients: coefficient_atoms.iter().map(|a| a.to_string()).collect(),
+        coefficients: coefficient_atoms.iter().map(|a| crate::masters::plain(a)).collect(),
         terms,
     })
 }
