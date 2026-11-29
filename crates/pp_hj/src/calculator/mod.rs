@@ -729,6 +729,14 @@ impl Plan {
         Ok(Self { terms, parts })
     }
 
+    /// Whether a term needs the QCD evaluator (a two-loop QCD piece, or a QCD output mode
+    /// other than the plugin's `eps^0`), which [`crate::matrix_element::MatrixElement`]
+    /// does not provide.
+    fn needs_qcd_evaluator(&self, options: &QcdOptions) -> bool {
+        let contributions: Vec<Contribution> = self.terms.iter().flat_map(Term::contributions).collect();
+        !crate::qcd::generic_evaluator_suffices(Subprocess::GgHg, contributions, options)
+    }
+
     fn needs_ew(&self) -> bool {
         self.terms.iter().any(|term| {
             term.contributions()
@@ -1001,6 +1009,10 @@ impl Calculator {
         helicity: HelicitySelection,
     ) -> Result<Vec<Vec<f64>>> {
         let plan = Plan::new(quantities)?;
+        if plan.needs_qcd_evaluator(&self.qcd) {
+            // two-loop QCD pieces (or QCD output modes): the QCD evaluator of g g > H g
+            return self.evaluate_subprocess(Subprocess::GgHg, quantities, points, alpha_s, RenormalisationScale::Reference, helicity);
+        }
         let engine = self.matrix_element_for(plan.needs_ew())?;
         let values = match points {
             Points::Invariants(batch) => engine.evaluate(&plan.terms, batch, alpha_s, helicity)?,
@@ -1029,6 +1041,16 @@ impl Calculator {
         helicity: HelicitySelection,
     ) -> Result<Evaluation> {
         let plan = Plan::new(quantities)?;
+        if plan.needs_qcd_evaluator(&self.qcd) {
+            return self.evaluate_subprocess_detailed(
+                Subprocess::GgHg,
+                quantities,
+                points,
+                alpha_s,
+                RenormalisationScale::Reference,
+                helicity,
+            );
+        }
         let engine = self.matrix_element_for(plan.needs_ew())?;
         let detailed = self.detailed(&engine, &plan.terms, points, alpha_s, helicity)?;
         Ok(aggregate(quantities, &plan, detailed))

@@ -73,7 +73,10 @@
 //! evaluated with the mass of the loop (OneLoopMaster's `B0`, `C0`, `D0`; it escalates its
 //! own arithmetic to the tolerance), converted with [`super::gg_basis`]. The `eps^1` and
 //! `eps^2` coefficients need the box master at higher orders in `eps`, which comes with
-//! the transported one-loop masters (not yet available: [`Error::Unsupported`]).
+//! the one-loop master integrals of the two-loop source
+//! ([`super::provider::QcdFormFactorProvider::one_loop`],
+//! [`super::grid_provider::GridProvider`]); the closed forms here refuse them
+//! ([`Error::Unsupported`]).
 //!
 //! # A massless loop
 //!
@@ -760,8 +763,8 @@ pub(crate) fn gg_form_factors(
     if max_order > 0 {
         return Err(Error::Unsupported(format!(
             "the eps^1 and eps^2 coefficients of the one-loop g g > H g amplitude \
-             ({}) are not yet available: they need the transported one-loop master \
-             integrals",
+             ({}) have no closed form here: they come from the one-loop master integrals \
+             of the two-loop source (the QCD evaluator asks it for them)",
             contribution.plugin_switch().unwrap_or("top")
         )));
     }

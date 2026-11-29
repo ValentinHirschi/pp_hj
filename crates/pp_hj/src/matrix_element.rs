@@ -1763,8 +1763,8 @@ impl MatrixElement {
     /// An evaluator with the HEFT provider ([`HeftFormFactors`]), the top-loop provider
     /// ([`TopLoopProvider`], top mass `MT` of the parameters) and the bottom-loop provider
     /// (the same with the bottom mass `MB`) registered, placeholders for the two-loop QCD
-    /// pieces that report them as not yet available
-    /// ([`crate::qcd::provider::TwoLoopPlaceholder`]), the default [`PrecisionControl`],
+    /// pieces, which this evaluator does not compute (the QCD evaluator does,
+    /// [`crate::qcd::provider::TwoLoopPlaceholder`]), the default [`PrecisionControl`],
     /// and evaluation on the calling thread. Nothing expensive happens here: the top-loop
     /// kernels are built on first use.
     pub fn new(parameters: Parameters) -> Self {

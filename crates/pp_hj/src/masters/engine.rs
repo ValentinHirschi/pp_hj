@@ -57,6 +57,21 @@
 //! [`RegionPolicy::GridRange`] refuses them; [`RegionPolicy::NodesOnly`] refuses every
 //! target that is not a bank node.
 //!
+//! # Another transport
+//!
+//! A faster kernel (RustFlow's single-pass kernel for non-canonical systems, in
+//! preparation) implements [`MasterTransport`] and is given to [`MasterEngine::new`] (or
+//! [`crate::qcd::grid_provider::GridProvider::with_transport`]); sources, paths, caches,
+//! error propagation and everything downstream stay as they are. The contract of
+//! [`MasterTransport::transport`]: carry `values[k][i]` (`eps^k` of master `i`, on the
+//! principal root sheets at the start, which is a bank record) along the straight segments
+//! from `start` through `path` (each already admitted by the exact singular-set test, the
+//! coordinates exact rationals `(pp4, s, t)`, `pp4` constant or not), return the values at
+//! the destination on its principal sheets, the transport's own relative error on each
+//! master's scale, and the seconds of its stages; refuse a segment it cannot do with an
+//! error rather than return an unverified value. [`MasterTransport::uses_symbolic_kernel`]
+//! says whether the one-thread rule of an unlicensed Symbolica applies.
+//!
 //! # Threads and the licence
 //!
 //! The general route uses Symbolica's symbolic kernel for every segment (and to build its
@@ -213,6 +228,17 @@ impl VectorRequest {
     pub fn vector_point(&self) -> [Rational; 3] {
         [self.point[1].clone(), self.point[2].clone(), self.point[0].clone()]
     }
+
+    /// The same request at the crossed point `(pp4, s, u)`, `u = pp4 - s - t`: the same
+    /// masters with `t` and `u` exchanged.
+    pub fn crossed(&self) -> VectorRequest {
+        let [pp4, s, t] = &self.point;
+        VectorRequest {
+            system: self.system,
+            mass: self.mass,
+            point: [pp4.clone(), s.clone(), &(pp4 - s) - t],
+        }
+    }
 }
 
 /// Where a vector came from.
@@ -286,6 +312,10 @@ impl VectorSeconds {
 pub struct MasterVector {
     /// The vector (point `(s, t, pp4)`, values `eps^0..eps^5`, absolute error estimates).
     pub vector: DiffExpVector<Float>,
+    /// Whether the vector is that of the crossed point `(pp4, s, u)` of the request (a node
+    /// stored only in that orientation): its masters serve the request after the exchange
+    /// of `t` and `u` ([`crate::qcd_amplitude::masters::MasterValues::swap_tu`]).
+    pub crossed: bool,
     /// Where it came from.
     pub origin: VectorOrigin,
     /// What it cost.
@@ -795,6 +825,27 @@ impl VectorCache {
         self.entries.get(key).cloned()
     }
 
+    /// The point of a kept vector of the same system and grid mass within the relative
+    /// `snap` of the request's in every coordinate (the request's own orientation), with the
+    /// relative offset.
+    fn near(&self, key: &VectorRequest, snap: f64) -> Option<([Rational; 3], f64)> {
+        let target: Vec<f64> = key.point.iter().map(Rational::to_f64).collect();
+        let mut best: Option<([Rational; 3], f64)> = None;
+        for other in self.entries.keys() {
+            if other.system != key.system || other.mass != key.mass {
+                continue;
+            }
+            let mut offset = 0.0f64;
+            for (a, b) in other.point.iter().zip(&target) {
+                offset = offset.max((a.to_f64() - b).abs() / b.abs().max(f64::MIN_POSITIVE));
+            }
+            if offset <= snap && best.as_ref().is_none_or(|(_, o)| offset < *o) {
+                best = Some((other.point.clone(), offset));
+            }
+        }
+        best
+    }
+
     fn insert(&mut self, key: VectorRequest, value: Arc<MasterVector>) {
         if self.entries.insert(key.clone(), value).is_none() {
             self.order.push_back(key);
@@ -866,6 +917,28 @@ impl MasterEngine {
             failures: Mutex::new(HashMap::new()),
             statistics: Mutex::new(EngineStatistics::default()),
         }
+    }
+
+    /// The failure remembered for the request, or for one within the snap of it.
+    fn failure_near(&self, request: &VectorRequest) -> Option<(crate::ErrorKind, String)> {
+        let failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = failures.get(request) {
+            return Some(found.clone());
+        }
+        let snap = self.snap();
+        let target: Vec<f64> = request.point.iter().map(Rational::to_f64).collect();
+        failures
+            .iter()
+            .find(|(other, _)| {
+                other.system == request.system
+                    && other.mass == request.mass
+                    && other
+                        .point
+                        .iter()
+                        .zip(&target)
+                        .all(|(a, b)| (a.to_f64() - b).abs() <= snap * b.abs().max(f64::MIN_POSITIVE))
+            })
+            .map(|(_, found)| found.clone())
     }
 
     /// Forget the failed requests, so that they are tried again.
@@ -984,6 +1057,13 @@ impl MasterEngine {
 
     /// The given vector at a target (exactly, else within the snap in all coordinates).
     fn find_stored(&self, request: &VectorRequest) -> Option<(usize, DiffExpVector<Float>, f64)> {
+        let (index, offset) = self.find_stored_index(request)?;
+        let stored = self.stored.lock().unwrap_or_else(|e| e.into_inner());
+        Some((index, stored[index].vector.clone(), offset))
+    }
+
+    /// The index of the given vector at a target and the relative offset.
+    fn find_stored_index(&self, request: &VectorRequest) -> Option<(usize, f64)> {
         let snap = self.snap();
         let stored = self.stored.lock().unwrap_or_else(|e| e.into_inner());
         let mut best: Option<(usize, f64)> = None;
@@ -1004,7 +1084,7 @@ impl MasterEngine {
                 best = Some((index, offset));
             }
         }
-        best.map(|(index, offset)| (index, stored[index].vector.clone(), offset))
+        best
     }
 
     /// An engine over the default bank directories with RustFlow's general route.
@@ -1206,26 +1286,68 @@ impl MasterEngine {
         Ok(())
     }
 
+    /// The point a request is served at when it is within the snap of a stored point: a
+    /// given vector or a bank node (at the request's point or the crossed one, returned in
+    /// the request's orientation), or a vector already kept; with the relative offset (0 for
+    /// an exact hit). `None` when the request would be transported. Callers that evaluate
+    /// coefficients with the masters move their point there first: the coefficients of the
+    /// amplitudes cancel strongly, and must be evaluated at the masters' point.
+    pub fn snap_target(&self, request: &VectorRequest) -> Option<([Rational; 3], f64)> {
+        let uncross = |p: [Rational; 3], crossed: bool| -> [Rational; 3] {
+            if crossed {
+                let u = &(&p[0] - &p[1]) - &p[2];
+                [p[0].clone(), p[1].clone(), u]
+            } else {
+                p
+            }
+        };
+        let crossed_request = request.crossed();
+        for (candidate, crossed) in [(request, false), (&crossed_request, true)] {
+            if let Some((index, offset)) = self.find_stored_index(candidate) {
+                let stored = self.stored.lock().unwrap_or_else(|e| e.into_inner());
+                return Some((uncross(stored[index].point.clone(), crossed), offset));
+            }
+        }
+        if let Some(found) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).near(request, self.snap()) {
+            return Some(found);
+        }
+        let (banks, _) = self.banks(request.system, request.mass).ok()?;
+        for (candidate, crossed) in [(request, false), (&crossed_request, true)] {
+            if let Some((part, index, offset)) = self.find_node(&banks, &candidate.point) {
+                let point = &banks[part].file.index[index].head.point;
+                let point = [point[0].clone(), point[1].clone(), point[2].clone()];
+                return Some((uncross(point, crossed), offset));
+            }
+        }
+        None
+    }
+
     /// The plan for a request without carrying it out: `None` for a node.
     ///
     /// # Errors
     /// As [`MasterEngine::vector`] before the transport.
     pub fn plan(&self, request: &VectorRequest) -> Result<PlanReport> {
         self.check_target(request)?;
-        if let Some((index, vector, _)) = self.find_stored(request) {
-            let start = [vector.point[2].clone(), vector.point[0].clone(), vector.point[1].clone()];
-            return Ok(PlanReport {
-                bank: STORED.into(),
-                mass: request.mass,
-                record: index,
-                start: text_point(&start),
-                path: Vec::new(),
-                distance: 0.0,
-                node: true,
-            });
+        let crossed_request = request.crossed();
+        for candidate in [request, &crossed_request] {
+            if let Some((index, vector, _)) = self.find_stored(candidate) {
+                let start = [vector.point[2].clone(), vector.point[0].clone(), vector.point[1].clone()];
+                return Ok(PlanReport {
+                    bank: STORED.into(),
+                    mass: request.mass,
+                    record: index,
+                    start: text_point(&start),
+                    path: Vec::new(),
+                    distance: 0.0,
+                    node: true,
+                });
+            }
         }
         let (banks, _) = self.banks_or_stored_error(request)?;
-        if let Some((part, index, _)) = self.find_node(&banks, &request.point) {
+        let node = self
+            .find_node(&banks, &request.point)
+            .or_else(|| self.find_node(&banks, &crossed_request.point));
+        if let Some((part, index, _)) = node {
             let point = &banks[part].file.index[index].head.point;
             let start = [point[0].clone(), point[1].clone(), point[2].clone()];
             return Ok(PlanReport {
@@ -1289,8 +1411,8 @@ impl MasterEngine {
             self.statistics.lock().unwrap_or_else(|e| e.into_inner()).cached += 1;
             return Ok(hit);
         }
-        if let Some((kind, message)) = self.failures.lock().unwrap_or_else(|e| e.into_inner()).get(request) {
-            return Err(kind.with_message(message.clone()));
+        if let Some((kind, message)) = self.failure_near(request) {
+            return Err(kind.with_message(message));
         }
         let slot = {
             let mut inflight = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
@@ -1301,8 +1423,9 @@ impl MasterEngine {
         };
         let result = {
             let _busy = slot.lock().unwrap_or_else(|e| e.into_inner());
-            let failed = self.failures.lock().unwrap_or_else(|e| e.into_inner()).get(request).cloned();
-            if let Some(hit) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(request) {
+            let failed = self.failure_near(request);
+            let hit = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(request);
+            if let Some(hit) = hit {
                 self.statistics.lock().unwrap_or_else(|e| e.into_inner()).cached += 1;
                 Ok(hit)
             } else if let Some((kind, message)) = failed {
@@ -1355,26 +1478,36 @@ impl MasterEngine {
         self.check_target(request)?;
         let mut seconds = VectorSeconds::default();
         let clock = Instant::now();
-        if let Some((index, mut vector, offset)) = self.find_stored(request) {
-            add_snap_error(&mut vector, offset);
-            seconds.lookup = clock.elapsed().as_secs_f64();
-            self.statistics.lock().unwrap_or_else(|e| e.into_inner()).nodes += 1;
-            return Ok(MasterVector {
-                vector,
-                origin: VectorOrigin::Node {
-                    bank: STORED.into(),
-                    record: index,
-                    snapped: offset,
-                },
-                seconds,
-            });
+        // a given vector at the point, or at the crossed point (t <-> u)
+        let crossed_request = request.crossed();
+        for (candidate, crossed) in [(request, false), (&crossed_request, true)] {
+            if let Some((index, mut vector, offset)) = self.find_stored(candidate) {
+                add_snap_error(&mut vector, offset);
+                seconds.lookup = clock.elapsed().as_secs_f64();
+                self.statistics.lock().unwrap_or_else(|e| e.into_inner()).nodes += 1;
+                return Ok(MasterVector {
+                    vector,
+                    crossed,
+                    origin: VectorOrigin::Node {
+                        bank: STORED.into(),
+                        record: index,
+                        snapped: offset,
+                    },
+                    seconds,
+                });
+            }
         }
         let (banks, open) = self.banks_or_stored_error(request)?;
         seconds.open = open;
         let clock = Instant::now();
-        let node = self.find_node(&banks, &request.point);
+        // a node of the banks at the point, or at the crossed point (the grid holds both,
+        // a subset need not)
+        let node = match self.find_node(&banks, &request.point) {
+            Some(found) => Some((found, false)),
+            None => self.find_node(&banks, &crossed_request.point).map(|found| (found, true)),
+        };
         seconds.lookup = clock.elapsed().as_secs_f64();
-        if let Some((part, index, offset)) = node {
+        if let Some(((part, index, offset), crossed)) = node {
             let clock = Instant::now();
             let bank = &banks[part];
             let record = bank.file.record(index)?;
@@ -1384,6 +1517,7 @@ impl MasterEngine {
             self.statistics.lock().unwrap_or_else(|e| e.into_inner()).nodes += 1;
             return Ok(MasterVector {
                 vector,
+                crossed,
                 origin: VectorOrigin::Node {
                     bank: bank.name.clone(),
                     record: index,
@@ -1446,6 +1580,7 @@ impl MasterEngine {
         }
         Ok(MasterVector {
             vector,
+            crossed: false,
             origin: VectorOrigin::Transported {
                 bank: bank.name.clone(),
                 record: plan.plan.source,
@@ -1528,8 +1663,11 @@ mod tests {
         let (rho, absolute) = error_profile(&values, &errors);
         assert!((rho - 1e-20).abs() < 1e-35);
         assert!((absolute - 3e-30).abs() < 1e-45);
+        // six orders: eps^0 (1, 0.5), eps^1 (-8, 0), zeros above
+        let mut transported = vec![vec![c(1.0), c(0.5)], vec![c(-8.0), c(0.0)]];
+        transported.extend((2..ORDERS).map(|_| vec![c(0.0), c(0.0)]));
         let outcome = TransportOutcome {
-            values: vec![vec![c(1.0), c(0.5)], vec![c(-8.0), c(0.0)]],
+            values: transported,
             relative_error: 1e-29,
             seconds: StageSeconds::default(),
             route_seconds: 0.0,

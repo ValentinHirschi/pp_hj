@@ -537,6 +537,16 @@ fn the_default_calculator_uses_the_grid_provider() {
         assert!(grid.engine().options().directories[0].ends_with("data/cache/qcd"));
         let values = squared(&calculator, Subprocess::QQbarHg, "2Re(ytmb top*)", &[node(345, 6)]).unwrap();
         assert!(values[0].is_finite());
+        // the generic g g > H g entry points send two-loop terms to the QCD evaluator
+        let (s, t) = node(345, 6);
+        let points = calculator.invariants(vec![s], vec![t]).unwrap();
+        let term = NamedTerm::parse("2Re((ytqcd+ytmt) top*)").unwrap();
+        let generic = calculator.evaluate(std::slice::from_ref(&term), &points, AlphaS::Reference, HelicitySelection::Summed).unwrap();
+        let detailed = calculator.evaluate_detailed(std::slice::from_ref(&term), &points, AlphaS::Reference, HelicitySelection::Summed).unwrap();
+        let direct = squared(&calculator, Subprocess::GgHg, "2Re((ytqcd+ytmt) top*)", &[(s, t)]).unwrap();
+        assert_eq!(generic[0][0], direct[0]);
+        assert_eq!(detailed.values[0][0], direct[0]);
+        assert!(detailed.met[0]);
         // an explicit source replaces it
         let other = Calculator::builder()
             .qcd_two_loop(Arc::new(pp_hj::qcd::provider::TwoLoopUnavailable))
@@ -551,4 +561,330 @@ fn the_default_calculator_uses_the_grid_provider() {
         let options = QcdOptions::default();
         assert_eq!(options.nf, 5);
     });
+}
+
+// -------------------------------------------------------------------------------------
+// Two-loop transports (ignored: minutes each on RustFlow's general route)
+// -------------------------------------------------------------------------------------
+
+/// The ignored tests run their transports in parallel with a licence.
+fn threads() -> Option<usize> {
+    Some(4)
+}
+
+#[test]
+#[ignore = "a two-loop transport: about 5-8 minutes on RustFlow's general route"]
+fn two_loop_transport_reproduces_a_stored_neighbour_within_its_estimate() {
+    symbolic(|| {
+        let file = reduced_bank(System::TwoLoop, Mass::Top, &[(999, 6)], "two_loop");
+        let engine = MasterEngine::new(
+            EngineOptions {
+                directories: Vec::new(),
+                files: vec![file.clone()],
+                ..EngineOptions::default()
+            },
+            Arc::new(pp_hj::masters::engine::GeneralRouteTransport::new()),
+        );
+        let full = MasterEngine::new(subset_engine(RegionPolicy::NodesOnly), Arc::new(pp_hj::masters::engine::GeneralRouteTransport::new()));
+        let point = grid_point(Mass::Top, 1002, 6);
+        let request = VectorRequest {
+            system: System::TwoLoop,
+            mass: Mass::Top,
+            point: point.clone(),
+        };
+        let transported = engine.vector(&request).unwrap();
+        assert!(transported.origin.is_transported());
+        let stored = full.node_vector(System::TwoLoop, Mass::Top, &point).unwrap();
+        let mut digits = f64::INFINITY;
+        let mut worst_ratio = 0.0f64;
+        for (i, (a, b)) in transported.vector.values.iter().zip(&stored.values).enumerate() {
+            for k in 0..6 {
+                let re = a[k].re.clone() - &b[k].re;
+                let im = a[k].im.clone() - &b[k].im;
+                let d = re.to_f64().hypot(im.to_f64());
+                let estimate = transported.vector.errors[i][k] + stored.errors[i][k];
+                assert!(d <= estimate, "master {i} eps^{k}: {d:e} > {estimate:e}");
+                if d > 0.0 {
+                    worst_ratio = worst_ratio.max(d / estimate);
+                    digits = digits.min(-(d / b[k].re.to_f64().hypot(b[k].im.to_f64()).max(1.0)).log10());
+                }
+            }
+        }
+        println!(
+            "2L top (999, 6) -> (1002, 6): {digits:.1} digits, worst difference / estimate {worst_ratio:.2e}, {:.0} s ({:?})",
+            transported.seconds.total(),
+            transported.seconds
+        );
+        assert!(digits > 25.0);
+        std::fs::remove_dir_all(file.parent().unwrap()).ok();
+    });
+}
+
+#[test]
+#[ignore = "two-loop transports to the validation card's top mass (off the grid): about 10 minutes"]
+fn the_printed_validation_numbers_with_transported_masters() {
+    symbolic(|| {
+        // pphj_validation_results.txt: MH = MU_R = 125, MT = ymt = 173.0547 (the printed
+        // numbers' top mass, off the grid), MB = ymb = 4.2, nf = 5, aS = 0.118
+        let inputs = pp_hj::params::SmInputs::from_decimals(["132.2319", "1.16639e-5", "91.1876", "125", "173.0547", "173.0547", "0.118"])
+            .unwrap()
+            .with_bottom("4.2", "4.2")
+            .unwrap();
+        let provider = Arc::new(GridProvider::new(GridProviderOptions {
+            engine: subset_engine(RegionPolicy::Anywhere),
+            threads: threads(),
+            ..GridProviderOptions::default()
+        }));
+        let calculator = Calculator::builder()
+            .inputs(inputs)
+            .qcd_two_loop(provider.clone())
+            .precision_target(1e-9)
+            .build()
+            .unwrap();
+        const MOMENTA: [f64; 16] = [
+            0.50000000000000000E+03, 0.0, 0.0, 0.50000000000000000E+03,
+            0.50000000000000000E+03, 0.0, 0.0, -0.50000000000000000E+03,
+            0.50781249999999989E+03, 0.10919109249939791E+03, 0.43788030840236956E+03, -0.19643491540070883E+03,
+            0.49218750000000011E+03, -0.10919109249939793E+03, -0.43788030840236962E+03, 0.19643491540070877E+03,
+        ];
+        let points = calculator.momenta(&MOMENTA).unwrap();
+        let rows = [
+            (Subprocess::GgHg, 1.1760899905579926E-003, -6.5051125360046573E-005),
+            (Subprocess::QQbarHg, 7.6556204223734661E-005, -3.8986824946822173E-005),
+            (Subprocess::QgHq, 2.9512722165391040E-004, 6.9332482079887978E-005),
+            (Subprocess::GqHq, 4.8478304668049021E-005, 1.6113997560826668E-005),
+        ];
+        for (subprocess, one, two) in rows {
+            let evaluate = |term: &str| {
+                calculator
+                    .evaluate_subprocess(
+                        subprocess,
+                        &[NamedTerm::parse(term).unwrap()],
+                        &points,
+                        AlphaS::Reference,
+                        RenormalisationScale::Reference,
+                        HelicitySelection::Summed,
+                    )
+                    .unwrap()[0][0]
+            };
+            let x = evaluate("|top|^2");
+            let y = evaluate("2Re((ytqcd+ytmt) top*)");
+            println!("{subprocess}: one loop {:+.2e}, two loops {:+.2e}", x / one - 1.0, y / two - 1.0);
+            assert!((x / one - 1.0).abs() < 1e-12, "{subprocess}: {x:e} vs {one:e}");
+            assert!((y / two - 1.0).abs() < 1e-9, "{subprocess}: {y:e} vs {two:e}");
+        }
+        for report in provider.reports() {
+            println!("{} {}: {:?}", report.subprocess, report.piece, report.vectors.iter().map(|v| (&v.system, &v.mass, v.seconds.total())).collect::<Vec<_>>());
+        }
+    });
+}
+
+#[test]
+#[ignore = "two-loop transports at the top and bottom mass: about 10 minutes with a licence"]
+fn a_near_node_point_matches_the_old_worker() {
+    symbolic(|| {
+        let data: Value = {
+            use std::io::Read;
+            let bytes = std::fs::read(format!("{}/tests/qcd_data/provider_oracle_C5.json.gz", env!("CARGO_MANIFEST_DIR"))).unwrap();
+            let mut text = String::new();
+            flate2::read::GzDecoder::new(&bytes[..]).read_to_string(&mut text).unwrap();
+            serde_json::from_str(&text).unwrap()
+        };
+        // the node next to C5 only: every vector is transported from (801 GeV, m = 19)
+        let provider = GridProvider::new(GridProviderOptions {
+            engine: EngineOptions {
+                directories: vec![PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/qcd_data/provider_nodes")],
+                ..EngineOptions::default()
+            },
+            threads: threads(),
+            ..GridProviderOptions::default()
+        });
+        let inputs = grid_inputs();
+        let lines = data["lines"].as_array().unwrap();
+        let point = &lines[0]["point"];
+        let (s, t, u) = (exact(point["s"].as_str().unwrap()), exact(point["t"].as_str().unwrap()), exact(point["u"].as_str().unwrap()));
+        let all = [
+            Contribution::TopLoop,
+            Contribution::BottomLoop,
+            Contribution::TopTwoLoopQcd,
+            Contribution::TopTwoLoopTopBubble,
+            Contribution::TopTwoLoopBottomBubble,
+            Contribution::BottomTwoLoopQcd,
+            Contribution::BottomTwoLoopBottomBubble,
+            Contribution::BottomTwoLoopTopBubble,
+        ];
+        provider.prepare(&all, Subprocess::GgHg, &batch(&[(s, t)]), &inputs).unwrap();
+        let he = |piece: &str| -> Option<f64> {
+            match piece {
+                "ytmb" => Some(4.0 / 3.0 * (359375.0f64 / 12.0).ln() / (16.0 * std::f64::consts::PI.powi(2))),
+                "ybmt" => Some(4.0 / 3.0 * (4.2f64 * 4.2).ln() / (16.0 * std::f64::consts::PI.powi(2))),
+                _ => None,
+            }
+        };
+        let mut worst = 0.0f64;
+        let mut compared = 0;
+        for line in lines {
+            let name = line["process"].as_str().unwrap();
+            let (subprocess, point) = if name.contains("[t<->u]") {
+                (Subprocess::GgHg, (s, u))
+            } else {
+                (Subprocess::parse(name).unwrap(), (s, t))
+            };
+            let k = batch(&[point]).get(0);
+            let yt = number(&line["inputs_sent"]["yt"]);
+            let yb = number(&line["inputs_sent"]["yb"]);
+            let form_factors = &line["form_factors"];
+            for (loop_key, pieces) in form_factors.as_object().unwrap() {
+                for (piece, orders) in pieces.as_object().unwrap() {
+                    let c = match piece.as_str() {
+                        "yt" => Contribution::TopLoop,
+                        "yb" => Contribution::BottomLoop,
+                        other => *Contribution::QCD_TWO_LOOP.iter().find(|c| c.plugin_switch() == Some(other)).unwrap(),
+                    };
+                    let y = if piece.starts_with("yb") { yb } else { yt };
+                    let laurent = if loop_key == "one_loop" {
+                        provider.one_loop(c, subprocess, &batch(&[point]), &inputs)
+                    } else {
+                        provider.two_loop(c, subprocess, &batch(&[point]), &inputs)
+                    }
+                    .unwrap()
+                    .remove(0)
+                    .unwrap();
+                    let one_loop_partner = if piece == "ytmb" { Contribution::TopLoop } else { Contribution::BottomLoop };
+                    let mut want_orders: Vec<(i8, Vec<Complex<f64>>)> = Vec::new();
+                    for (order, values) in orders.as_object().unwrap() {
+                        let order: i8 = order.parse().unwrap();
+                        let corrected = line.get("corrected_two_loop_eps0").and_then(|c| c.get(piece.as_str())).filter(|_| order == 0);
+                        let values = corrected.unwrap_or(values);
+                        want_orders.push((order, values.as_array().unwrap().iter().map(|z| Complex::new(number(&z[0]), number(&z[1]))).collect()));
+                    }
+                    let n_ff = want_orders[0].1.len();
+                    for i in 0..n_ff {
+                        let scale = want_orders.iter().map(|(_, v)| v[i].re.hypot(v[i].im)).fold(0.0, f64::max);
+                        for (order, values) in &want_orders {
+                            let (mine, _) = laurent.at(*order, 0.0).unwrap();
+                            let plugin = one_loop::to_plugin(subprocess, &mine, k.s, k.t, k.u, y);
+                            let mut want = values[i];
+                            if let (Some(offset), true, 0) = (he(piece), subprocess.has_quarks(), *order) {
+                                // the old code's He normalisation (data/qcd/README.md)
+                                let f1 = provider.one_loop(one_loop_partner, subprocess, &batch(&[point]), &inputs).unwrap().remove(0).unwrap();
+                                let (f1, _) = f1.at(0, 0.0).unwrap();
+                                let f1 = one_loop::to_plugin(subprocess, &f1, k.s, k.t, k.u, y);
+                                want = Complex::new(want.re + offset * f1[i].re, want.im + offset * f1[i].im);
+                            }
+                            let error = (plugin[i].re - want.re).hypot(plugin[i].im - want.im) / scale;
+                            worst = worst.max(error);
+                            compared += 1;
+                            assert!(error < 1e-10, "C5 {name} {piece} eps^{order} FF{}: {:?} vs {want:?} ({error:.2e})", i + 1, plugin[i]);
+                        }
+                    }
+                }
+            }
+        }
+        println!("C5: {compared} form factors against the old worker, worst {worst:.2e} of the scale");
+        assert!(compared > 500, "{compared}");
+        for report in provider.reports().iter().filter(|r| r.subprocess == "g g > H g") {
+            println!("{}: {:?}", report.piece, report.vectors.iter().map(|v| (&v.system, &v.mass, v.seconds.total())).collect::<Vec<_>>());
+        }
+    });
+}
+
+#[test]
+fn points_outside_the_grid_are_transported_or_refused_by_policy() {
+    symbolic(|| {
+        let inputs = grid_inputs();
+        // below the grid (sqrt(s) = 127 GeV) and above it (40 TeV), z = 0.3
+        let outside = |sqrt_s: f64| {
+            let s = sqrt_s * sqrt_s;
+            (s, -0.3 * (s - MH2))
+        };
+        let points = [outside(127.0), outside(40_000.0)];
+        let anywhere = provider_with(RegionPolicy::Anywhere);
+        let results = anywhere.one_loop(Contribution::TopLoop, Subprocess::GgHg, &batch(&points), &inputs).unwrap();
+        for (result, point) in results.iter().zip(&points) {
+            let laurent = result.as_ref().unwrap_or_else(|e| panic!("{point:?}: {e}"));
+            let (values, errors) = laurent.at(2, 0.0).unwrap();
+            for i in 0..4 {
+                let size = values[i].re.hypot(values[i].im);
+                assert!(size.is_finite() && errors[i] <= 1e-10 * size.max(1e-300), "{point:?} F{}: {:?} +- {}", i + 1, values[i], errors[i]);
+            }
+        }
+        let reports = anywhere.reports();
+        assert!(reports.iter().all(|r| r.vectors.iter().all(|v| v.origin.is_transported())));
+        for report in &reports {
+            println!("one loop at sqrt(s) = {:.0} GeV: {:.2} s", report.point[0].sqrt(), report.vectors[0].seconds.total());
+        }
+        // the grid's range only: both refused at once
+        let grid = provider_with(RegionPolicy::GridRange);
+        for result in grid.one_loop(Contribution::TopLoop, Subprocess::GgHg, &batch(&points), &inputs).unwrap() {
+            let error = result.unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Unsupported);
+            assert!(error.to_string().contains("outside the QCD grid's range"), "{error}");
+        }
+    });
+}
+
+#[test]
+fn the_grid_is_installed_only_with_the_manifests_checksums() {
+    use pp_hj::masters::fetch::{self, FetchOptions, FetchSource, GridManifest, GridAsset};
+    let directory = std::env::temp_dir().join(format!("pp_hj_qcd_fetch_{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    // a manifest of one small asset: the shipped subset's one-loop top bank
+    let source = shipped();
+    let name = "qcd-1l-top.pphj";
+    let sha256 = pp_hj::masters::release::sha256_file(&source.join(name)).unwrap();
+    let bytes = std::fs::metadata(source.join(name)).unwrap().len();
+    let records = BankFile::open(&source.join(name)).unwrap().len();
+    let manifest = GridManifest {
+        schema: "pp_hj-qcd-bank-manifest-v1".into(),
+        release: "test".into(),
+        assets: vec![GridAsset {
+            name: name.into(),
+            bytes,
+            sha256: sha256.clone(),
+            system: "qcd-1l".into(),
+            fingerprint: pp_hj::cache::v2::Layout::qcd(System::OneLoop).unwrap().fingerprint,
+            mass: "top".into(),
+            records,
+        }],
+    };
+    let quiet = |_: &str| {};
+    // copy from a directory, then present
+    let install = directory.join("copied");
+    let mut options = FetchOptions::new(install.clone());
+    options.source = FetchSource::Directory(source.clone());
+    let done = fetch::fetch(&manifest, &options, &quiet).unwrap();
+    assert_eq!(done[0].action, "installed");
+    assert_eq!(pp_hj::masters::release::sha256_file(&install.join(name)).unwrap(), sha256);
+    assert_eq!(fetch::fetch(&manifest, &options, &quiet).unwrap()[0].action, "present");
+    // the dry run does nothing
+    let mut dry = FetchOptions::new(directory.join("dry"));
+    dry.dry_run = true;
+    assert_eq!(fetch::fetch(&manifest, &dry, &quiet).unwrap()[0].action, "would-install");
+    assert!(!directory.join("dry").exists());
+    // curl over file://, resuming a partial download
+    if std::process::Command::new("curl").arg("--version").output().is_ok() {
+        let target = directory.join("curl");
+        std::fs::create_dir_all(&target).unwrap();
+        let head = std::fs::read(source.join(name)).unwrap();
+        std::fs::write(target.join(format!("{name}.part")), &head[..head.len() / 3]).unwrap();
+        let mut options = FetchOptions::new(target.clone());
+        options.source = FetchSource::Url(format!("file://{}", source.display()));
+        assert_eq!(fetch::fetch(&manifest, &options, &quiet).unwrap()[0].action, "installed");
+        assert_eq!(pp_hj::masters::release::sha256_file(&target.join(name)).unwrap(), sha256);
+        assert!(!target.join(format!("{name}.part")).exists());
+    }
+    // a file that does not match the manifest is refused and not installed
+    let mut wrong = manifest.clone();
+    wrong.assets[0].sha256 = "0".repeat(64);
+    let mut options = FetchOptions::new(directory.join("wrong"));
+    options.source = FetchSource::Directory(source.clone());
+    let error = fetch::fetch(&wrong, &options, &quiet).unwrap_err();
+    assert!(error.to_string().contains("SHA-256"), "{error}");
+    assert!(!directory.join("wrong").join(name).exists());
+    assert!(!directory.join("wrong").join(format!("{name}.part")).exists());
+    // an asset that is not in the manifest
+    options.only = vec!["qcd-9l-top.pphj".into()];
+    assert!(fetch::fetch(&manifest, &options, &quiet).is_err());
+    std::fs::remove_dir_all(&directory).ok();
 }

@@ -1058,8 +1058,9 @@ fn one_default_parameter_set_and_echoed_inputs() {
     let one = evaluate(&["--MT", "173.0547", "eval", input, "--process", "d g > h d", "--term", "top2"]);
     assert_eq!((one["inputs"]["MH"].as_f64(), one["inputs"]["MT"].as_f64()), (Some(125.0), Some(173.0547)));
     assert_eq!(one["inputs"]["ymt"], 173.05466381079322);
-    // qcd-check with the card's top mass: single inputs apply on top of the validation card.
-    let text = stdout(&run(&["--MT", "173.05466381079324", "--ymt", "173.05466381079324", "qcd-check"]));
+    // qcd-check with the card's top mass: single inputs apply on top of the validation card
+    // (the two-loop rows need a transport to the validation point: switched off here).
+    let text = stdout(&run(&["--MT", "173.05466381079324", "--ymt", "173.05466381079324", "--qcd-region", "nodes", "qcd-check"]));
     assert!(text.contains("MH = 125,"), "{text}");
     for label in ["P50 g g > h g", "P60 d d~ > h g", "P70 d g > h d", "P80 g d > h d"] {
         let line = text.lines().find(|line| line.starts_with(label)).unwrap();

@@ -107,14 +107,19 @@ fn a_capped_ladder_reports_the_missed_target() {
     let amp = CompiledAmplitude::shared(set, 2).unwrap();
     let p = Float::new(400);
     let r = amp.evaluate(piece, &point, &masters, &CounterTermSettings::default(), &p).unwrap();
+    // Targets below the rounding of the returned binary64 values (`OUTPUT_FLOOR`) are never
+    // met, and the ladder does not escalate past double-double to chase them (as the top
+    // loop's precision control); the capped escalation itself is tested at grid points
+    // that need MPFR (qcd_grid_points.rs).
     for (request, arithmetic) in [
         (QcdRequest { target: 1e-40, max_bits: 106, ..QcdRequest::default() }, Arithmetic::DoubleDouble),
-        (QcdRequest { target: 1e-80, max_bits: 212, ..QcdRequest::default() }, Arithmetic::Multiple(212)),
+        (QcdRequest { target: 1e-80, max_bits: 212, ..QcdRequest::default() }, Arithmetic::DoubleDouble),
     ] {
         let f = QcdFormFactorEvaluator.evaluate(set, piece, &point, &masters, &request).unwrap();
         assert_eq!(f.arithmetic, arithmetic);
         assert!(!f.target_met, "{request:?}");
         assert!(f.relative_error() > request.target);
+        assert!(f.relative_error() >= pp_hj::qcd_amplitude::form_factors::OUTPUT_FLOOR);
         // the estimate still covers the actual error
         for (i, series) in r.values.iter().enumerate() {
             for (k, rows) in f.coefficients.iter().enumerate() {

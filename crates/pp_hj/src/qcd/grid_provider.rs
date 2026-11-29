@@ -81,8 +81,9 @@ use crate::masters::banks::Mass;
 use crate::masters::engine::{EngineOptions, GeneralRouteTransport, MasterEngine, MasterTransport, MasterVector, RegionPolicy, VectorOrigin, VectorRequest};
 use crate::params::decimal_from_f64;
 use crate::qcd_amplitude::coefficients::{AmplitudeSet, CounterTermSettings, QcdPiece, QcdPoint};
-use crate::qcd_amplitude::form_factors::{Arithmetic, QcdFormFactorEvaluator, QcdFormFactors, QcdRequest, masters_from_vectors};
-use crate::qcd_amplitude::masters::MasterRules;
+use crate::qcd_amplitude::form_factors::{Arithmetic, QcdFormFactorEvaluator, QcdFormFactors, QcdRequest};
+use crate::qcd_amplitude::labels::MassLabel;
+use crate::qcd_amplitude::masters::{MasterRules, MasterValues};
 use crate::tensor::bose_image;
 use crate::{Contribution, Error, ErrorKind, Result};
 
@@ -186,9 +187,10 @@ struct ExactPoint {
     /// `mt^2` and `mb^2` (zero for a massless bottom).
     mt2: Rational,
     mb2: Rational,
-    /// The relative offsets of the top and bottom mass ratios snapped to the grid's
-    /// (binary64 bits; 0 when exact).
-    offsets: [u64; 2],
+    /// The relative offsets (binary64 bits; 0 when exact) of the top and bottom mass
+    /// ratios snapped to the grid's, and of the point moved onto a stored one
+    /// ([`GridProvider::settle`]).
+    offsets: [u64; 3],
 }
 
 impl ExactPoint {
@@ -222,14 +224,38 @@ impl ExactPoint {
             mh2,
             mt2,
             mb2,
-            offsets: [top.to_bits(), bottom.to_bits()],
+            offsets: [top.to_bits(), bottom.to_bits(), 0],
         })
     }
 
-    /// The largest snapped mass offset among the masses a piece needs.
+    /// The point moved onto `node`, the stored point `(pp4, s, x)` of `request` (made at this
+    /// point, in units of its loop mass squared, the masters' orientation): the invariants,
+    /// and the loop mass if the stored mass ratio differs, become the stored ones; `offset`
+    /// is recorded.
+    fn moved_to(&self, request: &VectorRequest, node: &[Rational; 3], offset: f64) -> ExactPoint {
+        let m2 = &self.mh2 / &node[0];
+        let s = &node[1] * &m2;
+        let x = &node[2] * &m2;
+        let other = &(&self.mh2 - &s) - &x;
+        let (t, u) = if self.t_side() { (x, other) } else { (other, x) };
+        let mut moved = ExactPoint {
+            s,
+            t,
+            u,
+            ..self.clone()
+        };
+        match request.mass {
+            Mass::Top => moved.mt2 = m2,
+            Mass::Bottom => moved.mb2 = m2,
+        }
+        moved.offsets[2] = f64::from_bits(self.offsets[2]).max(offset).to_bits();
+        moved
+    }
+
+    /// The largest snapped offset (masses and point) that matters for a piece.
     fn mass_offset(&self, piece: QcdPiece) -> f64 {
         let needs = piece.needs();
-        let mut offset = 0.0f64;
+        let mut offset = f64::from_bits(self.offsets[2]);
         if needs[0] || needs[2] {
             offset = offset.max(f64::from_bits(self.offsets[0]));
         }
@@ -462,6 +488,26 @@ impl GridProvider {
             .clone()
     }
 
+    /// The point at which the pieces are evaluated: the given one, or, when one of the
+    /// vectors the pieces need is within the snap of a stored point (a bank node, a given
+    /// vector, a vector already obtained), that stored point, so that the masters and the
+    /// coefficients are taken at the same exact point (the coefficients cancel strongly:
+    /// evaluated a relative 1e-16 away from their masters they lose up to the cancellation's
+    /// digits). The offset enters the error estimates.
+    fn settle(&self, point: &ExactPoint, pieces: &[QcdPiece]) -> ExactPoint {
+        for &piece in pieces {
+            for request in Self::requests(piece, point) {
+                if let Some((node, offset)) = self.engine.snap_target(&request) {
+                    if offset == 0.0 && node == request.point {
+                        return point.clone();
+                    }
+                    return point.moved_to(&request, &node, offset);
+                }
+            }
+        }
+        point.clone()
+    }
+
     /// The vector requests of a piece at a point (pruned by the piece's needs).
     fn requests(piece: QcdPiece, point: &ExactPoint) -> Vec<VectorRequest> {
         let needs = piece.needs();
@@ -516,15 +562,34 @@ impl GridProvider {
     fn gather(&self, pieces: &[QcdPiece], points: &[Result<ExactPoint>]) -> Result<Vec<Option<Failure>>> {
         let mut requests: Vec<VectorRequest> = Vec::new();
         let mut seen: HashSet<VectorRequest> = HashSet::new();
-        for point in points.iter().flatten() {
+        // binary64 coordinates of the requests so far, to skip a target within the snap of
+        // an earlier one (the engine serves it from that one's vector)
+        let mut approximate: Vec<(System, Mass, [f64; 3])> = Vec::new();
+        let snap = self.engine.snap();
+        let settled: Vec<Option<ExactPoint>> = points
+            .iter()
+            .map(|point| point.as_ref().ok().map(|point| self.settle(point, pieces)))
+            .collect();
+        for point in settled.iter().flatten() {
             for &piece in pieces {
                 if Self::check_piece(piece, point).is_err() {
                     continue;
                 }
                 for request in Self::requests(piece, point) {
-                    if seen.insert(request.clone()) {
-                        requests.push(request);
+                    if !seen.insert(request.clone()) {
+                        continue;
                     }
+                    let x = request.point.each_ref().map(Rational::to_f64);
+                    let near = approximate.iter().any(|(system, mass, y)| {
+                        *system == request.system
+                            && *mass == request.mass
+                            && x.iter().zip(y).all(|(a, b)| (a - b).abs() <= snap * b.abs().max(f64::MIN_POSITIVE))
+                    });
+                    if near {
+                        continue;
+                    }
+                    approximate.push((request.system, request.mass, x));
+                    requests.push(request);
                 }
             }
         }
@@ -544,10 +609,10 @@ impl GridProvider {
                 failed.insert(request.clone(), Failure::of(error));
             }
         }
-        Ok(points
+        Ok(settled
             .iter()
             .map(|point| {
-                let point = point.as_ref().ok()?;
+                let point = point.as_ref()?;
                 pieces
                     .iter()
                     .flat_map(|&piece| Self::requests(piece, point))
@@ -567,6 +632,8 @@ impl GridProvider {
         settings: CounterTermSettings,
     ) -> Result<(LaurentFormFactors, PointReport)> {
         Self::check_piece(piece, point)?;
+        let settled = self.settle(point, &[piece]);
+        let point = &settled;
         let (set, crossed, exchange) = amplitude_set(subprocess);
         // the set's invariant t_ch, and for g g > H g the Bose-symmetric choice
         let mut x_is_t = !crossed;
@@ -582,23 +649,33 @@ impl GridProvider {
             vectors.push((request, vector));
         }
         let clock = Instant::now();
-        let get = |system: System, mass: Mass| {
-            vectors
-                .iter()
-                .find(|(r, _)| r.system == system && r.mass == mass)
-                .map(|(_, v)| &v.vector)
-        };
         let rules = MasterRules::shared()?;
         let one = Rational::from(1);
         let mt2 = if point.mt2.is_zero() { one.clone() } else { point.mt2.clone() };
         let mb2 = if point.mb2.is_zero() { one.clone() } else { point.mb2.clone() };
-        let masters = masters_from_vectors(
-            &rules,
-            (get(System::OneLoop, Mass::Top), get(System::TwoLoop, Mass::Top)),
-            (get(System::OneLoop, Mass::Bottom), get(System::TwoLoop, Mass::Bottom)),
-            &mt2,
-            &mb2,
-        )?;
+        // the amplitudes' masters of every vector, at the requests' orientation (a vector
+        // stored at the crossed point is relabelled t <-> u), then the two-mass masters
+        // from the one-loop masters of both masses (as masters_from_vectors)
+        let mut masters: MasterValues<symbolica::domains::float::Float> = MasterValues::default();
+        let mut one_loop: [Option<MasterValues<symbolica::domains::float::Float>>; 2] = [None, None];
+        for (request, vector) in &vectors {
+            let label = match request.mass {
+                Mass::Top => MassLabel::Top,
+                Mass::Bottom => MassLabel::Bottom,
+            };
+            let values = match request.system {
+                System::OneLoop => rules.one_loop(&vector.vector, label)?,
+                System::TwoLoop => rules.two_loop(&vector.vector, label)?,
+            };
+            let values = if vector.crossed { values.swap_tu() } else { values };
+            if request.system == System::OneLoop {
+                one_loop[usize::from(request.mass == Mass::Bottom)] = Some(values.clone());
+            }
+            masters.extend(values);
+        }
+        if let [Some(top), Some(bottom)] = &one_loop {
+            masters.extend(MasterValues::he(top, bottom, &mt2, &mb2, rules.he_factors())?);
+        }
         // the masters are at the side |t| <= |u|; the set is evaluated at (s, x)
         let x = if x_is_t { &point.t } else { &point.u };
         let masters_side_is_x = (x == &point.t) == point.t_side();
@@ -1036,7 +1113,7 @@ mod tests {
             mh2: Rational::from(15625),
             mt2: Rational::from((359375, 12)),
             mb2: Rational::from((441, 25)),
-            offsets: [0, 0],
+            offsets: [0, 0, 0],
         };
         let error = GridProvider::check_piece(QcdPiece::TopQcd, &point).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Accuracy);
@@ -1064,7 +1141,7 @@ mod tests {
             mh2: Rational::from(15625),
             mt2: Rational::from((359375, 12)),
             mb2: Rational::from((441, 25)),
-            offsets: [0, 0],
+            offsets: [0, 0, 0],
         };
         let systems = |piece| -> Vec<(System, Mass)> {
             GridProvider::requests(piece, &point).into_iter().map(|r| (r.system, r.mass)).collect()

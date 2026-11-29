@@ -258,8 +258,13 @@ fn form_factors_and_prefactors_body() {
                 assert!(plugin.values.iter().all(|row| row.iter().all(|z| z.re.is_finite())));
             }
         }
-        let two_loop = calculator.qcd_form_factors(Contribution::TopTwoLoopQcd, subprocess, &p, 0, false);
-        assert!(matches!(two_loop, Err(Error::Unsupported(_))));
+        // off the stored nodes, with transports switched off: every point fails, saying so
+        let two_loop = calculator.qcd_form_factors(Contribution::TopTwoLoopQcd, subprocess, &p, 0, false).unwrap();
+        assert!(
+            two_loop.failures.iter().all(|f| f.as_ref().is_some_and(|m| m.contains("not a stored node"))),
+            "{subprocess}: {:?}",
+            two_loop.failures
+        );
     }
     // The two-loop pieces scale with aS^(5/2), the one-loop ones with aS^(3/2).
     let parameters = calculator.parameters();

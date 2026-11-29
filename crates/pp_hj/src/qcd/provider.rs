@@ -1,12 +1,12 @@
 //! The interface of the two-loop QCD form factors.
 //!
-//! The six two-loop pieces need the two-loop master integrals transported from the QCD
-//! boundary grid and the plugin's coefficients; they are supplied by an implementation of
-//! [`QcdFormFactorProvider`]. Until one is registered
-//! ([`super::evaluator::QcdEvaluator::with_two_loop`]), every request for a two-loop piece
-//! fails with [`Error::Unsupported`] and a message saying that it is not yet available
-//! ([`TwoLoopUnavailable`], and [`TwoLoopPlaceholder`] in the generic `g g > H g`
-//! evaluator).
+//! The six two-loop pieces need the two-loop master integrals of the QCD boundary grid
+//! (at its nodes, or transported) and the plugin's coefficients; they are supplied by an
+//! implementation of [`QcdFormFactorProvider`]: [`super::grid_provider::GridProvider`],
+//! which the [`crate::calculator::Calculator`] registers by default. A
+//! [`super::evaluator::QcdEvaluator`] built without one ([`TwoLoopUnavailable`]) and the
+//! generic `g g > H g` evaluator ([`TwoLoopPlaceholder`]) refuse the two-loop pieces with
+//! [`Error::Unsupported`] ([`unavailable`]).
 
 use symbolica::domains::float::Complex;
 
@@ -135,19 +135,19 @@ pub trait QcdFormFactorProvider: Send + Sync + std::fmt::Debug {
     }
 }
 
-/// The message of a two-loop piece that is not available yet.
+/// The message of a two-loop piece asked of a source that does not provide it
+/// ([`TwoLoopUnavailable`], [`TwoLoopPlaceholder`]).
 pub fn unavailable(contribution: Contribution) -> Error {
     Error::Unsupported(format!(
-        "the two-loop QCD piece {} ({contribution:?}) is not yet available in this version of \
-         pp_hj: it needs the two-loop master integrals transported from the QCD boundary grid \
-         (at the grid's exact nodes the QCD master banks give them: qcd::nodes::NodeProvider, \
-         --qcd-bank, qcd_banks=)",
+        "the two-loop QCD piece {} ({contribution:?}) is not available from this source: pp_hj's \
+         default source of the two-loop pieces is qcd::grid_provider::GridProvider (the master \
+         integrals of the QCD boundary grid), which the Calculator and the QcdEvaluator use",
         contribution.plugin_switch().unwrap_or("?")
     ))
 }
 
-/// The provider used until the two-loop form factors exist: every request fails with
-/// [`unavailable`].
+/// A source without the two-loop form factors: every request fails with [`unavailable`]
+/// (for callers that want no two-loop pieces, or no transports and no banks at all).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TwoLoopUnavailable;
 
@@ -164,8 +164,9 @@ impl QcdFormFactorProvider for TwoLoopUnavailable {
 }
 
 /// The form-factor provider of the two-loop QCD pieces in the generic `g g > H g`
-/// evaluator ([`crate::matrix_element::MatrixElement`]) until they exist: every request
-/// fails with [`unavailable`].
+/// evaluator ([`crate::matrix_element::MatrixElement`]), which does not evaluate them:
+/// every request fails with [`unavailable`]. The [`crate::calculator::Calculator`] sends
+/// terms with two-loop pieces to the QCD evaluator instead.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TwoLoopPlaceholder;
 
