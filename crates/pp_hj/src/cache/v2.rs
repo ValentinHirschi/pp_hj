@@ -1044,3 +1044,157 @@ pub struct VerifyReport {
     /// Number of records per verified-digit count.
     pub verified_digits: BTreeMap<u32, usize>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layout() -> Layout {
+        Layout::qcd(crate::masters::System::OneLoop).unwrap()
+    }
+
+    fn float(n: i64, exponent: i64, bits: u32) -> Float {
+        let value = if exponent >= 0 {
+            Rational::from(Integer::from(n) << exponent as u64)
+        } else {
+            Rational::from_int_unchecked(Integer::from(n), Integer::one() << (-exponent) as u64)
+        };
+        Float::from_rational_round(&value, bits, symbolica::domains::backend::float::RoundingDirection::Nearest)
+    }
+
+    fn record(seed: i64, s: i64) -> Record {
+        let layout = layout();
+        let bits = 96;
+        let coefficients = (0..layout.orders)
+            .map(|k| {
+                (0..layout.masters)
+                    .map(|i| {
+                        if (i + k) % 4 == 0 {
+                            Complex::new(float(0, 0, bits), float(0, 0, bits))
+                        } else {
+                            let n = 1 + 2 * (seed * 7919 + (i as i64) * 104729 + (k as i64) * 13);
+                            Complex::new(float(n, -40, bits), float(-(n + 2), -41, bits))
+                        }
+                    })
+                    .collect()
+            })
+            .collect();
+        let errors = (0..layout.orders)
+            .map(|k| {
+                (0..layout.masters)
+                    .map(|i| if (i + k) % 4 == 0 { float(0, 0, 2) } else { float(3, -90, 8) })
+                    .collect()
+            })
+            .collect();
+        Record {
+            point: vec![Rational::from((12, 23)), Rational::from((s, 7)), Rational::from((-3, 11))],
+            root_sheets: (0..layout.roots).map(|k| k == 3).collect(),
+            cell: (0..layout.cell_polynomials).map(|k| (k % 3) as i8 - 1).collect(),
+            coefficients,
+            errors,
+            verified_digits: 20,
+            provenance: format!("test record {seed}"),
+        }
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let directory = std::env::temp_dir().join(format!("pp_hj_v2_{}_{name}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    #[test]
+    fn header_round_trip_and_rejections() {
+        let layout = layout();
+        let header = layout.header().unwrap();
+        assert_eq!(parse_header(&header).unwrap(), layout);
+        let mut wrong = header;
+        wrong[8] = 1;
+        assert!(parse_header(&wrong).is_err(), "schema 1 is not a v2 header");
+        let mut tampered = header;
+        tampered[30] ^= 1;
+        assert!(parse_header(&tampered).is_err(), "header hash");
+        let mut other = layout.clone();
+        other.fingerprint = "0".repeat(64);
+        assert!(parse_header(&other.header().unwrap()).is_err(), "foreign fingerprint");
+        let mut code = layout.clone();
+        code.code = 99;
+        assert!(parse_header(&code.header().unwrap()).is_err(), "unknown family");
+        assert!(Layout::for_code(1).is_err());
+    }
+
+    #[test]
+    fn records_round_trip_exactly() {
+        let layout = layout();
+        let original = record(3, 41);
+        validate_accuracy(&original).unwrap();
+        let (payload, head) = encode(&layout, &original).unwrap();
+        assert_eq!(decode_head(&layout, &payload).unwrap(), head);
+        let text = original.provenance.clone();
+        let decoded = decode(&layout, &payload, &|_| Some(text.clone())).unwrap();
+        assert_eq!(decoded, original);
+        assert_eq!(head.cell_signs(&layout), original.cell);
+        // Same record, same bytes.
+        assert_eq!(encode(&layout, &decoded).unwrap().0, payload);
+        // An over-claim is refused by the accuracy check.
+        let mut claim = original.clone();
+        claim.verified_digits = 40;
+        assert!(validate_accuracy(&claim).is_err());
+        // Wrong shapes are refused.
+        let mut shape = original;
+        shape.coefficients.pop();
+        assert!(encode(&layout, &shape).is_err());
+    }
+
+    #[test]
+    fn files_round_trip_verify_and_detect_damage() {
+        let layout = layout();
+        let directory = scratch("files");
+        let path = directory.join("bank.pphj");
+        let mut writer = Writer::create(&path, &layout).unwrap();
+        let records: Vec<Record> = (0..5).map(|i| record(i, 40 + i)).collect();
+        for r in &records {
+            writer.add(r).unwrap();
+        }
+        assert!(writer.add(&records[2]).is_err(), "a second record at a point is refused");
+        let report = writer.finish().unwrap();
+        assert_eq!(report.records, 5);
+        let bank = BankFile::open(&path).unwrap();
+        assert_eq!(bank.len(), 5);
+        for (i, r) in records.iter().enumerate() {
+            assert_eq!(&bank.record(i).unwrap(), r);
+            assert_eq!(bank.find(&r.point), Some(i));
+        }
+        let verified = bank.verify().unwrap();
+        assert_eq!(verified.records, 5);
+        assert_eq!(verified.provenance_texts, 5);
+        let target = vec![Rational::from((12, 23)), Rational::from((42, 7)), Rational::from((-3, 11))];
+        let nearest = bank.nearest(&target, None, 2);
+        assert_eq!(nearest[0].0, 2);
+        assert!(bank.nearest(&target, Some(&vec![0; 35]), 2).is_empty(), "no record in that cell");
+        // Writing the same records again gives the same bytes.
+        let again = directory.join("again.pphj");
+        let mut writer = Writer::create(&again, &layout).unwrap();
+        for r in &records {
+            writer.add(r).unwrap();
+        }
+        writer.finish().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), std::fs::read(&again).unwrap());
+        // A flipped bit in a payload is found when the record is read.
+        let mut bytes = std::fs::read(&path).unwrap();
+        let offset = bank.index[1].offset as usize + 10;
+        bytes[offset] ^= 0x10;
+        let damaged = directory.join("damaged.pphj");
+        std::fs::write(&damaged, &bytes).unwrap();
+        let opened = BankFile::open(&damaged).unwrap();
+        assert!(opened.record(1).is_err());
+        assert!(opened.verify().is_err());
+        // A truncated file is refused at once.
+        std::fs::write(&damaged, &bytes[..bytes.len() - 3]).unwrap();
+        assert!(BankFile::open(&damaged).is_err());
+        // The version-1 reader refuses a version-2 file.
+        let v1 = crate::cache::PointBank::new();
+        assert!(v1.load(&path).is_err());
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+}

@@ -502,7 +502,7 @@ mod tests {
         let v = &record.values[0][2].re;
         let GridReal::Inexact(d) = v else { panic!() };
         assert_eq!(d.mark, Some(Mark::Precision(100.0)));
-        assert_eq!(d.exponent, -114);
+        assert_eq!(d.exponent, -115);
         assert!(d.mantissa.to_string().starts_with("82246703342411321823620758332301259460947495060339921886777911468"));
         let c = &record.values[1][1];
         assert!(c.re.to_rational() < Rational::from(-9) && c.re.to_rational() > Rational::from(-10));

@@ -616,3 +616,131 @@ pub fn check_lossless(record: &Record, source: &GridRecord, model: &ErrorModel, 
     }
     Ok(check)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::masters::test_support::symbolic;
+    use crate::cache::grid::{Decimal, GridValue};
+    use crate::masters::systems::ORDERS;
+
+    fn decimal(digits: &str, exponent: i64, mark: f64) -> GridReal {
+        GridReal::Inexact(Decimal {
+            mantissa: digits.parse().unwrap(),
+            exponent,
+            mark: Some(Mark::Precision(mark)),
+        })
+    }
+
+    fn exact(n: i64) -> GridReal {
+        GridReal::Exact(Rational::from(n))
+    }
+
+    /// A one-loop record at a physical top-mass point: master 1 is (1, 0, 0.82..., ...),
+    /// masters 2.. have exact zeros at eps^0, values of size up to 50 above, and master 14
+    /// a numerical zero of 1e-165 at eps^3.
+    fn sample() -> GridRecord {
+        let mut values = Vec::new();
+        for i in 0..14 {
+            let mut row = Vec::new();
+            for k in 0..ORDERS {
+                let value = if i == 0 && k == 0 {
+                    GridValue { re: decimal("10", -1, 100.0), im: exact(0) }
+                } else if k == 0 && i > 0 {
+                    GridValue { re: exact(0), im: exact(0) }
+                } else if i == 13 && k == 3 {
+                    GridValue { re: decimal("-33", -166, 16.0), im: exact(0) }
+                } else {
+                    let digits = format!("{}123456789012345678901234567890123456789", (i * 7 + k) % 50 + 1);
+                    GridValue {
+                        re: decimal(&digits, -40, 100.0),
+                        im: decimal(&format!("-{digits}"), -41, 99.5),
+                    }
+                };
+                row.push(value);
+            }
+            values.push(row);
+        }
+        GridRecord {
+            point: BTreeMap::from([
+                ("pp4".to_owned(), Rational::from((12, 23))),
+                ("s".to_owned(), Rational::from(40)),
+                ("t".to_owned(), Rational::from(-10)),
+            ]),
+            values,
+            errors: None,
+        }
+    }
+
+    fn setup() -> (CellTable, ErrorModel) {
+        let parsed = ParsedSystem::load(System::OneLoop, "pp_hj_test_banks").unwrap();
+        let model = ErrorModel {
+            relative: 1e-23,
+            guard_bits: 24,
+            digits_cap: 30,
+        };
+        (CellTable::new(&parsed).unwrap(), model)
+    }
+
+    #[test]
+    fn conversion_rounds_below_the_error_and_keeps_exact_zeros() {
+        symbolic(|| {
+        let (cells, model) = setup();
+        let source = sample();
+        let text = provenance(System::OneLoop, Mass::Top, &model);
+        let record = convert_record(System::OneLoop, Mass::Top, &cells, &source, &model, &text).unwrap();
+        crate::cache::v2::validate_accuracy(&record).unwrap();
+        // Largest coefficient of size ~50, rho = 1e-23: about 21 digits for the small ones.
+        assert!((19..=22).contains(&record.verified_digits), "{}", record.verified_digits);
+        assert_eq!(record.root_sheets, vec![false; 11]);
+        assert_eq!(record.cell.len(), 35);
+        // Exact zeros stay exact with error zero; the numerical zero is rounded to zero but
+        // keeps its error.
+        assert_eq!(record.coefficients[0][1].re.to_f64(), 0.0);
+        assert_eq!(record.errors[0][1].to_f64(), 0.0);
+        assert_eq!(record.coefficients[3][13].re.to_f64(), 0.0);
+        assert!(record.errors[3][13].to_f64() > 0.0);
+        // The stored error is 2^E (1 + 2^-24) with 2^E >= rho * scale.
+        let e = record.errors[2][5].to_f64();
+        let scale = (0..ORDERS).map(|k| magnitude(&source, 5, k)).fold(0.0, f64::max);
+        assert!(e >= 1e-23 * scale && e <= 2.0 * 1e-23 * scale * (1.0 + 1e-7));
+        let check = check_lossless(&record, &source, &model, "sample").unwrap();
+        assert!(check.ok, "{check:?}");
+        assert_eq!(check.exact_zeros_kept, 13);
+        assert_eq!(check.rounded_to_zero, 1);
+        assert!(check.max_part_deviation_over_step <= 0.5);
+        // A changed value is caught.
+        let mut changed = record.clone();
+        changed.coefficients[2][4].re = Float::with_val(changed.coefficients[2][4].re.prec(), 1);
+        assert!(!check_lossless(&changed, &source, &model, "changed").unwrap().ok);
+        // It encodes, and a bottom-mass conversion of a top record is refused.
+        let layout = Layout::qcd(System::OneLoop).unwrap();
+        v2::encode(&layout, &record).unwrap();
+        assert!(convert_record(System::OneLoop, Mass::Bottom, &cells, &source, &model, &text).is_err());
+            });
+    }
+
+    #[test]
+    fn precision_marks_raise_but_never_set_the_error() {
+        symbolic(|| {
+        let (cells, model) = setup();
+        let mut source = sample();
+        // A large value with only 20 digits of precision: its error must cover 10^-20 |v|.
+        source.values[4][2].re = decimal("4", 1, 20.0);
+        let text = provenance(System::OneLoop, Mass::Top, &model);
+        let record = convert_record(System::OneLoop, Mass::Top, &cells, &source, &model, &text).unwrap();
+        assert!(record.errors[2][4].to_f64() >= 40.0 * 1e-20);
+        assert!(record.verified_digits <= 19);
+            });
+    }
+
+    #[test]
+    fn grid_masses() {
+        assert_eq!(Mass::of_pp4(&Rational::from((12, 23))), Some(Mass::Top));
+        assert_eq!(Mass::of_pp4(&Rational::from((390625, 441))), Some(Mass::Bottom));
+        assert_eq!(&grid_mh2() / &Mass::Top.mass_squared(), Mass::Top.pp4());
+        assert_eq!(&grid_mh2() / &Mass::Bottom.mass_squared(), Mass::Bottom.pp4());
+        assert_eq!(Mass::parse("Bottom").unwrap(), Mass::Bottom);
+        assert!(Mass::parse("charm").is_err());
+    }
+}

@@ -362,6 +362,7 @@ impl SystemDocument {
 
     /// Parse every expression with Symbolica, with all symbols in `namespace`.
     pub fn parse(&self, namespace: &str) -> Result<ParsedSystem> {
+        crate::symbolic_guard::enter("parsing a QCD differential-equation system")?;
         let system = System::parse(&self.system)?;
         let parse = |text: &str| -> Result<Atom> {
             Atom::parse(text, namespace.to_owned(), Default::default()).map_err(|error| {
@@ -596,6 +597,7 @@ impl ParsedSystem {
 
     /// The RustFlow system `dI/dv = (sum_k eps^k A_v^(k)) I` with the registered roots.
     pub fn kinematic_system(&self) -> AlgebraicKinematicSystem {
+        // Only called on a parsed system, whose parsing passed the guard on this process.
         let epsilon = Atom::var(self.epsilon);
         let derivatives = self
             .variables
@@ -638,6 +640,7 @@ impl ParsedSystem {
         roots: &[ComplexFloat],
         precision: Precision,
     ) -> Result<NumericMatrices> {
+        crate::symbolic_guard::enter("evaluating a QCD differential-equation system")?;
         let mut map: HashMap<Atom, ComplexFloat> = HashMap::new();
         for (symbol, value) in self.variables.iter().zip(point) {
             map.insert(Atom::var(*symbol), value.clone());
@@ -705,6 +708,7 @@ fn substitute(expression: &Atom, rules: &BTreeMap<Atom, Atom>) -> Atom {
 
 /// An exact rational value of a polynomial or rational function of the coordinates.
 pub fn exact_value(expression: &Atom, variables: &[Symbol], point: &[Rational; 3]) -> Result<Rational> {
+    crate::symbolic_guard::enter("evaluating an exact expression of a QCD system")?;
     let rules: BTreeMap<Atom, Atom> = variables
         .iter()
         .zip(point)
@@ -776,6 +780,7 @@ pub struct ExactPolynomial {
 impl ExactPolynomial {
     /// The expanded form of `atom`, which must be a polynomial in `variables`.
     pub fn from_atom(atom: &Atom, variables: &[Symbol]) -> Result<ExactPolynomial> {
+        crate::symbolic_guard::enter("expanding a polynomial of a QCD system")?;
         let bad = || Error::InvalidInput(format!("{atom} is not a polynomial in the coordinates"));
         let number = |view: AtomView<'_>| -> Option<Rational> {
             match view {
@@ -1183,6 +1188,7 @@ pub fn evaluate_export(
     bits: u32,
     namespace: &str,
 ) -> Result<(NumericMatrices, Vec<ComplexFloat>)> {
+    crate::symbolic_guard::enter("evaluating an exported differential-equation system")?;
     let precision = Precision { bits };
     let bad = |what: &str| Error::InvalidInput(format!("system export: {what}"));
     let parse = |text: &str| -> Result<Atom> {
@@ -1256,6 +1262,7 @@ pub fn evaluate_export(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::masters::test_support::symbolic;
 
     const ONE_LOOP_FINGERPRINT: &str =
         "a2ee236a5747a9b64458485c7c7ff0559e0a5c298adaf1be5c0e600a03d218d6";
@@ -1325,6 +1332,7 @@ mod tests {
 
     #[test]
     fn one_loop_system_is_integrable_and_a_corrupted_one_is_not() {
+        symbolic(|| {
         let parsed = ParsedSystem::load(System::OneLoop, "pp_hj_test_1l").unwrap();
         let point = [rational(12, 23), rational(33_000_001, 1_000_000), rational(-9_500_003, 1_000_000)];
         let report = check_integrability(&parsed, &point, 384, 30).unwrap();
@@ -1336,10 +1344,12 @@ mod tests {
         let corrupted = document.parse("pp_hj_test_1l_bad").unwrap();
         let report = check_integrability(&corrupted, &point, 384, 30).unwrap();
         assert!(report.max_residual > 1e-3, "{report:?}");
+            });
     }
 
     #[test]
     fn kinematic_system_and_roots() {
+        symbolic(|| {
         let parsed = ParsedSystem::load(System::OneLoop, "pp_hj_test_1l_k").unwrap();
         let kinematic = parsed.kinematic_system();
         kinematic.validate().unwrap();
@@ -1360,10 +1370,12 @@ mod tests {
         let signs = parsed.prescription_signs(&point).unwrap();
         assert_eq!(signs.len(), 35);
         assert!(signs.iter().all(|s| *s != 0));
+            });
     }
 
     #[test]
     fn mass_derivative_has_the_weight_on_the_diagonal() {
+        symbolic(|| {
         let parsed = ParsedSystem::load(System::OneLoop, "pp_hj_test_1l_m").unwrap();
         let precision = Precision { bits: 128 };
         let point = [rational(12, 23), rational(40, 1), rational(-10, 1)];
@@ -1376,16 +1388,19 @@ mod tests {
         let tadpole = &derivative[1][&(0, 0)];
         assert!((tadpole.re.to_f64() + 1.0).abs() < 1e-30 && tadpole.im.to_f64().abs() < 1e-30);
         assert!(derivative[1].keys().filter(|(row, _)| *row == 0).count() == 1);
+            });
     }
 
     /// The two-loop integrability check (about 20 s in a release build).
     #[test]
     #[ignore = "slow: run with --ignored in a release build"]
     fn two_loop_system_is_integrable() {
+        symbolic(|| {
         let parsed = ParsedSystem::load(System::TwoLoop, "pp_hj_test_2l").unwrap();
         let point = [rational(12, 23), rational(33_000_001, 1_000_000), rational(-9_500_003, 1_000_000)];
         let report = check_integrability(&parsed, &point, 320, 35).unwrap();
         assert!(report.max_residual < 1e-45, "{report:?}");
         assert!(report.checked > 50_000);
+            });
     }
 }

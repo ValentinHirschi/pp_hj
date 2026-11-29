@@ -79,6 +79,7 @@ pub struct Transported {
 impl GeneralRoute {
     /// Build the route for a shipped system.
     pub fn new(system: System) -> Result<GeneralRoute> {
+        crate::symbolic_guard::enter("building a QCD transport route")?;
         let namespace = format!("pp_hj_qcd_{}", system.name().replace('-', "_"));
         let parsed = ParsedSystem::load(system, &namespace)?;
         let kinematic = parsed.kinematic_system();
@@ -147,6 +148,7 @@ impl GeneralRoute {
         context: &RunContext,
         progress: &dyn Fn(&str, f64),
     ) -> Result<(CompiledAlgebraicSystem, StageSeconds)> {
+        crate::symbolic_guard::enter("preparing a QCD transport")?;
         if let Some(pp4) = &self.fixed_pp4
             && (source[0] != *pp4 || destination[0] != *pp4)
         {
@@ -200,6 +202,7 @@ impl GeneralRoute {
         context: &RunContext,
         mut seconds: StageSeconds,
     ) -> Result<Transported> {
+        crate::symbolic_guard::enter("running a QCD transport")?;
         let orders = self.parsed.orders;
         if values.len() != orders || values.iter().any(|row| row.len() != self.parsed.dimension) {
             return Err(Error::InvalidInput(format!(

@@ -20,3 +20,44 @@ pub mod systems;
 pub mod transport;
 
 pub use systems::{ParsedSystem, System, SystemDocument};
+
+/// Run test bodies that use Symbolica on one shared thread when there is no licence (an
+/// unlicensed Symbolica allows one thread per user), as the integration tests do.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::sync::mpsc;
+    use std::sync::{Mutex, OnceLock};
+
+    type Job = Box<dyn FnOnce() + Send>;
+
+    pub(crate) fn symbolic<R: Send + 'static>(body: impl FnOnce() -> R + Send + 'static) -> R {
+        if crate::symbolic_guard::is_licensed() {
+            return body();
+        }
+        static WORKER: OnceLock<Mutex<mpsc::Sender<Job>>> = OnceLock::new();
+        let worker = WORKER.get_or_init(|| {
+            let (sender, receiver) = mpsc::channel::<Job>();
+            std::thread::Builder::new()
+                .name("symbolica".into())
+                .spawn(move || {
+                    for job in receiver {
+                        job();
+                    }
+                })
+                .expect("the Symbolica thread of the tests");
+            Mutex::new(sender)
+        });
+        let (sender, receiver) = mpsc::channel();
+        worker
+            .lock()
+            .expect("sender")
+            .send(Box::new(move || {
+                let _ = sender.send(std::panic::catch_unwind(std::panic::AssertUnwindSafe(body)));
+            }))
+            .expect("the Symbolica thread of the tests is running");
+        match receiver.recv().expect("the test body reports back") {
+            Ok(value) => value,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    }
+}

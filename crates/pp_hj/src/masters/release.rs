@@ -238,3 +238,39 @@ pub fn write_manifest(directory: &Path, release: &str) -> Result<Manifest> {
     std::fs::write(directory.join("SHA256SUMS"), sums)?;
     Ok(manifest)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_points_follow_the_grid_formula() {
+        // The neighbours of the validation point used by the transport checks.
+        let p = grid_point(Mass::Top, 999, 6);
+        assert_eq!(p[1], Rational::from((11976012, 359375)));
+        assert_eq!(p[2], Rational::from((-25819404, 2734375)));
+        let q = grid_point(Mass::Top, 1002, 6);
+        assert_eq!(q[1], Rational::from((12048048, 359375)));
+        assert_eq!(q[2], Rational::from((-7422051, 781250)));
+        assert_eq!(grid_point(Mass::Bottom, 129, 21)[0], Mass::Bottom.pp4());
+    }
+
+    #[test]
+    fn splitting_keeps_lines_of_equal_energy_together() {
+        let files: Vec<GridFile> = (0..10)
+            .flat_map(|e| {
+                (0..3).map(move |m| GridFile {
+                    path: PathBuf::new(),
+                    point: grid_point(Mass::Top, 129 + 3 * e, m),
+                })
+            })
+            .collect();
+        let parts = split_by_energy(&files, 3);
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts.iter().map(Vec::len).sum::<usize>(), 30);
+        for part in &parts {
+            assert_eq!(part.len() % 3, 0, "a line of equal s was split");
+        }
+        assert_eq!(split_by_energy(&files, 1).len(), 1);
+    }
+}
