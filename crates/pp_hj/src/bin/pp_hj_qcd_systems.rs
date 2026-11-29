@@ -55,6 +55,9 @@ enum Command {
         /// Seed of the random points.
         #[arg(long, default_value_t = 1)]
         seed: u64,
+        /// Check at this point instead, `pp4,s,t` as exact rationals (repeatable).
+        #[arg(long)]
+        point: Vec<String>,
     },
     /// Transport a grid record to another grid point with RustFlow's general route and
     /// compare with the record stored there.
@@ -206,11 +209,26 @@ fn run(cli: Cli) -> pp_hj::Result<()> {
             bits,
             step,
             seed,
+            point,
         } => {
             let system = System::parse(&system)?;
             let start = std::time::Instant::now();
             let parsed = ParsedSystem::load(system, "pp_hj_qcd_check")?;
             eprintln!("parsed {} in {:.1} s", system, start.elapsed().as_secs_f64());
+            for text in &point {
+                let values: Vec<Rational> = text
+                    .split(',')
+                    .map(pp_hj::cache::parse_rational)
+                    .collect::<pp_hj::Result<_>>()?;
+                let exact: [Rational; 3] = values
+                    .try_into()
+                    .map_err(|_| pp_hj::Error::InvalidInput(format!("point '{text}' needs pp4,s,t")))?;
+                let report = systems::check_integrability(&parsed, &exact, bits, step)?;
+                let mut value = serde_json::to_value(&report).expect("JSON");
+                value["peak_rss_mb"] = serde_json::json!(peak_rss_mb());
+                println!("{value}");
+            }
+            let points = if point.is_empty() { points } else { 0 };
             let mut random = Random(seed);
             let mut done = 0;
             let mut attempts = 0;

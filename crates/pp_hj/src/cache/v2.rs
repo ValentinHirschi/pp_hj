@@ -5,7 +5,7 @@
 //! coordinates `(s, t, b)`, the orders `eps^0..eps^4` and the electroweak chambers.
 //! Version 2 keeps the frame layout, the exact number encodings and the integrity checks of
 //! version 1, and makes the shape a property of the family (`docs/cache-format.md`,
-//! section 9):
+//! section 14):
 //!
 //! * the header names the family by a 16-bit code of a registry ([`Layout::for_code`]):
 //!   `16` the one-loop QCD basis (`qcd-1l`), `17` the two-loop QCD basis (`qcd-2l`);
