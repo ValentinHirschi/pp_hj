@@ -537,10 +537,9 @@ pub struct EngineOptions {
     /// its claim plus [`STORED_ERROR_LIFT_MARGIN`]) when that exceeds its claim. The
     /// records converted from the old code's grid claim 24 digits (a cap of the
     /// conversion) while their stored errors, the old code's estimates, support 25 to 28;
-    /// the kernel otherwise
-    /// propagates a floor of `10^-24` from every source. Tolerances beyond about `1e-10`
-    /// in the soft corner (`(s - mH^2) / s < 1e-4`) depend on this trust in the old
-    /// code's error estimates.
+    /// the kernel otherwise propagates a floor of `10^-24` from every source. Tolerances
+    /// beyond about `1e-10` in the soft corner (`(s - mH^2) / s < 1e-4`) depend on this
+    /// trust in the old code's error estimates.
     pub trust_stored_errors: bool,
     /// MPFR bits of an escalated projection (doubled, up to four times this, while the
     /// projection's rounding still dominates).
@@ -734,10 +733,10 @@ pub struct Displacement {
     pub cost: f64,
     /// Relative change of the amplitude in the helicity-summed Gram norm between the two
     /// points: [`DISPLACEMENT_SENSITIVITY`] times `cost` (1 when the two points lie in
-    /// different cells). For a counted displacement whose bound exceeds a tenth of the
-    /// tolerance, the evaluated difference plus the described point's own error estimate
-    /// instead (the described point is evaluated after the requested one, within what
-    /// remains of the point's budget; if it cannot be evaluated the bound is used).
+    /// different cells). For a displacement whose bound exceeds a tenth of the tolerance,
+    /// the evaluated difference plus the described point's own error estimate instead
+    /// (the described point is evaluated after the evaluated one, within what remains of
+    /// the point's budget; if it cannot be evaluated the bound is used).
     pub relative: f64,
     /// Whether `relative` was evaluated rather than bounded.
     pub evaluated: bool,

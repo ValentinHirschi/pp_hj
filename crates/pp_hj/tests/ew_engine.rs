@@ -1794,7 +1794,7 @@ fn a_shift_of_the_mass_ratio_stays_within_the_displacement_bound() {
             );
             // Shifted points at the stored ratio and the points at the requested masses
             // they shift.
-            let keep_st = old_code::grid_point_f64(s, t, mh2, mv2);
+            let keeping_s_t = old_code::grid_point_f64(s, t, mh2, mv2);
             let at_masses =
                 EwPoint::from_rationals(rational(s), rational(t), rational(mh2), rational(mv2))
                     .unwrap();
@@ -1804,10 +1804,10 @@ fn a_shift_of_the_mass_ratio_stays_within_the_displacement_bound() {
                     old_code::grid_point_keeping_t_u(t, u, mh2, mv2),
                     exact.clone(),
                 ),
-                ("s and t kept", keep_st.clone(), at_masses.clone()),
+                ("s and t kept", keeping_s_t.clone(), at_masses.clone()),
                 (
                     "s and t kept, mirrored",
-                    keep_st.mirrored(),
+                    keeping_s_t.mirrored(),
                     at_masses.mirrored(),
                 ),
             ];

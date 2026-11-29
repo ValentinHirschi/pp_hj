@@ -16,8 +16,8 @@ the four tensor structures (s = s12, t = (p1 - p_gluon)^2, u = mH^2 - s - t). Th
               A_Z = A_W (5/8 - 7 sw^2/6 + 11 sw^4/9) / cw^4
 
 where F^W, F^Z and F^top are the eight numbers (four real parts, then four imaginary parts) printed by
-expew.wls and exphj1l.wls, G = sqrt(4 pi aS), and the electroweak inputs are those of the legacy
-param_card of the old UFO model. At the check_sa point this reproduces the four reference values of the
+expew.wls and exphj1l.wls, G = sqrt(4 pi aS), and the electroweak inputs are those of the
+param_card.dat of the old UFO model. At the check_sa point this reproduces the four reference values of the
 user's email to 15 digits (run this file to see it).
 
 Only the Python standard library is used.
@@ -25,8 +25,8 @@ Only the Python standard library is used.
 
 import math
 
-# Legacy param_card.dat of the old UFO model (aEWM1 as truncated there).
-LEGACY = {"aEWM1": 132.2319, "Gf": 1.16639e-5, "MZ": 91.1876, "MH": 125.09, "MT": 173.0, "ymt": 173.0}
+# The param_card.dat of the old UFO model (aEWM1 as truncated there).
+OLD_CARD = {"aEWM1": 132.2319, "Gf": 1.16639e-5, "MZ": 91.1876, "MH": 125.09, "MT": 173.0, "ymt": 173.0}
 
 CHECK_SA = {
     "s": 1.00000000000000000e06,
@@ -41,7 +41,7 @@ CHECK_SA = {
 }
 
 
-def electroweak(params=LEGACY):
+def electroweak(params=OLD_CARD):
     """Derived electroweak quantities exactly as the SM UFO computes them from (aEWM1, Gf, MZ)."""
     a_ew = 1.0 / params["aEWM1"]
     mz = params["MZ"]
@@ -95,7 +95,7 @@ def heft_form_factors(s, t, mh):
     ]
 
 
-def matrix_elements(s, t, alpha_s, ff_w=None, ff_z=None, ff_top=None, params=LEGACY):
+def matrix_elements(s, t, alpha_s, ff_w=None, ff_z=None, ff_top=None, params=OLD_CARD):
     """The old plugin's squared matrix elements at one point; entries whose form factors are missing are None.
 
     Returns a dict with heft2 = |HEFT|^2, ew2 = |EW|^2 (W and Z coherent), ew_heft = 2 Re(EW HEFT^*),
@@ -131,7 +131,7 @@ def matrix_elements(s, t, alpha_s, ff_w=None, ff_z=None, ff_top=None, params=LEG
 
 def main():
     ew = electroweak()
-    print("MW = %.17g (legacy card)" % ew["MW"])
+    print("MW = %.17g (old param_card)" % ew["MW"])
     got = matrix_elements(CHECK_SA["s"], CHECK_SA["t"], CHECK_SA["aS"], CHECK_SA["W"], CHECK_SA["Z"])
     worst = 0.0
     for key in ("heft2", "ew2", "ew_heft"):

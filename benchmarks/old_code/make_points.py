@@ -192,7 +192,7 @@ def make_check_sa(out):
                 "MT": 173.0,
                 "ymt": 173.0,
                 "MW": 80.38499404477372,
-                "note": "legacy param_card.dat of the old UFO model; MW follows from (MZ, Gf, aEWM1)",
+                "note": "param_card.dat of the old UFO model; MW follows from (MZ, Gf, aEWM1)",
             }
         },
     )

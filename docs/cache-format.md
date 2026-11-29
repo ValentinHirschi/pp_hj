@@ -14,9 +14,9 @@ be downloaded, shared between users and machines, and kept across dependency upd
 
 This document specifies the file format (version 1), states the rules by which records
 are stored, merged, searched and shared between processes, describes the two banks
-derived from the grid of the old Mathematica implementation (the shipped, thinned one
-and the full one, which is hosted separately), where a computation finds its banks, and
-how banks grow during Monte Carlo runs. The Rust API is `pp_hj::cache`; the command-line
+derived from the grid of the old Mathematica implementation (the shipped bank, a thinned
+subset embedded in the library, and the full grid, which is hosted separately), where a
+computation finds its banks, and how banks grow during Monte Carlo runs. The Rust API is `pp_hj::cache`; the command-line
 tool is `pp_hj_cache`.
 
 ## 1. Records
@@ -368,7 +368,7 @@ orders (`pp_hj::cache::Ranking`):
 - `Euclidean`: by the Euclidean distance in `(s, t, b)`. Records of both bosons share a
   chamber, so a record of the other boson can come first when it is closer in `(s, t)`.
   On the shipped bank this happens for about a quarter of random W- and Z-ratio targets,
-  on the full legacy bank for about 18%.
+  on the full grid for about 18%.
 - `MassRatioFirst`: by `|b - b_target|` first, then by the Euclidean distance in
   `(s, t)`. Every record with the target's exact `b` comes before every other record,
   and among other ratios the nearest comes first. This is the order in which transport
@@ -387,14 +387,14 @@ records (up to `usize::MAX`) returns all of them; nothing is allocated for the l
 `BoundarySource::nearest(family, target, limit)` of a `PointBank`, the method the
 electroweak transport calls, uses `MassRatioFirst`: a W query never gets a Z record first
 when a W record exists in the chamber (tested on 1,000 W- and 1,000 Z-ratio targets per
-family on a synthetic bank, the shipped bank and the full legacy bank).
+family on a synthetic bank, the shipped bank and the full grid).
 
 Implementation: per chamber and value of `b`, a double-precision k-d tree; groups are
 visited in order of `|b - b_target|` and skipped once they cannot improve the result;
 the search radius is widened by the rounding error of double-precision distances and the
 candidates are ranked in exact rational arithmetic, so the result equals that of an
 exhaustive exact search (tested for both rankings on 1,000 targets per family on a
-synthetic bank and on the full legacy bank). New records are searched linearly until
+synthetic bank and on the full grid). New records are searched linearly until
 they exceed a quarter of their tree, which is then rebuilt.
 
 **Concurrency within a process.** A bank is shared between threads. Queries take a
@@ -424,17 +424,22 @@ have is decided by whoever creates it:
 
 ## 5. The banks converted from the old grid
 
-`pp_hj_cache convert-legacy` reads a grid directory of the old implementation with a
-pure-Rust parser (`pp_hj::cache::legacy`) and writes a bank. The grid is only read.
+`pp_hj_cache convert-grid` reads a grid directory of the old implementation with a
+pure-Rust parser (`pp_hj::cache::grid`) and writes a bank. The grid is only read. The two
+banks it produces are the *full grid*, `planar-full.pphj` and `nonplanar-full.pphj`
+(hosted, section 9):
 
 ```sh
-pp_hj_cache convert-legacy --family planar \
-    --grid <grids>/Planar_EW1 --inventory legacy_hash_Planar_EW1.m \
-    --output legacy_planar.pphj
-pp_hj_cache convert-legacy --family nonplanar \
-    --grid <grids>/NP_EW1 --inventory legacy_hash_NP_EW1.m \
-    --output legacy_nonplanar.pphj
+pp_hj_cache convert-grid --family planar \
+    --grid <grids>/Planar_EW1 --inventory hash_Planar_EW1.m \
+    --output planar-full.pphj
+pp_hj_cache convert-grid --family nonplanar \
+    --grid <grids>/NP_EW1 --inventory hash_NP_EW1.m \
+    --output nonplanar-full.pphj
 ```
+
+The inventories `hash_<family>.m` list `{s, t, b} -> "hash"` for the files of each grid
+directory.
 
 Rules of the conversion:
 
@@ -475,7 +480,7 @@ Result (identical when the conversion is repeated):
 | Z mass ratio `14631/7775` | 16,296 | 16,296 |
 | Euclidean base point | 1 | 1 |
 | size of the text files | 2.92 GB | 3.95 GB |
-| size of the bank | 169,015,735 B | 226,319,756 B |
+| size of the bank | 169,015,847 B | 226,319,868 B |
 | conversion, 12 threads | 8 s | 9 s |
 | loading (index only) | 0.09 s | 0.10 s |
 | loading with every payload read and checked | 1.1 s | 1.3 s |
@@ -496,7 +501,7 @@ Records per chamber:
 These are 4,098 W and 4,074 Z physical points at their four crossings (one W point
 incomplete in the non-planar grid). The two banks are too large to ship in the
 repository; they are hosted as a gzip bundle (section 9), or can be produced locally
-with the two commands above. `pp_hj::cache::legacy::convert_grid` runs on the current
+with the two commands above. `pp_hj::cache::grid::convert_grid` runs on the current
 rayon pool (the global one has a thread per logical CPU); `convert_grid_with_threads`
 takes an explicit thread count, which the command line passes (`--threads`).
 
@@ -509,7 +514,7 @@ produced by
 
 ```sh
 pp_hj_cache import-json data/seeds/boundaries.json.gz --output-dir seeds
-pp_hj_cache thin --input legacy_planar.pphj legacy_nonplanar.pphj \
+pp_hj_cache thin --input planar-full.pphj nonplanar-full.pphj \
     --seeds seeds/seeds_planar.pphj seeds/seeds_nonplanar.pphj \
     --max-bytes 15000000 --output-dir data/cache --manifest data/cache/MANIFEST.json
 ```
@@ -569,10 +574,12 @@ against `--max-bytes` before writing anything. `thin::coverage_with_threads` com
 the coverage statistics on a pool of a given size.
 
 **Default masses.** The shipped records sit at `mH^2/mW^2 = 13074/5399` and
-`mH^2/mZ^2 = 14631/7775`, the ratios of the old grid (`pp_hj::cache::legacy::legacy_b_w`
-and `legacy_b_z`). Parameters with exactly these ratios find starting points with the
+`mH^2/mZ^2 = 14631/7775`, the ratios of the old grid (`pp_hj::cache::grid::grid_b_w`
+and `grid_b_z`). Parameters with exactly these ratios find starting points with the
 same `b` first (section 3, ranking by mass ratio); any other ratio in `0 < b < 4` is in
-the same chambers and finds the records of the nearer boson first, at a distance in `b`.
+the same chambers and finds the records of the nearer boson first, at a distance in `b`
+(the electroweak engine evaluates at the exact ratio of the parameters and transports in
+`b` as well).
 
 ## 7. Default banks and the embedded shipped bank
 
@@ -589,13 +596,13 @@ It merges, in this order:
    are all loaded;
 2. every `*.pphj` file of the directory named by the environment variable
    `PP_HJ_CACHE_DIR`, if it is set and not empty. This is where downloaded banks (the
-   full legacy cache, section 9) and banks grown by earlier runs belong. A value that is
+   full grid, section 9) and banks grown by earlier runs belong. A value that is
    not a directory is an error;
 3. the shipped bank embedded in the library.
 
 All sources are merged with the rule of section 3, so at a point present in several of
 them the more accurate record wins whatever the order (a grown 30-digit record replaces
-the shipped 24-digit one; the shipped native seeds replace the legacy records at their
+the shipped 24-digit one; the shipped native seeds replace the records of the old grid at their
 points). Files are loaded lazily and under a shared lock (without one, and reported,
 where the file system has no locks, section 3), so banks that other processes are
 appending to can be used. An empty file in one of the directories is a bank without
@@ -624,13 +631,13 @@ Measured (busy host, load average about 170, medians of 3 to 5 runs):
 
 | | |
 |---|---:|
-| `pp_hj_cache` stripped, with / without the embedded bank | 40,449,352 / 25,560,392 B (+14,888,960 B; the two files hold 14,887,432 B) |
+| `pp_hj_cache` stripped, with / without the embedded bank | 40,449,352 / 25,560,392 B (+14,888,960 B, measured when the two files held 14,887,432 B; they now hold 14,887,600 B) |
 | `default_banks(&[])`, embedded bank only | 4.5 ms |
 | lazy load of the embedded bank (both families) | 3.5 ms |
 | lazy load of the shipped files from disk | 3.0 ms planar, 2.4 ms non-planar |
-| `default_banks` with the two full legacy banks in `PP_HJ_CACHE_DIR` | 145 ms |
-| lazy load of a full legacy bank | 62 ms planar, 59 ms non-planar |
-| eager load of a full legacy bank (every payload read and checked) | 0.82 s, 0.89 s |
+| `default_banks` with the two files of the full grid in `PP_HJ_CACHE_DIR` | 145 ms |
+| lazy load of a file of the full grid | 62 ms planar, 59 ms non-planar |
+| eager load of a file of the full grid (every payload read and checked) | 0.82 s, 0.89 s |
 
 ## 8. Growing banks in Monte Carlo runs
 
@@ -688,10 +695,10 @@ removes the stale temporary files of every bank in a directory (section 3, *Temp
 files*). `pp_hj_cache recover damaged.pphj --output salvaged.pphj` remains for files
 damaged in other ways (for instance a truncated copy).
 
-## 9. Full legacy cache
+## 9. The full grid
 
-The two converted banks of section 5 (395 MB) are hosted as gzip files.
-`data/cache/LEGACY_MANIFEST.json` describes them: for each file the name, size and
+The two converted banks of section 5 (395 MB), the *full grid*, are hosted as gzip
+files. `data/cache/GRID_MANIFEST.json` describes them: for each file the name, size and
 SHA-256 of the compressed and of the uncompressed file, the family, the mathematical
 fingerprint, the schema version, the record counts per boson and per number of verified
 digits, the provenance texts with their counts, and the conversion (tool, commit,
@@ -699,9 +706,9 @@ command, source grid, parameters and statistics of the conversion).
 
 | file | uncompressed | gzip -9 | xz -9 | zstd -19 |
 |---|---:|---:|---:|---:|
-| `legacy_planar.pphj` | 169,015,735 | 120,865,926 (71.5%) | 104,291,728 (61.7%) | 107,794,087 (63.8%) |
-| `legacy_nonplanar.pphj` | 226,319,756 | 174,697,253 (77.2%) | 156,387,080 (69.1%) | 161,030,853 (71.2%) |
-| both | 395,335,491 | 295,563,179 (74.8%) | 260,678,808 (65.9%) | 268,824,940 (68.0%) |
+| `planar-full.pphj` | 169,015,847 | 120,865,976 (71.5%) | 104,291,728 (61.7%) | 107,794,087 (63.8%) |
+| `nonplanar-full.pphj` | 226,319,868 | 174,696,651 (77.2%) | 156,387,080 (69.1%) | 161,030,853 (71.2%) |
+| both | 395,335,715 | 295,562,627 (74.8%) | 260,678,808 (65.9%) | 268,824,940 (68.0%) |
 | decompression, planar / non-planar (median of 3) | | 0.65 s / 0.95 s | 3.35 s / 4.88 s | 0.27 s / 0.36 s |
 
 The mantissas of exact dyadic numbers are close to random bits, so no method gains
@@ -710,31 +717,31 @@ itself (the `flate2` dependency it already has), so `pp_hj_cache` can check a do
 end to end and unpack it without external tools, and it decompresses five times faster
 than xz. xz would save 35 MB (12%); zstd is not smaller than xz.
 
-Hosted files: `legacy_planar.pphj.gz`, `legacy_nonplanar.pphj.gz`, `SHA256SUMS` (the
+Hosted files: `planar-full.pphj.gz`, `nonplanar-full.pphj.gz`, `SHA256SUMS` (the
 checksums of the two compressed and the two uncompressed files) and a copy of
-`LEGACY_MANIFEST.json`.
+`GRID_MANIFEST.json`.
 
-README snippet (the files are assets of the GitHub release `legacy-banks-v1` of this repository):
+README snippet (the files are assets of the GitHub release `grid-v1` of this repository):
 
 ```sh
-# Full legacy cache: the complete boundary grid of the old implementation,
+# The full grid: the complete boundary grid of the old implementation,
 # 296 MB download, 395 MB on disk. Any directory works; pp_hj finds the banks
 # through PP_HJ_CACHE_DIR.
 export PP_HJ_CACHE_DIR="$HOME/.cache/pp_hj"      # or "$PWD/data/cache" in a checkout
 mkdir -p "$PP_HJ_CACHE_DIR" && cd "$PP_HJ_CACHE_DIR"
-for f in legacy_planar.pphj.gz legacy_nonplanar.pphj.gz SHA256SUMS; do
-    curl -fL --retry 3 -O "https://github.com/ValentinHirschi/pp_hj/releases/download/legacy-banks-v1/$f"
+for f in planar-full.pphj.gz nonplanar-full.pphj.gz SHA256SUMS; do
+    curl -fL --retry 3 -O "https://github.com/ValentinHirschi/pp_hj/releases/download/grid-v1/$f"
 done
 sha256sum -c --ignore-missing SHA256SUMS         # the downloads (macOS: shasum -a 256 -c ...)
-gunzip legacy_planar.pphj.gz legacy_nonplanar.pphj.gz
+gunzip planar-full.pphj.gz nonplanar-full.pphj.gz
 sha256sum -c --ignore-missing SHA256SUMS         # the decompressed banks
 # Optional, with pp_hj built: decode every record and compare with the manifest.
-pp_hj_cache verify --manifest <pp_hj checkout>/data/cache/LEGACY_MANIFEST.json \
-    legacy_planar.pphj legacy_nonplanar.pphj
+pp_hj_cache verify --manifest <pp_hj checkout>/data/cache/GRID_MANIFEST.json \
+    planar-full.pphj nonplanar-full.pphj
 ```
 
-Instead of `gunzip`, `pp_hj_cache unpack --manifest .../LEGACY_MANIFEST.json
-legacy_planar.pphj.gz legacy_nonplanar.pphj.gz --output-dir "$PP_HJ_CACHE_DIR"` checks
+Instead of `gunzip`, `pp_hj_cache unpack --manifest .../GRID_MANIFEST.json
+planar-full.pphj.gz nonplanar-full.pphj.gz --output-dir "$PP_HJ_CACHE_DIR"` checks
 each download, decompresses it to a temporary file, checks the result and renames it
 into place. It refuses a manifest whose entry names are not plain file names (a path
 separator, `.`, `..` or an absolute path could write outside `--output-dir`).
@@ -748,11 +755,11 @@ files in that directory are identical to the embedded ones and change nothing. T
 The manifest is produced by
 
 ```sh
-gzip -9 -n -c legacy_planar.pphj > legacy_planar.pphj.gz       # likewise non-planar
-pp_hj_cache manifest --bank legacy_planar.pphj legacy_nonplanar.pphj \
-    --compressed legacy_planar.pphj.gz legacy_nonplanar.pphj.gz \
+gzip -9 -n -c planar-full.pphj > planar-full.pphj.gz       # likewise non-planar
+pp_hj_cache manifest --bank planar-full.pphj nonplanar-full.pphj \
+    --compressed planar-full.pphj.gz nonplanar-full.pphj.gz \
     --conversion conversion_planar.json conversion_nonplanar.json \
-    --description "..." --output data/cache/LEGACY_MANIFEST.json
+    --description "..." --output data/cache/GRID_MANIFEST.json
 ```
 
 which verifies each bank completely and checks that the compressed file decompresses to
@@ -772,7 +779,7 @@ export reproduces the bank files byte for byte.
 
 | command | purpose |
 |---|---|
-| `convert-legacy` | convert a grid of the old implementation (`--threads`) |
+| `convert-grid` | convert a grid of the old implementation (`--threads`) |
 | `info` | family, sizes, counts per boson and chamber, accuracy, provenance; whether the file is sealed |
 | `merge` | combine files or directories of files into new files, one per family (empty files add nothing; only empty files: nothing is written) |
 | `append` | add records of files of the same family to a file without rewriting it (locked; creates a missing file complete or not at all; repairs an unsealed or empty file; empty inputs add nothing; follows symbolic links) |
@@ -798,7 +805,7 @@ files that were read by scanning, empty files and files read without a lock (by 
 
 ```sh
 cargo test --release -p pp_hj -j 16 --lib cache
-cargo test --release -p pp_hj -j 16 --test cache_bank --test cache_legacy \
+cargo test --release -p pp_hj -j 16 --test cache_bank --test cache_grid \
     --test cache_robustness --test cache_ranking --test cache_cli --test cache_recovery \
     --test cache_edges
 ```
@@ -807,7 +814,7 @@ cargo test --release -p pp_hj -j 16 --test cache_bank --test cache_legacy \
   damaged and wrong-family files, loading of truncated files by scanning, recovery, the
   equality of both rankings with an exhaustive exact search (1,000 targets per family),
   concurrent inserts and queries, thinning, the JSON bundle and the shipped bank.
-- `cache_legacy`: a small grid directory in the syntax of the old implementation, the
+- `cache_grid`: a small grid directory in the syntax of the old implementation, the
   stored precision, the rule that only the origin file may be skipped, and the thread
   count of the conversion.
 - `cache_robustness`: loads and verifications racing with appends (no failure; without
@@ -825,7 +832,7 @@ cargo test --release -p pp_hj -j 16 --test cache_bank --test cache_legacy \
   `SIGKILL`, the embedded bank in a copied program with the source tree hidden by
   `unshare -rm` (`strace` as the fallback; the output names the method), the lookup
   order through `PP_HJ_CACHE_DIR`, the hosting-bundle round trip, and
-  `LEGACY_MANIFEST.json`.
+  `GRID_MANIFEST.json`.
 - `cache_recovery`: empty files as banks without records (every reader, the CLI, and
   their replacement by `append`), first appends that fail on a damaged source or are
   killed at 60 random moments (no file or a complete one; loads, merges and
@@ -850,15 +857,15 @@ parser against the 16 records of RustFlow's `fixtures/gg-hg/full-systems.json` (
 stored digits), the set of converted points against the inventory of the old grid, the
 converted records against the native seeds, both rankings against exhaustive search on
 the full banks, the coverage of the full grid by the shipped bank, the ranking by mass
-ratio on the full banks, and the hosted files against `LEGACY_MANIFEST.json`.
+ratio on the full grid, and the hosted files against `GRID_MANIFEST.json`.
 
 ```sh
-PPHJ_LEGACY_GRIDS=<dir with Planar_EW1 and NP_EW1> \
-PPHJ_LEGACY_INVENTORY=<dir with legacy_hash_Planar_EW1.m and legacy_hash_NP_EW1.m> \
+PPHJ_GRID_DIR=<dir with Planar_EW1 and NP_EW1> \
+PPHJ_GRID_INVENTORY=<dir with hash_Planar_EW1.m and hash_NP_EW1.m> \
 PPHJ_RUSTFLOW_FIXTURE=<RustFlow>/fixtures/gg-hg/full-systems.json \
-PPHJ_LEGACY_BANKS=<dir with legacy_planar.pphj and legacy_nonplanar.pphj> \
-PPHJ_HOSTING_DIR=<dir with legacy_planar.pphj.gz and legacy_nonplanar.pphj.gz> \
-cargo test --release -p pp_hj -j 16 --test cache_bank --test cache_legacy \
+PPHJ_FULL_GRID=<dir with planar-full.pphj and nonplanar-full.pphj> \
+PPHJ_HOSTING_DIR=<dir with planar-full.pphj.gz and nonplanar-full.pphj.gz> \
+cargo test --release -p pp_hj -j 16 --test cache_bank --test cache_grid \
     --test cache_ranking --test cache_cli --test cache_robustness --test cache_recovery \
     --test cache_edges -- --include-ignored
 ```
