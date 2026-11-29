@@ -167,3 +167,56 @@ fn gev_units_leave_the_exponent_range_of_double_double() {
         assert_eq!(non_finite(&amp.evaluate(piece, &point, &m64, &settings, &0.0f64).unwrap()), 0);
     }
 }
+
+/// Beyond the grid: the coefficients stay finite in binary64 and double-double from
+/// sqrt(s) = 130 GeV to 100 TeV and z = 1e-4 to 1 - 1e-4, for every set and piece (the
+/// masters of the 1.002 TeV record stand in at the other points: only the size of the
+/// coefficients matters here). The one exception is the surface `t = u` (z = 1/2), a
+/// spurious singularity of the two-loop `g g > H g` and `q q~ > H g` coefficients (`ytqcd`,
+/// `ybqcd`), infinite in every arithmetic; the ladder then reports an accuracy error rather
+/// than non-finite values. The grid has no point on it.
+#[test]
+fn coefficients_stay_finite_beyond_the_grid() {
+    let (base, masters) = node("1002_0", 128);
+    let settings = CounterTermSettings::default();
+    let (m64, pdd) = (masters.convert(&0.0f64), DoubleFloat::from(0.0));
+    let mdd = masters.convert(&pdd);
+    let (mut finite, mut singular) = (0, 0);
+    for rs in [130i64, 1000, 10_000, 30_000, 100_000] {
+        for z in [
+            Rational::new(1, 10_000),
+            Rational::new(1, 200),
+            Rational::new(1, 3),
+            Rational::new(1, 2),
+            Rational::new(199, 200),
+            Rational::new(9_999, 10_000),
+        ] {
+            let s = Rational::from(rs * rs);
+            let t = -(&(&s - &base.mh2) * &z);
+            let point = QcdPoint { s, t, ..base.clone() };
+            for set in AmplitudeSet::ALL {
+                for piece in QcdPiece::ALL {
+                    let amp = CompiledAmplitude::shared(set, piece.loops()).unwrap();
+                    let a = non_finite(&amp.evaluate(piece, &point, &m64, &settings, &0.0f64).unwrap());
+                    let b = non_finite(&amp.evaluate(piece, &point, &mdd, &settings, &pdd).unwrap());
+                    let on_surface = z == Rational::new(1, 2)
+                        && set != AmplitudeSet::Qqhg2
+                        && matches!(piece, QcdPiece::TopQcd | QcdPiece::BottomQcd);
+                    if (a, b) != (0, 0) {
+                        // only on the surface, and there in every arithmetic
+                        assert!(on_surface, "sqrt(s) = {rs} GeV, z = {z}: {set:?} {piece:?}: {a} {b}");
+                        let p = Float::new(512);
+                        let c = non_finite(&amp.evaluate(piece, &point, &masters.convert(&p), &settings, &p).unwrap());
+                        assert!(a > 0 && b > 0 && c > 0, "sqrt(s) = {rs} GeV: {set:?} {piece:?} at t = u: {a} {b} {c}");
+                        let ladder = QcdFormFactorEvaluator.evaluate(set, piece, &point, &masters, &QcdRequest::default());
+                        assert!(matches!(ladder, Err(pp_hj::Error::Accuracy(_))), "{ladder:?}");
+                        singular += 1;
+                    } else {
+                        finite += 1;
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("{finite} evaluations finite in binary64 and double-double; {singular} on the surface t = u");
+}

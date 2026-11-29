@@ -33,6 +33,13 @@
 //! does. Values are never non-finite (an evaluation that stays non-finite up to
 //! `max_bits` is an [`Error::Accuracy`]); an error estimate is infinite where no
 //! estimate could be formed.
+//!
+//! In units of `mH^2` the coefficients stay inside the exponent range of binary64 and
+//! double-double from `sqrt(s)` = 130 GeV to 100 TeV and `z` = 1e-4 to 1 - 1e-4 (tests
+//! `qcd_grid_points`). The two-loop `g g > H g` and `q q~ > H g` coefficients of `ytqcd`
+//! and `ybqcd` have a spurious singularity at `t = u` (`z = 1/2`): infinite in every
+//! arithmetic there, so the ladder reports [`Error::Accuracy`]; near it the cancellations
+//! grow and the ladder escalates. The boundary grid has no point on that surface.
 
 use symbolica::domains::float::{Complex, DoubleFloat, Float};
 use symbolica::domains::rational::Rational;
@@ -364,7 +371,8 @@ impl QcdFormFactorEvaluator {
         }
         if !all_finite(&values) {
             return Err(Error::Accuracy(format!(
-                "the {} {} form factors are not finite in any arithmetic up to {} bits",
+                "the {} {} form factors are not finite in any arithmetic up to {} bits (a singular \
+                 surface of the coefficients, such as t = u for the two-loop g g > H g and q q~ > H g)",
                 set.name(),
                 piece.plugin_name(),
                 request.max_bits.max(106)
