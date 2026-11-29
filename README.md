@@ -1,11 +1,7 @@
 # pp_hj
 
-> **Status: work in progress (2026-11-28).** This first push builds only on the
-> development machine: the workspace `Cargo.toml` still patches RustFlow to a local
-> checkout of its canonical-kernel branch, which is under review upstream
-> ([alphal00p/RustFlow#33](https://github.com/alphal00p/RustFlow/pull/33), #34, #35).
-> The patch will be replaced by a pinned GitHub revision shortly. The numbers in
-> [`docs/benchmark.pdf`](docs/benchmark.pdf) are provisional until the final benchmark campaign.
+> **Status:** the numbers in [`docs/benchmark.pdf`](docs/benchmark.pdf) are provisional
+> until the final benchmark campaign.
 
 `pp_hj` computes, for Monte Carlo use, the squared matrix elements of `g g > H g` and
 `g g > H` that the old MadGraph plugin `higgsew` exposed:
@@ -331,7 +327,9 @@ four-vectors, MadGraph order) or `"s"`, `"t"` and optionally `"u"`, plus optiona
 with columns `s`, `t` (and `u`; other columns are then ignored with a notice) or exactly
 16 momentum columns (MadGraph order), plus optional `alpha_s` and `mu_r` and the label
 columns `index` and `id` (any text, ignored), and at least one data row; a UTF-8
-byte-order mark, as spreadsheet programs write it, is accepted. `mu_r` is passed through
+byte-order mark, as spreadsheet programs write it, is accepted. Lines starting with `#`
+are comments only before the header; after it every non-empty line is a data row, so a
+label such as `#1` keeps its row and a stray comment line is an error. `mu_r` is passed through
 to the output (the strong coupling is not run: give `alpha_s(mu_r)` with it). Malformed
 input (an `alpha_s` or `mu_r` column of the wrong length, a header that is not a list of
 column names, no points) is an error before anything is evaluated. The output has, for every quantity, the values,
@@ -464,8 +462,8 @@ code's numbers are the ones that are off (Section 3.4 of
 [docs/benchmark.pdf](docs/benchmark.pdf) has the details). With the default card the
 stored ratios differ from yours by about 1e-9: `KeepTU` then changes values by about
 1e-9, but `KeepST` moves `u` by 1.1e-5 (W) and 5.1e-5 (Z) GeV^2, which changes values by
-roughly that shift over `|u|`: up to 1.0e-3 (W) and 4.5e-3 (Z) at row 1820 of the table
-(`|u| = 4.6e-3 GeV^2`). That change is not in the error estimate. Use `Exact` (the
+the order of that shift over `|u|`: up to 1.0e-3 (W) and 4.5e-3 (Z), at row 1820 of the
+table (`|u| = 4.6e-3 GeV^2`). That change is not in the error estimate. Use `Exact` (the
 default) for physics at your masses.
 
 **Legacy mode.** `--legacy-card` (command line), `legacy_param_card()` (Rust) and
@@ -533,9 +531,11 @@ bounds, and points can exist where they are too small. Known limits, all flagged
 - Each electroweak point has a **deterministic work budget**, counted in kernel charts
   (one unit is about 10 ms of one core) from what the transports do, not from time: by
   default 15,000 units per phase of a point (about 3 core-minutes; the old Monte Carlo
-  table needs a median of 30 units per row, W and Z together, and at most 9,242). Set it
+  table needs a median of 30 units per row, W and Z together, and at most 688). Set it
   with `CalculatorBuilder::work_budget(units)`, `--work-budget UNITS` or
-  `pp_hj.Calculator(work_budget=units)`. The result of a point therefore depends only on
+  `pp_hj.Calculator(work_budget=units)`; below 46 units only points stored in the bank
+  are served, since a transport starts only when the remaining work pays for one chart
+  at the price of RustFlow's MPFR fallback. The result of a point therefore depends only on
   its inputs, the bank and the settings, not on the machine, its load or the number of
   threads. A point that uses up its budget returns its best value with its honest
   estimate (flagged when it misses the target), or fails when a master integral could
@@ -545,7 +545,7 @@ bounds, and points can exist where they are too small. Known limits, all flagged
   result cut off by that cap depends on the machine's load. Each of a point's seven
   master-integral vectors may use the whole budget in its first round, so the worst case
   of one point is about seven budgets (20 core-minutes); the points we measured that use
-  up the budget stayed near one (2 to 3 core-minutes).
+  up the budget stayed near one (under a core-minute).
 
 ## Threads
 
@@ -578,8 +578,10 @@ At points present in several sources the more accurate record wins. `--no-defaul
 (`default_banks(false)`, `default_banks=False`) keeps only the explicit banks.
 `pp_hj bank` shows what a calculator loads, `pp_hj_cache defaults` what the lookup
 finds. A `*.pphj` file in `$PP_HJ_CACHE_DIR` that is not a readable bank (damaged, or
-not a bank at all) stops every electroweak evaluation with a cache error naming the
-file; HEFT and top-loop evaluations are not affected. A file cut short (an interrupted
+not a bank at all) stops electroweak evaluations with a cache error naming the file:
+every one when its header or index is damaged, otherwise those that need a damaged
+record (which also hides the shipped bank's intact copy of it). HEFT and top-loop
+evaluations are not affected. A file cut short (an interrupted
 download or write) is read up to its last complete record. Check a file with
 `pp_hj_cache verify FILE`, then delete or replace a damaged one, or salvage the complete
 records of a truncated one with `pp_hj_cache recover --output NEW.pphj FILE`.
@@ -677,9 +679,13 @@ code: table-weighted mean of 200 stratified points, with its standard error).
 | peak memory, EW | 340 MB per process (median); 3.4 GB per persistent kernel after 50 points | 311 MiB (1 thread, 400 points) to 2.0 GiB (12 threads, full table) | |
 
 The EW numbers were measured before the exact mass ratio became the default, with
-snapping (the full table with the old code's `KeepST`); the exact default costs about
-10% more with the legacy bank (0.22-0.23 core-s per point in our latest full-table
-runs) and nothing measurable with the shipped bank. The memory has since been reduced:
+snapping (the full table with the old code's `KeepST`); the exact default cost about
+10% more with the legacy bank (0.22-0.23 core-s per point in full-table runs) and
+nothing measurable with the shipped bank. With RustFlow's reviewed kernel (the current
+pin) the full table takes 0.17 core-s per point with the legacy banks (12 threads), as
+its soft points no longer fall back to MPFR, while transports that need no fallback cost
+about 8% more: a 400-point batch takes 0.15 (legacy banks) and 0.30 (shipped bank)
+core-s per point on 1 or 16 threads. The memory has since been reduced:
 a 400-point batch at 16 threads peaks at about 0.54 GB (shipped bank) to 0.66 GB (legacy
 banks), and the full table at 12 threads at about 1.6 GB when it is evaluated as one
 batch of 29,175 rows and at about 1.1 GB in batches of 2,000 rows (`tests/ew_table.rs`,
@@ -724,9 +730,9 @@ All from public git repositories (versions pinned in `Cargo.lock`):
 - rayon, serde, serde_json, clap, flate2, blake3, sha2, bincode, thiserror; pyo3 and
   numpy for the Python module.
 
-During development the workspace `Cargo.toml` patches RustFlow to a local checkout
-(`[patch."https://github.com/alphal00p/RustFlow"]`); that table is removed when the
-RustFlow changes are merged upstream.
+The workspace `Cargo.toml` pins RustFlow to a GitHub revision: until
+[alphal00p/RustFlow#33](https://github.com/alphal00p/RustFlow/pull/33)–#35 are merged,
+the head of that pull-request stack.
 
 ## Licence, acknowledgements and citation
 

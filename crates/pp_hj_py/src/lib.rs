@@ -554,7 +554,9 @@ fn verify_report<'py>(py: Python<'py>, report: &VerifyReport) -> PyResult<Bound<
 /// kernel-chart units (about 10 ms of one core each; None: 15000). It is counted from
 /// what the transports do, not from time, so results do not depend on the machine's
 /// load; a point that uses it up returns its best value, flagged when it misses the
-/// target. Must be at least 1 (ValueError otherwise).
+/// target. Must be at least 1: 0 raises ValueError, a negative value OverflowError. A
+/// budget below 46 serves only points stored in the bank (a transport starts only when the
+/// remaining work pays for one chart at the price of RustFlow's MPFR fallback).
 ///
 /// Without a Symbolica licence, building a calculator (unless it is given derived
 /// Parameters) and every electroweak evaluation must happen on the one thread that owns

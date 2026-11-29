@@ -437,7 +437,10 @@ impl CalculatorBuilder {
     /// the number of threads; a wall-time cap ([`EngineOptions::escalation_budget`],
     /// 15 minutes) remains as a safety net. Points that need more than the budget are
     /// rare: the old Monte Carlo table needs a median of 30 units per row and at most
-    /// 9,242. Must be at least 1 ([`CalculatorBuilder::build`] fails otherwise).
+    /// 688. Must be at least 1 ([`CalculatorBuilder::build`] fails otherwise); a budget
+    /// below 46 units serves only points stored in the bank, since a transport starts
+    /// only when the remaining work pays for one chart at the price of RustFlow's MPFR
+    /// fallback ([`EngineOptions::work_budget`]).
     pub fn work_budget(mut self, units: u64) -> Self {
         self.engine_options.work_budget = units;
         self

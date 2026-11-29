@@ -58,7 +58,7 @@
 //! one process at a time per user (or set `SYMBOLICA_LICENSE`).
 
 use std::cell::RefCell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::thread::ThreadId;
@@ -206,7 +206,9 @@ pub fn owner() -> Option<ThreadId> {
 }
 
 /// Whether [`enter`] would accept the calling thread now (it does not become the owner
-/// by this call).
+/// by this call). Without a licence it checks the lock directory as [`enter`] does,
+/// including that the directory can be created and the lock file opened for reading and
+/// writing, but creates and opens nothing (the permission tests use `access(2)` on Unix).
 pub fn usable_here() -> bool {
     if is_licensed() || holds_token() {
         return true;
@@ -353,7 +355,10 @@ fn acquire(what: &str, explicit: bool) -> Result<()> {
 /// it exists, a regular file. With `create`, a missing directory is created as Symbolica
 /// creates it (recursively, mode `0700`) and the lock file is opened as Symbolica opens it
 /// (read and write, created with mode `0600` if missing) without being locked, which
-/// leaves every lock on it untouched.
+/// leaves every lock on it untouched. Without `create` nothing is created or opened:
+/// `access(2)` tests that the nearest existing ancestor of a missing directory, or the
+/// directory of a missing lock file, is writable, and that an existing lock file can be
+/// read and written (Unix).
 fn lock_directory_problem(create: bool) -> Option<String> {
     let explicit = std::env::var_os("SYMBOLICA_LOCK_DIR").map(PathBuf::from);
     let (directory, name) = match explicit {
@@ -365,12 +370,40 @@ fn lock_directory_problem(create: bool) -> Option<String> {
     };
     let explicit = name == "SYMBOLICA_LOCK_DIR";
     let shown = directory.display();
+    if directory.as_os_str().is_empty() {
+        // Symbolica would "create" it (recursively, which succeeds) and then fail to
+        // inspect it.
+        return Some(format!("{name} is set but empty"));
+    }
     let mut metadata = std::fs::symlink_metadata(&directory);
     if let Err(error) = &metadata
         && error.kind() == std::io::ErrorKind::NotFound
     {
         if !create {
-            return None;
+            // Symbolica creates the directory recursively: its nearest existing ancestor
+            // must be a directory this user can write to.
+            let ancestor = directory
+                .ancestors()
+                .skip(1)
+                .map(|a| {
+                    if a.as_os_str().is_empty() {
+                        Path::new(".")
+                    } else {
+                        a
+                    }
+                })
+                .find(|a| std::fs::metadata(a).is_ok());
+            return match ancestor {
+                Some(a) if std::fs::metadata(a).is_ok_and(|m| m.is_dir()) => {
+                    access::writable_directory(a)
+                        .map(|problem| format!("{name} '{shown}' cannot be created: {problem}"))
+                }
+                Some(a) => Some(format!(
+                    "{name} '{shown}' cannot be created: '{}' is not a directory",
+                    a.display()
+                )),
+                None => Some(format!("{name} '{shown}' cannot be created")),
+            };
         }
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(true);
@@ -405,38 +438,105 @@ fn lock_directory_problem(create: bool) -> Option<String> {
     #[cfg(not(unix))]
     let _ = explicit;
     let file = directory.join(LOCK_FILE_NAME);
-    match std::fs::symlink_metadata(&file) {
+    let exists = match std::fs::symlink_metadata(&file) {
         Ok(metadata) if !metadata.file_type().is_file() => {
             return Some(format!(
                 "the lock path '{}' is not a regular file",
                 file.display()
             ));
         }
-        Ok(_) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => {
             return Some(format!(
                 "the lock file '{}' cannot be inspected: {error}",
                 file.display()
             ));
         }
-    }
-    if create {
-        let mut options = std::fs::OpenOptions::new();
-        options.read(true).write(true).create(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        if let Err(error) = options.open(&file) {
-            return Some(format!(
-                "the lock file '{}' cannot be opened: {error}",
+    };
+    if !create {
+        // Symbolica opens the lock file for reading and writing, creating it if missing.
+        let problem = if exists {
+            access::read_write_file(&file)
+        } else {
+            access::writable_directory(&directory)
+        };
+        return problem.map(|problem| {
+            format!(
+                "the lock file '{}' cannot be opened: {problem}",
                 file.display()
-            ));
-        }
+            )
+        });
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    if let Err(error) = options.open(&file) {
+        return Some(format!(
+            "the lock file '{}' cannot be opened: {error}",
+            file.display()
+        ));
     }
     None
+}
+
+/// Permission tests of [`lock_directory_problem`] without `create`: `access(2)` with the
+/// process's real user, which creates and opens nothing (`None`: allowed, or not
+/// testable on this platform).
+mod access {
+    use std::path::Path;
+
+    #[cfg(unix)]
+    unsafe extern "C" {
+        fn access(path: *const std::ffi::c_char, mode: std::ffi::c_int) -> std::ffi::c_int;
+    }
+
+    #[cfg(unix)]
+    fn denied(path: &Path, mode: std::ffi::c_int) -> Option<String> {
+        use std::os::unix::ffi::OsStrExt;
+        let Ok(name) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+            return Some("the path contains a NUL byte".into());
+        };
+        // SAFETY: access only reads the NUL-terminated path, which outlives the call.
+        if unsafe { access(name.as_ptr(), mode) } == 0 {
+            None
+        } else {
+            Some(std::io::Error::last_os_error().to_string())
+        }
+    }
+
+    /// Whether files can be created in `directory` (write and search permission).
+    pub(super) fn writable_directory(directory: &Path) -> Option<String> {
+        #[cfg(unix)]
+        {
+            const W_OK_X_OK: std::ffi::c_int = 2 | 1;
+            denied(directory, W_OK_X_OK)
+                .map(|error| format!("'{}' is not writable ({error})", directory.display()))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = directory;
+            None
+        }
+    }
+
+    /// Whether `file` can be opened for reading and writing.
+    pub(super) fn read_write_file(file: &Path) -> Option<String> {
+        #[cfg(unix)]
+        {
+            const R_OK_W_OK: std::ffi::c_int = 4 | 2;
+            denied(file, R_OK_W_OK)
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = file;
+            None
+        }
+    }
 }
 
 /// Symbolica's lock file, as Symbolica locates it (`SYMBOLICA_LOCK_DIR`, else the

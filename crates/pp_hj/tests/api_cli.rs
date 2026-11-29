@@ -615,6 +615,37 @@ fn eval_rejects_malformed_input_before_evaluating() {
         &["eval", &bad_value, "--term", "heft2"],
         "'minus' in column 't' is not a number",
     );
+    // '#' starts a comment only before the header: labels "#1" and "#2" keep their rows,
+    // and a comment line after the header is an error, not a silently dropped point.
+    let hash_labels = file(
+        "hash_labels.csv",
+        "# points of run 3\nid,s,t\n#1,1e6,-2.95745822106593405e5\n#2,4e5,-1e5\nA3,1e6,-2.95745822106593405e5\n",
+    );
+    let text = stdout(&run(&[
+        "eval",
+        &hash_labels,
+        "--term",
+        "heft2",
+        "--format",
+        "csv",
+        "--legacy-card",
+    ]));
+    let rows: Vec<&str> = text.lines().skip(1).collect();
+    assert_eq!(rows.len(), 3, "{text}");
+    assert_eq!(rows[0].split(',').next(), Some("0"));
+    assert_eq!(rows[2].split(',').next(), Some("2"));
+    assert_eq!(
+        rows[0].split(',').nth(column),
+        rows[2].split(',').nth(column)
+    );
+    let late_comment = file(
+        "late_comment.csv",
+        "s,t\n1e6,-2.95745822106593405e5\n# end of the points\n",
+    );
+    fails_with(
+        &["eval", &late_comment, "--term", "heft2"],
+        "comment only before the header",
+    );
     std::fs::remove_dir_all(&directory).unwrap();
 }
 

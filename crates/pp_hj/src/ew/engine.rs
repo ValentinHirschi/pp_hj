@@ -138,7 +138,9 @@ pub const STORED_ERROR_LIFT_MARGIN: u32 = 4;
 /// the evaluated point and the point the input describes, used for small displacements
 /// (mass-ratio snapping, an `s + t + u` closure absorbed into `s`). On 2,400 snapped
 /// points of the old table (300 rows, W and Z, KeepTU and KeepST, legacy and default
-/// cards), each evaluated together with the point it describes at tolerance `1e-10`
+/// cards; about 1,200 of them independent, since the Z cases coincide between the cards
+/// and in the linear regime the W ratios do not depend on the size of the shift), each
+/// evaluated together with the point it describes at tolerance `1e-10`
 /// (`displacement_bound_calibration` in `tests/ew_calibration.rs`), the change of the
 /// amplitude plus both error estimates, over the cost, has median 0.33, 99th percentile
 /// 1.02 and maximum 1.45; the factor keeps a margin of 4 above the maximum. Counted
@@ -183,9 +185,8 @@ pub type WorkUnits = u64;
 
 /// Default of [`EngineOptions::work_budget`]: 15,000 units, about 3 core-minutes. On
 /// the old Monte Carlo table (legacy banks, tolerance `1e-6`) a row needs a median of 30
-/// units for W and Z together and 74 at the 99th percentile; the hardest rows the engine
-/// serves, soft ones with `(s - mH^2) / s` near `1e-6`, need up to 4,700 units (56 CPU-s)
-/// per point, and the dearest point of the region scan 11,400.
+/// units for W and Z together, 74 at the 99th percentile and at most 688 (a soft row,
+/// `(s - mH^2) / s = 1.4e-6`), and the dearest point of the region scan 1,401.
 ///
 /// The budget bounds each phase of a point, not the point's total: the first round gives
 /// each of the seven vectors up to the whole budget (counted separately, so that the
@@ -194,12 +195,26 @@ pub type WorkUnits = u64;
 /// therefore about seven budgets, 105,000 units or about 20 core-minutes at the default,
 /// plus, per vector, the overrun of a transport that refines its precision beyond
 /// RustFlow's first MPFR arithmetic. The points measured that use up the budget stayed
-/// near one budget (15,000 units, 115 to 176 CPU-s: row 6634 of the old table, and
+/// near one budget (15,000 units, 11 to 52 CPU-s: row 6634 of the old table, and
 /// `u = -1e-4` GeV^2 at `s = 4e6` GeV^2 without the region check). On one thread (as
 /// without a Symbolica licence) the seven vectors run one after the other, so a point near
 /// the worst case would reach the wall-time cap ([`EngineOptions::escalation_budget`],
 /// 15 minutes) first, and its result would then depend on the host's load.
 pub const DEFAULT_WORK_BUDGET: WorkUnits = 15_000;
+
+/// `count` of `noun` in words ("1 unit", "15000 units").
+fn counted(count: u64, noun: &str) -> String {
+    if count == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{count} {noun}s")
+    }
+}
+
+/// `count` work units in words ("1 unit", "15000 units").
+fn units(count: WorkUnits) -> String {
+    counted(count, "unit")
+}
 
 /// [`WorkUnits`] of the preparation of one kernel transport (the segment, its singular
 /// points and the normalised coordinates): less than a chart.
@@ -268,17 +283,23 @@ pub fn chart_work(bits: u32, order: usize) -> WorkUnits {
 /// to `1e-6`), a collinear grid (`s` from `2e4` to `1e8` GeV^2, `y` from `1e-3` down to
 /// `3e-11`) and points between them (`e` from 15 to 1,400 GeV^2), every miss of a first
 /// pass at 2,000 units re-run at the default budget. All 840 evaluations inside the
-/// default region met the tolerance (the dearest took 11,400 units, 170 CPU-s); of the 566
-/// outside, 79 met it too (the bounds sit on the grid's steps). The defaults cover every
-/// row of the old Monte Carlo table except row 6634 (`x = 2.95e-6`, small `u` with
-/// `y = 2.7e-5`), which the engine cannot serve at any budget: with an unlimited one its
-/// escalation ends after 555 (W) and 121 (Z) CPU-s with estimates 88 and 173.
+/// default region met the tolerance; of the 566 outside, 79 met it too (the bounds sit on
+/// the grid's steps). That scan used RustFlow's canonical kernel before its review. With
+/// the reviewed kernel (the current pin) both grids were scanned again at 2,000 units,
+/// their misses inside the region re-run at the default budget, and the 284 evaluations
+/// inside the region that had needed more than 2,000 units repeated at the default
+/// budget: all 968 evaluations inside the region or on its bounds met the tolerance,
+/// the dearest in 1,401 units (4.5 CPU-s; 11,400 units and 170 CPU-s before). The
+/// defaults cover every row of the old Monte Carlo table except row 6634
+/// (`x = 2.95e-6`, small `u` with `y = 2.7e-5`), which the engine cannot serve at any
+/// budget: with an unlimited one its escalation ends after 204 (W) and 27 (Z) CPU-s with
+/// estimates 88 and 173.
 ///
 /// Inside the region a point can still fail when the bank has no source near it (for
 /// example within `1e-12` of the non-planar branch surface `4 - b + s = 0` of a crossing).
-/// Points near the soft edge are expensive: at `x < 1e-5` a point takes 3,000 to 9,000
-/// work units (40 to 150 CPU-s), against a median of about 15 units per point on the old
-/// table.
+/// Points near the soft edge are the dearest: at `x < 1e-5` a point took about 200 to 400
+/// work units (2.5 to 5 CPU-s) in the region scan, against a median of about 15 units per
+/// point on the old table.
 ///
 /// A region with other bounds can be built at run time, e.g.
 /// `SupportedRegion { t_bound: vec![(1.0, 1e-6), (1e8, 1e-9)].into(), ..Default::default() }`.
@@ -578,10 +599,16 @@ pub struct EngineOptions {
     /// inputs, the bank and the options, not on the host's load or the number of threads
     /// (unless [`EngineOptions::escalation_budget`] binds first, or
     /// [`EngineOptions::write_back`] changes the bank during a batch).
+    ///
+    /// A transport starts only when the remaining work pays for its preparation and one
+    /// chart at the price of RustFlow's MPFR fallback: 46 units at the first rung with the
+    /// default [`EngineOptions::kernel`] settings (order 48), 81 at the escalated rung
+    /// (order 64). A budget below 46 therefore serves only points stored in the bank, and
+    /// fails every other one with the work exhausted before its first transport.
     pub work_budget: WorkUnits,
     /// Wall-time cap of one point, a safety net behind [`EngineOptions::work_budget`]
-    /// (default 15 minutes: above the 2 to 3 core-minutes of a point that uses up its
-    /// work budget, but below the worst case of about 20 core-minutes when all seven
+    /// (default 15 minutes: above the core-minute or less of the points measured that use
+    /// up their work budget, but below the worst case of about 20 core-minutes when all seven
     /// vectors use it up in their first round, see [`DEFAULT_WORK_BUDGET`]; on one thread
     /// such a point would be cut by this cap). Every transport of the point runs with a
     /// deadline at the end of this cap (RustFlow checks it between charts) and the cap is
@@ -1740,8 +1767,9 @@ impl EwEngine {
     /// What a point's budget is, for messages.
     fn budget_text(&self) -> String {
         format!(
-            "work budget of {} units (time cap {:?})",
-            self.options.work_budget, self.options.escalation_budget
+            "work budget of {} (time cap {:?})",
+            units(self.options.work_budget),
+            self.options.escalation_budget
         )
     }
 
@@ -2157,11 +2185,11 @@ impl EwEngine {
                         // the remaining work pays for a step; its end is the budget's.
                         let left = allowance_of(meter) == 0;
                         history.push(format!(
-                            "{rung:?} source {label} (cost {:.3}): stopped after {allowance} \
-                             steps, all that the point's remaining work allowed ({} units \
-                             left of its {}{})",
+                            "{rung:?} source {label} (cost {:.3}): stopped after {}, all \
+                             that the point's remaining work allowed ({} left of its {}{})",
                             candidate.cost,
-                            meter.remaining(),
+                            counted(allowance, "step"),
+                            units(meter.remaining()),
                             self.budget_text(),
                             if left { "; exhausted" } else { "" }
                         ));
@@ -3248,6 +3276,24 @@ mod tests {
             .is_valid()
         );
         assert!(SupportedRegion::default().is_valid());
+        // The smallest work that starts a transport (EngineOptions::work_budget docs): the
+        // preparation and one chart at the MPFR fallback price, at every production
+        // digit count of the first rung and at the escalated rung.
+        let defaults = EngineOptions::default();
+        for digits in defaults.kernel.digits..=DOUBLE_DOUBLE_DIGITS - defaults.kernel.guard_digits {
+            let first = KernelSettings {
+                digits,
+                ..defaults.kernel
+            };
+            assert_eq!(TRANSPORT_WORK + chart_work(mpfr_bits(&first), 48), 46);
+        }
+        assert_eq!(
+            TRANSPORT_WORK + chart_work(mpfr_bits(&defaults.escalation), 64),
+            81
+        );
+        assert_eq!(units(1), "1 unit");
+        assert_eq!(units(15000), "15000 units");
+        assert_eq!(counted(1, "step"), "1 step");
         assert_eq!(chart_work(106, 35), 1);
         assert_eq!(chart_work(106, 10), 1);
         assert_eq!(chart_work(106, 64), 3);
