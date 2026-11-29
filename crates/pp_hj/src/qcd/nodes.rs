@@ -214,6 +214,34 @@ impl NodeProvider {
         Ok(provider)
     }
 
+    /// A provider over the QCD banks where pp_hj looks for them
+    /// ([`crate::masters::banks::default_bank_dirs`]: the release assets installed in
+    /// `$PP_HJ_CACHE_DIR/qcd`, else the shipped subset), per system and mass the first
+    /// directory that has the bank (whole or in parts).
+    ///
+    /// # Errors
+    /// An unreadable bank; no QCD bank at all.
+    pub fn from_default_banks() -> Result<Self> {
+        use crate::masters::banks::{Mass, bank_files, default_bank_dirs};
+        use crate::masters::System;
+        let directories = default_bank_dirs();
+        let mut provider = Self::new();
+        for system in [System::OneLoop, System::TwoLoop] {
+            for mass in Mass::ALL {
+                for path in bank_files(&directories, system, mass) {
+                    provider.add_bank(&path)?;
+                }
+            }
+        }
+        if provider.banks.is_empty() {
+            return Err(Error::Cache(format!(
+                "no QCD banks in {}",
+                directories.iter().map(|d| d.display().to_string()).collect::<Vec<_>>().join(", ")
+            )));
+        }
+        Ok(provider)
+    }
+
     /// The relative precision target of the form factors (each against its form factor's
     /// largest coefficient; default `1e-12`).
     pub fn with_target(mut self, target: f64) -> Self {
@@ -677,5 +705,9 @@ mod tests {
         let crossed = Point::Exact(Rational::from(3)).crossed(&Point::Exact(Rational::from(-1)), &Rational::from(1));
         assert!(matches!(crossed, Point::Exact(x) if x == Rational::from(-1)));
         assert!(NodeProvider::new().is_empty());
+        // the shipped subset (or the installed banks): every system and mass
+        let provider = NodeProvider::from_default_banks().unwrap();
+        assert_eq!(provider.banks.len(), 4);
+        assert!(provider.len() >= 4 * 44);
     }
 }

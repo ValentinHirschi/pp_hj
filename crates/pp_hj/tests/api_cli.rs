@@ -1108,10 +1108,12 @@ fn qcd_two_loop_pieces_at_grid_nodes_from_the_banks() {
         &["--qcd-bank", banks, "--qcd-output", "remainder", "eval", input, "--term", "|ytqcd|^2"],
         "not defined",
     );
-    // off the nodes: no transport
+    // off the nodes: no transport; eval flags the point (exit status 0)
     let off = directory.join("off.json");
     std::fs::write(&off, r#"{"s": [1.0e6], "t": [-3.0e5]}"#).unwrap();
-    fails_with(&["--qcd-bank", banks, "eval", off.to_str().unwrap(), "--term", term], "not a stored node");
+    let flagged = evaluate(&["--qcd-bank", banks, "eval", off.to_str().unwrap(), "--term", term]);
+    assert_eq!(flagged["met"][0], false);
+    assert!(flagged["failures"][0].as_str().unwrap().contains("not a stored node"), "{flagged}");
     // the amplitude-level remainder
     let ff: Value = serde_json::from_str(&stdout(&run(&[
         "--qcd-bank", banks, "qcd-form-factors", "--process", "g d > h d", "--s", "998001", "--t", "-653280.04",
