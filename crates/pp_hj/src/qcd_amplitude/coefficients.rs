@@ -1,6 +1,11 @@
 //! Evaluator #2: the final amplitude files compiled into Symbolica evaluators of their
 //! master coefficients, contracted with the `MS` values and assembled into Laurent
-//! series in `eps` with polynomial dependence on `l = ln(mu^2/GeV^2)`.
+//! series in `eps` with polynomial dependence on `L = ln(mu^2/mH^2)`.
+//!
+//! The coefficients are evaluated at the point in units of `mH^2` (invariants and squared
+//! masses divided by `mH^2`, the He masters converted, the mass dimension of each form
+//! factor restored afterwards): in GeV their intermediate values leave the exponent range
+//! of binary64 and double-double at high energies.
 //!
 //! Each amplitude set (`gghg`, `qqhg1`, `qqhg2`) and loop order has one data file
 //! (`data/qcd/amplitudes/<set>-<L>l.json.gz`, written by `pp_hj_qcd_data`). A term is
@@ -31,9 +36,9 @@ use symbolica::domains::rational::Rational;
 use symbolica::poly::PolyVariable;
 
 use super::data::{AMPLITUDE_SCHEMA, AmplitudeRecord};
-use super::labels::{MassLabel, MasterLabel};
+use super::labels::{Family, MassLabel, MasterLabel};
 use super::masters::{MasterValues, parse_ms};
-use super::numeric::{EvaluatorCache, QcdReal, magnitude, principal_sqrt};
+use super::numeric::{QcdReal, SharedProgram, magnitude, principal_sqrt};
 use super::series::{Kernel, KernelLogs, LogSeries};
 use crate::cache::parse_rational;
 use crate::{Error, Result};
@@ -245,7 +250,7 @@ struct Term {
 
 struct CompiledPiece {
     terms: Vec<Term>,
-    cache: EvaluatorCache,
+    cache: SharedProgram,
     lo: i32,
     max_log: u32,
     instructions: usize,
@@ -425,7 +430,7 @@ impl CompiledAmplitude {
         names.sort();
         for name in names {
             let (terms, outputs) = grouped.remove(&name).expect("present");
-            let (template, origin) = super::evaluator_cache::cached(
+            let (compiled, origin) = super::evaluator_cache::cached(
                 data_bytes(set, loops),
                 &format!("{}-{}l-{name}", set.name(), loops),
                 horner,
@@ -443,17 +448,16 @@ impl CompiledAmplitude {
                         .map_err(super::evaluator_cache::compile_error)
                 },
             )?;
-            let count = template.count_operations();
             let lo = terms.iter().map(|t| t.eps_power).min().unwrap_or(0);
             let max_log = terms.iter().map(|t| t.log_power).max().unwrap_or(0);
             pieces.insert(
                 name,
                 CompiledPiece {
                     terms,
-                    cache: EvaluatorCache::new(template, outputs.len()),
+                    cache: SharedProgram::new(compiled.program),
                     lo,
                     max_log,
-                    instructions: count.additions + count.multiplications + count.inversions,
+                    instructions: compiled.operations,
                     origin,
                 },
             );
@@ -485,17 +489,32 @@ impl CompiledAmplitude {
         }
     }
 
+    /// The compiled programs per data piece (`top`; `ytqcd`, `ytmt`, `ytmb`, `ybmt`).
+    pub fn programs(&self) -> Vec<(&str, &super::numeric::Program)> {
+        let mut out: Vec<_> = self.pieces.iter().map(|(k, v)| (k.as_str(), v.cache.program())).collect();
+        out.sort_by_key(|(k, _)| *k);
+        out
+    }
+
+    /// Drop the idle working stacks of every program.
+    pub fn release(&self) {
+        for piece in self.pieces.values() {
+            piece.cache.release();
+        }
+    }
+
     /// The highest stored order of `eps` (2 at one loop, 0 at two loops).
     pub fn highest_order(&self) -> i32 {
         self.hi
     }
 
     /// The form factors of `piece` at `point`, given the master values (all labels the
-    /// piece needs, in the arithmetic `T`).
+    /// piece needs, in the arithmetic `T`; He in GeV units as [`MasterValues::he`] gives
+    /// them), evaluated in units of `mH^2` ([`CompiledAmplitude::evaluate_in_units`]).
     ///
     /// # Errors
-    /// [`Error::InvalidInput`] for a missing master, a point on a root branch point, or a
-    /// piece that does not belong to this loop order.
+    /// [`Error::InvalidInput`] for a missing master, a point on a root branch point, a
+    /// non-positive `mH^2`, or a piece that does not belong to this loop order.
     pub fn evaluate<T: QcdReal>(
         &self,
         piece: QcdPiece,
@@ -504,12 +523,61 @@ impl CompiledAmplitude {
         settings: &CounterTermSettings,
         prototype: &T,
     ) -> Result<PieceFormFactors<T>> {
+        self.evaluate_in_units(piece, point, masters, settings, prototype, &point.mh2)
+    }
+
+    /// As [`CompiledAmplitude::evaluate`], with the coefficients evaluated at the point in
+    /// units of `unit2` GeV^2: the invariants and squared masses divided by `unit2`, the He
+    /// masters converted ([`MasterValues::he_in_units`]), the result multiplied by
+    /// `unit2^(d/2)` with `d` the mass dimension of each form factor
+    /// ([`form_factor_dimension`]). The result does not depend on `unit2` in exact
+    /// arithmetic; in binary64 and double-double, units near the scales of the process
+    /// keep the intermediate values of the coefficients inside the exponent range (in GeV
+    /// they leave it above about 0.6 TeV for the two-loop `g g > H g` coefficients).
+    ///
+    /// # Errors
+    /// As [`CompiledAmplitude::evaluate`]; a non-positive `unit2`.
+    pub fn evaluate_in_units<T: QcdReal>(
+        &self,
+        piece: QcdPiece,
+        point: &QcdPoint,
+        masters: &MasterValues<T>,
+        settings: &CounterTermSettings,
+        prototype: &T,
+        unit2: &Rational,
+    ) -> Result<PieceFormFactors<T>> {
+        if unit2.is_zero() || unit2.is_negative() {
+            return Err(Error::InvalidInput("the unit of the evaluation must be positive".into()));
+        }
+        let he = uses_he(piece).then(|| masters.he_in_units(unit2));
+        self.evaluate_prepared(piece, point, masters, he.as_ref(), settings, prototype, unit2)
+    }
+
+    /// The evaluation with the He masters already in units of `unit2` (`he`; required by
+    /// the pieces with a closed loop of the other quark).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn evaluate_prepared<T: QcdReal>(
+        &self,
+        piece: QcdPiece,
+        point: &QcdPoint,
+        masters: &MasterValues<T>,
+        he: Option<&MasterValues<T>>,
+        settings: &CounterTermSettings,
+        prototype: &T,
+        unit2: &Rational,
+    ) -> Result<PieceFormFactors<T>> {
         if piece.loops() != self.loops {
             return Err(Error::InvalidInput(format!(
                 "piece {} is not a {}-loop piece",
                 piece.plugin_name(),
                 self.loops
             )));
+        }
+        if point.mh2.is_zero() || point.mh2.is_negative() {
+            return Err(Error::InvalidInput("the Higgs mass must be positive".into()));
+        }
+        if unit2.is_zero() || unit2.is_negative() {
+            return Err(Error::InvalidInput("the unit of the evaluation must be positive".into()));
         }
         let (name, swap) = piece.source();
         let needs = piece.needs();
@@ -524,22 +592,25 @@ impl CompiledAmplitude {
             .get(name)
             .ok_or_else(|| Error::Unsupported(format!("no data for the piece {name}")))?;
         let p = prototype;
+        // the point in units of unit2
+        let unit = |x: &Rational| x / unit2;
         let (mt2, mb2) = if swap {
-            (point.mb2.clone(), point.mt2.clone())
+            (unit(&point.mb2), unit(&point.mt2))
         } else {
-            (point.mt2.clone(), point.mb2.clone())
+            (unit(&point.mt2), unit(&point.mb2))
         };
-        let u = point.u();
-        let exact = [point.s.clone(), point.t.clone(), u.clone(), point.mh2.clone(), mt2.clone(), mb2.clone()];
+        let (s, t, mh2) = (unit(&point.s), unit(&point.t), unit(&point.mh2));
+        let u = &(&mh2 - &s) - &t;
+        let exact = [s.clone(), t.clone(), u.clone(), mh2.clone(), mt2.clone(), mb2.clone()];
         let c = |x: T| Complex::new(x, p.zero());
         let mt2f = p.from_rational(&mt2);
         let mb2f = p.from_rational(&mb2);
         let ln = |x: &T| if x.is_zero() { p.zero() } else { x.log() };
         let mut params = vec![
-            c(p.from_rational(&point.s)),
-            c(p.from_rational(&point.t)),
+            c(p.from_rational(&s)),
+            c(p.from_rational(&t)),
             c(p.from_rational(&u)),
-            c(p.from_rational(&point.mh2)),
+            c(p.from_rational(&mh2)),
             c(mt2f.clone().sqrt()),
             c(mb2f.clone().sqrt()),
             c(ln(&mt2f)),
@@ -571,10 +642,15 @@ impl CompiledAmplitude {
             let mut err = 0.0;
             if let Some((label, order)) = &t.master {
                 let label = if swap { swap_mass(label) } else { *label };
-                let m = masters.get(&label, *order).ok_or_else(|| {
+                let source = if label.family == Family::He {
+                    he.ok_or_else(|| Error::InvalidInput(format!("missing He master {label}")))?
+                } else {
+                    masters
+                };
+                let m = source.get(&label, *order).ok_or_else(|| {
                     Error::InvalidInput(format!("missing master {label} order {order}"))
                 })?;
-                err = magnitude(&values[t.output]) * factor.to_f64().abs() * masters.error(&label, *order);
+                err = magnitude(&values[t.output]) * factor.to_f64().abs() * source.error(&label, *order);
                 v = v * m.clone();
             }
             let size = magnitude(&v);
@@ -585,8 +661,8 @@ impl CompiledAmplitude {
             e.1 += size;
             e.2 += err;
         }
-        // kernel series and convolution
-        let logs = KernelLogs::new(p, &p.from_rational(&point.mt2), &p.from_rational(&point.mb2));
+        // kernel series and convolution, in l = ln(mu^2 / unit2)
+        let logs = KernelLogs::new(p, &p.from_rational(&unit(&point.mt2)), &p.from_rational(&unit(&point.mb2)));
         let order = (self.hi - compiled.lo).max(0) as usize;
         let mut kernel_series: HashMap<usize, Vec<Vec<Complex<T>>>> = HashMap::new();
         let degree = compiled.max_log as usize + order;
@@ -615,6 +691,32 @@ impl CompiledAmplitude {
                 }
             }
         }
+        // to L = ln(mu^2 / mH^2): l = L + ln(mH^2 / unit2)
+        if mh2 != Rational::one() {
+            let shift = p.from_rational(&mh2).log();
+            let bound = shift.to_f64();
+            for i in 0..self.n_ff {
+                out[i] = out[i].shift_log(&shift);
+                sizes[i] = shift_bounds(&sizes[i], bound);
+                errors[i] = shift_bounds(&errors[i], bound);
+            }
+        }
+        // the mass dimension: times unit2^(d/2)
+        for (i, series) in out.iter_mut().enumerate() {
+            let d = form_factor_dimension(self.set, i);
+            let factor = unit_power(p, unit2, d);
+            let f = factor.to_f64();
+            for row in series.c.iter_mut() {
+                for z in row.iter_mut() {
+                    *z = z.clone() * Complex::new(factor.clone(), p.zero());
+                }
+            }
+            for row in sizes[i].iter_mut().chain(errors[i].iter_mut()) {
+                for x in row.iter_mut() {
+                    *x *= f;
+                }
+            }
+        }
         Ok(PieceFormFactors {
             piece,
             values: out,
@@ -622,6 +724,48 @@ impl CompiledAmplitude {
             master_errors: errors,
         })
     }
+}
+
+/// Whether the piece contains He masters (a closed loop of the other quark).
+pub(crate) fn uses_he(piece: QcdPiece) -> bool {
+    matches!(piece, QcdPiece::TopBottomBubble | QcdPiece::BottomTopBubble)
+}
+
+/// The mass dimension of form factor `ff` (from 0) of `set`: the form factors of every
+/// piece and loop order scale as `lambda^d` when all masses and `mu` scale by `lambda` and
+/// the invariants by `lambda^2`. It is `-3` for every form factor of the three sets
+/// (tested in `qcd_form_factors::evaluation_units_do_not_matter`).
+pub fn form_factor_dimension(_set: AmplitudeSet, _ff: usize) -> i32 {
+    -3
+}
+
+/// `unit2^(d/2)` in the arithmetic of `p`.
+fn unit_power<T: QcdReal>(p: &T, unit2: &Rational, d: i32) -> T {
+    let half = unit2.pow(u64::from(d.unsigned_abs() / 2));
+    let mut v = p.from_rational(&half);
+    if d % 2 != 0 {
+        v = v * &p.from_rational(unit2).sqrt();
+    }
+    if d < 0 { p.one() / &v } else { v }
+}
+
+/// Bounds `b[order][n]` of a polynomial in `l` moved to `x = l - shift` (binomial weights,
+/// `|shift|`).
+fn shift_bounds(b: &[Vec<f64>], shift: f64) -> Vec<Vec<f64>> {
+    let mut out = vec![vec![0.0; b.first().map_or(0, Vec::len)]; b.len()];
+    for (row_in, row_out) in b.iter().zip(out.iter_mut()) {
+        for (n, &x) in row_in.iter().enumerate() {
+            // (x + a)^n = sum_m binom(n, m) a^(n-m) x^m
+            let mut binom = 1.0;
+            for m in 0..=n {
+                if m > 0 {
+                    binom = binom * (n - m + 1) as f64 / m as f64;
+                }
+                row_out[m] += x * binom * shift.abs().powi((n - m) as i32);
+            }
+        }
+    }
+    out
 }
 
 /// The label with `top` and `bottom` exchanged (for the bottom pieces).
@@ -636,8 +780,9 @@ fn swap_mass(label: &MasterLabel) -> MasterLabel {
 }
 
 /// The form factors of one piece at one point: per form factor a series in `eps` with
-/// polynomial coefficients in `l = ln(mu^2 / GeV^2)`, the sums of the magnitudes of the
-/// contributions (cancellation) and the propagated master errors, of the same shape.
+/// polynomial coefficients in `L = ln(mu^2 / mH^2)` (GeV units, as the amplitude files),
+/// the sums of the magnitudes of the contributions (cancellation) and the propagated
+/// master errors, of the same shape.
 #[derive(Clone, Debug)]
 pub struct PieceFormFactors<T: QcdReal> {
     pub piece: QcdPiece,

@@ -9,6 +9,7 @@
 //!   `1/sqrt 2` for the quark channels) and without the plugin switches: the old worker
 //!   returns `y * fudge * FF_i`. `g g > H g` has four form factors (basis `T_212, T_332,
 //!   T_311, T_312` of the plugin's UFO model), the quark sets two (`Gamma_1, Gamma_2`).
+//!   Values are in GeV units.
 //! * The amplitude set is evaluated at its own invariants `(s, t)` ([`QcdPoint`]): the
 //!   orientation and the exchange of the quark form factors (`q~ g > H q~` is `qqhg2` with
 //!   `FF1 <-> FF2`) are the caller's.
@@ -17,19 +18,38 @@
 //! * One loop: `eps^0..eps^2`; two loops: `eps^-2..eps^0` (`eps^-3` is computed and must
 //!   vanish; it is kept as a check). Each order is a polynomial in
 //!   `L = ln(mu_R^2 / mH^2)`.
+//! * The two-mass (He) masters are those of the dimensionful integrals, masses in GeV
+//!   ([`MasterValues::he`]), as the amplitude files require. The old code normalises them
+//!   differently since May 2022, which makes its `ytmb` and `ybmt` of the quark channels
+//!   depend on the unit of mass (see [`super::masters`]); pp_hj does not reproduce that.
+//!
+//! # Precision
+//!
+//! [`QcdFormFactorEvaluator`] evaluates in double-double and binary64 and escalates to MPFR
+//! while the two disagree, a value is not finite, or the rounding estimate misses the
+//! target. The result says whether the target was met ([`QcdFormFactors::target_met`]):
+//! when the ladder ends at [`QcdRequest::max_bits`] without meeting it, the best values are
+//! returned with their honest estimate and `target_met = false`, as the electroweak engine
+//! does. Values are never non-finite (an evaluation that stays non-finite up to
+//! `max_bits` is an [`Error::Accuracy`]); an error estimate is infinite where no
+//! estimate could be formed.
 
-use symbolica::domains::float::{Complex, DoubleFloat, Float, Real, SingleFloat};
-
-use super::coefficients::{AmplitudeSet, CompiledAmplitude, CounterTermSettings, PieceFormFactors, QcdPiece, QcdPoint};
-use super::labels::MassLabel;
-use super::masters::{DiffExpVector, HeNormalisation, MasterRules, MasterValues};
+use symbolica::domains::float::{Complex, DoubleFloat, Float};
 use symbolica::domains::rational::Rational;
-use super::numeric::QcdReal;
+
+use super::coefficients::{AmplitudeSet, CompiledAmplitude, CounterTermSettings, PieceFormFactors, QcdPiece, QcdPoint, uses_he};
+use super::labels::MassLabel;
+use super::masters::{DiffExpVector, MasterRules, MasterValues};
+use super::numeric::{QcdReal, nan_max};
 use crate::{Error, Result};
 
 /// Safety factor of the rounding estimate from comparing two arithmetics (as the
 /// electroweak projection, [`crate::ew::projection::ROUNDING_SAFETY`]).
 pub const ROUNDING_SAFETY: f64 = 32.0;
+
+/// Largest relative disagreement (on a form factor's scale) of two arithmetics for which
+/// the more precise one's rounding is estimated from their difference.
+pub const AGREEMENT: f64 = 1e-2;
 
 /// The arithmetic that produced a result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -47,9 +67,10 @@ pub struct QcdFormFactors {
     /// The power of `eps` of `coefficients[0]`.
     pub leading_order: i32,
     /// `coefficients[k][n][i]`: form factor `i` at `eps^(leading_order + k) L^n`,
-    /// `L = ln(mu_R^2/mH^2)`.
+    /// `L = ln(mu_R^2/mH^2)`; always finite.
     pub coefficients: Vec<Vec<Vec<Complex<f64>>>>,
-    /// Absolute error estimates of `coefficients` (master errors plus rounding).
+    /// Absolute error estimates of `coefficients` (master errors plus rounding; infinite
+    /// where no rounding estimate could be formed).
     pub errors: Vec<Vec<Vec<f64>>>,
     /// The part of `errors` due to the master errors.
     pub master_errors: Vec<Vec<Vec<f64>>>,
@@ -59,6 +80,14 @@ pub struct QcdFormFactors {
     pub cancellation_digits: Vec<Vec<Vec<f64>>>,
     /// The arithmetic of the returned values.
     pub arithmetic: Arithmetic,
+    /// The requested target ([`QcdRequest::target`]).
+    pub target: f64,
+    /// Whether the estimate meets the target: [`QcdFormFactors::relative_error`] `<=
+    /// target`, with the last two arithmetics of the ladder in agreement. `false` when the
+    /// ladder ended at [`QcdRequest::max_bits`] without meeting it (the values are then
+    /// the best available) or when the master errors alone exceed the target (the ladder
+    /// reduces only the rounding).
+    pub target_met: bool,
 }
 
 impl QcdFormFactors {
@@ -104,7 +133,8 @@ impl QcdFormFactors {
 
     /// The largest coefficient outside `eps^lowest..` and `L^0..=max_log`, relative to its
     /// form factor's scale: what a consumer that keeps only those orders drops (the
-    /// two-loop `eps^-3` and `L^3`, `L^4` coefficients vanish in exact arithmetic).
+    /// two-loop `eps^-3` and `L^3`, `L^4` coefficients vanish in exact arithmetic). NaN if
+    /// any coefficient is NaN.
     pub fn dropped(&self, lowest: i32, max_log: usize) -> f64 {
         let n_ff = self.coefficients.first().and_then(|r| r.first()).map_or(0, Vec::len);
         let mut worst = 0.0f64;
@@ -114,50 +144,72 @@ impl QcdFormFactors {
             for (k, rows) in self.coefficients.iter().enumerate() {
                 for (n, row) in rows.iter().enumerate() {
                     let v = row[i].re.hypot(row[i].im);
-                    scale = scale.max(v);
+                    scale = nan_max(scale, v);
                     if self.leading_order + (k as i32) < lowest || n > max_log {
-                        outside = outside.max(v);
+                        outside = nan_max(outside, v);
                     }
                 }
             }
-            if scale > 0.0 {
-                worst = worst.max(outside / scale);
-            }
+            worst = nan_max(worst, relative(outside, scale));
         }
         worst
     }
 
-    /// The largest relative error of a coefficient against the largest coefficient of the
-    /// same form factor (the form factor's scale).
+    /// The largest error estimate of a coefficient against the largest coefficient of the
+    /// same form factor (the form factor's scale), maximised over the form factors. NaN if
+    /// any coefficient or estimate is NaN; infinite if an estimate is.
     pub fn relative_error(&self) -> f64 {
-        let n_ff = self.coefficients.first().and_then(|r| r.first()).map_or(0, Vec::len);
-        let mut worst = 0.0f64;
-        for i in 0..n_ff {
-            let mut scale = 0.0f64;
-            let mut error = 0.0f64;
-            for (rows, errs) in self.coefficients.iter().zip(&self.errors) {
-                for (row, err) in rows.iter().zip(errs) {
-                    scale = scale.max(row[i].re.hypot(row[i].im));
-                    error = error.max(err[i]);
-                }
-            }
-            if scale > 0.0 {
-                worst = worst.max(error / scale);
+        worst_relative(&self.coefficients, &self.errors)
+    }
+
+    /// [`QcdFormFactors::relative_error`] of the master errors alone.
+    pub fn master_relative_error(&self) -> f64 {
+        worst_relative(&self.coefficients, &self.master_errors)
+    }
+}
+
+/// `error / scale`, NaN-propagating; 0 for a zero scale with a zero error, infinite for a
+/// zero scale with a non-zero error.
+fn relative(error: f64, scale: f64) -> f64 {
+    if error.is_nan() || scale.is_nan() {
+        f64::NAN
+    } else if scale > 0.0 {
+        error / scale
+    } else if error > 0.0 {
+        f64::INFINITY
+    } else {
+        0.0
+    }
+}
+
+/// The largest `errors / scale` per form factor (NaN-propagating).
+fn worst_relative(values: &[Vec<Vec<Complex<f64>>>], errors: &[Vec<Vec<f64>>]) -> f64 {
+    let n_ff = values.first().and_then(|r| r.first()).map_or(0, Vec::len);
+    let mut worst = 0.0f64;
+    for i in 0..n_ff {
+        let mut scale = 0.0f64;
+        let mut error = 0.0f64;
+        for (rows, errs) in values.iter().zip(errors) {
+            for (row, err) in rows.iter().zip(errs) {
+                scale = nan_max(scale, row[i].re.hypot(row[i].im));
+                error = nan_max(error, err[i]);
             }
         }
-        worst
+        worst = nan_max(worst, relative(error, scale));
     }
+    worst
 }
 
 /// Settings of a form-factor request besides the point and the masters.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QcdRequest {
     pub settings: CounterTermSettings,
-    /// Relative precision target of the arithmetic: the rounding estimate of every
-    /// coefficient must stay below `target` times its form factor's scale (the master
-    /// errors are reported, not reduced).
+    /// Relative precision target: every coefficient's error estimate below `target` times
+    /// its form factor's scale. The ladder escalates the arithmetic until its rounding
+    /// estimate meets it; the master errors are reported, not reduced.
     pub target: f64,
-    /// Largest MPFR precision of the ladder (bits).
+    /// Largest MPFR precision of the ladder (bits; below 212 the ladder stops at
+    /// double-double).
     pub max_bits: u32,
 }
 
@@ -173,18 +225,21 @@ impl Default for QcdRequest {
 
 /// Evaluates [`QcdFormFactors`] with a precision ladder: double-double, its rounding
 /// estimated from a binary64 evaluation; MPFR at 212 bits (estimate from double-double)
-/// and then doubling bits while the estimate misses the target.
+/// and then doubling bits while the estimate misses the target, the last two arithmetics
+/// disagree by more than [`AGREEMENT`] or a value is not finite.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct QcdFormFactorEvaluator;
 
-fn to_f64<T: QcdReal>(r: &PieceFormFactors<T>, shift: &T, lo_out: i32) -> (Vec<Vec<Vec<Complex<f64>>>>, i32) {
-    // r.values[ff]: LogSeries in l; shift to L; orders lo_out..=hi, zero where not stored
-    let shifted: Vec<_> = r.values.iter().map(|s| s.shift_log(shift)).collect();
-    let n_ff = shifted.len();
-    let hi = shifted[0].hi();
-    let degree = shifted[0].c.first().map_or(1, Vec::len);
+type Coefficients = Vec<Vec<Vec<Complex<f64>>>>;
+type Bounds = Vec<Vec<Vec<f64>>>;
+
+/// The values of `r` as `out[order - lo_out][n][ff]` in binary64 (zero where not stored).
+fn to_f64<T: QcdReal>(r: &PieceFormFactors<T>, lo_out: i32) -> Coefficients {
+    let n_ff = r.values.len();
+    let hi = r.values[0].hi();
+    let degree = r.values[0].c.first().map_or(1, Vec::len);
     let mut out = vec![vec![vec![Complex::new(0.0, 0.0); n_ff]; degree]; (hi - lo_out + 1).max(0) as usize];
-    for (i, s) in shifted.iter().enumerate() {
+    for (i, s) in r.values.iter().enumerate() {
         for order in lo_out..=hi {
             for n in 0..degree {
                 if let Some(z) = s.get(order, n) {
@@ -193,45 +248,40 @@ fn to_f64<T: QcdReal>(r: &PieceFormFactors<T>, shift: &T, lo_out: i32) -> (Vec<V
             }
         }
     }
-    (out, lo_out)
+    out
 }
 
-/// Sizes and master errors (`b[ff][order - lo_in][n]`) moved to `L` (bounded with binomial
-/// weights) and to the orders `lo_out..=hi`: `out[order - lo_out][n][ff]`.
-fn shift_bounds(b: &[Vec<Vec<f64>>], shift: f64, lo_in: i32, lo_out: i32) -> Vec<Vec<Vec<f64>>> {
+/// Bounds `b[ff][order - lo_in][n]` as `out[order - lo_out][n][ff]`.
+fn transpose_bounds(b: &[Vec<Vec<f64>>], lo_in: i32, lo_out: i32) -> Bounds {
     let n_ff = b.len();
     let orders = b[0].len();
     let degree = b[0].first().map_or(1, Vec::len);
     let hi = lo_in + orders as i32 - 1;
     let mut out = vec![vec![vec![0.0; n_ff]; degree]; (hi - lo_out + 1).max(0) as usize];
-    for i in 0..n_ff {
+    for (i, rows) in b.iter().enumerate() {
         for order in lo_out.max(lo_in)..=hi {
-            let k_in = (order - lo_in) as usize;
-            let k_out = (order - lo_out) as usize;
             for n in 0..degree {
-                // (x + a)^n = sum_m binom(n, m) a^(n-m) x^m
-                let mut binom = 1.0;
-                for m in 0..=n {
-                    if m > 0 {
-                        binom = binom * (n - m + 1) as f64 / m as f64;
-                    }
-                    out[k_out][m][i] += b[i][k_in][n] * binom * shift.abs().powi((n - m) as i32);
-                }
+                out[(order - lo_out) as usize][n][i] = rows[(order - lo_in) as usize][n];
             }
         }
     }
     out
 }
 
+fn all_finite(a: &Coefficients) -> bool {
+    a.iter().flatten().flatten().all(|z| z.re.is_finite() && z.im.is_finite())
+}
+
 impl QcdFormFactorEvaluator {
     /// The form factors of `piece` of `set` at `point` from the master values `masters`
     /// (MPFR, at least 128 bits recommended; all labels the piece needs, see
-    /// [`QcdPiece::needs`]).
+    /// [`QcdPiece::needs`]; He in GeV units, as [`masters_from_vectors`] gives them).
     ///
     /// # Errors
     /// [`Error::InvalidInput`] for missing masters or singular points;
     /// [`Error::Unsupported`] when the data cannot be compiled (or without a Symbolica
-    /// licence on a thread that may not use it).
+    /// licence on a thread that may not use it); [`Error::Accuracy`] when no arithmetic of
+    /// the ladder gives finite values.
     pub fn evaluate(
         &self,
         set: AmplitudeSet,
@@ -242,53 +292,98 @@ impl QcdFormFactorEvaluator {
     ) -> Result<QcdFormFactors> {
         let amp = CompiledAmplitude::shared(set, piece.loops())?;
         let lo_out = if piece.loops() == 1 { 0 } else { -3 };
-        let mh2 = point.mh2.to_f64();
-        // binary64 and double-double
+        // evaluation in units of mH^2; He masters converted at the masters' precision
+        let unit2 = point.mh2.clone();
+        let he = uses_he(piece).then(|| masters.he_in_units(&unit2));
         let p64 = 0.0f64;
-        let m64 = masters.convert(&p64);
-        let r64 = amp.evaluate(piece, point, &m64, &request.settings, &p64)?;
+        let r64 = amp.evaluate_prepared(
+            piece,
+            point,
+            &masters.convert(&p64),
+            he.as_ref().map(|h| h.convert(&p64)).as_ref(),
+            &request.settings,
+            &p64,
+            &unit2,
+        )?;
         let pdd = DoubleFloat::from(0.0);
-        let mdd = masters.convert(&pdd);
-        let rdd = amp.evaluate(piece, point, &mdd, &request.settings, &pdd)?;
-        let (c64, _) = to_f64(&r64, &mh2.ln(), lo_out);
-        let (cdd, lo) = to_f64(&rdd, &Real::log(&pdd.from_rational(&point.mh2)), lo_out);
-        let mut values = cdd;
+        let rdd = amp.evaluate_prepared(
+            piece,
+            point,
+            &masters.convert(&pdd),
+            he.as_ref().map(|h| h.convert(&pdd)).as_ref(),
+            &request.settings,
+            &pdd,
+            &unit2,
+        )?;
+        let mut previous = (to_f64(&r64, lo_out), p64.unit());
+        let mut values = to_f64(&rdd, lo_out);
+        let mut unit = pdd.unit();
+        let lo_in = rdd.values[0].lo;
+        let mut sizes = transpose_bounds(&rdd.sizes, lo_in, lo_out);
+        let mut master_errors = transpose_bounds(&rdd.master_errors, lo_in, lo_out);
         let mut arithmetic = Arithmetic::DoubleDouble;
-        let mut rounding = estimate(&values, &c64, pdd.unit() / p64.unit());
-        let mut reliable = agreement(&values, &c64) < 1e-2;
-        let mut sizes = shift_bounds(&rdd.sizes, mh2.ln(), rdd.values[0].lo, lo_out);
-        let master_errors = shift_bounds(&rdd.master_errors, mh2.ln(), rdd.values[0].lo, lo_out);
-        let mut bits = 212;
-        while !reliable || !meets(&values, &rounding, request.target) {
+        let (rounding, reliable) = loop {
+            let finite = all_finite(&values);
+            let comparable = finite && all_finite(&previous.0);
+            let reliable = comparable && agreement(&values, &previous.0) < AGREEMENT;
+            let rounding = if reliable {
+                estimate(&values, &previous.0, unit / previous.1 * ROUNDING_SAFETY)
+            } else {
+                // the difference itself (infinite where it is not finite)
+                estimate(&values, &previous.0, 1.0)
+            };
+            if reliable && meets(&values, &rounding, request.target) {
+                break (rounding, true);
+            }
+            let bits = match arithmetic {
+                Arithmetic::Multiple(b) => 2 * b,
+                _ => 212,
+            };
             if bits > request.max_bits {
-                break;
+                break (rounding, reliable);
             }
             let p = Float::new(bits);
-            let mp = masters.convert(&p);
-            let rmp = amp.evaluate(piece, point, &mp, &request.settings, &p)?;
-            let (cmp, _) = to_f64(&rmp, &Real::log(&p.from_rational(&point.mh2)), lo_out);
-            let lower_unit = if bits == 212 { pdd.unit() } else { 2f64.powi(-((bits / 2) as i32)) };
-            rounding = estimate(&cmp, &values, p.unit() / lower_unit);
-            reliable = agreement(&cmp, &values) < 1e-2;
-            values = cmp;
-            sizes = shift_bounds(&rmp.sizes, mh2.ln(), rmp.values[0].lo, lo_out);
+            let rmp = amp.evaluate_prepared(
+                piece,
+                point,
+                &masters.convert(&p),
+                he.as_ref().map(|h| h.convert(&p)).as_ref(),
+                &request.settings,
+                &p,
+                &unit2,
+            )?;
+            previous = (values, unit);
+            values = to_f64(&rmp, lo_out);
+            unit = p.unit();
+            sizes = transpose_bounds(&rmp.sizes, lo_in, lo_out);
+            master_errors = transpose_bounds(&rmp.master_errors, lo_in, lo_out);
             arithmetic = Arithmetic::Multiple(bits);
-            bits *= 2;
+        };
+        if values.is_empty() {
+            return Err(Error::Unsupported("no orders computed".into()));
         }
-        let errors: Vec<Vec<Vec<f64>>> = rounding
+        if !all_finite(&values) {
+            return Err(Error::Accuracy(format!(
+                "the {} {} form factors are not finite in any arithmetic up to {} bits",
+                set.name(),
+                piece.plugin_name(),
+                request.max_bits.max(106)
+            )));
+        }
+        let errors: Bounds = rounding
             .iter()
             .zip(&master_errors)
-            .map(|(r, m)| r.iter().zip(m).map(|(a, b)| a.iter().zip(b).map(|(x, y)| x + y).collect()).collect())
+            .map(|(r, m)| {
+                r.iter()
+                    .zip(m)
+                    .map(|(a, b)| a.iter().zip(b).map(|(x, y)| if x.is_nan() { f64::INFINITY } else { x + y }).collect())
+                    .collect()
+            })
             .collect();
         // digits lost to cancellations on the scale of each form factor
         let n_ff = values.first().and_then(|r| r.first()).map_or(0, Vec::len);
         let scales: Vec<f64> = (0..n_ff)
-            .map(|i| {
-                values
-                    .iter()
-                    .flatten()
-                    .fold(0.0f64, |a, row| a.max(row[i].re.hypot(row[i].im)))
-            })
+            .map(|i| values.iter().flatten().fold(0.0f64, |a, row| nan_max(a, row[i].re.hypot(row[i].im))))
             .collect();
         let cancellation_digits = sizes
             .iter()
@@ -304,37 +399,48 @@ impl QcdFormFactorEvaluator {
                     .collect()
             })
             .collect();
-        if values.is_empty() {
-            return Err(Error::Unsupported("no orders computed".into()));
-        }
+        let relative_error = worst_relative(&values, &errors);
         Ok(QcdFormFactors {
             set,
             piece,
-            leading_order: lo,
+            leading_order: lo_out,
             coefficients: values,
             errors,
             master_errors,
             cancellation_digits,
             arithmetic,
+            target: request.target,
+            // NaN compares false
+            target_met: reliable && relative_error <= request.target,
         })
     }
 }
 
-/// `|a - b| * ratio * safety`, the rounding estimate of the more precise `a`.
-fn estimate(a: &[Vec<Vec<Complex<f64>>>], b: &[Vec<Vec<Complex<f64>>>], ratio: f64) -> Vec<Vec<Vec<f64>>> {
+/// `|a - b| * factor` per coefficient (NaN where either is not finite), the rounding
+/// estimate of the more precise `a` for `factor = ratio of units * safety`.
+fn estimate(a: &Coefficients, b: &Coefficients, factor: f64) -> Bounds {
     a.iter()
         .zip(b)
         .map(|(ra, rb)| {
             ra.iter()
                 .zip(rb)
-                .map(|(x, y)| x.iter().zip(y).map(|(u, v)| (u.re - v.re).hypot(u.im - v.im) * ratio * ROUNDING_SAFETY).collect())
+                .map(|(x, y)| {
+                    x.iter()
+                        .zip(y)
+                        .map(|(u, v)| {
+                            let d = (u.re - v.re).hypot(u.im - v.im);
+                            if d.is_finite() { d * factor } else { f64::NAN }
+                        })
+                        .collect()
+                })
                 .collect()
         })
         .collect()
 }
 
-/// The largest relative difference of `a` and `b` on each form factor's scale.
-fn agreement(a: &[Vec<Vec<Complex<f64>>>], b: &[Vec<Vec<Complex<f64>>>]) -> f64 {
+/// The largest relative difference of `a` and `b` on each form factor's scale
+/// (NaN-propagating).
+fn agreement(a: &Coefficients, b: &Coefficients) -> f64 {
     let n_ff = a.first().and_then(|r| r.first()).map_or(0, Vec::len);
     let mut worst = 0.0f64;
     for i in 0..n_ff {
@@ -342,37 +448,27 @@ fn agreement(a: &[Vec<Vec<Complex<f64>>>], b: &[Vec<Vec<Complex<f64>>>]) -> f64 
         let mut diff = 0.0f64;
         for (ra, rb) in a.iter().zip(b) {
             for (x, y) in ra.iter().zip(rb) {
-                scale = scale.max(x[i].re.hypot(x[i].im));
-                diff = diff.max((x[i].re - y[i].re).hypot(x[i].im - y[i].im));
+                scale = nan_max(scale, x[i].re.hypot(x[i].im));
+                diff = nan_max(diff, (x[i].re - y[i].re).hypot(x[i].im - y[i].im));
             }
         }
-        if scale > 0.0 {
-            worst = worst.max(diff / scale);
-        }
+        worst = nan_max(worst, relative(diff, scale));
     }
     worst
 }
 
-/// Whether every rounding estimate is below `target` times its form factor's scale.
-fn meets(values: &[Vec<Vec<Complex<f64>>>], rounding: &[Vec<Vec<f64>>], target: f64) -> bool {
-    let n_ff = values.first().and_then(|r| r.first()).map_or(0, Vec::len);
-    (0..n_ff).all(|i| {
-        let mut scale = 0.0f64;
-        let mut error = 0.0f64;
-        for (rows, errs) in values.iter().zip(rounding) {
-            for (row, err) in rows.iter().zip(errs) {
-                scale = scale.max(row[i].re.hypot(row[i].im));
-                error = error.max(err[i]);
-            }
-        }
-        error <= target * scale
-    })
+/// Whether every rounding estimate is below `target` times its form factor's scale (false
+/// for any NaN).
+fn meets(values: &Coefficients, rounding: &Bounds, target: f64) -> bool {
+    // NaN compares false
+    worst_relative(values, rounding) <= target
 }
 
 /// The master values of one phase-space point from the transported DiffExp vectors:
 /// `top` and `bottom` are the (one-loop, two-loop) vectors at `(s, t, mH^2)` divided by
 /// `mt^2` and `mb^2` (either loop may be missing); He follows when both one-loop vectors
-/// are given. For the amplitude-set invariants `(s, u)`, use [`MasterValues::swap_tu`].
+/// are given, in GeV units ([`MasterValues::he`]). For the amplitude-set invariants
+/// `(s, u)`, use [`MasterValues::swap_tu`].
 ///
 /// # Errors
 /// As [`MasterRules::one_loop`]; vectors of one mass at different points.
@@ -382,21 +478,6 @@ pub fn masters_from_vectors(
     bottom: (Option<&DiffExpVector<Float>>, Option<&DiffExpVector<Float>>),
     mt2: &Rational,
     mb2: &Rational,
-) -> Result<MasterValues<Float>> {
-    masters_from_vectors_with(rules, top, bottom, mt2, mb2, HeNormalisation::default())
-}
-
-/// As [`masters_from_vectors`] with the given He normalisation (masses in GeV^2).
-///
-/// # Errors
-/// As [`masters_from_vectors`].
-pub fn masters_from_vectors_with(
-    rules: &MasterRules,
-    top: (Option<&DiffExpVector<Float>>, Option<&DiffExpVector<Float>>),
-    bottom: (Option<&DiffExpVector<Float>>, Option<&DiffExpVector<Float>>),
-    mt2: &Rational,
-    mb2: &Rational,
-    normalisation: HeNormalisation,
 ) -> Result<MasterValues<Float>> {
     let mut out = MasterValues::default();
     let mut one = [None, None];
@@ -416,7 +497,56 @@ pub fn masters_from_vectors_with(
         }
     }
     if let [Some(t), Some(b)] = &one {
-        out.extend(MasterValues::he_with(t, b, mt2, mb2, rules.he_factors(), normalisation)?);
+        out.extend(MasterValues::he(t, b, mt2, mb2, rules.he_factors())?);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn grid(values: &[f64]) -> Coefficients {
+        vec![vec![values.iter().map(|&x| Complex::new(x, 0.0)).collect()]]
+    }
+
+    #[test]
+    fn error_accessors_propagate_nan() {
+        let a = grid(&[1.0, 2.0]);
+        let b = grid(&[f64::NAN, 2.0]);
+        assert!(agreement(&a, &b).is_nan());
+        assert!(agreement(&b, &a).is_nan());
+        let rounding = estimate(&a, &b, 1.0);
+        assert!(rounding[0][0][0].is_nan());
+        assert!(!meets(&a, &rounding, 1.0));
+        assert!(!meets(&b, &estimate(&b, &b, 1.0), 1.0));
+        let f = QcdFormFactors {
+            set: AmplitudeSet::Qqhg1,
+            piece: QcdPiece::TopQcd,
+            leading_order: 0,
+            coefficients: b.clone(),
+            errors: vec![vec![vec![0.0, 0.0]]],
+            master_errors: vec![vec![vec![0.0, 0.0]]],
+            cancellation_digits: vec![vec![vec![0.0, 0.0]]],
+            arithmetic: Arithmetic::DoubleDouble,
+            target: 1e-10,
+            target_met: false,
+        };
+        assert!(f.relative_error().is_nan());
+        assert!(f.dropped(0, 0).is_nan());
+        let g = QcdFormFactors {
+            coefficients: a.clone(),
+            errors: vec![vec![vec![f64::NAN, 0.0]]],
+            ..f.clone()
+        };
+        assert!(g.relative_error().is_nan());
+        let h = QcdFormFactors {
+            coefficients: a,
+            errors: vec![vec![vec![f64::INFINITY, 0.0]]],
+            ..f
+        };
+        assert_eq!(h.relative_error(), f64::INFINITY);
+        assert_eq!(relative(0.0, 0.0), 0.0);
+        assert_eq!(relative(1.0, 0.0), f64::INFINITY);
+    }
 }

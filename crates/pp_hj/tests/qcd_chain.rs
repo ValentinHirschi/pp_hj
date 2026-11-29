@@ -3,15 +3,17 @@
 //! sqrt(s) = 1000 GeV, mt = 173.0547, mb = 0, for g g > H g, q q~ > H g and q g > H q at
 //! one and two loops.
 
+mod qcd_support;
+
 use std::collections::HashMap;
-use std::io::Read;
 
 use pp_hj::qcd_amplitude::coefficients::{AmplitudeSet, CompiledAmplitude, CounterTermSettings, QcdPiece, QcdPoint};
 use pp_hj::qcd_amplitude::data::DiffExpVectorRecord;
 use pp_hj::qcd_amplitude::labels::MassLabel;
 use pp_hj::qcd_amplitude::masters::{DiffExpVector, MasterRules, MasterValues};
-use pp_hj::symbolica::domains::float::{Complex, Float, RealLike};
+use pp_hj::symbolica::domains::float::{Complex, Float, Real, RealLike, SingleFloat};
 use pp_hj::symbolica::domains::rational::Rational;
+use qcd_support::{old_code_he, rational, read};
 
 #[derive(serde::Deserialize, Debug)]
 struct CachedTerm {
@@ -24,18 +26,6 @@ struct CachedTerm {
     kyos: u32,
     re: f64,
     im: f64,
-}
-
-fn read<T: serde::de::DeserializeOwned>(name: &str) -> T {
-    let path = format!("{}/tests/qcd_data/{name}", env!("CARGO_MANIFEST_DIR"));
-    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let mut text = String::new();
-    flate2::read::GzDecoder::new(&bytes[..]).read_to_string(&mut text).unwrap();
-    serde_json::from_str(&text).unwrap()
-}
-
-fn rational(text: &str) -> Rational {
-    pp_hj::cache::parse_rational(text).unwrap()
 }
 
 /// The masters of the cached point `hash` (top loop) in MPFR.
@@ -54,9 +44,12 @@ fn masters(hash: &str, p: &Float) -> (MasterValues<Float>, [Rational; 3]) {
 /// Key: (ff, piece, eps, log_mu, nq, kmos, kyos).
 type Key = (u8, String, i32, u32, u32, u32, u32);
 
-/// Our coefficients in the cache's form (powers of log(mu), linear terms in nq, Kmos, Kyos).
+/// Our coefficients in the cache's form (powers of log(mu) with mu in GeV, linear terms in
+/// nq, Kmos, Kyos).
 fn ours(set: AmplitudeSet, loops: u8, point: &QcdPoint, m: &MasterValues<Float>, p: &Float) -> HashMap<Key, Complex<f64>> {
     let amp = CompiledAmplitude::shared(set, loops).unwrap();
+    // our series are in L = ln(mu^2/mH^2) = l - ln(mH^2), l = ln(mu^2/GeV^2)
+    let shift = -p.from_rational(&point.mh2).log();
     let pieces: &[QcdPiece] = if loops == 1 { &[QcdPiece::Top] } else { &[QcdPiece::TopQcd, QcdPiece::TopTopBubble] };
     let mut out = HashMap::new();
     for &piece in pieces {
@@ -67,15 +60,18 @@ fn ours(set: AmplitudeSet, loops: u8, point: &QcdPoint, m: &MasterValues<Float>,
             (0, 1, 0, CounterTermSettings { nf: 0, mass_on_shell: true, yukawa_on_shell: false }),
             (0, 0, 1, CounterTermSettings { nf: 0, mass_on_shell: false, yukawa_on_shell: true }),
         ];
-        let base = amp.evaluate(piece, point, m, &settings[0].3, p).unwrap();
+        let in_l = |r: pp_hj::qcd_amplitude::coefficients::PieceFormFactors<Float>| -> Vec<_> {
+            r.values.iter().map(|s| s.shift_log(&shift)).collect()
+        };
+        let base = in_l(amp.evaluate(piece, point, m, &settings[0].3, p).unwrap());
         for (nq, kmos, kyos, s) in &settings {
-            let r = amp.evaluate(piece, point, m, s, p).unwrap();
-            for (ff, series) in r.values.iter().enumerate() {
+            let r = in_l(amp.evaluate(piece, point, m, s, p).unwrap());
+            for (ff, series) in r.iter().enumerate() {
                 for (k, row) in series.c.iter().enumerate() {
                     for (n, v) in row.iter().enumerate() {
                         let mut v = v.clone();
                         if (*nq, *kmos, *kyos) != (0, 0, 0) {
-                            v = v - base.values[ff].c[k][n].clone();
+                            v = v - base[ff].c[k][n].clone();
                         }
                         // l = ln(mu^2) = 2 log(mu)
                         let scale = 2f64.powi(n as i32);
@@ -208,7 +204,8 @@ struct OracleFixture {
 /// All eight pieces (one-loop yt, yb; ytqcd, ytmt, ytmb, ybqcd, ybmb, ybmt) through the full
 /// chain at the validation point in top-bottom mode, against the old worker's form factors
 /// (ORACLE workstream): top masters from the cache, bottom masters transported by the old
-/// worker, He from one-loop products. Includes the crossed orientations (t <-> u).
+/// worker, He from one-loop products in the old code's normalisation (test-only,
+/// [`old_code_he`]). Includes the crossed orientations (t <-> u).
 #[test]
 fn all_pieces_match_the_old_worker_at_the_validation_point() {
     let p = Float::new(320);
@@ -230,9 +227,11 @@ fn all_pieces_match_the_old_worker_at_the_validation_point() {
     let mut all = top.clone();
     all.extend(bottom);
     all.extend(he);
+    let all = old_code_he(&all, &mt2, &mb2);
     let yt: f64 = fixture.inputs["yt"].parse().unwrap();
     let yb: f64 = fixture.inputs["yb"].parse().unwrap();
-    let l = 2.0 * 125f64.ln();
+    // L = ln(mu^2/mH^2) at the fixture's mu = 125
+    let l = (125f64 * 125.0 / 15625.0).ln();
     let settings = CounterTermSettings::default();
     let mut worst: HashMap<String, f64> = HashMap::new();
     for proc in &fixture.processes {

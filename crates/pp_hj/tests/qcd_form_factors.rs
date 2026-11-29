@@ -1,35 +1,25 @@
-//! The form-factor interface: precision ladder against an MPFR reference, honest error
-//! estimates, pole structure of the two-loop pieces, and the plugin's returned values
-//! against the old worker at the validation point.
+//! The form-factor interface at the validation point: precision ladder against an MPFR
+//! reference with honest error estimates, pole structure of the two-loop pieces, the
+//! plugin's returned values against the old worker, independence of the evaluation units,
+//! dimensional analysis, and the two-mass pieces against the vacuum polarisation.
+
+mod qcd_support;
 
 use std::collections::HashMap;
-use std::io::Read;
 
 use pp_hj::qcd_amplitude::coefficients::{AmplitudeSet, CompiledAmplitude, CounterTermSettings, QcdPiece, QcdPoint};
 use pp_hj::qcd_amplitude::data::DiffExpVectorRecord;
-use pp_hj::qcd_amplitude::form_factors::{QcdFormFactorEvaluator, QcdFormFactors, QcdRequest, masters_from_vectors};
+use pp_hj::qcd_amplitude::form_factors::{Arithmetic, QcdFormFactorEvaluator, QcdFormFactors, QcdRequest, masters_from_vectors};
 use pp_hj::qcd_amplitude::masters::{DiffExpVector, MasterRules, MasterValues};
 use pp_hj::symbolica::domains::float::{Float, RealLike, SingleFloat};
 use pp_hj::symbolica::domains::rational::Rational;
-use pp_hj::symbolica::domains::float::FloatLike;
-
-fn read<T: serde::de::DeserializeOwned>(name: &str) -> T {
-    let path = format!("{}/tests/qcd_data/{name}", env!("CARGO_MANIFEST_DIR"));
-    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
-    let mut text = String::new();
-    flate2::read::GzDecoder::new(&bytes[..]).read_to_string(&mut text).unwrap();
-    serde_json::from_str(&text).unwrap()
-}
-
-fn rational(text: &str) -> Rational {
-    pp_hj::cache::parse_rational(text).unwrap()
-}
+use qcd_support::{old_code_he, rational, read, vacuum_polarisation};
 
 const T_VALIDATION: &str = "-14787629229964563/50000000000";
 const MT: &str = "17305469999999999/100000000000000";
 const MB: &str = "42000000000000001/10000000000000000";
 
-/// Masters of the validation point (top and bottom, He) in MPFR.
+/// Masters of the validation point (top and bottom, He in GeV units) in MPFR.
 fn validation_masters(bits: u32) -> (MasterValues<Float>, QcdPoint) {
     let p = Float::new(bits);
     let rules = MasterRules::shared().unwrap();
@@ -73,16 +63,14 @@ fn ladder_meets_the_target_and_its_errors_cover_the_mpfr_reference() {
             let amp = CompiledAmplitude::shared(set, piece.loops()).unwrap();
             let p = Float::new(400);
             let r = amp.evaluate(piece, &point, &masters, &CounterTermSettings::default(), &p).unwrap();
-            let shift = pp_hj::symbolica::domains::float::Real::log(&p.from_rational(&point.mh2));
             let mut worst_ratio = 0.0f64;
             let mut worst_rel = 0.0f64;
             for (i, series) in r.values.iter().enumerate() {
-                let shifted = series.shift_log(&shift);
                 let s = scale(&f, i);
                 for (k, rows) in f.coefficients.iter().enumerate() {
                     let order = f.leading_order + k as i32;
                     for (n, row) in rows.iter().enumerate() {
-                        let (zr, zi) = shifted.get(order, n).map_or((0.0, 0.0), |z| (z.re.to_f64(), z.im.to_f64()));
+                        let (zr, zi) = series.get(order, n).map_or((0.0, 0.0), |z| (z.re.to_f64(), z.im.to_f64()));
                         let d = (row[i].re - zr).hypot(row[i].im - zi);
                         // rounding part of the error estimate must cover the difference
                         let rounding = f.errors[k][n][i] - f.master_errors[k][n][i];
@@ -96,15 +84,52 @@ fn ladder_meets_the_target_and_its_errors_cover_the_mpfr_reference() {
                 }
             }
             eprintln!(
-                "{set:?} {}: {:?}, difference/scale {worst_rel:.1e}, difference/estimate {worst_ratio:.2}, master-error/scale {:.1e}",
+                "{set:?} {}: {:?}, difference/scale {worst_rel:.1e}, difference/estimate {worst_ratio:.2}, error/scale {:.1e}, target met {}",
                 piece.plugin_name(),
                 f.arithmetic,
-                f.relative_error()
+                f.relative_error(),
+                f.target_met
             );
             assert!(worst_rel < 1e-12, "{set:?} {piece:?}: {worst_rel}");
             assert!(worst_ratio <= 1.0, "{set:?} {piece:?}: error estimate too small ({worst_ratio})");
+            assert!(f.target_met && f.relative_error() <= request.target, "{set:?} {piece:?}");
         }
     }
+}
+
+/// A ladder capped below what the target needs says so: `target_met = false`, with the
+/// best values and an honest estimate.
+#[test]
+fn a_capped_ladder_reports_the_missed_target() {
+    let (masters, point) = validation_masters(400);
+    let piece = QcdPiece::TopQcd;
+    let set = AmplitudeSet::Qqhg1;
+    let amp = CompiledAmplitude::shared(set, 2).unwrap();
+    let p = Float::new(400);
+    let r = amp.evaluate(piece, &point, &masters, &CounterTermSettings::default(), &p).unwrap();
+    for (request, arithmetic) in [
+        (QcdRequest { target: 1e-40, max_bits: 106, ..QcdRequest::default() }, Arithmetic::DoubleDouble),
+        (QcdRequest { target: 1e-80, max_bits: 212, ..QcdRequest::default() }, Arithmetic::Multiple(212)),
+    ] {
+        let f = QcdFormFactorEvaluator.evaluate(set, piece, &point, &masters, &request).unwrap();
+        assert_eq!(f.arithmetic, arithmetic);
+        assert!(!f.target_met, "{request:?}");
+        assert!(f.relative_error() > request.target);
+        // the estimate still covers the actual error
+        for (i, series) in r.values.iter().enumerate() {
+            for (k, rows) in f.coefficients.iter().enumerate() {
+                for (n, row) in rows.iter().enumerate() {
+                    let z = series.get(f.leading_order + k as i32, n).unwrap();
+                    let d = (row[i].re - z.re.to_f64()).hypot(row[i].im - z.im.to_f64());
+                    // (the coefficients are rounded to binary64)
+                    assert!(d <= f.errors[k][n][i].max(1e-15 * scale(&f, i)), "{request:?}: {d} > {}", f.errors[k][n][i]);
+                }
+            }
+        }
+    }
+    // the default request meets its target
+    let f = QcdFormFactorEvaluator.evaluate(set, piece, &point, &masters, &QcdRequest::default()).unwrap();
+    assert!(f.target_met);
 }
 
 #[test]
@@ -145,6 +170,7 @@ fn two_loop_poles_have_the_expected_structure() {
 
 #[derive(serde::Deserialize)]
 struct OracleProcess {
+    process: String,
     amplitude: String,
     s: String,
     t: String,
@@ -157,9 +183,12 @@ struct OracleFixture {
     processes: Vec<OracleProcess>,
 }
 
+/// The plugin's returned values against the old worker (top-bottom mode, mu_R = mH), with
+/// the He masters in the old code's normalisation (test-only, [`old_code_he`]).
 #[test]
 fn plugin_values_match_the_old_worker() {
     let (masters, base) = validation_masters(256);
+    let masters = old_code_he(&masters, &base.mt2, &base.mb2);
     let fixture: OracleFixture = read("oracle_validation_topbottom.json.gz");
     let yt: f64 = fixture.inputs["yt"].parse().unwrap();
     let yb: f64 = fixture.inputs["yb"].parse().unwrap();
@@ -188,26 +217,78 @@ fn plugin_values_match_the_old_worker() {
                     s = s.max(z[0].hypot(z[1]));
                 }
             }
+            let mut piece_worst = 0.0f64;
             for (order, values) in reference {
                 let ours = f.plugin_values(order.parse().unwrap(), 125.0, 15625.0, y).unwrap();
                 for (z, r) in ours.iter().zip(values) {
-                    worst = worst.max((z.re - r[0]).hypot(z.im - r[1]) / s.max(1e-300));
+                    piece_worst = piece_worst.max((z.re - r[0]).hypot(z.im - r[1]) / s.max(1e-300));
                 }
             }
+            if piece_worst > 1e-13 {
+                eprintln!("{} {name}: {piece_worst:.1e}", proc.process);
+            }
+            worst = worst.max(piece_worst);
         }
     }
     eprintln!("plugin values against the old worker: worst |difference|/scale {worst:.1e}");
     assert!(worst < 1e-11, "{worst}");
 }
 
+/// The largest difference of `b` and `factor * a` on each form factor's scale.
+fn difference(
+    a: &pp_hj::qcd_amplitude::coefficients::PieceFormFactors<Float>,
+    b: &pp_hj::qcd_amplitude::coefficients::PieceFormFactors<Float>,
+    factor: &Rational,
+) -> f64 {
+    let mut worst = 0.0f64;
+    for (x, y) in a.values.iter().zip(&b.values) {
+        assert_eq!((x.lo, x.c.len()), (y.lo, y.c.len()));
+        let mut scale = 0.0f64;
+        let mut diff = 0.0f64;
+        for (rx, ry) in x.c.iter().zip(&y.c) {
+            for (zx, zy) in rx.iter().zip(ry) {
+                let f = zx.re.from_rational(factor);
+                let (xr, xi) = (zx.re.clone() * &f, zx.im.clone() * &f);
+                scale = scale.max(xr.to_f64().hypot(xi.to_f64()));
+                let d = (zy.re.clone() - xr).to_f64();
+                let e = (zy.im.clone() - xi).to_f64();
+                diff = diff.max(d.hypot(e));
+            }
+        }
+        if scale > 0.0 {
+            worst = worst.max(diff / scale);
+        }
+    }
+    worst
+}
+
+/// The coefficients evaluated in GeV, in units of mH^2 (the default), mt^2 or 4 GeV^2 give
+/// the same form factors (exact homogeneity of the expressions and of the He conversion;
+/// the mass dimension -3 of every form factor).
+#[test]
+fn evaluation_units_do_not_matter() {
+    let (masters, point) = validation_masters(320);
+    let p = Float::new(320);
+    let settings = CounterTermSettings::default();
+    for set in AmplitudeSet::ALL {
+        for piece in QcdPiece::ALL {
+            let amp = CompiledAmplitude::shared(set, piece.loops()).unwrap();
+            let reference = amp.evaluate(piece, &point, &masters, &settings, &p).unwrap();
+            for unit2 in [Rational::from(1), point.mt2.clone(), Rational::from(4)] {
+                let other = amp.evaluate_in_units(piece, &point, &masters, &settings, &p, &unit2).unwrap();
+                let d = difference(&reference, &other, &Rational::from(1));
+                assert!(d < 1e-60, "{set:?} {piece:?} unit {unit2}: {d:e}");
+            }
+        }
+    }
+}
+
 /// Dimensional analysis: scaling every dimensionful input by `lambda` (masses and `mu` by
-/// `lambda`, invariants by `lambda^2`) must scale each form factor by `lambda^d` at fixed
-/// `ln(mu^2)` shifted by `ln lambda^2`. The two-mass pieces `ytmb`, `ybmt` of the old code
-/// (He masters normalised by the Higgs-coupled loop mass, amplitude written with
-/// `(mu^2)^(2 eps)` in GeV) fail this by `2 P ln lambda^2`, `P` the `1/eps` pole of the He
-/// block; with He masters in GeV units, `He_GeV = He * (m^2)^(-2 eps)`, they pass. The
-/// plugin-equivalent output reproduces the old code (see the chain tests); this test
-/// records the finding.
+/// `lambda`, invariants by `lambda^2`) scales each form factor by `lambda^-3` at fixed
+/// `L = ln(mu^2/mH^2)`. The He masters are those of the dimensionful integrals, so they are
+/// rebuilt at the scaled masses. With the old code's He normalisation the two-mass pieces
+/// `ytmb`, `ybmt` of the quark channels fail this (by `2 P ln lambda^2`, `P` the `1/eps`
+/// pole of the He block); `g g > H g` is the same in both.
 #[test]
 fn dimensional_analysis_of_the_pieces() {
     let (masters, point) = validation_masters(256);
@@ -219,86 +300,88 @@ fn dimensional_analysis_of_the_pieces() {
         mt2: &point.mt2 * &lambda2,
         mb2: &point.mb2 * &lambda2,
     };
-    let p = Float::new(256);
-    let ln4 = pp_hj::symbolica::domains::float::Real::log(&p.from_i64(4));
-    // He masters in GeV units (HeNormalisation::Absolute) at a point
     let rules = MasterRules::shared().unwrap();
-    let gev = |m: &MasterValues<Float>, pt: &QcdPoint| -> MasterValues<Float> {
-        let mut out = m.clone();
-        out.extend(
-            MasterValues::he_with(m, m, &pt.mt2, &pt.mb2, rules.he_factors(), pp_hj::qcd_amplitude::masters::HeNormalisation::Absolute)
-                .unwrap(),
-        );
+    let rebuilt = |pt: &QcdPoint| -> MasterValues<Float> {
+        let mut out = masters.clone();
+        out.extend(MasterValues::he(&masters, &masters, &pt.mt2, &pt.mb2, rules.he_factors()).unwrap());
         out
     };
+    let p = Float::new(256);
     let settings = CounterTermSettings::default();
-    let mut results = Vec::new();
     for set in AmplitudeSet::ALL {
-        let amp1 = CompiledAmplitude::shared(set, 1).unwrap();
-        // the dimension of the form factors from the one-loop piece
-        let a = amp1.evaluate(QcdPiece::Top, &point, &masters, &settings, &p).unwrap();
-        let b = amp1.evaluate(QcdPiece::Top, &scaled, &masters, &settings, &p).unwrap();
         for piece in QcdPiece::ALL {
             let amp = CompiledAmplitude::shared(set, piece.loops()).unwrap();
-            for (convention, m0, m1) in [
-                ("as the old code", masters.clone(), masters.clone()),
-                ("He in GeV units", gev(&masters, &point), gev(&masters, &scaled)),
-            ] {
-                if convention == "He in GeV units" && !matches!(piece, QcdPiece::TopBottomBubble | QcdPiece::BottomTopBubble) {
-                    continue;
-                }
+            for convention in ["He in GeV units", "old code"] {
+                let (m0, m1) = if convention == "old code" {
+                    (old_code_he(&masters, &point.mt2, &point.mb2), old_code_he(&rebuilt(&scaled), &scaled.mt2, &scaled.mb2))
+                } else {
+                    (masters.clone(), rebuilt(&scaled))
+                };
                 let f0 = amp.evaluate(piece, &point, &m0, &settings, &p).unwrap();
                 let f1 = amp.evaluate(piece, &scaled, &m1, &settings, &p).unwrap();
-                let mut worst = 0.0f64;
-                for i in 0..set.form_factors() {
-                    // dimension: ratio of the one-loop eps^0 coefficients
-                    let r = {
-                        let x = a.values[i].get(0, 0).unwrap();
-                        let y = b.values[i].get(0, 0).unwrap();
-                        (y.re.to_f64().hypot(y.im.to_f64())) / (x.re.to_f64().hypot(x.im.to_f64()))
-                    };
-                    let shifted = f1.values[i].shift_log(&ln4);
-                    let mut scale = 0.0f64;
-                    let mut diff = 0.0f64;
-                    for k in 0..f0.values[i].c.len() {
-                        for n in 0..f0.values[i].c[k].len() {
-                            let order = f0.values[i].lo + k as i32;
-                            let x = f0.values[i].get(order, n).unwrap();
-                            let (yr, yi) = shifted.get(order, n).map_or((0.0, 0.0), |y| (y.re.to_f64(), y.im.to_f64()));
-                            let (xr, xi) = (x.re.to_f64() * r, x.im.to_f64() * r);
-                            scale = scale.max(xr.hypot(xi));
-                            diff = diff.max((yr - xr).hypot(yi - xi));
-                        }
-                    }
-                    if scale > 0.0 {
-                        worst = worst.max(diff / scale);
-                    }
+                // f1 = lambda^-3 f0
+                let violation = difference(&f0, &f1, &Rational::new(1, 8));
+                let expected_to_fail = convention == "old code"
+                    && matches!(piece, QcdPiece::TopBottomBubble | QcdPiece::BottomTopBubble)
+                    && set != AmplitudeSet::Gghg;
+                eprintln!("{set:?} {} ({convention}): scaling violation {violation:.1e}", piece.plugin_name());
+                if expected_to_fail {
+                    assert!(violation > 0.1, "{set:?} {piece:?}: {violation}");
+                } else {
+                    assert!(violation < 1e-40, "{set:?} {piece:?} {convention}: {violation}");
                 }
-                eprintln!("{set:?} {} ({convention}): scaling violation {worst:.1e}", piece.plugin_name());
-                if convention == "He in GeV units" {
-                    // size of the change of normalisation at the point itself (eps^0, mu = mH)
-                    let old = amp.evaluate(piece, &point, &masters, &settings, &p).unwrap();
-                    let mut change = 0.0f64;
-                    for i in 0..set.form_factors() {
-                        let l = pp_hj::symbolica::domains::float::Real::log(&p.from_rational(&point.mh2));
-                        let (a, b) = (old.values[i].shift_log(&l), f0.values[i].shift_log(&l));
-                        let x = a.get(0, 0).unwrap();
-                        let y = b.get(0, 0).unwrap();
-                        let d = (x.re.to_f64() - y.re.to_f64()).hypot(x.im.to_f64() - y.im.to_f64());
-                        change = change.max(d / x.re.to_f64().hypot(x.im.to_f64()).max(1e-300));
-                    }
-                    eprintln!("  eps^0 at mu = mH: |absolute - old| / |old| = {change:.2e}");
-                }
-                results.push((set, piece, convention, worst));
             }
         }
     }
-    for (set, piece, convention, worst) in results {
-        let expected_to_fail = convention == "as the old code"
-            && matches!(piece, QcdPiece::TopBottomBubble | QcdPiece::BottomTopBubble)
-            && set != AmplitudeSet::Gghg;
-        if !expected_to_fail {
-            assert!(worst < 1e-20, "{set:?} {piece:?} {convention}: {worst}");
+}
+
+/// The closed-loop pieces of the quark channels are the one-loop amplitude times the
+/// on-shell-subtracted vacuum polarisation `F(q^2/m^2)` of the loop quark (gluon
+/// virtuality `q^2 = s` in `q q~ > H g`, `t` in `q g > H q`), in units of `1/(16 pi^2)`.
+/// With He in GeV units, `ytmb` and `ybmt` are exactly that, like `ytmt` and `ybmb`; with
+/// the old code's normalisation they are off by `-(4/3) ln(m^2/GeV^2)`, `m` the mass of the
+/// Higgs-coupled loop.
+#[test]
+fn two_mass_pieces_are_the_vacuum_polarisation() {
+    let (masters, base) = validation_masters(256);
+    let old = old_code_he(&masters, &base.mt2, &base.mb2);
+    let request = QcdRequest::default();
+    let sixteen_pi2 = 16.0 * std::f64::consts::PI.powi(2);
+    // large-x check of F: (2/3)(ln x - 5/3) - 2 i pi/3 + O(1/x)
+    let x = 1e8;
+    let (re, im) = vacuum_polarisation(x);
+    assert!((re - 2.0 / 3.0 * (x.ln() - 5.0 / 3.0)).abs() < 1e-6 && (im + 2.0 * std::f64::consts::PI / 3.0).abs() < 1e-6);
+    let mut worst = [0.0f64; 2];
+    for (set, crossed) in [(AmplitudeSet::Qqhg1, false), (AmplitudeSet::Qqhg2, false), (AmplitudeSet::Qqhg2, true)] {
+        let point = if crossed { QcdPoint { t: base.u(), ..base.clone() } } else { base.clone() };
+        let q2 = if set == AmplitudeSet::Qqhg1 { point.s.to_f64() } else { point.t.to_f64() };
+        for (one_loop, pieces) in [
+            (QcdPiece::Top, [(QcdPiece::TopTopBubble, &base.mt2, None), (QcdPiece::TopBottomBubble, &base.mb2, Some(&base.mt2))]),
+            (QcdPiece::Bottom, [(QcdPiece::BottomBottomBubble, &base.mb2, None), (QcdPiece::BottomTopBubble, &base.mt2, Some(&base.mb2))]),
+        ] {
+            let m = if crossed { masters.swap_tu() } else { masters.clone() };
+            let a1 = QcdFormFactorEvaluator.evaluate(set, one_loop, &point, &m, &request).unwrap();
+            let (a1, _) = a1.at(0, 0.0).unwrap();
+            for (piece, loop_mass2, higgs_mass2) in pieces {
+                let (fr, fi) = vacuum_polarisation(q2 / loop_mass2.to_f64());
+                for (k, masters) in [&masters, &old].into_iter().enumerate() {
+                    if k == 1 && higgs_mass2.is_none() {
+                        continue;
+                    }
+                    let m = if crossed { masters.swap_tu() } else { masters.clone() };
+                    let a2 = QcdFormFactorEvaluator.evaluate(set, piece, &point, &m, &request).unwrap();
+                    let (a2, _) = a2.at(0, 0.0).unwrap();
+                    // expected ratio a2/a1 * 16 pi^2
+                    let offset = if k == 1 { -(4.0 / 3.0) * higgs_mass2.unwrap().to_f64().ln() } else { 0.0 };
+                    for (x1, x2) in a1.iter().zip(&a2) {
+                        let ratio = x2.clone() / x1.clone();
+                        let d = (ratio.re * sixteen_pi2 - fr - offset).hypot(ratio.im * sixteen_pi2 - fi);
+                        worst[k] = worst[k].max(d);
+                        assert!(d < 1e-9, "{set:?} crossed {crossed} {piece:?} ({}): {d:e}", if k == 0 { "GeV units" } else { "old code" });
+                    }
+                }
+            }
         }
     }
+    eprintln!("closed-loop pieces against the vacuum polarisation: worst {:.1e} (He in GeV units), {:.1e} (old code with its offset)", worst[0], worst[1]);
 }

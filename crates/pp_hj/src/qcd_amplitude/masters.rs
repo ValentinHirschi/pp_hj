@@ -18,13 +18,30 @@
 //!    expanded to `eps^5` when the data was generated (`AToAf.m`, `HjalteRulesProcessed.m`).
 //!    The series are convolved here: `MS_k = sum_j c_j v_{k-j}`.
 //! 3. **He.** The two-mass family factorises into one-loop masters of both masses:
-//!    `MS(He, topbottom, k, p) = sign_k MS(O, bottom, i_k, p) MS(O, top, j_k, p) (mb^2/mt^2)^(-eps)`
-//!    and `MS(He, bottomtop, k, p) = sign_k MS(O, top, i_k, p) MS(O, bottom, j_k, p) (mt^2/mb^2)^(-eps)`,
-//!    the old code's convention (points normalised by the mass of the Higgs-coupled loop).
+//!    `MS(He, topbottom, k, p) = sign_k MS(O, bottom, i_k, p) MS(O, top, j_k, p) (mb^2 mt^2)^(-eps)`
+//!    and `MS(He, bottomtop, k, p) = sign_k MS(O, top, i_k, p) MS(O, bottom, j_k, p) (mt^2 mb^2)^(-eps)`
+//!    with the masses in GeV: the masters of the dimensionful integrals, as the amplitude
+//!    files require ([`MasterValues::he`]).
 //!
-//! Masters are functions of `(s, t, pp4)` in units of the loop mass squared. A master
-//! with permutation `p` at the point `(s, u)` is the master with permutation
-//! `p.swap_tu()` at `(s, t)` ([`MasterValues::swap_tu`]).
+//! The masters of the families `O`, `A`, ..., `G` are functions of `(s, t, pp4)` in units of
+//! the loop mass squared; the He masters carry the factor `(GeV^2)^(2 eps)` of their
+//! dimension, and [`MasterValues::he_in_units`] gives them in other units. A master with
+//! permutation `p` at the point `(s, u)` is the master with permutation `p.swap_tu()` at
+//! `(s, t)` ([`MasterValues::swap_tu`]).
+//!
+//! # The He normalisation of the old code
+//!
+//! The old code evaluated He at the point in GeV^2, the absolute normalisation above, until
+//! commit `c5a0a74` (2 May 2022); since then (with `bcb3827`, 3 May 2022) it divides the
+//! point by the squared mass of the Higgs-coupled loop, which gives
+//! `MS(He, topbottom) = ... (mb^2/mt^2)^(-eps)`. Its amplitude files (dated January 2022)
+//! still multiply the He masters by `(mu^2)^(2 eps)` with `mu` in GeV, so its two-mass
+//! pieces of the quark channels, `ytmb` and `ybmt`, depend on the unit of mass: their
+//! finite parts differ from the physical ones by `-(4/3) ln(m^2/GeV^2)` times the one-loop
+//! amplitude over `16 pi^2`, `m` the Higgs-coupled loop mass (110-175 % of the values at
+//! the validation point). `g g > H g` is not affected (its He block has no pole). pp_hj
+//! uses the absolute normalisation only; the old code's is reproduced in the tests, to
+//! compare with the old worker.
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -36,7 +53,7 @@ use symbolica::domains::rational::Rational;
 
 use super::data::*;
 use super::labels::{Family, MassLabel, MasterLabel, Perm};
-use super::numeric::{EvaluatorCache, QcdReal, magnitude, principal_sqrt, real, times_i_power};
+use super::numeric::{Program, QcdReal, SharedProgram, magnitude, principal_sqrt, real, times_i_power};
 use crate::cache::parse_rational;
 use crate::{Error, Result};
 
@@ -101,6 +118,10 @@ struct TwoLoopTarget {
     terms: Vec<(usize, Vec<Coefficient>)>,
 }
 
+/// The relative error assumed for a master value of a vector that carries no error
+/// estimates (the boundary grid's records hold 25-30 correct digits).
+pub const DEFAULT_MASTER_RELATIVE_ERROR: f64 = 1e-25;
+
 /// A DiffExp basis vector at one point.
 #[derive(Clone, Debug)]
 pub struct DiffExpVector<T: QcdReal> {
@@ -108,7 +129,8 @@ pub struct DiffExpVector<T: QcdReal> {
     pub point: [Rational; 3],
     /// `values[i][k]`: `eps^k` coefficient of basis master `i`.
     pub values: Vec<Series<T>>,
-    /// Absolute error estimates of `values`.
+    /// Absolute error estimates of `values`; empty for a vector without estimates, which
+    /// is then given [`DEFAULT_MASTER_RELATIVE_ERROR`] times each value.
     pub errors: Vec<[f64; ORDERS]>,
 }
 
@@ -141,7 +163,7 @@ impl<T: QcdReal> DiffExpVector<T> {
             values.push(series.try_into().expect("six orders"));
         }
         let errors = if record.errors.is_empty() {
-            vec![[0.0; ORDERS]; values.len()]
+            default_errors(&values)
         } else {
             record
                 .errors
@@ -157,12 +179,46 @@ impl<T: QcdReal> DiffExpVector<T> {
                 })
                 .collect::<Result<Vec<_>>>()?
         };
+        if errors.len() != values.len() {
+            return Err(Error::InvalidInput(format!(
+                "a DiffExp vector of {} values with {} error estimates",
+                values.len(),
+                errors.len()
+            )));
+        }
         Ok(Self {
             point,
             values,
             errors,
         })
     }
+
+    /// The error estimates of the vector: its own, or [`DEFAULT_MASTER_RELATIVE_ERROR`]
+    /// times each value when it carries none.
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] for estimates of another shape than the values.
+    pub fn error_estimates(&self) -> Result<std::borrow::Cow<'_, [[f64; ORDERS]]>> {
+        if self.errors.is_empty() {
+            return Ok(std::borrow::Cow::Owned(default_errors(&self.values)));
+        }
+        if self.errors.len() != self.values.len() {
+            return Err(Error::InvalidInput(format!(
+                "a DiffExp vector of {} values with {} error estimates",
+                self.values.len(),
+                self.errors.len()
+            )));
+        }
+        Ok(std::borrow::Cow::Borrowed(&self.errors))
+    }
+}
+
+/// [`DEFAULT_MASTER_RELATIVE_ERROR`] times the magnitude of every value.
+fn default_errors<T: QcdReal>(values: &[Series<T>]) -> Vec<[f64; ORDERS]> {
+    values
+        .iter()
+        .map(|s| std::array::from_fn(|k| DEFAULT_MASTER_RELATIVE_ERROR * magnitude(&s[k])))
+        .collect()
 }
 
 /// `MS` values (all six `eps` orders) of a set of masters, with absolute error estimates.
@@ -232,8 +288,12 @@ impl<T: QcdReal> MasterValues<T> {
     }
 
     /// The `He` masters of both orientations from the one-loop masters of the top and the
-    /// bottom loop, with `mt2`, `mb2` the squared masses (GeV^2), in the old code's
-    /// normalisation ([`HeNormalisation::HiggsLoopMass`]).
+    /// bottom loop, with `mt2`, `mb2` the squared masses in GeV^2: the masters of the
+    /// dimensionful integrals, `sign_k O_i O_j (mb^2 mt^2)^(-eps)` (see the module
+    /// documentation).
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] for missing one-loop masters or non-positive masses.
     pub fn he(
         top: &MasterValues<T>,
         bottom: &MasterValues<T>,
@@ -241,64 +301,21 @@ impl<T: QcdReal> MasterValues<T> {
         mb2: &Rational,
         factors: &[HeFactorRecord],
     ) -> Result<MasterValues<T>> {
-        Self::he_with(top, bottom, mt2, mb2, factors, HeNormalisation::HiggsLoopMass)
-    }
-
-    /// As [`MasterValues::he`] in the given normalisation.
-    pub fn he_with(
-        top: &MasterValues<T>,
-        bottom: &MasterValues<T>,
-        mt2: &Rational,
-        mb2: &Rational,
-        factors: &[HeFactorRecord],
-        normalisation: HeNormalisation,
-    ) -> Result<MasterValues<T>> {
         let prototype = top
             .values
             .values()
             .next()
             .map(|s| s[0].re.zero())
             .ok_or_else(|| Error::InvalidInput("no one-loop masters".into()))?;
-        let mut out = MasterValues::default();
-        // (mb^2/mt^2)^(-eps) = exp(-eps ln(mb^2/mt^2))
-        let ln = prototype.from_rational(&(mb2 / mt2)).log();
-        let scale = |sign: f64| -> Series<T> {
-            let mut s: Vec<Complex<T>> = Vec::with_capacity(ORDERS);
-            let mut term = prototype.one();
-            let x = if sign > 0.0 { -ln.clone() } else { ln.clone() };
-            for k in 0..ORDERS {
-                if k > 0 {
-                    term = term * &x / &prototype.from_i64(k as i64);
-                }
-                s.push(Complex::new(term.clone(), prototype.zero()));
-            }
-            s.try_into().expect("six orders")
-        };
-        let mut scale_tb = scale(1.0); // (mb^2/mt^2)^(-eps)
-        let mut scale_bt = scale(-1.0); // (mt^2/mb^2)^(-eps)
-        if normalisation == HeNormalisation::Absolute {
-            // (mt^2 mb^2)^(-eps) for both orientations: times (mt^2)^(-2 eps), (mb^2)^(-2 eps)
-            let power = |m2: &Rational| -> Series<T> {
-                let x = -(prototype.from_i64(2) * prototype.from_rational(m2).log());
-                let mut s: Vec<Complex<T>> = Vec::with_capacity(ORDERS);
-                let mut term = prototype.one();
-                for k in 0..ORDERS {
-                    if k > 0 {
-                        term = term * &x / &prototype.from_i64(k as i64);
-                    }
-                    s.push(Complex::new(term.clone(), prototype.zero()));
-                }
-                s.try_into().expect("six orders")
-            };
-            scale_tb = multiply(&scale_tb, &power(mt2));
-            scale_bt = multiply(&scale_bt, &power(mb2));
+        if mt2.is_zero() || mt2.is_negative() || mb2.is_zero() || mb2.is_negative() {
+            return Err(Error::InvalidInput("He masters need positive quark masses".into()));
         }
+        let mut out = MasterValues::default();
+        // (mb^2 mt^2)^(-eps) = exp(-eps ln(mb^2 mt^2)), both orientations
+        let scale = exp_series(&prototype, &-prototype.from_rational(&(mb2 * mt2)).log());
         for perm in Perm::ALL {
             for f in factors {
-                for (mass, first, second, scale) in [
-                    (MassLabel::TopBottom, bottom, top, &scale_tb),
-                    (MassLabel::BottomTop, top, bottom, &scale_bt),
-                ] {
+                for (mass, first, second) in [(MassLabel::TopBottom, bottom, top), (MassLabel::BottomTop, top, bottom)] {
                     let first_mass = if mass == MassLabel::TopBottom { MassLabel::Bottom } else { MassLabel::Top };
                     let second_mass = if mass == MassLabel::TopBottom { MassLabel::Top } else { MassLabel::Bottom };
                     let la = MasterLabel { family: Family::OneLoop, mass: first_mass, index: f.first, perm };
@@ -309,7 +326,7 @@ impl<T: QcdReal> MasterValues<T> {
                     let ea = first.errors.get(&la).copied().unwrap_or([0.0; ORDERS]);
                     let eb = second.errors.get(&lb).copied().unwrap_or([0.0; ORDERS]);
                     let ab = multiply(a, b);
-                    let mut value = multiply(&ab, scale);
+                    let mut value = multiply(&ab, &scale);
                     if f.sign < 0 {
                         for v in value.iter_mut() {
                             *v = -v.clone();
@@ -317,48 +334,62 @@ impl<T: QcdReal> MasterValues<T> {
                     }
                     let mut err = [0.0; ORDERS];
                     for k in 0..ORDERS {
-                        let mut e = 0.0;
                         for j in 0..=k {
-                            e += magnitude(&a[j]) * eb[k - j] + ea[j] * magnitude(&b[k - j]);
-                        }
-                        // the scale series has coefficients below |ln|^k/k!
-                        err[k] = e;
-                    }
-                    let mut err_scaled = [0.0; ORDERS];
-                    for k in 0..ORDERS {
-                        for j in 0..=k {
-                            err_scaled[k] += err[j] * magnitude(&scale[k - j]);
+                            err[k] += magnitude(&a[j]) * eb[k - j] + ea[j] * magnitude(&b[k - j]);
                         }
                     }
                     let label = MasterLabel { family: Family::He, mass, index: f.index, perm };
                     out.values.insert(label, value);
-                    out.errors.insert(label, err_scaled);
+                    out.errors.insert(label, convolve_bounds(&err, &scale));
                 }
             }
         }
         Ok(out)
     }
+
+    /// The He masters among these in units of `unit2` GeV^2 (the masses and invariants
+    /// divided by `unit2`): times `unit2^(2 eps)`. The other masters are dimensionless and
+    /// not returned.
+    pub fn he_in_units(&self, unit2: &Rational) -> MasterValues<T> {
+        let mut out = MasterValues::default();
+        let Some(prototype) = self.values.values().next().map(|s| s[0].re.zero()) else {
+            return out;
+        };
+        let factor = exp_series(&prototype, &(prototype.from_i64(2) * prototype.from_rational(unit2).log()));
+        for (label, series) in &self.values {
+            if label.family != Family::He {
+                continue;
+            }
+            out.values.insert(*label, multiply(series, &factor));
+            let err = self.errors.get(label).copied().unwrap_or([0.0; ORDERS]);
+            out.errors.insert(*label, convolve_bounds(&err, &factor));
+        }
+        out
+    }
 }
 
-/// The normalisation of the two-mass (`He`) masters.
-///
-/// The amplitude files multiply the He masters by `(mu^2)^(2 eps)` with `mu` in GeV, i.e.
-/// they expect the masters of the dimensionful integrals, `He = s_k O_i O_j (mb^2 mt^2)^(-eps)`
-/// with the masses in GeV ([`HeNormalisation::Absolute`]; the old code until May 2022
-/// evaluated He at the point in GeV^2). The current old code evaluates He at the point
-/// divided by the squared mass of the Higgs-coupled loop, `(mb^2/mt^2)^(-eps)` for
-/// `topbottom` ([`HeNormalisation::HiggsLoopMass`]). Where the He block of a piece has an
-/// `eps` pole (the quark channels' `ytmb`, `ybmt`), the two differ in the finite part by
-/// `2 P ln(m^2/GeV^2)`, and only the absolute normalisation respects dimensional analysis
-/// (test `qcd_form_factors::dimensional_analysis_of_the_pieces`). `g g > H g` is the same in
-/// both.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum HeNormalisation {
-    /// As the current old code (plugin-equivalent output).
-    #[default]
-    HiggsLoopMass,
-    /// Masters of the dimensionful integrals, masses in GeV (dimensionally consistent).
-    Absolute,
+/// `exp(eps x)` to `eps^5`.
+fn exp_series<T: QcdReal>(prototype: &T, x: &T) -> Series<T> {
+    let mut s: Vec<Complex<T>> = Vec::with_capacity(ORDERS);
+    let mut term = prototype.one();
+    for k in 0..ORDERS {
+        if k > 0 {
+            term = term * x / &prototype.from_i64(k as i64);
+        }
+        s.push(Complex::new(term.clone(), prototype.zero()));
+    }
+    s.try_into().expect("six orders")
+}
+
+/// Bounds of the product of a series with errors `err` and the series `factor`.
+fn convolve_bounds<T: QcdReal>(err: &[f64; ORDERS], factor: &Series<T>) -> [f64; ORDERS] {
+    let mut out = [0.0; ORDERS];
+    for k in 0..ORDERS {
+        for j in 0..=k {
+            out[k] += err[j] * magnitude(&factor[k - j]);
+        }
+    }
+    out
 }
 
 /// Product of two truncated series.
@@ -382,7 +413,7 @@ pub struct MasterRules {
     two_loop_basis: usize,
     basis_phases: Vec<Phase>,
     two_loop: Vec<TwoLoopTarget>,
-    coefficients: EvaluatorCache,
+    coefficients: SharedProgram,
     he: Vec<HeFactorRecord>,
 }
 
@@ -505,7 +536,7 @@ impl MasterRules {
             two_loop_basis: record.two_loop.basis.len(),
             basis_phases: record.two_loop.basis_phases.iter().map(Phase::from_record).collect(),
             two_loop,
-            coefficients: EvaluatorCache::new(template, atoms.len()),
+            coefficients: SharedProgram::new(Program::new(&template)?),
             he: record.he,
         })
     }
@@ -546,6 +577,7 @@ impl MasterRules {
             )));
         }
         let negative = self.negative(&v.point)?;
+        let errors = v.error_estimates()?;
         let mut out = MasterValues::default();
         for t in &self.one_loop {
             let k = t.phase.power(&negative);
@@ -563,7 +595,7 @@ impl MasterRules {
                 perm: t.perm,
             };
             out.values.insert(label, value.try_into().expect("six orders"));
-            out.errors.insert(label, v.errors[t.basis].map(|e| e * scale));
+            out.errors.insert(label, errors[t.basis].map(|e| e * scale));
         }
         Ok(out)
     }
@@ -583,6 +615,7 @@ impl MasterRules {
         }
         let p = v.values[0][0].re.zero();
         let negative = self.negative(&v.point)?;
+        let errors = v.error_estimates()?;
         // phase-corrected basis
         let basis: Vec<Series<T>> = v
             .values
@@ -620,7 +653,7 @@ impl MasterRules {
                         if let Some(c) = &coefficient[j] {
                             let term = c.clone() * basis[*b][k - j].clone();
                             let c_abs = magnitude(c);
-                            err[k] += c_abs * v.errors[*b][k - j];
+                            err[k] += c_abs * errors[*b][k - j];
                             size[k] += magnitude(&term);
                             value[k] = value[k].clone() + term;
                         }

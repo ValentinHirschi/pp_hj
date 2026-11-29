@@ -7,8 +7,10 @@
 //! as `qcd-<name>-<key>.bin`. The key covers the embedded data, the Symbolica and pp_hj
 //! versions, the build recipe (the source of [`super::coefficients`] and of this file), the
 //! piece and the architecture. A loaded evaluator is accepted only if the file's digest
-//! matches and it reproduces, bit for bit, the binary64 values of all outputs at a fixed
-//! parameter point recorded when it was built; otherwise it is rebuilt.
+//! matches and its program ([`super::numeric::Program`]) reproduces, bit for bit, the
+//! binary64 values of all outputs at a fixed parameter point recorded when it was built;
+//! otherwise it is rebuilt. The evaluator is returned as that program (the instruction list
+//! of the evaluator is not kept).
 
 use std::path::{Path, PathBuf};
 
@@ -16,10 +18,11 @@ use symbolica::domains::float::Complex;
 use symbolica::domains::rational::Rational;
 use symbolica::evaluate::ExpressionEvaluator;
 
+use super::numeric::Program;
 use crate::{Error, Result};
 
-const MAGIC: &[u8] = b"pp_hj compiled qcd coefficients v1\n";
-const RECIPE: &str = concat!(include_str!("coefficients.rs"), include_str!("evaluator_cache.rs"));
+const MAGIC: &[u8] = b"pp_hj compiled qcd coefficients v2\n";
+const RECIPE: &str = concat!(include_str!("coefficients.rs"), include_str!("evaluator_cache.rs"), include_str!("numeric.rs"));
 
 /// Where a compiled evaluator came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,12 +54,8 @@ fn check_parameters(n: usize) -> Vec<Complex<f64>> {
         .collect()
 }
 
-fn check_bytes(template: &ExpressionEvaluator<Complex<Rational>>, n_params: usize, n_outputs: usize) -> Vec<u8> {
-    let mut e = template
-        .clone()
-        .map_coeff(&|c| Complex::new(c.re.to_f64(), c.im.to_f64()));
-    let mut out = vec![Complex::new(0.0, 0.0); n_outputs];
-    e.evaluate(&check_parameters(n_params), &mut out);
+fn check_bytes(program: &Program, n_params: usize, n_outputs: usize) -> Vec<u8> {
+    let out = program.evaluate_once(&0.0f64, &check_parameters(n_params));
     let mut bytes = Vec::with_capacity(16 * n_outputs);
     for v in out {
         bytes.extend_from_slice(&v.re.to_bits().to_le_bytes());
@@ -65,7 +64,22 @@ fn check_bytes(template: &ExpressionEvaluator<Complex<Rational>>, n_params: usiz
     bytes
 }
 
-fn load(path: &Path, key: &str, n_params: usize, n_outputs: usize) -> std::result::Result<Option<ExpressionEvaluator<Complex<Rational>>>, String> {
+/// A compiled program with the operation count of its evaluator.
+pub struct Compiled {
+    pub program: Program,
+    /// Additions, multiplications and inversions of the evaluator.
+    pub operations: usize,
+}
+
+fn compiled(template: &ExpressionEvaluator<Complex<Rational>>) -> Result<Compiled> {
+    let count = template.count_operations();
+    Ok(Compiled {
+        program: Program::new(template)?,
+        operations: count.additions + count.multiplications + count.inversions,
+    })
+}
+
+fn load(path: &Path, key: &str, n_params: usize, n_outputs: usize) -> std::result::Result<Option<Compiled>, String> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -89,13 +103,26 @@ fn load(path: &Path, key: &str, n_params: usize, n_outputs: usize) -> std::resul
     let (payload, check) = rest.split_at(len);
     let (template, _): (ExpressionEvaluator<Complex<Rational>>, usize) =
         bincode::serde::decode_from_slice(payload, bincode::config::standard()).map_err(|e| format!("cache payload: {e}"))?;
-    if check_bytes(&template, n_params, n_outputs) != check {
+    let compiled = compiled(&template).map_err(|e| e.to_string())?;
+    drop(template);
+    if compiled.program.params() != n_params
+        || compiled.program.outputs() != n_outputs
+        || check_bytes(&compiled.program, n_params, n_outputs) != check
+    {
         return Err("the cached evaluator does not reproduce its recorded values".into());
     }
-    Ok(Some(template))
+    Ok(Some(compiled))
 }
 
-fn store(dir: &Path, path: &Path, key: &str, template: &ExpressionEvaluator<Complex<Rational>>, n_params: usize, n_outputs: usize) -> std::result::Result<(), String> {
+fn store(
+    dir: &Path,
+    path: &Path,
+    key: &str,
+    template: &ExpressionEvaluator<Complex<Rational>>,
+    program: &Program,
+    n_params: usize,
+    n_outputs: usize,
+) -> std::result::Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let payload = bincode::serde::encode_to_vec(template, bincode::config::standard()).map_err(|e| format!("encoding the evaluator: {e}"))?;
     let mut body = Vec::with_capacity(payload.len() + 16 * n_outputs + 128);
@@ -103,7 +130,7 @@ fn store(dir: &Path, path: &Path, key: &str, template: &ExpressionEvaluator<Comp
     body.extend_from_slice(key.as_bytes());
     body.extend_from_slice(&(payload.len() as u64).to_le_bytes());
     body.extend_from_slice(&payload);
-    body.extend_from_slice(&check_bytes(template, n_params, n_outputs));
+    body.extend_from_slice(&check_bytes(program, n_params, n_outputs));
     let digest = blake3::hash(&body);
     body.extend_from_slice(digest.as_bytes());
     let stamp = std::time::SystemTime::now()
@@ -117,7 +144,7 @@ fn store(dir: &Path, path: &Path, key: &str, template: &ExpressionEvaluator<Comp
     })
 }
 
-/// The evaluator of `name` from the cache directory, or built with `build` and stored.
+/// The program of `name` from the cache directory, or built with `build` and stored.
 /// Cache problems never fail: they are reported in the [`Origin`].
 pub fn cached(
     data: &[u8],
@@ -126,7 +153,7 @@ pub fn cached(
     n_params: usize,
     n_outputs: usize,
     build: impl FnOnce() -> Result<ExpressionEvaluator<Complex<Rational>>>,
-) -> Result<(ExpressionEvaluator<Complex<Rational>>, Origin)> {
+) -> Result<(Compiled, Origin)> {
     let dir = crate::ew::projection::evaluator_cache_dir();
     let key = key(data, name, horner);
     let file = dir.as_ref().map(|d| d.join(format!("qcd-{name}-{key}.bin")));
@@ -144,8 +171,9 @@ pub fn cached(
         }
     }
     let template = build()?;
+    let result = compiled(&template)?;
     let stored = match (&dir, &file) {
-        (Some(d), Some(path)) => match store(d, path, &key, &template, n_params, n_outputs) {
+        (Some(d), Some(path)) => match store(d, path, &key, &template, &result.program, n_params, n_outputs) {
             Ok(()) => Some(path.clone()),
             Err(problem) => {
                 note = Some(format!("cache file not written: {problem}"));
@@ -154,7 +182,7 @@ pub fn cached(
         },
         _ => None,
     };
-    Ok((template, Origin::Built { stored, note }))
+    Ok((result, Origin::Built { stored, note }))
 }
 
 /// Error for an evaluator that cannot be compiled.
