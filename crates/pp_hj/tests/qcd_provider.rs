@@ -766,8 +766,13 @@ fn a_near_node_point_matches_the_old_worker() {
                         want_orders.push((order, values.as_array().unwrap().iter().map(|z| Complex::new(number(&z[0]), number(&z[1]))).collect()));
                     }
                     let n_ff = want_orders[0].1.len();
+                    let piece_scale = want_orders.iter().flat_map(|(_, v)| v.iter()).map(|z| z.re.hypot(z.im)).fold(0.0, f64::max);
+                    assert!(piece_scale > 0.0, "C5 {name} {piece}: no form factor");
                     for i in 0..n_ff {
-                        let scale = want_orders.iter().map(|(_, v)| v[i].re.hypot(v[i].im)).fold(0.0, f64::max);
+                        // the form factor's scale over the orders; one that vanishes at every
+                        // order (FF4 of ytmt) is compared on the scale of the piece
+                        let own = want_orders.iter().map(|(_, v)| v[i].re.hypot(v[i].im)).fold(0.0, f64::max);
+                        let scale = if own > 0.0 { own } else { piece_scale };
                         for (order, values) in &want_orders {
                             let (mine, _) = laurent.at(*order, 0.0).unwrap();
                             let plugin = one_loop::to_plugin(subprocess, &mine, k.s, k.t, k.u, y);
