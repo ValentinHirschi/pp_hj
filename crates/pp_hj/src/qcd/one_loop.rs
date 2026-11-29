@@ -150,8 +150,7 @@ fn tadpole<T: Arithmetic>(zero: &T) -> [T; 5] {
     ]
 }
 
-/// A value and a bound on its absolute error, with the size of the terms it was summed
-/// from (for the rounding of later sums).
+/// A value and a bound on its absolute error.
 #[derive(Clone)]
 struct Bounded<T> {
     value: Complex<T>,

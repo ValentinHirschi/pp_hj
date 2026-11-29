@@ -278,9 +278,10 @@ struct EvalArgs {
     /// {"s": [...], "t": [...], "u": [...]}, optional "alpha_s" and "mu_r" arrays with
     /// one value per point. CSV: a header, then at least one row; columns s, t (and u)
     /// for invariants (other columns are ignored), otherwise exactly 16 momentum columns
-    /// in MadGraph order; optional columns alpha_s and mu_r, and labels index and id
-    /// (any text, ignored); lines starting with # before the header are comments, after
-    /// it every line is a row
+    /// in MadGraph order; optional columns alpha_s and mu_r (the renormalisation scale of
+    /// the QCD pieces per point; needs alpha_s), and labels index and id (any text,
+    /// ignored); lines starting with # before the header are comments, after it every line
+    /// is a row
     input: PathBuf,
     /// Quantities to evaluate (repeatable): names (|EW|^2, 2Re(EW HEFT*)), identifiers
     /// (ew2, ew_heft) or old coupling orders (GGGHEW^2==1 GGGHEFT^2==1)
@@ -292,7 +293,9 @@ struct EvalArgs {
     /// Output file [default: standard output]
     #[arg(long, short)]
     output: Option<PathBuf>,
-    /// Output format [default: from the output extension, else JSON]
+    /// Output format [default: from the output extension, else JSON]. Both carry the
+    /// inputs used: JSON as "inputs", CSV as a first line starting with '#' (pandas:
+    /// comment='#')
     #[arg(long, value_enum)]
     format: Option<FileFormat>,
     /// One helicity configuration (index 0..7 or a pattern such as "+-+")

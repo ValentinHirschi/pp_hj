@@ -560,7 +560,15 @@ by about 3e-7 between the two values of `aEWM1`; HEFT and top do not move.
 (those of the old code's grid, `13074/5399` and `14631/7775`, i.e. `MH = 125.09`). The
 electroweak engine evaluates every point at the exact ratio of your parameters: when it
 differs from the stored one, as at the default `MH = 125`, the transport also moves in
-`b`, and the error estimate refers to the point you asked for. EWCOST_PLACEHOLDER
+`b`, and the error estimate refers to the point you asked for. On 400 random rows of the
+old Monte Carlo table (W and Z, tolerance 1e-6, the rows' `s - mH^2`, `t` and `u` kept)
+the default `MH = 125` costs 0.173 core-s per point on one thread and 0.217 on 16 with
+the full grid, against 0.158 and 0.184 at `MH = 125.09` (+9% and +18%), and 0.354 and
+0.361 with the shipped bank, against 0.330 and 0.369 (+7% and -2%, within the 5% spread
+between repeated runs); the work counted per point is the same, no point fails and every
+estimate meets the tolerance (`crates/pp_hj/examples/ew_engine_bench.rs`, `card=default`
+with and without `mh=125.09`). Pass `MH = 125.09` (or `--electroweak-reference`) for
+electroweak work at the bank's ratios.
 
 **Comparison with the old numbers.** With the old plugin's `param_card.dat`
 (`--electroweak-reference --aEWM1 132.2319`), HEFT and the top loop agree with the old
