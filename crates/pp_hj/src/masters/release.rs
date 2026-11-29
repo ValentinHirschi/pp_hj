@@ -16,9 +16,13 @@ use sha2::{Digest, Sha256};
 use symbolica::domains::rational::Rational;
 
 use super::banks::{GridFile, Mass, grid_mh2};
+use super::singular::{self, CellCensus, SingularSet};
 use super::systems::System;
 use crate::cache::v2::{BankFile, Layout, Writer};
 use crate::{Error, Result};
+
+/// The licence statement of the converted grid data.
+pub const LICENCE: &str = "licence to be confirmed by the owner; cite arXiv:2206.10490";
 
 /// Largest size of one release asset.
 pub const MAX_ASSET_BYTES: u64 = 2_000_000_000;
@@ -116,6 +120,8 @@ pub struct Asset {
     pub sqrt_s_gev: (f64, f64),
     /// Records per verified-digit count.
     pub verified_digits: BTreeMap<u32, usize>,
+    /// Records per cell of the system's singular set.
+    pub cells: CellCensus,
 }
 
 /// Describe a QCD bank file for the manifest.
@@ -141,6 +147,7 @@ pub fn describe(path: &Path) -> Result<Asset> {
         return Err(Error::Cache(format!("{}: records of both masses in one asset", path.display())));
     }
     let mass = masses.into_iter().next();
+    let cells = singular::census(&bank, &mass.map_or_else(Rational::one, Mass::mass_squared));
     Ok(Asset {
         name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
         bytes: bank.size(),
@@ -153,6 +160,7 @@ pub fn describe(path: &Path) -> Result<Asset> {
         records: bank.len(),
         sqrt_s_gev: range,
         verified_digits: digits,
+        cells,
     })
 }
 
@@ -169,10 +177,15 @@ pub struct Manifest {
     pub bank_schema_version: u32,
     /// The systems with their fingerprints.
     pub systems: BTreeMap<String, String>,
+    /// The singular sets whose signs are the cells of the records: number of factors and
+    /// fingerprint, per system.
+    pub singular_sets: BTreeMap<String, (usize, String)>,
     /// Masses of the grid.
     pub grid: BTreeMap<String, String>,
-    /// Provenance and licence.
+    /// Provenance.
     pub provenance: String,
+    /// Licence of the data.
+    pub licence: String,
     /// The assets.
     pub assets: Vec<Asset>,
 }
@@ -197,8 +210,11 @@ pub fn write_manifest(directory: &Path, release: &str) -> Result<Manifest> {
         assets.push(asset);
     }
     let mut systems = BTreeMap::new();
+    let mut singular_sets = BTreeMap::new();
     for system in System::ALL {
         systems.insert(system.name().to_owned(), Layout::qcd(system)?.fingerprint);
+        let set = SingularSet::of(system)?;
+        singular_sets.insert(system.name().to_owned(), (set.len(), set.fingerprint().to_owned()));
     }
     let grid = BTreeMap::from([
         ("MH^2 [GeV^2]".to_owned(), "15625".to_owned()),
@@ -220,12 +236,15 @@ pub fn write_manifest(directory: &Path, release: &str) -> Result<Manifest> {
             .to_owned(),
         bank_schema_version: crate::cache::v2::SCHEMA_VERSION,
         systems,
+        singular_sets,
         grid,
         provenance: "Converted without loss beyond the assigned errors from the boundary grid of \
                      linlo_pp_hj (UCLouvain dataverse, files 11624-11629; arXiv:2206.10490) by \
-                     pp_hj_cache qcd import-grid; error model in pp_hj::masters::banks. Distributed \
-                     with pp_hj under its licence (0BSD); please cite arXiv:2206.10490."
+                     pp_hj_cache qcd import-grid; error model in pp_hj::masters::banks; cells = \
+                     signs of the singular set of pp_hj::masters::singular. Install into \
+                     $PP_HJ_CACHE_DIR/qcd/."
             .to_owned(),
+        licence: LICENCE.to_owned(),
         assets,
     };
     let text = serde_json::to_string_pretty(&manifest)

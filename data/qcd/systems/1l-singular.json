@@ -1,0 +1,517 @@
+{
+  "schema": "pp_hj-qcd-singular-set-v1",
+  "system": "qcd-1l",
+  "system_fingerprint": "a2ee236a5747a9b64458485c7c7ff0559e0a5c298adaf1be5c0e600a03d218d6",
+  "description": "The singular set of the system: the distinct irreducible factors over the integers (primitive, first term positive in the lexicographic order pp4 > s > t) of every base of a negative power in the entries of the matrices A_v^(k) and of every radicand. The cell of a point is the sign vector of these factors in this order.",
+  "variables": [
+    "pp4",
+    "s",
+    "t"
+  ],
+  "factors": [
+    {
+      "polynomial": "pp4",
+      "terms": [
+        [
+          "1",
+          [
+            1,
+            0,
+            0
+          ]
+        ]
+      ],
+      "denominator_entries": 0,
+      "radicand_of": [
+        "r1"
+      ]
+    },
+    {
+      "polynomial": "s",
+      "terms": [
+        [
+          "1",
+          [
+            0,
+            1,
+            0
+          ]
+        ]
+      ],
+      "denominator_entries": 5,
+      "radicand_of": [
+        "r2"
+      ]
+    },
+    {
+      "polynomial": "t",
+      "terms": [
+        [
+          "1",
+          [
+            0,
+            0,
+            1
+          ]
+        ]
+      ],
+      "denominator_entries": 5,
+      "radicand_of": [
+        "r3"
+      ]
+    },
+    {
+      "polynomial": "pp4 - s",
+      "terms": [
+        [
+          "1",
+          [
+            1,
+            0,
+            0
+          ]
+        ],
+        [
+          "-1",
+          [
+            0,
+            1,
+            0
+          ]
+        ]
+      ],
+      "denominator_entries": 8,
+      "radicand_of": []
+    },
+    {
+      "polynomial": "pp4 - t",
+      "terms": [
+        [
+          "1",
+          [
+            1,
+            0,
+            0
+          ]
+        ],
+        [
+          "-1",
+          [
+            0,
+            0,
+            1
+          ]
+        ]
+      ],
+      "denominator_entries": 8,
+      "radicand_of": []
+    },
+    {
+      "polynomial": "pp4 - 4",
+      "terms": [
+        [
+          "1",
+          [
+            1,
+            0,
+            0
+          ]
+        ],
+        [
+          "-4",
+          [
+            0,
+            0,
+            0
+          ]
+        ]
+      ],
+      "denominator_entries": 8,
+      "radicand_of": [
+        "r4"
+      ]
+    },
+    {
+      "polynomial": "s + t",
+      "terms": [
+        [
+          "1",
+          [
+            0,
+            1,
+            0
+          ]
+        ],
+        [
+          "1",
+          [
+            0,
+            0,
+            1
+          ]
+        ]
+      ],
+      "denominator_entries": 8,
+      "radicand_of": []
+    },
+    {
+      "polynomial": "s - 4",
+      "terms": [
+        [
+          "1",
+          [
+            0,
+            1,
+            0
+          ]
+        ],
+        [
+          "-4",
+          [
+            0,
+            0,
+            0
+          ]
+        ]
+      ],
+      "denominator_entries": 6,
+      "radicand_of": [
+        "r5"
+      ]
+    },
+    {
+      "polynomial": "t - 4",
+      "terms": [
+        [
+          "1",
+          [
+            0,
+            0,
+            1
+          ]
+        ],
+        [
+          "-4",
+          [
+            0,
+            0,
+            0
+          ]
+        ]
+      ],
+      "denominator_entries": 6,
+      "radicand_of": [
+        "r6"
+      ]
+    },
+    {
+      "polynomial": "pp4 - s - t",
+      "terms": [
+        [
+          "1",
+          [
+            1,
+            0,
+            0
+          ]
+        ],
+        [
+          "-1",
+          [
+            0,
+            1,
+            0
+          ]
+        ],
+        [
+          "-1",
+          [
+            0,
+            0,
+            1
+          ]
+        ]
+      ],
+      "denominator_entries": 60,
+      "radicand_of": [
+        "r7"
+      ]
+    },
+    {
+      "polynomial": "pp4 - s - t - 4",
+      "terms": [
+        [
+          "1",
+          [
+            1,
+            0,
+            0
+          ]
+        ],
+        [
+          "-1",
+          [
+            0,
+            1,
+            0
+          ]
+        ],
+        [
+          "-1",
+          [
+            0,
+            0,
+            1
+          ]
+        ],
+        [
+          "-4",
+          [
+            0,
+            0,
+            0
+          ]
+        ]
+      ],
+      "denominator_entries": 18,
+      "radicand_of": [
+        "r8"
+      ]
+    },
+    {
+      "polynomial": "pp4*s - s^2 - s*t + 4*t",
+      "terms": [
+        [
+          "1",
+          [
+            1,
+            1,
+            0
+          ]
+        ],
+        [
+          "-1",
+          [
+            0,
+            2,
+            0
+          ]
+        ],
+        [
+          "-1",
+          [
+            0,
+            1,
+            1
+          ]
+        ],
+        [
+          "4",
+          [
+            0,
+            0,
+            1
+          ]
+        ]
+      ],
+      "denominator_entries": 3,
+      "radicand_of": [
+        "r11"
+      ]
+    },
+    {
+      "polynomial": "pp4*t - s*t + 4*s - t^2",
+      "terms": [
+        [
+          "1",
+          [
+            1,
+            0,
+            1
+          ]
+        ],
+        [
+          "-1",
+          [
+            0,
+            1,
+            1
+          ]
+        ],
+        [
+          "4",
+          [
+            0,
+            1,
+            0
+          ]
+        ],
+        [
+          "-1",
+          [
+            0,
+            0,
+            2
+          ]
+        ]
+      ],
+      "denominator_entries": 24,
+      "radicand_of": [
+        "r10"
+      ]
+    },
+    {
+      "polynomial": "4*pp4 + s*t - 4*s - 4*t",
+      "terms": [
+        [
+          "4",
+          [
+            1,
+            0,
+            0
+          ]
+        ],
+        [
+          "1",
+          [
+            0,
+            1,
+            1
+          ]
+        ],
+        [
+          "-4",
+          [
+            0,
+            1,
+            0
+          ]
+        ],
+        [
+          "-4",
+          [
+            0,
+            0,
+            1
+          ]
+        ]
+      ],
+      "denominator_entries": 4,
+      "radicand_of": [
+        "r9"
+      ]
+    }
+  ],
+  "radicands": [
+    {
+      "root": "r1",
+      "constant": "1",
+      "factors": [
+        [
+          0,
+          1
+        ]
+      ]
+    },
+    {
+      "root": "r2",
+      "constant": "1",
+      "factors": [
+        [
+          1,
+          1
+        ]
+      ]
+    },
+    {
+      "root": "r3",
+      "constant": "1",
+      "factors": [
+        [
+          2,
+          1
+        ]
+      ]
+    },
+    {
+      "root": "r4",
+      "constant": "1",
+      "factors": [
+        [
+          5,
+          1
+        ]
+      ]
+    },
+    {
+      "root": "r5",
+      "constant": "1",
+      "factors": [
+        [
+          7,
+          1
+        ]
+      ]
+    },
+    {
+      "root": "r6",
+      "constant": "1",
+      "factors": [
+        [
+          8,
+          1
+        ]
+      ]
+    },
+    {
+      "root": "r7",
+      "constant": "1",
+      "factors": [
+        [
+          9,
+          1
+        ]
+      ]
+    },
+    {
+      "root": "r8",
+      "constant": "1",
+      "factors": [
+        [
+          10,
+          1
+        ]
+      ]
+    },
+    {
+      "root": "r9",
+      "constant": "1",
+      "factors": [
+        [
+          13,
+          1
+        ]
+      ]
+    },
+    {
+      "root": "r10",
+      "constant": "1",
+      "factors": [
+        [
+          12,
+          1
+        ]
+      ]
+    },
+    {
+      "root": "r11",
+      "constant": "1",
+      "factors": [
+        [
+          11,
+          1
+        ]
+      ]
+    }
+  ]
+}

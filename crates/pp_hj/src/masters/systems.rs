@@ -685,8 +685,10 @@ impl ParsedSystem {
         })
     }
 
-    /// The signs of the plugin's prescription polynomials at the exact real point: the
-    /// cell of the point in the arrangement of the singular loci the solver knew of.
+    /// The signs of the plugin's prescription polynomials at the exact real point. These
+    /// are the loci the plugin's solver prescribed `+i0` for (the radicands); they do not
+    /// contain the denominators of the matrices, so they are not the cell of the point:
+    /// that is [`super::singular::SingularSet::signs`].
     pub fn prescription_signs(&self, point: &[Rational; 3]) -> Result<Vec<i8>> {
         self.prescriptions
             .iter()
@@ -768,139 +770,6 @@ pub fn physical_sheets(system: &ParsedSystem, point: &[Rational; 3]) -> Result<V
         }
     }
     Ok(vec![false; system.roots.len()])
-}
-
-/// A polynomial in the three coordinates with exact rational coefficients, evaluated in
-/// plain rational arithmetic (no symbolic work, so it may run on any thread).
-#[derive(Clone, Debug, PartialEq)]
-pub struct ExactPolynomial {
-    terms: Vec<(Rational, [u32; 3])>,
-}
-
-impl ExactPolynomial {
-    /// The expanded form of `atom`, which must be a polynomial in `variables`.
-    pub fn from_atom(atom: &Atom, variables: &[Symbol]) -> Result<ExactPolynomial> {
-        crate::symbolic_guard::enter("expanding a polynomial of a QCD system")?;
-        let bad = || Error::InvalidInput(format!("{atom} is not a polynomial in the coordinates"));
-        let number = |view: AtomView<'_>| -> Option<Rational> {
-            match view {
-                AtomView::Num(n) => match n.get_coeff_view().to_owned() {
-                    Coefficient::Complex(c) if c.im.is_zero() => Some(c.re),
-                    _ => None,
-                },
-                _ => None,
-            }
-        };
-        let factor = |view: AtomView<'_>, term: &mut (Rational, [u32; 3])| -> Result<()> {
-            if let Some(value) = number(view) {
-                term.0 = &term.0 * &value;
-                return Ok(());
-            }
-            let (base, power) = match view {
-                AtomView::Var(v) => (v.get_symbol(), 1u32),
-                AtomView::Pow(p) => {
-                    let (base, exponent) = p.get_base_exp();
-                    let AtomView::Var(v) = base else { return Err(bad()) };
-                    let exponent = number(exponent).ok_or_else(bad)?;
-                    if !exponent.is_integer() || exponent.is_negative() {
-                        return Err(bad());
-                    }
-                    let exponent: u32 = exponent.numerator().to_string().parse().map_err(|_| bad())?;
-                    (v.get_symbol(), exponent)
-                }
-                _ => return Err(bad()),
-            };
-            let index = variables.iter().position(|s| *s == base).ok_or_else(bad)?;
-            term.1[index] += power;
-            Ok(())
-        };
-        let expanded = atom.expand();
-        let mut terms = Vec::new();
-        let mut one_term = |view: AtomView<'_>| -> Result<()> {
-            let mut term = (Rational::one(), [0u32; 3]);
-            match view {
-                AtomView::Mul(m) => {
-                    for x in m.iter() {
-                        factor(x, &mut term)?;
-                    }
-                }
-                other => factor(other, &mut term)?,
-            }
-            terms.push(term);
-            Ok(())
-        };
-        match expanded.as_view() {
-            AtomView::Add(a) => {
-                for x in a.iter() {
-                    one_term(x)?;
-                }
-            }
-            other => one_term(other)?,
-        }
-        Ok(ExactPolynomial { terms })
-    }
-
-    /// The exact value at a point.
-    pub fn evaluate(&self, point: &[Rational; 3]) -> Rational {
-        let mut sum = Rational::zero();
-        for (coefficient, exponents) in &self.terms {
-            let mut term = coefficient.clone();
-            for (value, &power) in point.iter().zip(exponents) {
-                for _ in 0..power {
-                    term = &term * value;
-                }
-            }
-            sum = &sum + &term;
-        }
-        sum
-    }
-}
-
-/// The radicands and the prescription polynomials of a system as [`ExactPolynomial`]s:
-/// root sheets and cells of points without symbolic work.
-#[derive(Clone, Debug)]
-pub struct CellTable {
-    /// Radicands of the registered roots, in order.
-    pub radicands: Vec<ExactPolynomial>,
-    /// The `+i0` prescription polynomials, in order.
-    pub prescriptions: Vec<ExactPolynomial>,
-}
-
-impl CellTable {
-    /// Build the table of a parsed system.
-    pub fn new(system: &ParsedSystem) -> Result<CellTable> {
-        Ok(CellTable {
-            radicands: system
-                .roots
-                .iter()
-                .map(|root| ExactPolynomial::from_atom(&root.radicand, &system.variables))
-                .collect::<Result<_>>()?,
-            prescriptions: system
-                .prescriptions
-                .iter()
-                .map(|(polynomial, _)| ExactPolynomial::from_atom(polynomial, &system.variables))
-                .collect::<Result<_>>()?,
-        })
-    }
-
-    /// The physical root sheets at a real point (all principal, see [`physical_sheets`]);
-    /// an [`Error::Kinematics`] at a branch point.
-    pub fn sheets(&self, point: &[Rational; 3]) -> Result<Vec<bool>> {
-        for (k, radicand) in self.radicands.iter().enumerate() {
-            if radicand.evaluate(point).is_zero() {
-                return Err(Error::Kinematics(format!("the point is a branch point of r{}", k + 1)));
-            }
-        }
-        Ok(vec![false; self.radicands.len()])
-    }
-
-    /// The signs of the prescription polynomials at the point.
-    pub fn cell(&self, point: &[Rational; 3]) -> Vec<i8> {
-        self.prescriptions
-            .iter()
-            .map(|p| crate::cache::sign(&p.evaluate(point)))
-            .collect()
-    }
 }
 
 /// Numerical values of the matrices of a system at one point.

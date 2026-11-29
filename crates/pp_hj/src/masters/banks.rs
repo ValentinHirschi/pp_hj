@@ -19,18 +19,26 @@
 //! per system and mass ([`calibrate`]; `safety` = 10 by default), raised where a
 //! coefficient's own precision mark implies a larger uncertainty, rounded up to a power of
 //! two `2^E`. Values are rounded to the binary grid `2^(E - guard_bits)` (24 guard bits by
-//! default), so tiny entries that are numerical zeros (some two-loop coefficients of about
-//! `1e-165` with 16-25 digit marks) become exact zeros; the stored error is
-//! `2^E (1 + 2^-guard_bits)`, which covers the rounding. Exact numbers of the files (the
-//! many exact zeros) stay exact with error zero. A record's verified digits are the
-//! largest `d` (capped) with `error <= 10^-d max(1, |value|)` for all its coefficients,
-//! checked exactly. Precision marks are never used as verified digits.
+//! default); the stored error is `2^E (1 + 2^-guard_bits)`, which covers the rounding.
+//! Exact numbers of the files (the many exact zeros) stay exact with error zero.
+//!
+//! A value smaller than half a grid step is stored as zero with its non-zero error. In the
+//! two-loop banks that happens to about 100 coefficients per record, relative to their
+//! master's largest coefficient of about `1e-250` (most of them), `1e-165`, or `1e-50` to
+//! `1e-30` (about one in ten), often with precision marks of 90-100 digits. Such a zero
+//! states `|value| <= error`, like every other stored value; it does not claim that the
+//! value vanishes or is noise. (The one-loop banks have none.)
+//!
+//! A record's verified digits are the largest `d` (capped) with
+//! `error <= 10^-d max(1, |value|)` for all its coefficients, checked exactly. Precision
+//! marks are never used as verified digits.
 //!
 //! Transports between neighbouring grid points (`pp_hj_qcd_systems transport`) measure
 //! the local consistency of the grid, which is much better than this bound away from the
-//! corner `sqrt(s) = 129 GeV` (about 60 digits at 1 TeV, about 31 at the corner): they
-//! cannot see errors that the plugin's filling propagated consistently, so the solver's
-//! estimates stay the basis of the claim.
+//! corner `sqrt(s) = 129 GeV`: 32-60 digits (one loop), 31-36 (two loops, top) and 86-87
+//! (two loops, bottom) at 0.6-3 TeV, about 31-33 (one loop) and 61 (two loops, bottom) at
+//! the corner, from single neighbour pairs. They cannot see errors that the plugin's
+//! filling propagated consistently, so the solver's estimates stay the basis of the claim.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -42,7 +50,8 @@ use symbolica::domains::integer::Integer;
 use symbolica::domains::rational::Rational;
 
 use super::grid::{self, GridRecord};
-use super::systems::{CellTable, ParsedSystem, System};
+use super::singular::SingularSet;
+use super::systems::System;
 use crate::cache::grid::{GridReal, Mark};
 use crate::cache::v2::{self, Layout, Record};
 use crate::{Error, Result};
@@ -110,6 +119,58 @@ impl Mass {
 /// `mH^2 = 15625 GeV^2` of the grid.
 pub fn grid_mh2() -> Rational {
     Rational::from(15625)
+}
+
+/// The subdirectory of `$PP_HJ_CACHE_DIR` that holds the QCD banks. The electroweak
+/// loaders read only the `*.pphj` files of `$PP_HJ_CACHE_DIR` itself, so the QCD banks
+/// (schema version 2) live apart from them.
+pub const BANK_SUBDIRECTORY: &str = "qcd";
+
+/// The directories searched for QCD banks, in order: `$PP_HJ_CACHE_DIR/qcd` if the
+/// variable is set and not empty (where the release assets are installed), then
+/// `data/cache/qcd` of the source tree this crate was built from (the shipped test
+/// subset), if it exists.
+pub fn default_bank_dirs() -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if let Some(directory) = std::env::var_os(crate::cache::BANK_DIR_VARIABLE).filter(|v| !v.is_empty()) {
+        out.push(PathBuf::from(directory).join(BANK_SUBDIRECTORY));
+    }
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/cache").join(BANK_SUBDIRECTORY);
+    if shipped.is_dir() {
+        out.push(shipped);
+    }
+    out
+}
+
+/// The bank files of `system` and `mass` in the first of `directories` that has any:
+/// `<system>-<mass>.pphj`, or the parts `<system>-<mass>-<a, b, ...>.pphj` of a split bank.
+pub fn bank_files(directories: &[PathBuf], system: System, mass: Mass) -> Vec<PathBuf> {
+    let stem = format!("{}-{}", system.name(), mass.name());
+    for directory in directories {
+        let whole = directory.join(format!("{stem}.{}", crate::cache::FILE_EXTENSION));
+        if whole.is_file() {
+            return vec![whole];
+        }
+        let mut parts: Vec<PathBuf> = std::fs::read_dir(directory)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.is_file()
+                    && p.extension().is_some_and(|x| x == crate::cache::FILE_EXTENSION)
+                    && p.file_stem().and_then(|n| n.to_str()).is_some_and(|n| {
+                        n.strip_prefix(&stem)
+                            .and_then(|rest| rest.strip_prefix('-'))
+                            .is_some_and(|part| part.len() == 1 && part.chars().all(|c| c.is_ascii_lowercase()))
+                    })
+            })
+            .collect();
+        if !parts.is_empty() {
+            parts.sort();
+            return parts;
+        }
+    }
+    Vec::new()
 }
 
 /// The accuracy assigned to the values of one system and mass.
@@ -244,7 +305,7 @@ fn ceil_log2(value: f64) -> i64 {
 pub fn convert_record(
     system: System,
     mass: Mass,
-    cells: &CellTable,
+    cells: &SingularSet,
     record: &GridRecord,
     model: &ErrorModel,
     provenance: &str,
@@ -265,8 +326,8 @@ pub fn convert_record(
             super::systems::ORDERS
         )));
     }
-    let root_sheets = cells.sheets(&point)?;
-    let cell = cells.cell(&point);
+    let root_sheets = cells.physical_sheets(&point)?;
+    let cell = cells.signs(&point);
     let guard = i64::from(model.guard_bits);
     let orders = super::systems::ORDERS;
     let mut coefficients = vec![Vec::with_capacity(masters); orders];
@@ -475,8 +536,7 @@ pub fn convert_files(
     threads: usize,
 ) -> Result<ConversionReport> {
     let clock = std::time::Instant::now();
-    let parsed = ParsedSystem::load(system, &format!("pp_hj_qcd_banks_{}", system.name().replace('-', "_")))?;
-    let cells = CellTable::new(&parsed)?;
+    let cells = SingularSet::of(system)?;
     let layout = Layout::qcd(system)?;
     let text = provenance(system, mass, model);
     let mut writer = v2::Writer::create(output, &layout)?;
@@ -490,7 +550,7 @@ pub fn convert_files(
                 .map(|file| -> Result<(Vec<u8>, v2::Head, u32, usize)> {
                     let record = grid::parse_record(&std::fs::read(&file.path)?)
                         .map_err(|e| Error::InvalidInput(format!("{}: {e}", file.path.display())))?;
-                    let converted = convert_record(system, mass, &cells, &record, model, &text)
+                    let converted = convert_record(system, mass, cells, &record, model, &text)
                         .map_err(|e| Error::InvalidInput(format!("{}: {e}", file.path.display())))?;
                     let zeros = converted
                         .coefficients
@@ -620,7 +680,6 @@ pub fn check_lossless(record: &Record, source: &GridRecord, model: &ErrorModel, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::masters::test_support::symbolic;
     use crate::cache::grid::{Decimal, GridValue};
     use crate::masters::systems::ORDERS;
 
@@ -638,7 +697,7 @@ mod tests {
 
     /// A one-loop record at a physical top-mass point: master 1 is (1, 0, 0.82..., ...),
     /// masters 2.. have exact zeros at eps^0, values of size up to 50 above, and master 14
-    /// a numerical zero of 1e-165 at eps^3.
+    /// a value of -3.3e-165 at eps^3 that lies below the rounding grid (stored as zero with its error).
     fn sample() -> GridRecord {
         let mut values = Vec::new();
         for i in 0..14 {
@@ -672,28 +731,27 @@ mod tests {
         }
     }
 
-    fn setup() -> (CellTable, ErrorModel) {
-        let parsed = ParsedSystem::load(System::OneLoop, "pp_hj_test_banks").unwrap();
+    fn setup() -> (&'static SingularSet, ErrorModel) {
         let model = ErrorModel {
             relative: 1e-23,
             guard_bits: 24,
             digits_cap: 30,
         };
-        (CellTable::new(&parsed).unwrap(), model)
+        (SingularSet::of(System::OneLoop).unwrap(), model)
     }
 
     #[test]
     fn conversion_rounds_below_the_error_and_keeps_exact_zeros() {
-        symbolic(|| {
         let (cells, model) = setup();
         let source = sample();
         let text = provenance(System::OneLoop, Mass::Top, &model);
-        let record = convert_record(System::OneLoop, Mass::Top, &cells, &source, &model, &text).unwrap();
+        let record = convert_record(System::OneLoop, Mass::Top, cells, &source, &model, &text).unwrap();
         crate::cache::v2::validate_accuracy(&record).unwrap();
         // Largest coefficient of size ~50, rho = 1e-23: about 21 digits for the small ones.
         assert!((19..=22).contains(&record.verified_digits), "{}", record.verified_digits);
         assert_eq!(record.root_sheets, vec![false; 11]);
-        assert_eq!(record.cell.len(), 35);
+        assert_eq!(record.cell, cells.signs(&record.point));
+        assert_eq!(record.cell.len(), cells.len());
         // Exact zeros stay exact with error zero; the numerical zero is rounded to zero but
         // keeps its error.
         assert_eq!(record.coefficients[0][1].re.to_f64(), 0.0);
@@ -716,22 +774,19 @@ mod tests {
         // It encodes, and a bottom-mass conversion of a top record is refused.
         let layout = Layout::qcd(System::OneLoop).unwrap();
         v2::encode(&layout, &record).unwrap();
-        assert!(convert_record(System::OneLoop, Mass::Bottom, &cells, &source, &model, &text).is_err());
-            });
+        assert!(convert_record(System::OneLoop, Mass::Bottom, cells, &source, &model, &text).is_err());
     }
 
     #[test]
     fn precision_marks_raise_but_never_set_the_error() {
-        symbolic(|| {
         let (cells, model) = setup();
         let mut source = sample();
         // A large value with only 20 digits of precision: its error must cover 10^-20 |v|.
         source.values[4][2].re = decimal("4", 1, 20.0);
         let text = provenance(System::OneLoop, Mass::Top, &model);
-        let record = convert_record(System::OneLoop, Mass::Top, &cells, &source, &model, &text).unwrap();
+        let record = convert_record(System::OneLoop, Mass::Top, cells, &source, &model, &text).unwrap();
         assert!(record.errors[2][4].to_f64() >= 40.0 * 1e-20);
         assert!(record.verified_digits <= 19);
-            });
     }
 
     #[test]

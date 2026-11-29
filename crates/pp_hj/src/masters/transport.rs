@@ -12,9 +12,16 @@
 //! 4. `transport`: the series continuation from `lambda = 0` to `lambda = 1`, with the root
 //!    sheets tracked from their seeds.
 //!
-//! Steps 1-3 depend on the segment, so every transport pays for all four. This module is
-//! the measurement harness of the feasibility spike (design critic P1-4) and the reference
-//! route against which a faster kernel can be checked; it is not yet wired into an engine.
+//! Steps 1-3 depend on the segment, so every transport pays for all four. Before step 1,
+//! the segment is checked exactly against the system's singular set
+//! ([`super::singular::SingularSet::check_segment`], milliseconds): a segment that meets a
+//! denominator or branch locus of the matrices is refused at once instead of after minutes
+//! of exact work. [`GeneralRoute::transport_path`] runs a path of several segments (the
+//! plans of [`super::singular::select_source`]).
+//!
+//! This module is the measurement harness of the feasibility spike (design critic P1-4)
+//! and the reference route against which a faster kernel can be checked; it is not yet
+//! wired into an engine.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -28,6 +35,7 @@ use symbolica_amflow::diffexp::EpsilonBoundary;
 use symbolica_amflow::kinematics::KinematicPath;
 use symbolica_amflow::{ComplexFloat, FlowDiagnostics, FlowOptions, Precision, RunContext};
 
+use super::singular::SingularSet;
 use super::systems::{ParsedSystem, System};
 use crate::{Error, Result};
 
@@ -138,8 +146,25 @@ impl GeneralRoute {
             .collect()
     }
 
+    /// Check a segment before any exact work: the mass ratio of a fixed route, and the
+    /// singular set of the system ([`SingularSet::check_segment`]: no factor of a
+    /// denominator or radicand may vanish at either end or on the segment).
+    pub fn check_segment(&self, source: &[Rational; 3], destination: &[Rational; 3]) -> Result<()> {
+        if let Some(pp4) = &self.fixed_pp4
+            && (source[0] != *pp4 || destination[0] != *pp4)
+        {
+            return Err(Error::InvalidInput(format!(
+                "this route is fixed at pp4 = {pp4}; the segment changes it"
+            )));
+        }
+        SingularSet::of(self.parsed.system)?
+            .check_segment(source, destination)
+            .map_err(Error::from)
+    }
+
     /// Steps 1-3 for one segment: pullback, preparation and compilation at
-    /// `digits + guard_digits` decimal digits. `progress` is told when each stage ends.
+    /// `digits + guard_digits` decimal digits, after [`GeneralRoute::check_segment`].
+    /// `progress` is told when each stage ends.
     pub fn compile_segment(
         &self,
         source: &[Rational; 3],
@@ -148,17 +173,8 @@ impl GeneralRoute {
         context: &RunContext,
         progress: &dyn Fn(&str, f64),
     ) -> Result<(CompiledAlgebraicSystem, StageSeconds)> {
+        self.check_segment(source, destination)?;
         crate::symbolic_guard::enter("preparing a QCD transport")?;
-        if let Some(pp4) = &self.fixed_pp4
-            && (source[0] != *pp4 || destination[0] != *pp4)
-        {
-            return Err(Error::InvalidInput(format!(
-                "this route is fixed at pp4 = {pp4}; the segment changes it"
-            )));
-        }
-        // Both ends must be regular for the registered roots.
-        super::systems::physical_sheets(&self.parsed, source)?;
-        super::systems::physical_sheets(&self.parsed, destination)?;
         let precision = Precision::decimal(flow.digits + flow.guard_digits)?;
         let path = KinematicPath::straight_line(
             self.parameter,
@@ -264,6 +280,44 @@ impl GeneralRoute {
     ) -> Result<Transported> {
         let (compiled, seconds) = self.compile_segment(source, destination, flow, context, &|_, _| {})?;
         self.transport_compiled(&compiled, values, flow, context, seconds)
+    }
+
+    /// Transport `values` from `source` along the straight segments through `path`
+    /// (waypoints, then the destination), one [`GeneralRoute::transport`] per segment. The
+    /// whole path is checked before the first segment is prepared. The stage timings are
+    /// summed; the diagnostics are those of the last segment.
+    pub fn transport_path(
+        &self,
+        source: &[Rational; 3],
+        values: &[Vec<ComplexFloat>],
+        path: &[[Rational; 3]],
+        flow: &FlowOptions,
+        context: &RunContext,
+    ) -> Result<Transported> {
+        let Some(last) = path.last() else {
+            return Err(Error::InvalidInput("an empty transport path".into()));
+        };
+        let mut points = vec![source.clone()];
+        points.extend(path.iter().cloned());
+        for pair in points.windows(2) {
+            self.check_segment(&pair[0], &pair[1])?;
+        }
+        let mut current = values.to_vec();
+        let mut seconds = StageSeconds::default();
+        let mut result = None;
+        for pair in points.windows(2) {
+            let step = self.transport(&pair[0], &current, &pair[1], flow, context)?;
+            seconds.pullback += step.seconds.pullback;
+            seconds.prepare += step.seconds.prepare;
+            seconds.compile += step.seconds.compile;
+            seconds.transport += step.seconds.transport;
+            current = step.values.clone();
+            result = Some(step);
+        }
+        let mut result = result.expect("at least one segment");
+        debug_assert!(points.last() == Some(last));
+        result.seconds = seconds;
+        Ok(result)
     }
 }
 
