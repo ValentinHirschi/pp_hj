@@ -6,9 +6,10 @@
 //! cargo run --release --example qcd_eval_profile -- [<grid record dir>]
 //! ```
 //!
-//! The optional directory holds converted boundary-grid records
-//! (`grid_{1L,2L}_{top,bottom}_<sqrt s>_<m>.json`, as written by `pp_hj_qcd_data
-//! integrals`); without it the shipped validation point is used.
+//! The shipped validation point and the shipped grid points above 1 TeV
+//! (`tests/qcd_data/grid_<sqrt s>_<m>_*`) are always used; the optional directory holds
+//! more converted boundary-grid records (`grid_{1L,2L}_{top,bottom}_<sqrt s>_<m>.json`).
+//! Digits are `nan` where an arithmetic gives non-finite values.
 
 use std::io::Read;
 use std::time::Instant;
@@ -18,7 +19,7 @@ use pp_hj::qcd_amplitude::data::DiffExpVectorRecord;
 use pp_hj::qcd_amplitude::form_factors::{QcdFormFactorEvaluator, QcdRequest};
 use pp_hj::qcd_amplitude::labels::MassLabel;
 use pp_hj::qcd_amplitude::masters::{DiffExpVector, MasterRules, MasterValues};
-use pp_hj::qcd_amplitude::numeric::QcdReal;
+use pp_hj::qcd_amplitude::numeric::{QcdReal, nan_max};
 use pp_hj::symbolica::domains::float::{DoubleFloat, Float, RealLike};
 use pp_hj::symbolica::domains::rational::Rational;
 
@@ -86,6 +87,16 @@ fn main() {
             let amp = CompiledAmplitude::shared(set, loops).expect("compile");
             let stats = amp.statistics();
             let (rss, _) = rss_mb();
+            for (name, program) in amp.programs() {
+                let (ops, operands) = program.size();
+                eprintln!(
+                    "  {} {loops}L {name}: {ops} operations, {operands} operands, {} constants, working stack {} values, program {:.1} MB",
+                    set.name(),
+                    program.constants(),
+                    program.stack_size(),
+                    program.bytes() as f64 / 1e6
+                );
+            }
             println!(
                 "| {} | {loops} | {} | {} | {} | {} | {:.1} | {:.0} |",
                 set.name(),
@@ -118,6 +129,21 @@ fn main() {
         let he = MasterValues::he(&m, &m, &point.mt2, &point.mb2, rules.he_factors()).unwrap();
         m.extend(he);
         cases.push(Case { name: "validation (sqrt s = 1000, z = 0.30)".into(), point, masters: m, has_bottom: true });
+    }
+    for tag in ["1002_0", "1500_17", "3000_11", "30099_0", "30099_21"] {
+        let path = |k: &str| format!("{data}/grid_{tag}_{k}.json.gz");
+        let mt2 = rational("359375/12");
+        let mb2 = rational("441/25");
+        let top = load(&path("top1"));
+        let x = |i: usize| rational(&top.point[i]);
+        let point = QcdPoint { s: &x(0) * &mt2, t: &x(1) * &mt2, mh2: mh2.clone(), mt2: mt2.clone(), mb2: mb2.clone() };
+        let (t1, t2, b1, b2) = (path("top1"), path("top2"), path("bottom1"), path("bottom2"));
+        let mut m = masters_of(&rules, &[(&t1, &t2, MassLabel::Top), (&b1, &b2, MassLabel::Bottom)], 640);
+        let he = MasterValues::he(&m, &m, &point.mt2, &point.mb2, rules.he_factors()).unwrap();
+        m.extend(he);
+        let z = -(&point.t / &(&point.s - &mh2)).to_f64();
+        let rs = point.s.to_f64().sqrt();
+        cases.push(Case { name: format!("grid sqrt s = {rs:.0}, z = {z:.3}"), point, masters: m, has_bottom: true });
     }
     if let Some(dir) = &dir {
         let mt2 = rational("359375/12");
@@ -181,8 +207,8 @@ fn main() {
 
     // ---- evaluator #2: time and digits per arithmetic
     println!("\nevaluator #2: time per evaluation (s) and digits on the form factors' scale against 640 bits");
-    println!("| point | set | piece | f64 time | f64 digits | dd time | dd digits | 212 time | 212 digits | 424 digits | max cancellation digits | ladder | master error/scale |");
-    println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+    println!("| point | set | piece | f64 time | f64 digits | dd time | dd digits | 212 time | 212 digits | 424 digits | max cancellation digits | ladder | ladder time | error/scale | target met |");
+    println!("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     let settings = CounterTermSettings::default();
     for case in &cases {
         for set in AmplitudeSet::ALL {
@@ -215,9 +241,11 @@ fn main() {
                         let mut digits = f64::INFINITY;
                         for (i, series) in r.values.iter().enumerate() {
                             let ours: Vec<(f64, f64)> = series.c.iter().flatten().map(|z| (z.re.to_f64(), z.im.to_f64())).collect();
-                            let scale = ref_flat[i].iter().fold(0.0f64, |a, z| a.max(z.0.hypot(z.1)));
-                            let diff = ours.iter().zip(&ref_flat[i]).fold(0.0f64, |a, (x, y)| a.max((x.0 - y.0).hypot(x.1 - y.1)));
-                            if scale > 0.0 {
+                            let scale = ref_flat[i].iter().fold(0.0f64, |a, z| nan_max(a, z.0.hypot(z.1)));
+                            let diff = ours.iter().zip(&ref_flat[i]).fold(0.0f64, |a, (x, y)| nan_max(a, (x.0 - y.0).hypot(x.1 - y.1)));
+                            if diff.is_nan() || !diff.is_finite() {
+                                digits = f64::NAN;
+                            } else if scale > 0.0 && !digits.is_nan() {
                                 digits = digits.min(if diff == 0.0 { 99.0 } else { -(diff / scale).log10() });
                             }
                         }
@@ -228,19 +256,20 @@ fn main() {
                 let (tdd, ddd) = run!(DoubleFloat::from(0.0));
                 let (t212, d212) = run!(Float::new(212));
                 let (_, d424) = run!(Float::new(424));
+                let w = Instant::now();
                 let ladder = QcdFormFactorEvaluator
                     .evaluate(set, piece, &case.point, &case.masters, &QcdRequest::default())
                     .unwrap();
+                let ladder_time = w.elapsed().as_secs_f64();
                 let cancel = ladder
                     .cancellation_digits
                     .iter()
                     .flatten()
                     .flatten()
                     .copied()
-                    .filter(|x| x.is_finite())
-                    .fold(0.0f64, f64::max);
+                    .fold(0.0f64, nan_max);
                 println!(
-                    "| {} | {} | {} | {:.1e} | {:.1} | {:.1e} | {:.1} | {:.1e} | {:.1} | {:.1} | {:.1} | {:?} | {:.0e} |",
+                    "| {} | {} | {} | {:.1e} | {:.1} | {:.1e} | {:.1} | {:.1e} | {:.1} | {:.1} | {:.1} | {:?} | {:.1e} | {:.0e} | {} |",
                     case.name,
                     set.name(),
                     piece.plugin_name(),
@@ -253,7 +282,9 @@ fn main() {
                     d424,
                     cancel,
                     ladder.arithmetic,
-                    ladder.relative_error()
+                    ladder_time,
+                    ladder.relative_error(),
+                    ladder.target_met
                 );
             }
         }

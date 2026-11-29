@@ -12,15 +12,16 @@
 //!
 //! The pieces `ytqcd`, `ytmt` (two loops) and `top` (one loop) are taken from the
 //! top-only file; the bottom pieces `ybqcd`, `ybmb`, `bottom` are the same expressions
-//! with the loop mass `mt -> mb` (checked numerically against the top-bottom file); the
-//! two-mass pieces `ytmb`, `ybmt` come from the top-bottom file.
+//! with the loop mass `mt -> mb` (checked against the top-bottom file at a rational point
+//! in MPFR at [`CHECK_BITS`] bits, to [`CHECK_TOLERANCE`]); the two-mass pieces `ytmb`,
+//! `ybmt` come from the top-bottom file.
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
 use pp_hj::qcd_amplitude::data::{AMPLITUDE_SCHEMA, AmplitudeRecord, AmplitudeTermRecord, KernelRecord};
 use symbolica::atom::{Atom, AtomCore, AtomView};
-use symbolica::domains::float::Complex;
+use symbolica::domains::float::{Complex, Float, Real, RealLike};
 use symbolica::domains::rational::Rational;
 
 use crate::masters::parse_atom;
@@ -526,6 +527,72 @@ fn test_values(params: &[String], roots: &HashMap<String, String>, swap_masses: 
         .collect()
 }
 
+/// Precision of the identity checks between the amplitude files (bits).
+pub const CHECK_BITS: u32 = 256;
+/// Largest relative difference the identity checks accept (in exact arithmetic the
+/// compared expressions are equal).
+pub const CHECK_TOLERANCE: f64 = 1e-50;
+
+/// The values of the parameters of the identity checks at a rational point, in MPFR at
+/// [`CHECK_BITS`] (`swap_masses`: `mt` and `mb` exchanged); roots of the radicands are
+/// principal roots of their values at that precision.
+fn test_values_mp(params: &[String], roots: &HashMap<String, String>, swap_masses: bool) -> Result<Vec<Complex<Float>>, String> {
+    let s = Rational::from(713 * 713);
+    let t = Rational::new(-2_510_003, 10);
+    let pp4 = Rational::from(15625);
+    let u = &(&pp4 - &s) - &t;
+    let (mut mt, mut mb) = (Rational::new(3461, 20), Rational::new(21, 5));
+    if swap_masses {
+        std::mem::swap(&mut mt, &mut mb);
+    }
+    let f = |x: &Rational| x.to_multi_prec_float(CHECK_BITS);
+    let zero = f(&Rational::zero());
+    let base_names = ["s", "t", "u", "pp4", "mt", "mb"];
+    let base_values = [f(&s), f(&t), f(&u), f(&pp4), f(&mt), f(&mb)];
+    let base = |name: &str| -> Option<Float> {
+        if let Some(k) = base_names.iter().position(|n| *n == name) {
+            return Some(base_values[k].clone());
+        }
+        match name {
+            "lnmt2" => Some(f(&(&mt * &mt)).log()),
+            "lnmb2" => Some(f(&(&mb * &mb)).log()),
+            _ => None,
+        }
+    };
+    let base_atoms: Vec<Atom> = base_names.iter().map(|n| parse_atom(n)).collect::<Result<_, _>>()?;
+    let base_params: Vec<Complex<Float>> = base_values.iter().map(|v| Complex::new(v.clone(), zero.clone())).collect();
+    params
+        .iter()
+        .map(|p| {
+            if let Some(v) = base(p) {
+                return Ok(Complex::new(v, zero.clone()));
+            }
+            let radicand = roots.get(p).ok_or_else(|| format!("unknown parameter {p}"))?;
+            let value = evaluate_all_mp(&[parse_atom(radicand)?], &base_atoms, &base_params)?.remove(0).re;
+            Ok(if value >= zero { Complex::new(value.sqrt(), zero.clone()) } else { Complex::new(zero.clone(), (-value).sqrt()) })
+        })
+        .collect()
+}
+
+fn evaluate_all_mp(coefficients: &[Atom], params: &[Atom], values: &[Complex<Float>]) -> Result<Vec<Complex<Float>>, String> {
+    let evaluator = Atom::evaluator_multiple(coefficients, params)
+        .horner_iterations(1)
+        .build()
+        .map_err(|e| format!("{e:?}"))?;
+    let mut ev = evaluator.map_coeff_with_prec(
+        &|c| Complex::new(c.re.to_multi_prec_float(CHECK_BITS), c.im.to_multi_prec_float(CHECK_BITS)),
+        CHECK_BITS,
+    );
+    let zero = Rational::zero().to_multi_prec_float(CHECK_BITS);
+    let mut out = vec![Complex::new(zero.clone(), zero); coefficients.len()];
+    ev.evaluate(values, &mut out);
+    Ok(out)
+}
+
+fn abs_mp(c: &Complex<Float>) -> f64 {
+    c.re.to_f64().hypot(c.im.to_f64())
+}
+
 fn evaluate_all(coefficients: &[Atom], params: &[String], values: &[Complex<f64>]) -> Result<Vec<Complex<f64>>, String> {
     let param_atoms: Vec<Atom> = params.iter().map(|p| parse_atom(p)).collect::<Result<_, _>>()?;
     let evaluator = Atom::evaluator_multiple(coefficients, &param_atoms)
@@ -642,31 +709,35 @@ pub fn generate(dir: &Path, set: &str, loops: u8) -> Result<AmplitudeRecord, Str
             swapped_atoms.push(if *bottom { a.clone() } else { Atom::num(0) });
             atoms.push(b.clone());
         }
-        let plain = test_values(&params, &root_map, false)?;
-        let values = evaluate_all(&atoms, &params, &plain)?;
+        // in MPFR at a rational point (CHECK_BITS)
+        let param_atoms: Vec<Atom> = params.iter().map(|p| parse_atom(p)).collect::<Result<_, _>>()?;
+        let plain = test_values_mp(&params, &root_map, false)?;
+        let values = evaluate_all_mp(&atoms, &param_atoms, &plain)?;
         // top coefficients with mt -> mb: evaluate the top expressions with swapped masses
-        let swapped = test_values(&params, &swapped_root_map(&root_map), true)?;
-        let values_swapped = evaluate_all(&swapped_atoms, &params, &swapped)?;
+        let swapped = test_values_mp(&params, &swapped_root_map(&root_map), true)?;
+        let values_swapped = evaluate_all_mp(&swapped_atoms, &param_atoms, &swapped)?;
         let mut worst_top = 0.0f64;
         let mut worst_bottom = 0.0f64;
         for (k, (name, _, _, bottom)) in compare.iter().enumerate() {
-            let reference = values[2 * k + 1];
-            let ours = if *bottom { values_swapped[k] } else { values[2 * k] };
-            let scale = abs(reference).max(abs(ours));
+            let reference = &values[2 * k + 1];
+            let ours = if *bottom { &values_swapped[k] } else { &values[2 * k] };
+            let scale = abs_mp(reference).max(abs_mp(ours));
             if scale == 0.0 {
                 continue;
             }
-            let rel = abs(ours - reference) / scale;
+            let rel = abs_mp(&(ours.clone() - reference.clone())) / scale;
             if *bottom {
                 worst_bottom = worst_bottom.max(rel);
             } else {
                 worst_top = worst_top.max(rel);
             }
-            if rel > 1e-6 {
+            if !(rel <= CHECK_TOLERANCE) {
                 checks.push(format!("ff{ff}: {name}: relative difference {rel:.3e}"));
             }
         }
-        eprintln!("ff{ff}: top vs top-bottom worst {worst_top:.2e}; bottom = top(mt->mb) worst {worst_bottom:.2e}");
+        eprintln!(
+            "ff{ff}: top vs top-bottom worst {worst_top:.2e}; bottom = top(mt->mb) worst {worst_bottom:.2e} ({CHECK_BITS}-bit MPFR, rational point)"
+        );
 
         for (key, coefficient) in selected {
             let kernel = match kernels.iter().position(|k| *k == key.kernel) {

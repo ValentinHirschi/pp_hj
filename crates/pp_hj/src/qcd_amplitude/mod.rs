@@ -3,14 +3,22 @@
 //!
 //! * [`labels`]: master labels `MS(family, mass, index, permutation, k)`;
 //! * [`data`]: the generated data files (rule maps, phases, amplitude coefficients);
-//! * [`numeric`]: the arithmetics (binary64, double-double, MPFR);
+//! * [`numeric`]: the arithmetics (binary64, double-double, MPFR) and the compiled
+//!   programs shared by all threads and arithmetics;
 //! * [`masters`]: evaluator #1, DiffExp basis vectors to `MS` values;
 //! * [`coefficients`]: evaluator #2, compiled amplitude coefficients and the Laurent and
 //!   logarithm assembly;
 //! * [`evaluator_cache`]: the on-disk cache of the compiled coefficients;
 //! * [`series`]: series in `eps` with logarithmic coefficients, scale kernels;
 //! * [`form_factors`]: the interface, [`form_factors::QcdFormFactors`] with error
-//!   estimates from a precision ladder.
+//!   estimates from a precision ladder and whether they meet the requested target.
+//!
+//! The coefficients are evaluated at the point in units of `mH^2` (in GeV the two-loop
+//! `g g > H g` coefficients leave the exponent range of binary64 and double-double at high
+//! energies). The two-mass (He) masters are those of the dimensionful integrals with the
+//! masses in GeV, as the amplitude files require; the old code normalises them otherwise
+//! since commit `c5a0a74` (2 May 2022), which makes its `ytmb` and `ybmt` of the quark
+//! channels depend on the unit of mass (see [`masters`]).
 //!
 //! # Use
 //!
@@ -43,6 +51,8 @@
 //! let ff = QcdFormFactorEvaluator.evaluate(AmplitudeSet::Qqhg2, QcdPiece::TopQcd, &point, &masters, &request)?;
 //! // eps^0 at mu_R = mH (L = 0): FF_1, FF_2 per unit Yukawa, without the plugin's fudge factor
 //! let (values, errors) = ff.at(0, 0.0).unwrap();
+//! // false when the ladder ended at request.max_bits short of request.target
+//! assert!(ff.target_met);
 //! # let _ = (values, errors);
 //! # Ok(())
 //! # }
