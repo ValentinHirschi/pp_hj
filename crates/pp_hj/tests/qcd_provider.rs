@@ -402,8 +402,10 @@ fn reduced_bank(system: System, mass: Mass, nodes: &[(u32, u32)], tag: &str) -> 
 fn one_loop_transports_reproduce_stored_neighbours_within_their_estimates() {
     symbolic(|| {
         for mass in Mass::ALL {
-            // the engine sees only the record at (999, 6) and must transport to (1002, 6)
-            // and, in the angle, to (999, 7)
+            // the engine sees only the record at (999, 6) and must transport to (1002, 6),
+            // in the angle to (999, 7), and to (1002, 15), the mirror image of (1002, 6):
+            // no record shares its cell (t <-> u lies between), so the crossed target is
+            // transported, and the vector is that of (1002, 6)
             let file = reduced_bank(System::OneLoop, mass, &[(999, 6)], mass.name());
             let engine = MasterEngine::new(
                 EngineOptions {
@@ -414,16 +416,20 @@ fn one_loop_transports_reproduce_stored_neighbours_within_their_estimates() {
                 Arc::new(pp_hj::masters::engine::GeneralRouteTransport::new()),
             );
             let full = MasterEngine::new(subset_engine(RegionPolicy::NodesOnly), Arc::new(pp_hj::masters::engine::GeneralRouteTransport::new()));
-            for (e, m) in [(1002, 6), (999, 7)] {
+            for (e, m, crossed) in [(1002, 6, false), (999, 7, false), (1002, 15, true)] {
                 let point = grid_point(mass, e, m);
                 let request = VectorRequest {
                     system: System::OneLoop,
                     mass,
                     point: point.clone(),
                 };
+                let plan = engine.plan(&request).unwrap();
+                assert_eq!((plan.crossed, plan.path.len()), (crossed, 1), "{plan:?}");
                 let transported = engine.vector(&request).unwrap();
                 assert!(transported.origin.is_transported(), "{:?}", transported.origin);
-                let stored = full.node_vector(System::OneLoop, mass, &point).unwrap();
+                assert_eq!(transported.crossed, crossed);
+                let at = if crossed { grid_point(mass, e, 21 - m) } else { point.clone() };
+                let stored = full.node_vector(System::OneLoop, mass, &at).unwrap();
                 let mut worst_ratio = 0.0f64;
                 let mut digits = f64::INFINITY;
                 for (i, (a, b)) in transported.vector.values.iter().zip(&stored.values).enumerate() {
@@ -442,8 +448,9 @@ fn one_loop_transports_reproduce_stored_neighbours_within_their_estimates() {
                     }
                 }
                 println!(
-                    "1L {} (999, 6) -> ({e}, {m}): {digits:.1} digits, worst difference / estimate {worst_ratio:.2e}, {:.2} s",
+                    "1L {} (999, 6) -> ({e}, {m}){}: {digits:.1} digits, worst difference / estimate {worst_ratio:.2e}, {:.2} s",
                     mass.name(),
+                    if crossed { " crossed" } else { "" },
                     transported.seconds.total()
                 );
                 assert!(digits > 25.0, "{digits}");

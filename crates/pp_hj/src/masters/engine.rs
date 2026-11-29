@@ -11,7 +11,9 @@
 //! 1. **Bank node.** A record at the target, exactly or within a relative
 //!    [`EngineOptions::snap`] in `s` and `t` at the same `pp4` (targets that come from
 //!    binary64 invariants), is returned as it is, with its stored error estimates and the
-//!    effect of the snap added.
+//!    effect of the snap added. A record at the crossed target `(pp4, s, u)` serves as well:
+//!    the masters there give the target's by relabelling `t <-> u`
+//!    ([`MasterVector::crossed`]).
 //! 2. **Transport.** Otherwise a source and a path are chosen ([`MasterEngine::plan`]): at
 //!    the grid's mass ratio by [`select_source`] (the nearest record of the target's cell
 //!    whose straight segment avoids the singular set, else a two-segment path through a
@@ -19,10 +21,13 @@
 //!    physical point at the grid mass, along one straight segment in all three coordinates
 //!    `(pp4, s, t)`, else through that physical point at the grid mass and then along the
 //!    ray `x -> x m^2/m'^2` (the change of the mass alone). Every segment passes the exact
-//!    test of [`SingularSet::check_segment`] before any numerical work. The vector is then
-//!    transported by a [`MasterTransport`]: RustFlow's general route
-//!    ([`GeneralRouteTransport`]) until a faster kernel implements the same trait. If the
-//!    bank of the requested grid mass offers no path, the other grid mass's bank is tried.
+//!    test of [`SingularSet::check_segment`] before any numerical work. The target and the
+//!    crossed target are both planned and the plan with fewer segments, then the shorter
+//!    distance, is taken (the target's own on a tie): the grid holds both orientations of
+//!    every point, a subset or a reduced bank need not. The vector is then transported by
+//!    a [`MasterTransport`]: RustFlow's general route ([`GeneralRouteTransport`]) until a
+//!    faster kernel implements the same trait. If the bank of the requested grid mass
+//!    offers no path, the other grid mass's bank is tried.
 //!
 //! Where no record shares the target's cell (only outside the grid's range, see
 //! [`super::singular`]), the error names the loci that separate the target from the
@@ -313,8 +318,9 @@ pub struct MasterVector {
     /// The vector (point `(s, t, pp4)`, values `eps^0..eps^5`, absolute error estimates).
     pub vector: DiffExpVector<Float>,
     /// Whether the vector is that of the crossed point `(pp4, s, u)` of the request (a node
-    /// stored only in that orientation): its masters serve the request after the exchange
-    /// of `t` and `u` ([`crate::qcd_amplitude::masters::MasterValues::swap_tu`]).
+    /// stored only in that orientation, or a transport to the crossed target when that was
+    /// the better plan): its masters serve the request after the exchange of `t` and `u`
+    /// ([`crate::qcd_amplitude::masters::MasterValues::swap_tu`]).
     pub crossed: bool,
     /// Where it came from.
     pub origin: VectorOrigin,
@@ -766,6 +772,9 @@ pub struct PlanReport {
     pub distance: f64,
     /// Whether the target is a node (then no path).
     pub node: bool,
+    /// Whether the node or the path serves the crossed target `(pp4, s, u)` (then `path`
+    /// ends there).
+    pub crossed: bool,
 }
 
 fn text_point(p: &[Rational; 3]) -> [String; 3] {
@@ -1329,7 +1338,7 @@ impl MasterEngine {
     pub fn plan(&self, request: &VectorRequest) -> Result<PlanReport> {
         self.check_target(request)?;
         let crossed_request = request.crossed();
-        for candidate in [request, &crossed_request] {
+        for (candidate, crossed) in [(request, false), (&crossed_request, true)] {
             if let Some((index, vector, _)) = self.find_stored(candidate) {
                 let start = [vector.point[2].clone(), vector.point[0].clone(), vector.point[1].clone()];
                 return Ok(PlanReport {
@@ -1340,14 +1349,16 @@ impl MasterEngine {
                     path: Vec::new(),
                     distance: 0.0,
                     node: true,
+                    crossed,
                 });
             }
         }
         let (banks, _) = self.banks_or_stored_error(request)?;
-        let node = self
-            .find_node(&banks, &request.point)
-            .or_else(|| self.find_node(&banks, &crossed_request.point));
-        if let Some((part, index, _)) = node {
+        let node = match self.find_node(&banks, &request.point) {
+            Some(found) => Some((found, false)),
+            None => self.find_node(&banks, &crossed_request.point).map(|found| (found, true)),
+        };
+        if let Some(((part, index, _), crossed)) = node {
             let point = &banks[part].file.index[index].head.point;
             let start = [point[0].clone(), point[1].clone(), point[2].clone()];
             return Ok(PlanReport {
@@ -1358,9 +1369,10 @@ impl MasterEngine {
                 path: Vec::new(),
                 distance: 0.0,
                 node: true,
+                crossed,
             });
         }
-        let (plan, mass, banks) = self.plan_with_fallback(request, banks)?;
+        let (plan, mass, banks, crossed) = self.plan_either(request, banks)?;
         Ok(PlanReport {
             bank: banks[plan.part].name.clone(),
             mass,
@@ -1369,7 +1381,43 @@ impl MasterEngine {
             path: plan.plan.path.iter().map(text_point).collect(),
             distance: plan.plan.distance,
             node: false,
+            crossed,
         })
+    }
+
+    /// The plan for the request's target or for the crossed target `(pp4, s, u)`, whose
+    /// masters give the target's by relabelling `t <-> u`: the one with fewer segments, then
+    /// the shorter distance, the target's own on a tie (module documentation). The error
+    /// is the target's own when neither can be reached. `true` with a plan for the crossed
+    /// target.
+    fn plan_either(
+        &self,
+        request: &VectorRequest,
+        banks: Arc<Vec<Arc<IndexedBank>>>,
+    ) -> Result<(Plan, Mass, Arc<Vec<Arc<IndexedBank>>>, bool)> {
+        let direct = self.plan_with_fallback(request, banks.clone());
+        let crossed_request = request.crossed();
+        // the crossed target is physical with the target; it is planned only off the
+        // singular set (which need not be symmetric under t <-> u)
+        let off_set = SingularSet::of(request.system).is_ok_and(|set| set.vanishing(&crossed_request.point).is_empty());
+        if !off_set {
+            return direct.map(|(plan, mass, banks)| (plan, mass, banks, false));
+        }
+        let crossed = self.plan_with_fallback(&crossed_request, banks);
+        match (direct, crossed) {
+            (Ok(d), Ok(c)) => {
+                let key = |plan: &Plan| (plan.plan.path.len(), plan.plan.distance);
+                let (dk, ck) = (key(&d.0), key(&c.0));
+                if ck.0 < dk.0 || (ck.0 == dk.0 && ck.1 < dk.1) {
+                    Ok((c.0, c.1, c.2, true))
+                } else {
+                    Ok((d.0, d.1, d.2, false))
+                }
+            }
+            (Ok(d), Err(_)) => Ok((d.0, d.1, d.2, false)),
+            (Err(_), Ok(c)) => Ok((c.0, c.1, c.2, true)),
+            (Err(error), Err(_)) => Err(error),
+        }
     }
 
     /// The plan in the banks of the requested grid mass, else in those of the other.
@@ -1551,7 +1599,7 @@ impl MasterEngine {
             _ => {}
         }
         let clock = Instant::now();
-        let (plan, mass, banks) = self.plan_with_fallback(request, banks)?;
+        let (plan, mass, banks, crossed) = self.plan_either(request, banks)?;
         seconds.plan = clock.elapsed().as_secs_f64();
         let bank = &banks[plan.part];
         let clock = Instant::now();
@@ -1572,7 +1620,8 @@ impl MasterEngine {
         seconds.transport = outcome.seconds.clone();
         seconds.route = outcome.route_seconds;
         let segments = plan.plan.path.len();
-        let vector = transported_vector(request.point.clone(), &outcome, profile, segments);
+        let destination = if crossed { crossed_request.point.clone() } else { request.point.clone() };
+        let vector = transported_vector(destination, &outcome, profile, segments);
         {
             let mut statistics = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
             statistics.transports += 1;
@@ -1580,7 +1629,7 @@ impl MasterEngine {
         }
         Ok(MasterVector {
             vector,
-            crossed: false,
+            crossed,
             origin: VectorOrigin::Transported {
                 bank: bank.name.clone(),
                 record: plan.plan.source,

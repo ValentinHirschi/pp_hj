@@ -503,12 +503,14 @@ banks:
   mass), from which other points are far away and slow to reach. `--qcd-bank PATH` (Python
   `qcd_banks=`, Rust `CalculatorBuilder::qcd_bank`) adds banks, searched first.
 * **At a node of the grid** (exactly, or within `1e-13` relative in `s` and `t` for
-  binary64 inputs) the masters are read from the bank: a two-loop piece costs milliseconds
-  for the quark channels and 0.1-1 s for `g g > h g` (its coefficients, in double-double or
-  MPFR where they cancel).
+  binary64 inputs; either orientation `t <-> u`) the masters are read from the bank: a
+  piece costs about 2 ms (one loop) to 0.15 s (two loops) for the quark channels and up to
+  0.6 s for `g g > h g` (`ytqcd`: its coefficients in double-double, MPFR where they
+  cancel); every piece of every subprocess at a point, about 5 s of one core.
 * **Elsewhere** the masters are transported from the nearest record of the target's cell
-  of the differential equations' singular set whose straight segment avoids every singular
-  locus (exact test), else along two segments; at another mass ratio than the grid's
+  of the differential equations' singular set (or of the crossed target's, `t <-> u`) whose
+  straight segment avoids every singular locus (exact test), else along two segments; at
+  another mass ratio than the grid's
   (`MT`, `MB` off the grid) the segment also moves in `mH^2/m^2`. RustFlow's general route
   takes about 5-8 minutes of one core per two-loop transport (0.6-1 GB), one second per
   one-loop transport. A point needs at most two two-loop transports (top and bottom loop),
