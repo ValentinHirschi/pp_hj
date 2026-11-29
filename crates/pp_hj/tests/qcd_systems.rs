@@ -367,6 +367,23 @@ fn command_line_tools() {
     assert!(census.as_array().unwrap().len() >= 4, "{census}");
     let total: u64 = census.as_array().unwrap().iter().map(|c| c["records"].as_u64().unwrap()).sum();
     assert_eq!(total, 44);
+    // Just below z = 1/2 at 2002 GeV the source is an m = 10 record (z = 0.476), not the
+    // nearer m = 11 one across t = u.
+    let source: serde_json::Value = serde_json::from_str(&run(
+        env!("CARGO_BIN_EXE_pp_hj_cache"),
+        &["qcd", "source", &files[2], "--sqrt-s", "2002", "--z", "0.4999"],
+    ))
+    .unwrap();
+    let z = source["source"]["z"].as_f64().unwrap();
+    assert!((z - 667.0 / 1400.0).abs() < 1e-12, "{source}");
+    assert_eq!(source["path"].as_array().unwrap().len(), 1);
+    // On t = u there is no source.
+    let on: serde_json::Value = serde_json::from_str(&run(
+        env!("CARGO_BIN_EXE_pp_hj_cache"),
+        &["qcd", "source", &files[2], "--sqrt-s", "2002", "--z", "0.5"],
+    ))
+    .unwrap();
+    assert!(on["error"].as_str().unwrap().contains("pp4 - s - 2*t"), "{on}");
     let info: serde_json::Value =
         serde_json::from_str(&run(env!("CARGO_BIN_EXE_pp_hj_cache"), &["qcd", "info", &files[2]])).unwrap();
     assert_eq!(info[0]["layout"]["masters"], 447);

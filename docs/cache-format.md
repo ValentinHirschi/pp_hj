@@ -1000,13 +1000,22 @@ numbers of the grid (the exact zeros) stay exact with error zero.
 `pp_hj_cache qcd check-grid` compares records with their source files: every part within
 half a rounding step, every exact zero kept.
 
-| file | records | size | `rho` | verified digits |
-|---|---:|---:|---|---|
-| `qcd-1l-top.pphj` | 41,800 | 60.9 MB | 7.39e-23 | see `QCD_MANIFEST.json` |
-| `qcd-1l-bottom.pphj` | 41,800 | 72.7 MB | 3.08e-24 | |
-| `qcd-2l-top.pphj` | 41,800 | about 1.6 GB | 4.56e-25 | |
-| `qcd-2l-bottom.pphj` | 41,800 | about 1.7 GB | 1.83e-20 | |
+| file | records | size | `rho` | verified digits | cells (records per cell) |
+|---|---:|---:|---|---|---|
+| `qcd-1l-top.pphj` | 41,800 | 60.5 MB | 7.39e-23 | 19-21 | 2 (1,606 below and 40,194 above `s = 4 MT^2`) |
+| `qcd-1l-bottom.pphj` | 41,800 | 72.3 MB | 3.08e-24 | 20-21 | 1 |
+| `qcd-2l-top.pphj` | 41,800 | 1.64 GB | 4.56e-25 | 17-22 | 50 (1 to 9,362) |
+| `qcd-2l-bottom.pphj` | 41,800 | 1.72 GB | 1.83e-20 | 11-15 | 4 (9,500 or 11,400: the sides of `z = 1/2` and `z = (3 -+ sqrt 3)/6`) |
+
+The loci between the cells are listed in `pp_hj::masters::singular` (`t = u`,
+`z = (3 -+ sqrt 3)/6`, the top threshold, and for the top mass three pairs of lines of
+constant `t` and `u`); `pp_hj_cache qcd cells --scan ENERGIES,ANGLES` lists the records per
+cell and the cells of a fine scan of the physical region that hold no record (at 4000 x 400
+points: none inside the grid's range; outside it, below `sqrt(s) = 129 GeV` and slivers at
+`z < 0.005` and `z > 0.995` just above the top threshold).
 
 They are published as release assets (each under 2 GB) with `QCD_MANIFEST.json` and
-`SHA256SUMS`; `data/cache/qcd/` ships a subset around the validation point, the corner
-`sqrt(s) = 129 GeV` and a high-energy line, for the tests.
+`SHA256SUMS`, to be installed into `$PP_HJ_CACHE_DIR/qcd/`; `data/cache/qcd/` ships a
+subset around the validation point, the corner `sqrt(s) = 129 GeV`, a high-energy line and
+both sides of the two-loop loci and of the top threshold, for the tests. The licence of the
+converted data is to be confirmed by the owner; cite arXiv:2206.10490.

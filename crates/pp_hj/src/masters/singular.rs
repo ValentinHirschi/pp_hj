@@ -863,25 +863,33 @@ pub fn select_source(
             candidates.len().min(search.direct)
         )));
     }
-    // No record in the target's cell: name what separates the nearest records from it.
+    // No record in the target's cell: among the nearest records, the one whose cell
+    // differs from the target's in the fewest signs names the loci in between.
     let nearest = bank.candidates(target, None);
-    let mut separating: BTreeMap<usize, usize> = BTreeMap::new();
-    for (index, _) in nearest.iter().take(8) {
+    let mut best: Option<(usize, Vec<usize>)> = None;
+    for (index, _) in nearest.iter().take(64) {
         let other = set.signs(&bank.index[*index].head.point);
-        for (k, (a, b)) in cell.iter().zip(&other).enumerate() {
-            if a != b {
-                *separating.entry(k).or_insert(0) += 1;
-            }
+        let differing: Vec<usize> = (0..cell.len()).filter(|&k| cell[k] != other[k]).collect();
+        if best.as_ref().is_none_or(|(_, d)| differing.len() < d.len()) {
+            best = Some((*index, differing));
         }
     }
-    let loci: Vec<String> = separating.keys().map(|k| format!("{} = 0", set.factors[*k].text())).collect();
+    let Some((index, differing)) = best else {
+        return Err(Error::Cache(format!("the {} bank has no record at this mass ratio", set.system())));
+    };
+    let point = &bank.index[index].head.point;
+    let loci: Vec<String> = differing.iter().map(|k| format!("{} = 0", set.factors[*k].text())).collect();
     Err(Error::Cache(format!(
-        "no record of the {} bank lies in the cell of the target; its nearest records are on \
-         the other side of {}. Reaching the target needs a path around these loci through \
-         complex kinematics (a prescribed +i0 contour), which the general route does not \
-         provide yet",
+        "no record of the {} bank lies in the cell of the target (s, t) = ({:.6}, {:.6}) m^2; the \
+         nearby record closest in cell, at (s, t) = ({:.6}, {:.6}) m^2, is on the other side of {}. \
+         Reaching the target needs a path around these loci through complex kinematics (a \
+         prescribed +i0 contour), which the general route does not provide yet",
         set.system(),
-        if loci.is_empty() { "no locus (empty bank)".to_owned() } else { loci.join(", ") }
+        target[1].to_f64(),
+        target[2].to_f64(),
+        point[1].to_f64(),
+        point[2].to_f64(),
+        loci.join(", ")
     )))
 }
 
