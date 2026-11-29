@@ -276,8 +276,8 @@ fn points_are_refused_where_they_must_be() {
         assert!(squared(&nodes_only, Subprocess::GgHg, "|top|^2", &[(s, half)]).unwrap()[0] > 0.0);
         // nodes only: an off-node point fails at once, naming the policy
         let error = squared(&nodes_only, Subprocess::QgHq, "2Re(ytqcd top*)", &[(1.0e6, -3.0e5)]).unwrap_err();
-        assert_eq!(error.kind(), ErrorKind::Cache, "{error}");
-        assert!(error.to_string().contains("nodes"), "{error}");
+        assert_eq!(error.kind(), ErrorKind::Unsupported, "{error}");
+        assert!(error.to_string().contains("not a stored node"), "{error}");
         // the grid's range: below sqrt(s) = 129 GeV
         let grid = calculator(RegionPolicy::GridRange);
         let error = squared(&grid, Subprocess::GgHg, "2Re(ytqcd top*)", &[(128.0 * 128.0, -500.0)]).unwrap_err();

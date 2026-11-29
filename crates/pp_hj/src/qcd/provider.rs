@@ -32,9 +32,10 @@ pub struct TwoLoopInputs {
     pub yb: f64,
     /// Number of light flavours.
     pub nf: u8,
-    /// Scheme of the propagator masses.
+    /// Scheme of the mass of the quark the piece couples to (its mass counterterms; the
+    /// evaluator passes the scheme of that quark, [`super::options::QcdOptions::schemes`]).
     pub mass_scheme: Scheme,
-    /// Scheme of the Yukawa couplings.
+    /// Scheme of the Yukawa coupling of the piece.
     pub yukawa_scheme: Scheme,
     /// Whether `mt^2/mH^2` is the QCD grid's `23/12` exactly (to `1e-35`,
     /// [`crate::params::SmInputs::top_on_qcd_grid`]): the grid's top records apply as they
@@ -138,7 +139,9 @@ pub trait QcdFormFactorProvider: Send + Sync + std::fmt::Debug {
 pub fn unavailable(contribution: Contribution) -> Error {
     Error::Unsupported(format!(
         "the two-loop QCD piece {} ({contribution:?}) is not yet available in this version of \
-         pp_hj: it needs the two-loop master integrals transported from the QCD boundary grid",
+         pp_hj: it needs the two-loop master integrals transported from the QCD boundary grid \
+         (at the grid's exact nodes the QCD master banks give them: qcd::nodes::NodeProvider, \
+         --qcd-bank, qcd_banks=)",
         contribution.plugin_switch().unwrap_or("?")
     ))
 }

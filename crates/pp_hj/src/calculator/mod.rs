@@ -1242,6 +1242,52 @@ impl Calculator {
         Ok(evaluation)
     }
 
+    /// The finite remainder of a QCD piece's amplitude for a subprocess
+    /// ([`crate::qcd::ir`]): for a two-loop piece `[F2 - Ihat F1 / (8 pi^2)]_(eps^0)` with
+    /// the one-loop amplitude `F1` of the same Yukawa coupling, for the one-loop pieces and
+    /// HEFT their `eps^0` form factors; at the scale of the QCD options, in pp_hj's
+    /// normalisation or (with `plugin = true`, QCD pieces only) in the plugin's, with
+    /// bounds on the absolute errors and failures per point. The result's `order` is 0.
+    ///
+    /// # Errors
+    /// As [`Self::qcd_form_factors`].
+    pub fn qcd_finite_remainder(
+        &self,
+        contribution: Contribution,
+        subprocess: Subprocess,
+        points: &Points,
+        plugin: bool,
+    ) -> Result<QcdFormFactorEvaluation> {
+        self.warn_once(self.qcd.bottom_counted_twice([contribution]));
+        let batch = self.kinematics(points)?;
+        let results = self.qcd_evaluator()?.finite_remainder(contribution, subprocess, &batch, plugin)?;
+        let nan = Complex::new(f64::NAN, f64::NAN);
+        let mut evaluation = QcdFormFactorEvaluation {
+            contribution,
+            subprocess,
+            order: 0,
+            plugin,
+            values: Vec::with_capacity(results.len()),
+            errors: Vec::with_capacity(results.len()),
+            failures: Vec::with_capacity(results.len()),
+        };
+        for (index, result) in results.into_iter().enumerate() {
+            match result {
+                Ok((values, errors)) => {
+                    evaluation.values.push(values);
+                    evaluation.errors.push(errors);
+                    evaluation.failures.push(None);
+                }
+                Err(error) => {
+                    evaluation.values.push([nan; 4]);
+                    evaluation.errors.push([f64::INFINITY; 4]);
+                    evaluation.failures.push(Some(format!("point {index}: {error}")));
+                }
+            }
+        }
+        Ok(evaluation)
+    }
+
     fn detailed(
         &self,
         engine: &MatrixElement,

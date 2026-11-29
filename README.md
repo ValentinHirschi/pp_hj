@@ -371,8 +371,11 @@ bank` the point bank; `pp_hj help <command>` documents the rest.
 > two-loop amplitudes with exact top- and bottom-mass dependence of the MadGraph plugin
 > `linlo_pp_hj` ([arXiv:2206.10490](https://arxiv.org/abs/2206.10490)). Available today:
 > the subprocesses, the one-loop amplitudes and HEFT for every subprocess, the steering
-> and the interfaces. The two-loop pieces are not available yet: requesting them returns
-> an "unsupported: ... not yet available" error.
+> and the interfaces, and the two-loop pieces (with every output mode, the infrared
+> subtraction and the schemes) at the exact nodes of the QCD master banks (`--qcd-bank`,
+> Python `qcd_banks=`, Rust `qcd::nodes::NodeProvider`). Elsewhere the two-loop pieces need
+> the transport of the master integrals, which is not part of this version: requesting
+> them returns an "unsupported: ... not yet available" error.
 
 **Subprocesses.** `g g > h g`, `q q~ > h g`, `q~ q > h g`, `q g > h q`, `g q > h q`,
 `q~ g > h q~` and `g q~ > h q~`, with `q` any massless quark (`d u s c b`; one amplitude
@@ -384,25 +387,45 @@ MadGraph order `p1 p2 > H j`, `s = (p1+p2)^2`, `t = (p1-p4)^2`.
 
 | name | loops | status |
 |---|---|---|
-| `top` (`yt`), `bottom` (`yb`) | 1 | `eps^0` for every subprocess; `eps^1`, `eps^2` for the quark channels (for `g g > h g` they need the transported one-loop masters: not yet available) |
-| `ytqcd`, `ytmt`, `ytmb`, `ybqcd`, `ybmb`, `ybmt` | 2 | not yet available |
+| `top` (`yt`), `bottom` (`yb`) | 1 | `eps^0` for every subprocess; `eps^1`, `eps^2` for the quark channels; for `g g > h g` at the nodes of the QCD master banks (elsewhere they need the transported one-loop masters) |
+| `ytqcd`, `ytmt`, `ytmb`, `ybqcd`, `ybmb`, `ybmt` | 2 | at the nodes of the QCD master banks |
 
 Groups: `qcd1l = top + bottom`, `qcd2l` (all six two-loop pieces), `qcd2lt`, `qcd2lb`. So
 `2Re((ytqcd+ytmt) top*)` is the plugin's validation card and `2Re(qcd2l qcd1l*)` its
 two-loop output with every switch on; the plugin's coupling orders (`GGHG1LQCD^2==2`,
 `QQHG1LQCD^2==1 QQHG2LQCD^2==1`, ...) are accepted too.
 
-**Steering** (`QcdOptions`; command line `--nf`, `--qcd-mu-r`, `--mass-scheme`,
-`--yukawa-scheme`, `--qcd-output`): `nf` (default 5, or the card's `PPHJ_nf`), `mu_r`
-(default `MH`, or the card's `MU_R`; per point: the `mu_r` column of `eval`, the `mu_r`
-argument of Python's `evaluate`, `RenormalisationScale::PerPoint` in Rust), the mass and
-Yukawa schemes (`msbar` default, `on-shell`) and the output: `orders:a,b` (the plugin's
-`eps^a` of every one-loop and `eps^b` of every two-loop amplitude, renormalised and not
-IR-subtracted; default `orders:0,0`), `laurent:k` (`eps^k` of the squared terms, cross
-terms included) or `remainder` (the Catani-subtracted finite remainder). A bottom-mass
-piece (`bottom`, `ytmb`, `ybqcd`, `ybmb`, `ybmt`) with `nf = 5` counts the bottom quark
-both as a massless flavour and as a massive loop; pp_hj then records a warning (printed
-once, `Calculator::warnings`).
+**Steering** (`QcdOptions`; command line `--nf`, `--qcd-mu-r`, `--qcd-mu-m`,
+`--mass-scheme`, `--yukawa-scheme`, `--bottom-mass-scheme`, `--bottom-yukawa-scheme`,
+`--qcd-output`): `nf` (default 5, or the card's `PPHJ_nf`), `mu_r` (default `MH`, or the
+card's `MU_R`; per point: the `mu_r` column of `eval`, the `mu_r` argument of Python's
+`evaluate`, `RenormalisationScale::PerPoint` in Rust), `mu_m` (the scale of the MSbar
+masses and Yukawa couplings, default `mu_r`), the mass and Yukawa schemes (`msbar`
+default, `on-shell`; the bottom quark's may differ, e.g. the top on shell and the bottom
+MSbar) and the output:
+
+| output | what a term evaluates to |
+|---|---|
+| `orders:a,b` (default `orders:0,0`) | the plugin's output: `eps^a` of every one-loop and `eps^b` of every two-loop amplitude, renormalised and not IR-subtracted (`orders:0,0` reproduces `pphj_validation_results.txt`) |
+| `laurent:k` | `eps^k` of the squared terms, cross terms included: `[|A1|^2]_k` for `k = 0..2`, `[2Re(A2 A1*)]_k` for `k = -2..0`, `[|A2|^2]_k` for `k <= -2` (four-dimensional helicity sums) |
+| `remainder` | the Catani-subtracted finite remainder: each two-loop amplitude replaced by `F^(2) = [A2 - Ihat A1/(8 pi^2)]_(eps^0)` with the full one-loop amplitude of the same Yukawa coupling, so `2Re(A2 A1*)` gives `2Re(F^(2) A1^(0)*)`; one-loop squares as `orders:0,0`; not defined for `|A2|^2` |
+
+The remainder is that of the MSbar convention with `S_eps = (4 pi)^eps e^(-eps gammaE)` per
+loop and Catani's `I^(1)` (prefactor `e^(eps gammaE)/Gamma(1-eps)`, phase
+`(-mu^2/(s_ij + i0))^eps`); the plugin's two-loop amplitudes carry `e^(-eps gammaE)
+Gamma(1-eps)` per extra loop beyond that convention, which cancels the prefactor exactly,
+so `F^(2)` subtracts `Ihat` (the operator without its prefactor) from the plugin's
+amplitude. Details: the module documentation of `pp_hj::qcd::ir`. A bottom-mass piece
+(`bottom`, `ytmb`, `ybqcd`, `ybmb`, `ybmt`) with `nf = 5` counts the bottom quark both as
+a massless flavour and as a massive loop; pp_hj then records a warning (printed once,
+`Calculator::warnings`).
+
+**Scale variations.** `mu_r` costs nothing (the amplitudes are polynomials in
+`ln(mu_r^2/MH^2)`, also per point). A separate `mu_m` keeps the masses `m(mu_m)` and so the
+master integrals; it costs one more evaluation of the coefficients of `ytqcd` and `ybqcd`
+(their on-shell counterterms), no transport. Running masses, `m(mu)` in the propagators at
+every scale, change the masses of the master integrals: every value needs its own
+transports, like any other mass; pp_hj does not run masses.
 
 **Masses.** The defaults of pp_hj are the masses of the QCD boundary grid, `MH = 125`,
 `MT = ymt = 125 sqrt(23/12)` and `MB = ymb = 4.2` (see
@@ -424,6 +447,10 @@ of `(s12 - mH^2)/mH^2`). Next to the threshold `s12 = 4 m^2` the amplitudes vary
 ```sh
 pp_hj eval points.json --process "d g > h d" --term top2 --term "2Re(top HEFT*)"
 pp_hj --qcd-output laurent:1 eval points.json --process "u u~ > h g" --term qcd1l2
+# two loops at exact grid nodes (here the shipped subset), as the plugin or IR-subtracted
+pp_hj --qcd-bank data/cache/qcd eval nodes.json --process "d g > h d" --term "2Re((ytqcd+ytmt) top*)"
+pp_hj --qcd-bank data/cache/qcd --qcd-output remainder --nf 4 eval nodes.json --term "2Re(qcd2l qcd1l*)"
+pp_hj --qcd-bank data/cache/qcd qcd-form-factors --s 998001 --t -6.5328004e5 --contribution ytqcd --remainder
 pp_hj qcd-form-factors --process "g d > h d" --s 1e6 --t -2.9575e5 --contribution bottom --eps-order 2 --plugin
 pp_hj qcd-check        # the plugin's validation numbers next to pp_hj's
 ```
@@ -433,6 +460,8 @@ import pp_hj
 calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4))     # the defaults: grid masses
 calc.evaluate(momenta, terms=["top2", "|qcd1l|^2"], process="d g > h d", mu_r=250.0)
 calc.qcd_form_factors("bottom", momenta, process="d d~ > h g", eps_order=2, plugin=True)
+nodes = pp_hj.Calculator(qcd=pp_hj.QcdOptions(output="remainder"), qcd_banks=["data/cache/qcd"])
+nodes.evaluate(s=[998001.0], t=[-653280.04], terms=["2Re(qcd2l qcd1l*)"], process="g g > h g")
 calc.inputs()                                           # the masses and options in use
 calc = pp_hj.Calculator(pp_hj.Parameters(mt=173))       # one mass changed, the rest default
 ```
@@ -448,6 +477,19 @@ let points = calc.momenta(&rows)?;
 let values = calc.evaluate_subprocess(Subprocess::QgHq, &[NamedTerm::parse("top2")?],
     &points, AlphaS::Reference, RenormalisationScale::Reference, HelicitySelection::Summed)?;
 ```
+
+**Validation of the two-loop pieces at grid nodes** (`tests/qcd_ir.rs`). The poles of
+`ytqcd` and `ybqcd` equal Catani's operator on the one-loop amplitude (to `2e-13` of the form
+factors' scale, mostly `1e-15`) and those of the closed-loop pieces vanish, for every
+subprocess, top and bottom, `nf = 3..5`, both schemes and scales from 62.5 to 500 GeV. The
+old worker's form factors at four exact grid nodes (all pieces, `eps` orders, `nf`, scales
+and schemes; 9216 values) agree to `7e-14`, every output mode built from them to `7e-12`;
+the printed two-loop validation numbers are reproduced to `2.3e-14` (with the old worker's
+transported masters at the validation point, which is off the grid), its Laurent
+coefficients of `2Re(A2 A1*)` too; the one-loop `g g > h g` at `eps^1, eps^2` to `5e-15`. The
+scale dependence follows the renormalisation group (`alpha_s`, and the masses and Yukawa
+couplings in MSbar; the on-shell counterterms are `-C_F (4 + 3 ln(mu^2/m^2))` times the
+one-loop amplitude and times its mass derivative).
 
 **Validation so far.** The one-loop form factors reproduce the plugin's own (its final
 amplitude files with its processed master integrals at exact grid points) to `2.3e-13`

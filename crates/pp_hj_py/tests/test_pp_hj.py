@@ -484,3 +484,36 @@ def test_qcd_scale_per_point_massless_bottom_and_flavour_warning(tmp_path):
     options = pp_hj.QcdOptions.from_param_card(card)
     assert options.mu_r == 250.0 and options.nf == 4
     assert pp_hj.QcdOptions.from_param_card(card, nf=5).nf == 5
+
+
+def test_qcd_two_loop_at_grid_nodes_and_the_output_setting():
+    banks = [str(REPOSITORY / "data" / "cache" / "qcd")]
+    s = np.array([998001.0, 1005.0**2])
+    t = np.array([-653280.04, -(1005.0**2 - 15625.0) * 535.0 / 1400.0])
+    term = "2Re((ytqcd+ytmt) top*)"
+
+    def evaluate(**options):
+        calculator = pp_hj.Calculator(qcd=pp_hj.QcdOptions(**options), qcd_banks=banks)
+        return calculator.evaluate(s=s, t=t, terms=[term], process="g d > h d")[term]
+
+    orders = evaluate(output="orders")
+    remainder = evaluate(output="remainder")
+    assert np.all(np.isfinite(orders)) and np.all(np.isfinite(remainder))
+    assert np.all(np.abs(orders - remainder) > 1e-6 * np.abs(orders))
+    # [2Re(A2 A1*)]_0 = sum over the order pairs of the plugin's output
+    laurent = evaluate(output="laurent:0")
+    pairs = sum(evaluate(output=f"orders:{a},{-a}") for a in range(3))
+    assert np.allclose(laurent, pairs, rtol=1e-12, atol=0.0)
+    options = pp_hj.QcdOptions(mu_m=80.0, output="remainder")
+    assert options.mu_m == 80.0 and "mu_m=80.0" in repr(options)
+    shifted = evaluate(mu_m=80.0, output="remainder")
+    assert not np.array_equal(shifted, remainder)
+    calculator = pp_hj.Calculator(qcd=options, qcd_banks=banks)
+    assert calculator.inputs()["qcd"]["mu_m"] == 80.0
+    form_factors = calculator.qcd_form_factors("ytqcd", s=s, t=t, process="d g > h d", remainder=True, plugin=True)
+    assert form_factors["values"].shape == (2, 2) and all(f is None for f in form_factors["failures"])
+    with pytest.raises(pp_hj.UnsupportedError, match="not defined"):
+        calculator.evaluate(s=s, t=t, terms=["|ytqcd|^2"], process="d g > h d")
+    nodes_only = pp_hj.Calculator(qcd=options, qcd_banks=banks, qcd_region="nodes")
+    with pytest.raises(pp_hj.UnsupportedError, match="not a stored node"):
+        nodes_only.evaluate(s=[1.0e6], t=[-3.0e5], terms=[term], process="d g > h d")

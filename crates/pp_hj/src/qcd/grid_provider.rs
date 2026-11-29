@@ -148,7 +148,19 @@ pub struct GridProviderOptions {
     /// Evaluate `g g > H g` on the side `|t_ch| <= |u_ch|` and map back with Bose symmetry
     /// (default `true`; `false` evaluates the set at `(s, t)` always, for checks).
     pub bose_orientation: bool,
+    /// Relative distance within which a quark's mass ratio `m^2/mH^2` is taken to be the
+    /// grid's ([`DEFAULT_MASS_SNAP`]): a mass given with 17 digits, such as
+    /// `MT = 173.05466381079324`, uses the grid's records without a transport in the mass,
+    /// with the effect of the difference added to the error estimates.
+    pub mass_snap: f64,
 }
+
+/// The default [`GridProviderOptions::mass_snap`].
+pub const DEFAULT_MASS_SNAP: f64 = 1e-13;
+
+/// Factor applied to the relative offset of a snapped mass ratio, as the error estimate
+/// of using the grid's mass.
+pub const MASS_SNAP_SAFETY: f64 = 1e3;
 
 impl Default for GridProviderOptions {
     fn default() -> Self {
@@ -159,6 +171,7 @@ impl Default for GridProviderOptions {
             threads: None,
             result_entries: DEFAULT_RESULT_ENTRIES,
             bose_orientation: true,
+            mass_snap: DEFAULT_MASS_SNAP,
         }
     }
 }
@@ -173,29 +186,57 @@ struct ExactPoint {
     /// `mt^2` and `mb^2` (zero for a massless bottom).
     mt2: Rational,
     mb2: Rational,
+    /// The relative offsets of the top and bottom mass ratios snapped to the grid's
+    /// (binary64 bits; 0 when exact).
+    offsets: [u64; 2],
 }
 
 impl ExactPoint {
-    /// The point of `points[index]` with the masses of `inputs`.
-    fn new(points: &KinematicsBatch<f64>, index: usize, inputs: &TwoLoopInputs) -> Result<ExactPoint> {
+    /// The point of `points[index]` with the masses of `inputs`; a mass ratio within
+    /// `mass_snap` of the grid's is the grid's.
+    fn new(points: &KinematicsBatch<f64>, index: usize, inputs: &TwoLoopInputs, mass_snap: f64) -> Result<ExactPoint> {
         let k = points.get(index);
         let mh2 = decimal_from_f64(inputs.mh2)?;
         let t = decimal_from_f64(k.t)?;
         let u = decimal_from_f64(k.u)?;
         let s = &(&mh2 - &t) - &u;
-        let mass2 = |on_grid: bool, ratio: (i64, i64), m: f64| -> Result<Rational> {
+        let mass2 = |on_grid: bool, ratio: (i64, i64), m: f64| -> Result<(Rational, f64)> {
+            let grid = &mh2 * &Rational::from(ratio);
             if on_grid {
-                Ok(&mh2 * &Rational::from(ratio))
-            } else if m > 0.0 {
-                let m = decimal_from_f64(m)?;
-                Ok(&m * &m)
-            } else {
-                Ok(Rational::zero())
+                return Ok((grid, 0.0));
             }
+            if !(m > 0.0) {
+                return Ok((Rational::zero(), 0.0));
+            }
+            let m = decimal_from_f64(m)?;
+            let m2 = &m * &m;
+            let offset = (&(&m2 / &grid) - &Rational::from(1)).to_f64().abs();
+            if offset <= mass_snap { Ok((grid, offset)) } else { Ok((m2, 0.0)) }
         };
-        let mt2 = mass2(inputs.top_on_grid, (23, 12), inputs.mt)?;
-        let mb2 = mass2(inputs.bottom_on_grid, (441, 390625), inputs.mb)?;
-        Ok(ExactPoint { s, t, u, mh2, mt2, mb2 })
+        let (mt2, top) = mass2(inputs.top_on_grid, (23, 12), inputs.mt)?;
+        let (mb2, bottom) = mass2(inputs.bottom_on_grid, (441, 390625), inputs.mb)?;
+        Ok(ExactPoint {
+            s,
+            t,
+            u,
+            mh2,
+            mt2,
+            mb2,
+            offsets: [top.to_bits(), bottom.to_bits()],
+        })
+    }
+
+    /// The largest snapped mass offset among the masses a piece needs.
+    fn mass_offset(&self, piece: QcdPiece) -> f64 {
+        let needs = piece.needs();
+        let mut offset = 0.0f64;
+        if needs[0] || needs[2] {
+            offset = offset.max(f64::from_bits(self.offsets[0]));
+        }
+        if needs[1] || needs[3] {
+            offset = offset.max(f64::from_bits(self.offsets[1]));
+        }
+        offset
     }
 
     /// Whether `|t| <= |u|`: the orientation at which the masters are obtained.
@@ -574,7 +615,19 @@ impl GridProvider {
         let clock = Instant::now();
         let ff = QcdFormFactorEvaluator.evaluate(set, piece, &qcd_point, &masters, &request)?;
         let form_factor_seconds = clock.elapsed().as_secs_f64();
-        let laurent = to_laurent(&ff, subprocess, k, exchange, bose);
+        let mut laurent = to_laurent(&ff, subprocess, k, exchange, bose);
+        let offset = point.mass_offset(piece);
+        if offset > 0.0 {
+            // the grid's mass stands for the given one: add the effect of the difference
+            for i in 0..4 {
+                let scale = laurent.coefficients.iter().flatten().map(|row| row[i].re.hypot(row[i].im)).fold(0.0, f64::max);
+                for bounds in laurent.errors.iter_mut() {
+                    for row in bounds.iter_mut() {
+                        row[i] += MASS_SNAP_SAFETY * offset * scale;
+                    }
+                }
+            }
+        }
         let report = PointReport {
             piece: piece.plugin_name(),
             subprocess: subprocess.label(),
@@ -617,7 +670,7 @@ impl GridProvider {
             mass_on_shell: inputs.mass_scheme == Scheme::OnShell,
             yukawa_on_shell: inputs.yukawa_scheme == Scheme::OnShell,
         };
-        let exact: Vec<Result<ExactPoint>> = (0..points.len()).map(|i| ExactPoint::new(points, i, inputs)).collect();
+        let exact: Vec<Result<ExactPoint>> = (0..points.len()).map(|i| ExactPoint::new(points, i, inputs, self.options.mass_snap)).collect();
         let key = |point: &ExactPoint| ResultKey {
             piece,
             subprocess,
@@ -706,7 +759,7 @@ impl GridProvider {
         if pieces.is_empty() {
             return Ok(());
         }
-        let exact: Vec<Result<ExactPoint>> = (0..points.len()).map(|i| ExactPoint::new(points, i, inputs)).collect();
+        let exact: Vec<Result<ExactPoint>> = (0..points.len()).map(|i| ExactPoint::new(points, i, inputs, self.options.mass_snap)).collect();
         self.gather(&pieces, &exact).map(|_| ())
     }
 }
@@ -822,6 +875,83 @@ impl GridProvider {
     pub fn region(&self) -> RegionPolicy {
         self.engine.options().region
     }
+
+    /// Set the relative target of the coefficient ladder; the results kept are forgotten.
+    pub fn set_target(&mut self, target: f64) {
+        self.options.target = target;
+        self.forget_results();
+    }
+
+    /// Set the largest MPFR precision of the coefficient ladder; the results kept are
+    /// forgotten.
+    pub fn set_max_bits(&mut self, bits: u32) {
+        self.options.max_bits = bits;
+        self.forget_results();
+    }
+
+    /// Set the relative distance within which points and mass ratios are taken to be
+    /// stored ones (the engine's [`EngineOptions::snap`] and [`GridProviderOptions::mass_snap`]).
+    pub fn set_snap(&mut self, snap: f64) {
+        self.options.mass_snap = snap;
+        self.engine.set_snap(snap);
+        self.forget_results();
+    }
+
+    /// Add a QCD bank file ([`MasterEngine::add_bank`]).
+    ///
+    /// # Errors
+    /// As [`MasterEngine::add_bank`].
+    pub fn add_bank(&self, path: &std::path::Path) -> Result<()> {
+        self.engine.add_bank(path)?;
+        self.forget_results();
+        Ok(())
+    }
+
+    /// Add every `qcd-*.pphj` bank of a directory ([`Self::add_bank`]).
+    ///
+    /// # Errors
+    /// As [`Self::add_bank`]; a directory without QCD banks.
+    pub fn add_bank_dir(&self, dir: &std::path::Path) -> Result<()> {
+        let mut paths: Vec<_> = std::fs::read_dir(dir)
+            .map_err(|e| Error::Cache(format!("{}: {e}", dir.display())))?
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .filter(|p| {
+                p.extension().is_some_and(|x| x == crate::cache::FILE_EXTENSION)
+                    && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("qcd-"))
+            })
+            .collect();
+        paths.sort();
+        if paths.is_empty() {
+            return Err(Error::Cache(format!("{}: no QCD banks (qcd-*.pphj)", dir.display())));
+        }
+        for path in paths {
+            self.add_bank(&path)?;
+        }
+        Ok(())
+    }
+
+    /// Add the DiffExp vector of the top or bottom loop at its own point
+    /// ([`MasterEngine::insert`]).
+    ///
+    /// # Errors
+    /// As [`MasterEngine::insert`].
+    pub fn insert(&self, mass: Mass, vector: crate::qcd_amplitude::masters::DiffExpVector<symbolica::domains::float::Float>) -> Result<()> {
+        self.engine.insert(mass, vector)?;
+        self.forget_results();
+        Ok(())
+    }
+
+    /// The number of given vectors and of records of the banks opened so far.
+    pub fn stored_len(&self) -> usize {
+        self.engine.stored_len()
+    }
+
+    /// Forget the results kept.
+    fn forget_results(&self) {
+        let mut cache = self.results.lock().unwrap_or_else(|e| e.into_inner());
+        cache.entries.clear();
+        cache.order.clear();
+    }
 }
 
 #[cfg(test)]
@@ -852,7 +982,7 @@ mod tests {
             top_on_grid: false,
             bottom_on_grid: true,
         };
-        let point = ExactPoint::new(&batch, 0, &inputs).unwrap();
+        let point = ExactPoint::new(&batch, 0, &inputs, DEFAULT_MASS_SNAP).unwrap();
         assert_eq!(point.mh2, Rational::from(15625));
         assert_eq!(point.t, crate::params::decimal("-295752.5845992912").unwrap());
         assert_eq!(&(&point.s + &point.t) + &point.u, point.mh2);
@@ -864,9 +994,19 @@ mod tests {
         assert_eq!(p[0], &point.mh2 / &point.mt2);
         // top on the grid: the grid's ratio exactly
         let on = TwoLoopInputs { top_on_grid: true, ..inputs };
-        let point = ExactPoint::new(&batch, 0, &on).unwrap();
+        let point = ExactPoint::new(&batch, 0, &on, DEFAULT_MASS_SNAP).unwrap();
         assert_eq!(point.mt2, Rational::from((359375, 12)));
         assert_eq!(&point.mh2 / &point.mt2, Mass::Top.pp4());
+        // a 17-digit decimal of the grid's top mass: snapped to the grid's ratio
+        let card = TwoLoopInputs { mt: 173.05466381079324, ..inputs };
+        let point = ExactPoint::new(&batch, 0, &card, DEFAULT_MASS_SNAP).unwrap();
+        assert_eq!(point.mt2, Rational::from((359375, 12)));
+        let offset = point.mass_offset(QcdPiece::TopQcd);
+        assert!(offset > 0.0 && offset < 1e-15, "{offset}");
+        assert_eq!(point.mass_offset(QcdPiece::BottomQcd), 0.0);
+        // without the snap it is a mass of its own
+        let point = ExactPoint::new(&batch, 0, &card, 0.0).unwrap();
+        assert_ne!(point.mt2, Rational::from((359375, 12)));
     }
 
     #[test]
@@ -878,6 +1018,7 @@ mod tests {
             mh2: Rational::from(15625),
             mt2: Rational::from((359375, 12)),
             mb2: Rational::from((441, 25)),
+            offsets: [0, 0],
         };
         let error = GridProvider::check_piece(QcdPiece::TopQcd, &point).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Accuracy);
@@ -905,6 +1046,7 @@ mod tests {
             mh2: Rational::from(15625),
             mt2: Rational::from((359375, 12)),
             mb2: Rational::from((441, 25)),
+            offsets: [0, 0],
         };
         let systems = |piece| -> Vec<(System, Mass)> {
             GridProvider::requests(piece, &point).into_iter().map(|r| (r.system, r.mass)).collect()

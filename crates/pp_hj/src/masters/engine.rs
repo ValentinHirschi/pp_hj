@@ -67,6 +67,7 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -504,6 +505,15 @@ impl MasterTransport for GeneralRouteTransport {
     }
 }
 
+/// A DiffExp vector given at a point of its own ([`MasterEngine::insert`]).
+struct StoredVector {
+    system: System,
+    mass: Mass,
+    /// `(pp4, s, t)`.
+    point: [Rational; 3],
+    vector: DiffExpVector<Float>,
+}
+
 /// A bank file with a lookup of its nodes.
 struct IndexedBank {
     name: String,
@@ -584,6 +594,21 @@ impl IndexedBank {
             }
         }
         best
+    }
+}
+
+/// The name of the given vectors in reports ([`MasterEngine::insert`]).
+pub const STORED: &str = "given vectors";
+
+/// Add the effect of using a node's values at a target a relative `offset` away.
+fn add_snap_error(vector: &mut DiffExpVector<Float>, offset: f64) {
+    if offset > 0.0 {
+        for (series, errors) in vector.values.iter().zip(vector.errors.iter_mut()) {
+            let scale = series.iter().map(magnitude).fold(0.0, f64::max);
+            for e in errors.iter_mut() {
+                *e += SNAP_SAFETY * offset * scale;
+            }
+        }
     }
 }
 
@@ -798,7 +823,11 @@ pub struct EngineStatistics {
 pub struct MasterEngine {
     options: EngineOptions,
     transport: Arc<dyn MasterTransport>,
-    banks: Mutex<HashMap<(System, Mass), Arc<Mutex<Option<Arc<Vec<IndexedBank>>>>>>>,
+    banks: Mutex<HashMap<(System, Mass), Arc<Mutex<Option<Arc<Vec<Arc<IndexedBank>>>>>>>>,
+    /// Vectors given at points of their own ([`MasterEngine::insert`]).
+    stored: Mutex<Vec<StoredVector>>,
+    /// The snap ([`EngineOptions::snap`]) as binary64 bits ([`MasterEngine::set_snap`]).
+    snap: AtomicU64,
     cache: Mutex<VectorCache>,
     inflight: Mutex<HashMap<VectorRequest, Arc<Mutex<()>>>>,
     /// Requests that failed (not for a missing licence): repeated requests fail at once
@@ -820,10 +849,13 @@ impl MasterEngine {
     /// An engine with the given options and transport.
     pub fn new(options: EngineOptions, transport: Arc<dyn MasterTransport>) -> MasterEngine {
         let capacity = options.cache_capacity.max(1);
+        let snap_bits = options.snap.to_bits();
         MasterEngine {
             options,
             transport,
             banks: Mutex::new(HashMap::new()),
+            stored: Mutex::new(Vec::new()),
+            snap: AtomicU64::new(snap_bits),
             cache: Mutex::new(VectorCache {
                 entries: HashMap::new(),
                 order: VecDeque::new(),
@@ -839,6 +871,140 @@ impl MasterEngine {
     /// Forget the failed requests, so that they are tried again.
     pub fn forget_failures(&self) {
         self.failures.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    /// The relative distance within which a target is taken to be a node.
+    pub fn snap(&self) -> f64 {
+        f64::from_bits(self.snap.load(Ordering::Relaxed))
+    }
+
+    /// Set the snap ([`EngineOptions::snap`]); the vectors and failures kept are forgotten.
+    pub fn set_snap(&self, snap: f64) {
+        self.snap.store(snap.to_bits(), Ordering::Relaxed);
+        self.forget();
+    }
+
+    /// Forget the vectors and failures kept.
+    fn forget(&self) {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.entries.clear();
+        cache.order.clear();
+        drop(cache);
+        self.forget_failures();
+    }
+
+    /// Add the DiffExp vector of the top or bottom loop at its own point (`point` =
+    /// `(s, t, pp4)` in units of the loop mass squared, any mass ratio): requests at that
+    /// point (within the snap in all three coordinates) get it as a node, before any
+    /// bank. One loop for 14 masters, two loops for 447.
+    ///
+    /// # Errors
+    /// Another number of masters, or error estimates of another shape.
+    pub fn insert(&self, mass: Mass, vector: DiffExpVector<Float>) -> Result<()> {
+        let system = match vector.values.len() {
+            14 => System::OneLoop,
+            447 => System::TwoLoop,
+            n => return Err(Error::InvalidInput(format!("a QCD DiffExp vector has 14 or 447 masters, got {n}"))),
+        };
+        let errors = vector.error_estimates()?.into_owned();
+        let values = vector
+            .values
+            .iter()
+            .map(|series| std::array::from_fn(|k| Complex::new(widen(&series[k].re), widen(&series[k].im))))
+            .collect();
+        let point = [vector.point[2].clone(), vector.point[0].clone(), vector.point[1].clone()];
+        self.stored.lock().unwrap_or_else(|e| e.into_inner()).push(StoredVector {
+            system,
+            mass,
+            point,
+            vector: DiffExpVector {
+                point: vector.point,
+                values,
+                errors,
+            },
+        });
+        self.forget();
+        Ok(())
+    }
+
+    /// Add a QCD bank file (schema version 2) to the banks of its system and grid mass
+    /// (read from the file); it is searched after those already open.
+    ///
+    /// # Errors
+    /// An unreadable file, another family, or records at a mass ratio other than the
+    /// grid's.
+    pub fn add_bank(&self, path: &Path) -> Result<(System, Mass)> {
+        let file = BankFile::open(path)?;
+        let system = match file.layout.code {
+            CODE_QCD_ONE_LOOP => System::OneLoop,
+            CODE_QCD_TWO_LOOP => System::TwoLoop,
+            code => {
+                return Err(Error::InvalidInput(format!(
+                    "{}: family code {code} is not a QCD master family",
+                    path.display()
+                )));
+            }
+        };
+        let Some(first) = file.index.first() else {
+            return Err(Error::Cache(format!("{}: an empty bank", path.display())));
+        };
+        let mass = Mass::of_pp4(&first.head.point[0]).ok_or_else(|| {
+            Error::InvalidInput(format!(
+                "{}: the mass ratio pp4 = {} is neither the grid's top nor its bottom",
+                path.display(),
+                first.head.point[0]
+            ))
+        })?;
+        drop(file);
+        let bank = Arc::new(IndexedBank::open(path, system, mass)?);
+        let slot = self.slot(system, mass);
+        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+        let mut list: Vec<Arc<IndexedBank>> = match guard.as_ref() {
+            Some(open) => open.as_ref().clone(),
+            // the banks of the options first, if there are any
+            None => self.open_paths(system, mass).unwrap_or_default(),
+        };
+        list.push(bank);
+        *guard = Some(Arc::new(list));
+        drop(guard);
+        self.forget();
+        Ok((system, mass))
+    }
+
+    /// The number of given vectors and of records of the banks opened so far.
+    pub fn stored_len(&self) -> usize {
+        let vectors = self.stored.lock().unwrap_or_else(|e| e.into_inner()).len();
+        let banks = self.banks.lock().unwrap_or_else(|e| e.into_inner());
+        let records: usize = banks
+            .values()
+            .filter_map(|slot| slot.lock().ok().and_then(|g| g.as_ref().map(|list| list.iter().map(|b| b.file.len()).sum::<usize>())))
+            .sum();
+        vectors + records
+    }
+
+    /// The given vector at a target (exactly, else within the snap in all coordinates).
+    fn find_stored(&self, request: &VectorRequest) -> Option<(usize, DiffExpVector<Float>, f64)> {
+        let snap = self.snap();
+        let stored = self.stored.lock().unwrap_or_else(|e| e.into_inner());
+        let mut best: Option<(usize, f64)> = None;
+        for (index, entry) in stored.iter().enumerate() {
+            if entry.system != request.system || entry.mass != request.mass {
+                continue;
+            }
+            if entry.point == request.point {
+                best = Some((index, 0.0));
+                break;
+            }
+            let mut offset = 0.0f64;
+            for (a, b) in entry.point.iter().zip(&request.point) {
+                let (a, b) = (a.to_f64(), b.to_f64());
+                offset = offset.max((a - b).abs() / b.abs().max(f64::MIN_POSITIVE));
+            }
+            if offset <= snap && best.is_none_or(|(_, o)| offset < o) {
+                best = Some((index, offset));
+            }
+        }
+        best.map(|(index, offset)| (index, stored[index].vector.clone(), offset))
     }
 
     /// An engine over the default bank directories with RustFlow's general route.
@@ -892,15 +1058,26 @@ impl MasterEngine {
         bank_files(&self.options.directories, system, mass)
     }
 
+    /// The slot of the banks of a system and grid mass.
+    fn slot(&self, system: System, mass: Mass) -> Arc<Mutex<Option<Arc<Vec<Arc<IndexedBank>>>>>> {
+        let mut banks = self.banks.lock().unwrap_or_else(|e| e.into_inner());
+        banks
+            .entry((system, mass))
+            .or_insert_with(|| Arc::new(Mutex::new(None)))
+            .clone()
+    }
+
+    /// Open the banks of the options for a system and grid mass.
+    fn open_paths(&self, system: System, mass: Mass) -> Result<Vec<Arc<IndexedBank>>> {
+        self.bank_paths(system, mass)
+            .iter()
+            .map(|path| IndexedBank::open(path, system, mass).map(Arc::new))
+            .collect()
+    }
+
     /// The opened banks of a system and grid mass, with the seconds spent opening them.
-    fn banks(&self, system: System, mass: Mass) -> Result<(Arc<Vec<IndexedBank>>, f64)> {
-        let slot = {
-            let mut banks = self.banks.lock().unwrap_or_else(|e| e.into_inner());
-            banks
-                .entry((system, mass))
-                .or_insert_with(|| Arc::new(Mutex::new(None)))
-                .clone()
-        };
+    fn banks(&self, system: System, mass: Mass) -> Result<(Arc<Vec<Arc<IndexedBank>>>, f64)> {
+        let slot = self.slot(system, mass);
         let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(banks) = guard.as_ref() {
             return Ok((banks.clone(), 0.0));
@@ -927,18 +1104,43 @@ impl MasterEngine {
         }
         let opened = paths
             .iter()
-            .map(|path| IndexedBank::open(path, system, mass))
+            .map(|path| IndexedBank::open(path, system, mass).map(Arc::new))
             .collect::<Result<Vec<_>>>()?;
         let opened = Arc::new(opened);
         *guard = Some(opened.clone());
         Ok((opened, clock.elapsed().as_secs_f64()))
     }
 
+    /// The banks of a request's system and grid mass; without any, and with given vectors
+    /// in a nodes-only engine, the error says that the target is not a stored point.
+    fn banks_or_stored_error(&self, request: &VectorRequest) -> Result<(Arc<Vec<Arc<IndexedBank>>>, f64)> {
+        match self.banks(request.system, request.mass) {
+            Ok(banks) => Ok(banks),
+            Err(error) => {
+                let given = !self.stored.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+                if given && self.options.region == RegionPolicy::NodesOnly {
+                    Err(Error::Unsupported(format!(
+                        "the {} masters of the {} loop at (pp4, s, t) = ({}, {}, {}) are not a stored node \
+                         (no given vector there, and no bank): this point needs a transport",
+                        request.system,
+                        request.mass.name(),
+                        request.point[0],
+                        request.point[1],
+                        request.point[2]
+                    )))
+                } else {
+                    Err(error)
+                }
+            }
+        }
+    }
+
     /// The node of the target in the banks of its grid mass, if any.
-    fn find_node(&self, banks: &[IndexedBank], point: &[Rational; 3]) -> Option<(usize, usize, f64)> {
+    fn find_node(&self, banks: &[Arc<IndexedBank>], point: &[Rational; 3]) -> Option<(usize, usize, f64)> {
+        let snap = self.snap();
         let mut best: Option<(usize, usize, f64)> = None;
         for (part, bank) in banks.iter().enumerate() {
-            if let Some((index, offset)) = bank.node(point, self.options.snap)
+            if let Some((index, offset)) = bank.node(point, snap)
                 && best.is_none_or(|(_, _, o)| offset < o)
             {
                 best = Some((part, index, offset));
@@ -951,7 +1153,7 @@ impl MasterEngine {
     }
 
     /// The source and path for a target in the banks of one grid mass.
-    fn plan_in(&self, system: System, banks: &[IndexedBank], target: &[Rational; 3]) -> Result<Plan> {
+    fn plan_in(&self, system: System, banks: &[Arc<IndexedBank>], target: &[Rational; 3]) -> Result<Plan> {
         let set = SingularSet::of(system)?;
         let mut best: Option<Plan> = None;
         let mut first_error: Option<Error> = None;
@@ -1010,7 +1212,19 @@ impl MasterEngine {
     /// As [`MasterEngine::vector`] before the transport.
     pub fn plan(&self, request: &VectorRequest) -> Result<PlanReport> {
         self.check_target(request)?;
-        let (banks, _) = self.banks(request.system, request.mass)?;
+        if let Some((index, vector, _)) = self.find_stored(request) {
+            let start = [vector.point[2].clone(), vector.point[0].clone(), vector.point[1].clone()];
+            return Ok(PlanReport {
+                bank: STORED.into(),
+                mass: request.mass,
+                record: index,
+                start: text_point(&start),
+                path: Vec::new(),
+                distance: 0.0,
+                node: true,
+            });
+        }
+        let (banks, _) = self.banks_or_stored_error(request)?;
         if let Some((part, index, _)) = self.find_node(&banks, &request.point) {
             let point = &banks[part].file.index[index].head.point;
             let start = [point[0].clone(), point[1].clone(), point[2].clone()];
@@ -1040,8 +1254,8 @@ impl MasterEngine {
     fn plan_with_fallback(
         &self,
         request: &VectorRequest,
-        banks: Arc<Vec<IndexedBank>>,
-    ) -> Result<(Plan, Mass, Arc<Vec<IndexedBank>>)> {
+        banks: Arc<Vec<Arc<IndexedBank>>>,
+    ) -> Result<(Plan, Mass, Arc<Vec<Arc<IndexedBank>>>)> {
         match self.plan_in(request.system, &banks, &request.point) {
             Ok(plan) => Ok((plan, request.mass, banks)),
             Err(error) => {
@@ -1140,7 +1354,22 @@ impl MasterEngine {
     fn compute(&self, request: &VectorRequest) -> Result<MasterVector> {
         self.check_target(request)?;
         let mut seconds = VectorSeconds::default();
-        let (banks, open) = self.banks(request.system, request.mass)?;
+        let clock = Instant::now();
+        if let Some((index, mut vector, offset)) = self.find_stored(request) {
+            add_snap_error(&mut vector, offset);
+            seconds.lookup = clock.elapsed().as_secs_f64();
+            self.statistics.lock().unwrap_or_else(|e| e.into_inner()).nodes += 1;
+            return Ok(MasterVector {
+                vector,
+                origin: VectorOrigin::Node {
+                    bank: STORED.into(),
+                    record: index,
+                    snapped: offset,
+                },
+                seconds,
+            });
+        }
+        let (banks, open) = self.banks_or_stored_error(request)?;
         seconds.open = open;
         let clock = Instant::now();
         let node = self.find_node(&banks, &request.point);
@@ -1150,15 +1379,7 @@ impl MasterEngine {
             let bank = &banks[part];
             let record = bank.file.record(index)?;
             let mut vector = vector_of_record(&record, bank.file.layout.leading)?;
-            if offset > 0.0 {
-                // the node's values stand for the target's: add the effect of the offset
-                for (series, errors) in vector.values.iter().zip(vector.errors.iter_mut()) {
-                    let scale = series.iter().map(magnitude).fold(0.0, f64::max);
-                    for e in errors.iter_mut() {
-                        *e += SNAP_SAFETY * offset * scale;
-                    }
-                }
-            }
+            add_snap_error(&mut vector, offset);
             seconds.convert = clock.elapsed().as_secs_f64();
             self.statistics.lock().unwrap_or_else(|e| e.into_inner()).nodes += 1;
             return Ok(MasterVector {
@@ -1173,18 +1394,19 @@ impl MasterEngine {
         }
         match self.options.region {
             RegionPolicy::NodesOnly => {
-                return Err(Error::Cache(format!(
-                    "the {} masters at (pp4, s, t) = ({}, {}, {}) are not a node of the {} bank and \
-                     transports are switched off (region policy 'nodes')",
+                return Err(Error::Unsupported(format!(
+                    "the {} masters of the {} loop at (pp4, s, t) = ({}, {}, {}) are not a stored node, \
+                     and transports are switched off (region policy 'nodes'): this point needs a \
+                     transport",
                     request.system,
+                    request.mass.name(),
                     request.point[0],
                     request.point[1],
-                    request.point[2],
-                    request.mass.name()
+                    request.point[2]
                 )));
             }
             RegionPolicy::GridRange if !in_grid_range(&request.point) => {
-                return Err(Error::Cache(format!(
+                return Err(Error::Unsupported(format!(
                     "the point (s/mH^2, z) = ({:.6}, {:.6}) lies outside the QCD grid's range \
                      (sqrt(s)/mH = 1.032..240.8, i.e. 129..30099 GeV at mH = 125, and z = 0.005..0.995) \
                      and the region policy 'grid' refuses transports beyond it",

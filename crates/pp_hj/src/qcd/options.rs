@@ -7,8 +7,10 @@
 //! |------------------|--------------------------------|---------|
 //! | `nf`             | `PPHJ_nf` (`nq`)               | 5 (the validation card) |
 //! | `mu_r`           | `MU_R`                         | `MH` |
+//! | `mu_m`           | (the plugin used `MU_R`)       | `mu_r` |
 //! | `mass_scheme`    | `Kmos` (0 = MSbar, 1 = on-shell) | MSbar |
 //! | `yukawa_scheme`  | `Kyos`                         | MSbar |
+//! | `bottom_mass_scheme`, `bottom_yukawa_scheme` | (global in the plugin) | as the two above |
 //! | `output`         | `UPDATE_LINLO_EPSORD`          | [`QcdOutput::AmplitudeOrders`] `{0, 0}` |
 //!
 //! The masses and Yukawa couplings are those of the [`crate::params::Parameters`]
@@ -16,8 +18,24 @@
 //! ([`crate::params::SmInputs::pp_hj_default`]) are the masses of the QCD boundary grid.
 //! A param_card's `MU_R` and `PPHJ_nf` (`crate::calculator::madgraph::ParamCard`) are the
 //! command line's defaults of `mu_r` and `nf`. In the MSbar schemes the
-//! masses and Yukawa masses are the running values at `mu_r`, as in the plugin (nothing is
-//! run). `alpha_s` is given per evaluation, as for every other contribution.
+//! masses and Yukawa masses are the running values at `mu_m` (default `mu_r`, as in the
+//! plugin; nothing is run). `alpha_s` is given per evaluation, as for every other
+//! contribution.
+//!
+//! # Scale variations and their cost
+//!
+//! * `mu_r` (the scale of `alpha_s`, and of the masses while `mu_m` follows it) costs
+//!   nothing: the two-loop form factors are polynomials in `L = ln(mu_r^2/mH^2)` and the
+//!   one-loop ones at `eps^1, eps^2` follow from `(mu^2/m^2)^eps`; a per-point scale is
+//!   free as well.
+//! * `mu_m`, a separate scale of the MSbar masses and Yukawa couplings (critic finding 11
+//!   of the design): the masses stay the given `m(mu_m)`, so the master integrals are
+//!   the same; the two-loop `ytqcd` and `ybqcd` change by the difference of their MSbar and
+//!   on-shell counterterms (linear in `ln(mu_m^2/m^2)`), which costs one more evaluation of
+//!   their coefficients (no transport) when `mu_m` differs from `mu_r`.
+//! * Running the masses with the scale, i.e. `m(mu)` at every `mu` in the propagators,
+//!   changes the masses of the master integrals: every new value needs its own transports
+//!   (off the grid's masses), as a new mass does. pp_hj does not run masses.
 
 use crate::{Error, Result};
 
@@ -67,15 +85,22 @@ pub enum QcdOutput {
     },
     /// The `eps^order` coefficient of each squared term, cross terms included:
     /// `[2Re(A2 conj A1)]_k = sum_j 2Re(A2^(k-j) conj A1^(j))`,
-    /// `[|A1|^2]_k = sum_j A1^(j) conj A1^(k-j)`. The bilinear form is the
-    /// four-dimensional (tHV) one of the tensor structures.
+    /// `[|A1|^2]_k = sum_j A1^(j) conj A1^(k-j)`. Defined for `[|A1|^2]_k`, `k = 0..2`
+    /// (the one-loop amplitude is known to `eps^2`), `[2Re(A2 conj A1)]_k`, `k = -2..0`, and
+    /// `[|A2|^2]_k`, `k <= -2`; other orders are refused. The bilinear form is the
+    /// four-dimensional (tHV) one of the tensor structures: a `d`-dimensional (CDR) Gram
+    /// matrix would change these coefficients, but not the finite remainder.
     Laurent {
         /// The order in `eps`.
         order: i8,
     },
-    /// The IR-subtracted finite remainder at `eps -> 0` (Catani's operator on the
-    /// one-loop amplitude, see [`crate::qcd`]). For terms with one-loop and HEFT pieces only
-    /// it equals `AmplitudeOrders {0, 0}`.
+    /// The IR-subtracted finite remainder at `eps -> 0`: every two-loop amplitude is
+    /// replaced by its finite remainder (Catani's operator on the full one-loop amplitude
+    /// of the same Yukawa coupling, [`super::ir`]) and every one-loop and HEFT amplitude by
+    /// its `eps^0` coefficient, so that `2Re(A2 conj A1)` gives
+    /// `2Re(F^(2) conj A1^(0))`. For terms with one-loop and HEFT pieces only it equals
+    /// `AmplitudeOrders {0, 0}`; the remainder of `|A2|^2` (and of interferences of two
+    /// two-loop pieces) is not defined at this order.
     FiniteRemainder,
 }
 
@@ -210,10 +235,23 @@ pub struct QcdOptions {
     /// Renormalisation scale in GeV; `None` means `MH`. A per-point scale
     /// ([`RenormalisationScale::PerPoint`]) replaces it point by point.
     pub mu_r: Option<f64>,
-    /// Scheme of the heavy-quark masses in the propagators.
+    /// Scale of the MSbar masses and Yukawa couplings in GeV; `None` means the
+    /// renormalisation scale (point by point when that is given per point). Only the
+    /// two-loop `ytqcd` and `ybqcd` with an MSbar scheme depend on it (module
+    /// documentation).
+    pub mu_m: Option<f64>,
+    /// Scheme of the heavy-quark masses in the propagators (of the bottom quark too unless
+    /// [`Self::bottom_mass_scheme`] is given).
     pub mass_scheme: Scheme,
-    /// Scheme of the Yukawa couplings.
+    /// Scheme of the Yukawa couplings (of the bottom quark too unless
+    /// [`Self::bottom_yukawa_scheme`] is given).
     pub yukawa_scheme: Scheme,
+    /// Scheme of the bottom mass when it differs from [`Self::mass_scheme`] (e.g. the top
+    /// mass on shell and the bottom mass MSbar). The counterterms of a quark's mass enter
+    /// the two-loop piece of its own Yukawa coupling only (`ytqcd`, `ybqcd`).
+    pub bottom_mass_scheme: Option<Scheme>,
+    /// Scheme of the bottom Yukawa coupling when it differs from [`Self::yukawa_scheme`].
+    pub bottom_yukawa_scheme: Option<Scheme>,
     /// What a term evaluates to.
     pub output: QcdOutput,
 }
@@ -223,8 +261,11 @@ impl Default for QcdOptions {
         Self {
             nf: 5,
             mu_r: None,
+            mu_m: None,
             mass_scheme: Scheme::MsBar,
             yukawa_scheme: Scheme::MsBar,
+            bottom_mass_scheme: None,
+            bottom_yukawa_scheme: None,
             output: QcdOutput::default(),
         }
     }
@@ -246,12 +287,58 @@ impl QcdOptions {
                 "the renormalisation scale must be positive and finite, got {mu}"
             )));
         }
+        if let Some(mu) = self.mu_m
+            && !(mu > 0.0 && mu.is_finite())
+        {
+            return Err(Error::InvalidInput(format!(
+                "the scale of the masses and Yukawa couplings must be positive and finite, got {mu}"
+            )));
+        }
         self.output.validate()
     }
 
     /// The renormalisation scale for a Higgs mass `mh`.
     pub fn mu_r_or(&self, mh: f64) -> f64 {
         self.mu_r.unwrap_or(mh)
+    }
+
+    /// The scale of the MSbar masses and Yukawa couplings when the renormalisation scale is
+    /// `mu_r`.
+    pub fn mu_m_or(&self, mu_r: f64) -> f64 {
+        self.mu_m.unwrap_or(mu_r)
+    }
+
+    /// The schemes `(mass, Yukawa)` of a heavy quark.
+    pub fn schemes(&self, quark: crate::types::HeavyQuark) -> (Scheme, Scheme) {
+        match quark {
+            crate::types::HeavyQuark::Top => (self.mass_scheme, self.yukawa_scheme),
+            crate::types::HeavyQuark::Bottom => (
+                self.bottom_mass_scheme.unwrap_or(self.mass_scheme),
+                self.bottom_yukawa_scheme.unwrap_or(self.yukawa_scheme),
+            ),
+        }
+    }
+
+    /// Whether the mass or Yukawa scheme of `quark` is MSbar, so that the two-loop
+    /// amplitudes of its Yukawa coupling depend on `mu_m`.
+    pub fn has_running_masses(&self, quark: crate::types::HeavyQuark) -> bool {
+        let (mass, yukawa) = self.schemes(quark);
+        mass == Scheme::MsBar || yukawa == Scheme::MsBar
+    }
+
+    /// A short description of the schemes: `msbar`, `on-shell`, or per quark
+    /// (`top: ..., bottom: ...`), for the mass or the Yukawa coupling.
+    pub fn scheme_label(&self, yukawa: bool) -> String {
+        let pick = |quark| {
+            let (m, y) = self.schemes(quark);
+            if yukawa { y } else { m }
+        };
+        let (top, bottom) = (pick(crate::types::HeavyQuark::Top), pick(crate::types::HeavyQuark::Bottom));
+        if top == bottom {
+            top.name().to_string()
+        } else {
+            format!("top {}, bottom {}", top.name(), bottom.name())
+        }
     }
 
     /// The warning for terms with a bottom-mass piece ([`crate::Contribution::has_massive_bottom`])
@@ -318,5 +405,17 @@ mod tests {
         assert!(Scheme::parse("pole").is_err());
         assert!(QcdOptions { nf: 7, ..QcdOptions::default() }.validate().is_err());
         assert!(QcdOptions { mu_r: Some(-1.0), ..QcdOptions::default() }.validate().is_err());
+        assert!(QcdOptions { mu_m: Some(0.0), ..QcdOptions::default() }.validate().is_err());
+        let options = QcdOptions { mu_m: Some(80.0), ..QcdOptions::default() };
+        assert_eq!((options.mu_m_or(125.0), QcdOptions::default().mu_m_or(125.0)), (80.0, 125.0));
+        use crate::types::HeavyQuark::{Bottom, Top};
+        assert!(options.has_running_masses(Top) && options.has_running_masses(Bottom));
+        let on_shell = QcdOptions { mass_scheme: Scheme::OnShell, yukawa_scheme: Scheme::OnShell, ..options };
+        assert!(!on_shell.has_running_masses(Top) && !on_shell.has_running_masses(Bottom));
+        let mixed = QcdOptions { bottom_mass_scheme: Some(Scheme::MsBar), ..on_shell };
+        assert!(!mixed.has_running_masses(Top) && mixed.has_running_masses(Bottom));
+        assert_eq!(mixed.schemes(Bottom), (Scheme::MsBar, Scheme::OnShell));
+        assert_eq!(mixed.scheme_label(false), "top on-shell, bottom msbar");
+        assert_eq!(mixed.scheme_label(true), "on-shell");
     }
 }
