@@ -16,6 +16,7 @@ pub mod kinematics;
 pub mod matrix_element;
 pub mod params;
 pub mod qcd;
+pub mod qcd_amplitude;
 pub mod symbolic_guard;
 pub mod tensor;
 pub mod top_loop;
