@@ -270,7 +270,7 @@ const BLIND_TIGHTENING: f64 = 1e-3;
 /// [`AmplitudeBatch`] (a contribution is held at most once), and therefore the inline
 /// capacity of the per-point error shares ([`Shares`], which spill to the heap beyond
 /// it). [`contribution_slot`] matches every variant, so adding one stops the build there.
-const CONTRIBUTION_COUNT: usize = contribution_slot(Contribution::EwZ) + 1;
+const CONTRIBUTION_COUNT: usize = contribution_slot(Contribution::BottomTwoLoopTopBubble) + 1;
 
 /// The position of a contribution in declaration order. Exhaustive on purpose: a new
 /// variant must be placed here, and [`CONTRIBUTION_COUNT`] must then name the last one.
@@ -280,6 +280,13 @@ const fn contribution_slot(contribution: Contribution) -> usize {
         Contribution::TopLoop => 1,
         Contribution::EwW => 2,
         Contribution::EwZ => 3,
+        Contribution::BottomLoop => 4,
+        Contribution::TopTwoLoopQcd => 5,
+        Contribution::TopTwoLoopTopBubble => 6,
+        Contribution::TopTwoLoopBottomBubble => 7,
+        Contribution::BottomTwoLoopQcd => 8,
+        Contribution::BottomTwoLoopBottomBubble => 9,
+        Contribution::BottomTwoLoopTopBubble => 10,
     }
 }
 
@@ -862,15 +869,30 @@ impl AlphaS<'_> {
         }
     }
 
-    /// `aS^(3/2)` at point `index`.
+    /// The strong coupling at point `index`.
     #[inline]
-    fn power(&self, reference: f64, index: usize) -> f64 {
-        let value = match self {
+    pub(crate) fn value(&self, reference: f64, index: usize) -> f64 {
+        match self {
             AlphaS::Reference => reference,
             AlphaS::Constant(value) => *value,
             AlphaS::PerPoint(values) => values[index],
-        };
-        value * value.sqrt()
+        }
+    }
+
+    /// The power of the strong coupling of `contribution`'s prefactor (`aS^(3/2)`, or
+    /// `aS^(5/2)` for the two-loop QCD pieces) at point `index`.
+    #[inline]
+    fn power(&self, contribution: Contribution, reference: f64, index: usize) -> f64 {
+        crate::params::alpha_s_power(
+            self.value(reference, index),
+            contribution.alpha_s_power_halves(),
+        )
+    }
+
+    /// Check the values and the length against a batch of `points` points (public within
+    /// the crate for the QCD evaluator).
+    pub(crate) fn check(&self, points: usize) -> Result<()> {
+        self.validate(points)
     }
 }
 
@@ -1143,7 +1165,7 @@ impl AmplitudeBatch {
             let stripped = parameters.stripped_prefactor(contribution);
             let reference = parameters.alpha_s();
             let prefactor = |index: usize| {
-                let power = alpha_s.power(reference, index);
+                let power = alpha_s.power(contribution, reference, index);
                 Complex::new(stripped.re * power, stripped.im * power)
             };
             let data = |index: usize| {
@@ -1738,10 +1760,13 @@ impl std::fmt::Debug for MatrixElement {
 }
 
 impl MatrixElement {
-    /// An evaluator with the HEFT provider ([`HeftFormFactors`]) and the top-loop provider
-    /// ([`TopLoopProvider`], top mass `MT` of the parameters) registered, the default
-    /// [`PrecisionControl`], and evaluation on the calling thread. Nothing expensive
-    /// happens here: the top-loop kernels are built on first use.
+    /// An evaluator with the HEFT provider ([`HeftFormFactors`]), the top-loop provider
+    /// ([`TopLoopProvider`], top mass `MT` of the parameters) and the bottom-loop provider
+    /// (the same with the bottom mass `MB`) registered, placeholders for the two-loop QCD
+    /// pieces that report them as not yet available
+    /// ([`crate::qcd::provider::TwoLoopPlaceholder`]), the default [`PrecisionControl`],
+    /// and evaluation on the calling thread. Nothing expensive happens here: the top-loop
+    /// kernels are built on first use.
     pub fn new(parameters: Parameters) -> Self {
         let mut providers: BTreeMap<Contribution, Arc<dyn FormFactorProvider>> = BTreeMap::new();
         providers.insert(Contribution::Heft, Arc::new(HeftFormFactors));
@@ -1749,6 +1774,16 @@ impl MatrixElement {
             Contribution::TopLoop,
             Arc::new(TopLoopProvider::new(&parameters)),
         );
+        providers.insert(
+            Contribution::BottomLoop,
+            Arc::new(TopLoopProvider::bottom(&parameters)),
+        );
+        for contribution in Contribution::QCD_TWO_LOOP {
+            providers.insert(
+                contribution,
+                Arc::new(crate::qcd::provider::TwoLoopPlaceholder),
+            );
+        }
         Self {
             parameters,
             providers,
@@ -2554,7 +2589,7 @@ impl<'a> Run<'a> {
                     let old = self.batch.errors[column][index];
                     let new = estimated.relative_error;
                     if new <= old {
-                        let power = self.alpha_s.power(reference, index);
+                        let power = self.alpha_s.power(contribution, reference, index);
                         let prefactor = Complex::new(stripped.re * power, stripped.im * power);
                         let point = self.points.get(index);
                         let (h, r) =
@@ -2786,7 +2821,7 @@ mod tests {
     fn shares_hold_any_number_of_columns() {
         // CONTRIBUTION_COUNT columns fit inline; more spill to the heap instead of
         // overflowing (the CORE2 verifier's latent index panic with a fifth contribution).
-        assert_eq!(CONTRIBUTION_COUNT, 4);
+        assert_eq!(CONTRIBUTION_COUNT, Contribution::ALL.len());
         let mut shares = Shares::default();
         for column in 0..2 * CONTRIBUTION_COUNT + 1 {
             shares.add(column, column as f64);

@@ -107,6 +107,18 @@ impl TopLoopProvider {
         }
     }
 
+    /// The provider of the bottom loop ([`Contribution::BottomLoop`]): the same form
+    /// factors with the bottom mass `MB` of `parameters` in the loop (the normalisation of
+    /// [`crate::types`] with `mt -> mb`).
+    pub fn bottom(parameters: &Parameters) -> Self {
+        Self {
+            mt: parameters.mb(),
+            options: Options::default(),
+            template: OnceLock::new(),
+            counters: Counters::default(),
+        }
+    }
+
     /// The provider for a top mass `mt` in GeV (positive and finite) and the given
     /// options ([`Options::validate`]).
     pub fn with_options(mt: f64, options: Options) -> Result<Self> {
@@ -231,7 +243,9 @@ impl TopLoopProvider {
     }
 
     fn check(contribution: Contribution) -> Result<()> {
-        if contribution == Contribution::TopLoop {
+        // The provider serves the one-loop heavy-quark loop of its mass: the top loop, or
+        // the bottom loop when built with the bottom mass ([`Self::bottom`]).
+        if matches!(contribution, Contribution::TopLoop | Contribution::BottomLoop) {
             Ok(())
         } else {
             Err(Error::Unsupported(format!(

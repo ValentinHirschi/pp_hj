@@ -1,0 +1,74 @@
+//! Pure-QCD amplitudes with exact top- and bottom-mass dependence for `p p > H j`: the
+//! one- and two-loop pieces of the `linlo_pp_hj` plugin (arXiv:2206.10490) for
+//! `g g > H g`, `q q~ > H g` and `q g > H q` with all their orientations and antiquarks.
+//!
+//! **Status: in development.** The one-loop pieces ([`Contribution::TopLoop`],
+//! [`Contribution::BottomLoop`]) are available for every subprocess at `eps^0`, and for
+//! the quark channels also at `eps^1` and `eps^2`; HEFT is available for every subprocess.
+//! The six two-loop pieces have their interface ([`provider::QcdFormFactorProvider`],
+//! [`options::QcdOptions`], the term names and the output modes) but no form factors yet:
+//! requests fail with [`crate::Error::Unsupported`] saying so.
+//!
+//! # Pieces
+//!
+//! | contribution                              | name    | plugin switch | loops | coupling |
+//! |-------------------------------------------|---------|---------------|-------|----------|
+//! | [`Contribution::TopLoop`]                 | `top`   | `*1LQCD_yt`   | 1     | `yt`     |
+//! | [`Contribution::BottomLoop`]              | `bottom`| `*1LQCD_yb`   | 1     | `yb`     |
+//! | [`Contribution::TopTwoLoopQcd`]           | `ytqcd` | `ytqcd`       | 2     | `yt`     |
+//! | [`Contribution::TopTwoLoopTopBubble`]     | `ytmt`  | `ytmt`        | 2     | `yt`     |
+//! | [`Contribution::TopTwoLoopBottomBubble`]  | `ytmb`  | `ytmb`        | 2     | `yt`     |
+//! | [`Contribution::BottomTwoLoopQcd`]        | `ybqcd` | `ybqcd`       | 2     | `yb`     |
+//! | [`Contribution::BottomTwoLoopBottomBubble`] | `ybmb` | `ybmb`       | 2     | `yb`     |
+//! | [`Contribution::BottomTwoLoopTopBubble`]  | `ybmt`  | `ybmt`        | 2     | `yb`     |
+//!
+//! Group names in terms: `qcd1l = top + bottom`, `qcd2l` = the six two-loop pieces,
+//! `qcd2lt = ytqcd + ytmt + ytmb`, `qcd2lb = ybqcd + ybmb + ybmt`; so
+//! `2Re(qcd2l qcd1l*)` is the plugin's two-loop output with every switch on and
+//! `2Re((ytqcd+ytmt) top*)` its validation card ([`crate::calculator::terms`]).
+//!
+//! # Conventions
+//!
+//! * Subprocesses, crossings, slots, colour and averaging: [`subprocess`].
+//! * Quark tensor structures, Gram matrix, helicity classes: [`quark_tensor`].
+//! * The plugin's `g g > H g` basis and normalisation against pp_hj's: [`gg_basis`].
+//! * Form-factor normalisations and the one-loop amplitudes: [`one_loop`].
+//! * Renormalisation and output modes: [`options`]; assembly: [`evaluator`].
+//!
+//! The masses are those of [`crate::params::Parameters`]; the defaults of the QCD
+//! interfaces are the masses of the QCD boundary grid, `MH = 125`,
+//! `MT = ymt = 125 sqrt(23/12)`, `MB = ymb = 4.2` ([`crate::params::SmInputs::qcd_grid`]).
+//!
+//! The finite remainder ([`options::QcdOutput::FiniteRemainder`]) will subtract Catani's
+//! operator `I^(1)(eps)` acting on the full one-loop amplitude in MSbar with
+//! `S_eps = (4 pi)^eps e^(-eps gammaE)` per loop, which is also the plugin's per-loop
+//! normalisation ([`one_loop`]).
+
+use crate::Contribution;
+
+pub mod evaluator;
+pub mod gg_basis;
+pub mod integrals;
+pub mod one_loop;
+pub mod options;
+pub mod provider;
+pub mod quark_tensor;
+pub mod subprocess;
+
+pub use evaluator::{QcdEvaluation, QcdEvaluator};
+pub use options::{QcdOptions, QcdOutput, Scheme};
+pub use provider::{LaurentFormFactors, QcdFormFactorProvider, TwoLoopInputs};
+pub use subprocess::{Channel, Subprocess};
+
+/// Whether the generic `g g > H g` evaluator ([`crate::matrix_element::MatrixElement`],
+/// with precision control) computes these contributions as the QCD options ask, i.e.
+/// whether no QCD-specific evaluation is needed.
+pub fn generic_evaluator_suffices(
+    subprocess: Subprocess,
+    contributions: impl IntoIterator<Item = Contribution>,
+    options: &QcdOptions,
+) -> bool {
+    subprocess == Subprocess::GgHg
+        && options.one_loop_at_eps0()
+        && contributions.into_iter().all(|c| !c.is_qcd_two_loop())
+}

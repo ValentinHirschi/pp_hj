@@ -5,7 +5,8 @@
 //!
 //! The inputs are those of the Standard Model UFO in the `(aEWM1, Gf, MZ)` scheme, plus
 //! the masses that enter the process: `aEWM1`, `Gf`, `MZ`, `MH`, `MT`, `ymt` and `aS`
-//! ([`SmInputs`]). Every dependent quantity is taken from FeynKIT's bundled Standard Model
+//! ([`SmInputs`]), and the bottom-quark mass `MB` and Yukawa mass `ymb` of the QCD pieces
+//! ([`crate::qcd`]; `yb = sqrt(2) ymb / vev`, like `yt`). Every dependent quantity is taken from FeynKIT's bundled Standard Model
 //! (`feynkit_model::Model::standard_model()`), extended by RustFlow with the effective
 //! `g g g H` vertices of the old plugin
 //! (`HiggsJetAmplitude::with_form_factor_vertices`): the model's own expressions for `MW`,
@@ -28,9 +29,11 @@
 //! TopLoop:   i (yt / sqrt(2)) G^3
 //! EwW:       i/2 G^3 gw^3 MW
 //! EwZ:       i/2 G^3 gw^3 MW (5/8 - 7 sw^2/6 + 11 sw^4/9) / cw^4
+//! QCD:       i (y / sqrt(2)) G^(2L+1)        y = yt or yb, L = 1 or 2 loops
 //! ```
 //!
-//! All four are proportional to `aS^(3/2)`. [`Parameters`] stores them divided by that
+//! They are proportional to `aS^(3/2)`, except the two-loop QCD pieces (`aS^(5/2)`,
+//! [`Contribution::alpha_s_power_halves`]). [`Parameters`] stores them divided by that
 //! power, so changing the strong coupling per phase-space point costs one square root
 //! ([`Parameters::prefactor_with_alpha_s`]).
 //!
@@ -142,11 +145,27 @@ pub struct SmInputs {
     pub ymt: Rational,
     /// Reference strong coupling `aS`.
     pub alpha_s: Rational,
+    /// Bottom-quark mass `MB` (the mass in the bottom loop of the QCD pieces).
+    pub mb: Rational,
+    /// Bottom-quark Yukawa mass `ymb` (enters the coupling `yb`).
+    pub ymb: Rational,
 }
+
+/// The top-quark mass of the QCD boundary grid, `MT = 125 sqrt(23/12)` GeV (so that
+/// `mt^2 / mH^2 = 23/12` with `MH = 125`), to 40 significant digits. The grid's masses are
+/// exactly `mH^2/mt^2 = 12/23`; the 40-digit decimal reproduces that ratio to 1e-39.
+pub const QCD_GRID_MT: &str = "173.0546638107932260955054738522394168798";
+
+/// The bottom-quark mass of the QCD boundary grid, `MB = 4.2` GeV (`mH^2/mb^2 = 390625/441`).
+pub const QCD_GRID_MB: &str = "4.2";
+
+/// The Higgs mass of the QCD boundary grid, `MH = 125` GeV.
+pub const QCD_GRID_MH: &str = "125";
 
 impl SmInputs {
     /// Build the inputs from decimal strings, in the order
-    /// `aEWM1, Gf, MZ, MH, MT, ymt, aS`.
+    /// `aEWM1, Gf, MZ, MH, MT, ymt, aS`; `MB` and `ymb` take the grid value `4.2`
+    /// (change them with [`Self::with_bottom`]).
     pub fn from_decimals(values: [&str; 7]) -> Result<Self> {
         let [aewm1, gf, mz, mh, mt, ymt, alpha_s] = values;
         Ok(Self {
@@ -157,11 +176,13 @@ impl SmInputs {
             mt: decimal(mt)?,
             ymt: decimal(ymt)?,
             alpha_s: decimal(alpha_s)?,
+            mb: decimal(QCD_GRID_MB)?,
+            ymb: decimal(QCD_GRID_MB)?,
         })
     }
 
     /// Build the inputs from binary64 numbers, each read as its shortest round-trip
-    /// decimal, in the order `aEWM1, Gf, MZ, MH, MT, ymt, aS`.
+    /// decimal, in the order `aEWM1, Gf, MZ, MH, MT, ymt, aS`; `MB = ymb = 4.2`.
     pub fn from_f64(values: [f64; 7]) -> Result<Self> {
         let [aewm1, gf, mz, mh, mt, ymt, alpha_s] = values;
         Ok(Self {
@@ -172,11 +193,35 @@ impl SmInputs {
             mt: decimal_from_f64(mt)?,
             ymt: decimal_from_f64(ymt)?,
             alpha_s: decimal_from_f64(alpha_s)?,
+            mb: decimal(QCD_GRID_MB)?,
+            ymb: decimal(QCD_GRID_MB)?,
         })
     }
 
+    /// The same inputs with another bottom mass `MB` and Yukawa mass `ymb` (decimals).
+    pub fn with_bottom(mut self, mb: &str, ymb: &str) -> Result<Self> {
+        self.mb = decimal(mb)?;
+        self.ymb = decimal(ymb)?;
+        Ok(self)
+    }
+
+    /// The masses of the QCD boundary grid with the other inputs of
+    /// [`Self::pp_hj_default`]: `MH = 125`, `MT = ymt = 125 sqrt(23/12)`
+    /// ([`QCD_GRID_MT`]), `MB = ymb = 4.2`. QCD evaluations at these masses start their
+    /// transports on the grid itself; they are the defaults of the QCD interfaces
+    /// ([`crate::qcd`]).
+    pub fn qcd_grid() -> Self {
+        let mut inputs = Self::pp_hj_default();
+        inputs.mh = decimal(QCD_GRID_MH).expect("a decimal");
+        inputs.mt = decimal(QCD_GRID_MT).expect("a decimal");
+        inputs.ymt = decimal(QCD_GRID_MT).expect("a decimal");
+        inputs.mb = decimal(QCD_GRID_MB).expect("a decimal");
+        inputs.ymb = decimal(QCD_GRID_MB).expect("a decimal");
+        inputs
+    }
+
     /// The defaults of `pp_hj`: `aEWM1 = 132.2319487142026`, `Gf = 1.16639e-5`,
-    /// `MZ = 91.1876`, `MH = 125.09`, `MT = ymt = 173`, `aS = 0.118`. They give
+    /// `MZ = 91.1876`, `MH = 125.09`, `MT = ymt = 173`, `aS = 0.118`, `MB = ymb = 4.2`. They give
     /// `MW = 80.385` to better than 1e-15, so that `MH^2/MW^2` and `MH^2/MZ^2` agree with
     /// the rational ratios 13074/5399 and 14631/7775 of the shipped boundary cache to
     /// 7.3e-10 and 3.3e-9 respectively.
@@ -194,7 +239,7 @@ impl SmInputs {
     }
 
     /// The inputs with their model names.
-    fn named(&self) -> [(&'static str, &Rational); 7] {
+    fn named(&self) -> [(&'static str, &Rational); 9] {
         [
             ("aEWM1", &self.aewm1),
             ("Gf", &self.gf),
@@ -203,6 +248,8 @@ impl SmInputs {
             ("MT", &self.mt),
             ("ymt", &self.ymt),
             ("aS", &self.alpha_s),
+            ("MB", &self.mb),
+            ("ymb", &self.ymb),
         ]
     }
 }
@@ -247,10 +294,19 @@ pub struct DerivedParameters<T> {
     pub vev: T,
     /// Top Yukawa coupling `yt = sqrt(2) ymt / vev`.
     pub yt: T,
+    /// Input `MB` in GeV.
+    pub mb: T,
+    /// Input `ymb` in GeV.
+    pub ymb: T,
+    /// Bottom Yukawa coupling `yb = sqrt(2) ymb / vev`.
+    pub yb: T,
 }
 
 /// Model names of the derived parameters, in the order they are evaluated.
 const DERIVED_NAMES: [&str; 9] = ["aEW", "MW", "sw2", "sw", "cw", "ee", "gw", "vev", "yt"];
+
+/// Number of contributions, the length of the prefactor tables.
+const SLOTS: usize = 11;
 
 /// Position of a contribution in the prefactor tables.
 const fn slot(contribution: Contribution) -> usize {
@@ -259,6 +315,13 @@ const fn slot(contribution: Contribution) -> usize {
         Contribution::TopLoop => 1,
         Contribution::EwW => 2,
         Contribution::EwZ => 3,
+        Contribution::BottomLoop => 4,
+        Contribution::TopTwoLoopQcd => 5,
+        Contribution::TopTwoLoopTopBubble => 6,
+        Contribution::TopTwoLoopBottomBubble => 7,
+        Contribution::BottomTwoLoopQcd => 8,
+        Contribution::BottomTwoLoopBottomBubble => 9,
+        Contribution::BottomTwoLoopTopBubble => 10,
     }
 }
 
@@ -268,9 +331,9 @@ struct ModelExpressions {
     /// The parameters of [`DERIVED_NAMES`].
     derived: [Atom; 9],
     /// Coupling prefactors, indexed by [`slot`].
-    prefactors: [Atom; 4],
-    /// The prefactors divided by `aS^(3/2)`; free of `aS`.
-    stripped: [Atom; 4],
+    prefactors: [Atom; SLOTS],
+    /// The prefactors divided by their power of `aS`; free of `aS`.
+    stripped: [Atom; SLOTS],
 }
 
 fn ufo(name: &str) -> Atom {
@@ -335,14 +398,29 @@ fn build_model_expressions() -> Result<ModelExpressions> {
     // The old model's `AllGGGHQCDCoup`; the effective top-loop vertex is not part of
     // RustFlow's vertex document, the parameters `yt` and `G` are the model's.
     let top = expand(&(Atom::i() * ufo("yt") * ufo("G").pow(3) / Atom::num(2).sqrt()))?;
-
-    let prefactors = [heft, top, ew_w, ew_z];
+    // The QCD pieces: i (y/sqrt2) G^(2L+1) with y = yt or yb = yt ymb / ymt (`ymb` is an
+    // input symbol, multiplied after the expansion of the model parameters).
+    let qcd = |contribution: Contribution| -> Result<Atom> {
+        let power = contribution.alpha_s_power_halves() as i64;
+        let base = expand(&(Atom::i() * ufo("yt") * ufo("G").pow(power) / Atom::num(2).sqrt()))?;
+        Ok(match contribution.yukawa() {
+            Some(crate::types::HeavyQuark::Bottom) => base * ufo("ymb") / ufo("ymt"),
+            _ => base,
+        })
+    };
+    let mut prefactors: Vec<Atom> = vec![heft, top, ew_w, ew_z];
+    for contribution in &Contribution::ALL[4..] {
+        prefactors.push(qcd(*contribution)?);
+    }
+    let prefactors: [Atom; SLOTS] = prefactors.try_into().expect("one prefactor per slot");
     let alpha_s = ufo("aS");
-    let inverse_power = alpha_s.pow(Atom::num(Rational::from((-3_i64, 2_i64))));
-    let stripped: [Atom; 4] = std::array::from_fn(|i| &prefactors[i] * &inverse_power);
+    let stripped: [Atom; SLOTS] = std::array::from_fn(|i| {
+        let halves = Contribution::ALL[i].alpha_s_power_halves() as i64;
+        &prefactors[i] * &alpha_s.pow(Atom::num(Rational::from((-halves, 2_i64))))
+    });
     if stripped.iter().any(|atom| atom.contains(alpha_s.as_view())) {
         return Err(Error::InvalidInput(
-            "a coupling prefactor is not proportional to aS^(3/2)".into(),
+            "a coupling prefactor is not proportional to its power of aS".into(),
         ));
     }
     Ok(ModelExpressions {
@@ -414,8 +492,8 @@ fn convert<T: Scalar>(value: &Float, representative: &T) -> T {
 pub struct Parameters {
     inputs: SmInputs,
     values: DerivedParameters<f64>,
-    /// Prefactors divided by `aS^(3/2)`, indexed by [`slot`].
-    stripped: [Complex<f64>; 4],
+    /// Prefactors divided by their power of `aS`, indexed by [`slot`].
+    stripped: [Complex<f64>; SLOTS],
     alpha_s: f64,
 }
 
@@ -442,7 +520,7 @@ impl Parameters {
         let values = Self::derive(&inputs, &representative)?;
         let expressions = model_expressions()?;
         let bits = representative.get_precision() + GUARD_BITS;
-        let mut stripped = [Complex::new(0.0, 0.0); 4];
+        let mut stripped = [Complex::new(0.0, 0.0); SLOTS];
         for (value, expression) in stripped.iter_mut().zip(&expressions.stripped) {
             *value = evaluate(expression, &inputs, bits)?.to_f64();
         }
@@ -480,6 +558,7 @@ impl Parameters {
             )));
         }
         let input = |value: &Rational| representative.from_rational(value);
+        let yb = Float::with_val(bits, 2).sqrt() * &inputs.ymb.to_multi_prec_float(bits) / &vev;
         Ok(DerivedParameters {
             aewm1: input(&inputs.aewm1),
             gf: input(&inputs.gf),
@@ -496,6 +575,9 @@ impl Parameters {
             gw: convert(&gw, representative),
             vev: convert(&vev, representative),
             yt: convert(&yt, representative),
+            mb: input(&inputs.mb),
+            ymb: input(&inputs.ymb),
+            yb: convert(&yb, representative),
         })
     }
 
@@ -546,6 +628,11 @@ impl Parameters {
         self.values.mt
     }
 
+    /// Bottom-quark mass in GeV.
+    pub fn mb(&self) -> f64 {
+        self.values.mb
+    }
+
     /// Vacuum expectation value in GeV.
     pub fn vev(&self) -> f64 {
         self.values.vev
@@ -588,7 +675,8 @@ impl Parameters {
         -self.alpha_s / (3.0 * std::f64::consts::PI * self.values.vev)
     }
 
-    /// The coupling prefactor of a contribution divided by `aS^(3/2)`.
+    /// The coupling prefactor of a contribution divided by its power of `aS`
+    /// ([`Contribution::alpha_s_power_halves`]).
     pub fn stripped_prefactor(&self, contribution: Contribution) -> Complex<f64> {
         self.stripped[slot(contribution)]
     }
@@ -602,13 +690,13 @@ impl Parameters {
     /// per-phase-space-point entry: one square root and two multiplications.
     #[inline]
     pub fn prefactor_with_alpha_s(&self, contribution: Contribution, alpha_s: f64) -> Complex<f64> {
-        let power = alpha_s * alpha_s.sqrt();
+        let power = alpha_s_power(alpha_s, contribution.alpha_s_power_halves());
         let stripped = &self.stripped[slot(contribution)];
         Complex::new(stripped.re * power, stripped.im * power)
     }
 
-    /// The coupling prefactor of a contribution divided by `aS^(3/2)`, at the precision
-    /// of `representative` (its value does not matter).
+    /// The coupling prefactor of a contribution divided by its power of `aS`, at the
+    /// precision of `representative` (its value does not matter).
     ///
     /// # Errors
     /// [`Error::Unsupported`] without a Symbolica licence on a thread other than the owner
@@ -634,7 +722,7 @@ impl Parameters {
 
     /// The coupling prefactor of a contribution at the strong coupling `alpha_s`, at the
     /// precision of `alpha_s`: [`Self::stripped_prefactor_at`] (a symbolic evaluation)
-    /// times `alpha_s^(3/2)`. For many couplings, call that once and multiply.
+    /// times the power of `alpha_s`. For many couplings, call that once and multiply.
     ///
     /// # Errors
     /// As [`Self::stripped_prefactor_at`].
@@ -644,7 +732,10 @@ impl Parameters {
         alpha_s: &T,
     ) -> Result<Complex<T>> {
         let stripped = self.stripped_prefactor_at(contribution, alpha_s)?;
-        let power = alpha_s.clone() * &alpha_s.sqrt();
+        let mut power = alpha_s.clone() * &alpha_s.sqrt();
+        for _ in 0..(contribution.alpha_s_power_halves().saturating_sub(3) / 2) {
+            power = power * alpha_s;
+        }
         Ok(Complex::new(stripped.re * &power, stripped.im * &power))
     }
 
@@ -675,6 +766,18 @@ impl Parameters {
             bits + GUARD_BITS,
         )
     }
+}
+
+/// `aS^(halves/2)` for odd `halves >= 3`, the per-point power of a coupling prefactor.
+#[inline]
+pub fn alpha_s_power(alpha_s: f64, halves: u32) -> f64 {
+    let mut power = alpha_s * alpha_s.sqrt();
+    let mut remaining = halves.saturating_sub(3);
+    while remaining >= 2 {
+        power *= alpha_s;
+        remaining -= 2;
+    }
+    power
 }
 
 impl Default for Parameters {
@@ -914,5 +1017,48 @@ mod tests {
         assert!(
             matches!(Parameters::new(inputs), Err(Error::InvalidInput(m)) if m.contains("no real W mass"))
         );
+    }
+
+    #[test]
+    fn qcd_prefactors_and_grid_masses() {
+        let parameters = Parameters::new(SmInputs::qcd_grid()).unwrap();
+        // mt^2 / mH^2 = 23/12 and mH^2 / mb^2 = 390625/441 on the grid.
+        let ratio = parameters.inputs().mt.clone() * &parameters.inputs().mt
+            / (parameters.inputs().mh.clone() * &parameters.inputs().mh);
+        let exact = Rational::from((23_i64, 12_i64));
+        let defect = (ratio - &exact) / &exact;
+        assert!(defect.to_f64().abs() < 1e-38, "{}", defect.to_f64());
+        assert_eq!(parameters.mb(), 4.2);
+        let values = parameters.values();
+        assert!(close(values.yb, values.yt * 4.2 / values.ymt, 1e-15));
+        let alpha_s = 0.13;
+        let g2 = 4.0 * std::f64::consts::PI * alpha_s;
+        let top = parameters.prefactor_with_alpha_s(Contribution::TopLoop, alpha_s);
+        for contribution in Contribution::QCD {
+            let p = parameters.prefactor_with_alpha_s(contribution, alpha_s);
+            let mut expected = top;
+            if contribution.is_qcd_two_loop() {
+                expected = Complex::new(expected.re * g2, expected.im * g2);
+            }
+            if contribution.yukawa() == Some(crate::types::HeavyQuark::Bottom) {
+                let ratio = values.ymb / values.ymt;
+                expected = Complex::new(expected.re * ratio, expected.im * ratio);
+            }
+            assert!(close(p.im, expected.im, 1e-14) && p.re.abs() <= 1e-15 * p.im.abs(), "{contribution:?}");
+            // The symbolic expression gives the same value.
+            let symbolic = parameters
+                .prefactor_from_expression(contribution, 64)
+                .unwrap()
+                .to_f64();
+            let reference = parameters.prefactor(contribution);
+            assert!(close(symbolic.im, reference.im, 1e-14), "{contribution:?}");
+            let power = alpha_s_power(alpha_s, contribution.alpha_s_power_halves());
+            let expected_power = if contribution.is_qcd_two_loop() {
+                alpha_s * alpha_s * alpha_s.sqrt()
+            } else {
+                alpha_s * alpha_s.sqrt()
+            };
+            assert!(close(power, expected_power, 1e-15), "{contribution:?}");
+        }
     }
 }
