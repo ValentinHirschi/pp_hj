@@ -205,6 +205,8 @@ impl Default for CounterTermSettings {
 /// Monomials `s^a t^b u^c pp4^d mt^e mb^f` of a radicand (`e`, `f` even).
 #[derive(Clone, Debug)]
 struct Radicand {
+    /// The radicand, for messages.
+    #[allow(dead_code)]
     text: String,
     terms: Vec<(Rational, [u32; 6])>,
 }

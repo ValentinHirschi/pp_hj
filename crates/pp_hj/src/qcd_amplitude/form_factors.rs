@@ -150,34 +150,36 @@ impl Default for QcdRequest {
 pub struct QcdFormFactorEvaluator;
 
 fn to_f64<T: QcdReal>(r: &PieceFormFactors<T>, shift: &T, lo_out: i32) -> (Vec<Vec<Vec<Complex<f64>>>>, i32) {
-    // r.values[ff]: LogSeries in l; shift to L
+    // r.values[ff]: LogSeries in l; shift to L; orders lo_out..=hi, zero where not stored
     let shifted: Vec<_> = r.values.iter().map(|s| s.shift_log(shift)).collect();
     let n_ff = shifted.len();
-    let lo = shifted[0].lo.max(lo_out);
     let hi = shifted[0].hi();
-    let degree = shifted[0].c[0].len();
-    let mut out = vec![vec![vec![Complex::new(0.0, 0.0); n_ff]; degree]; (hi - lo + 1).max(0) as usize];
+    let degree = shifted[0].c.first().map_or(1, Vec::len);
+    let mut out = vec![vec![vec![Complex::new(0.0, 0.0); n_ff]; degree]; (hi - lo_out + 1).max(0) as usize];
     for (i, s) in shifted.iter().enumerate() {
-        for order in lo..=hi {
+        for order in lo_out..=hi {
             for n in 0..degree {
                 if let Some(z) = s.get(order, n) {
-                    out[(order - lo) as usize][n][i] = Complex::new(z.re.to_f64(), z.im.to_f64());
+                    out[(order - lo_out) as usize][n][i] = Complex::new(z.re.to_f64(), z.im.to_f64());
                 }
             }
         }
     }
-    (out, lo)
+    (out, lo_out)
 }
 
-/// Sizes and master errors shifted to `L` (bounded with |shift|^k binomial weights).
+/// Sizes and master errors (`b[ff][order - lo_in][n]`) moved to `L` (bounded with binomial
+/// weights) and to the orders `lo_out..=hi`: `out[order - lo_out][n][ff]`.
 fn shift_bounds(b: &[Vec<Vec<f64>>], shift: f64, lo_in: i32, lo_out: i32) -> Vec<Vec<Vec<f64>>> {
     let n_ff = b.len();
     let orders = b[0].len();
-    let degree = b[0][0].len();
-    let skip = (lo_out - lo_in).max(0) as usize;
-    let mut out = vec![vec![vec![0.0; n_ff]; degree]; orders.saturating_sub(skip)];
+    let degree = b[0].first().map_or(1, Vec::len);
+    let hi = lo_in + orders as i32 - 1;
+    let mut out = vec![vec![vec![0.0; n_ff]; degree]; (hi - lo_out + 1).max(0) as usize];
     for i in 0..n_ff {
-        for k in skip..orders {
+        for order in lo_out.max(lo_in)..=hi {
+            let k_in = (order - lo_in) as usize;
+            let k_out = (order - lo_out) as usize;
             for n in 0..degree {
                 // (x + a)^n = sum_m binom(n, m) a^(n-m) x^m
                 let mut binom = 1.0;
@@ -185,8 +187,7 @@ fn shift_bounds(b: &[Vec<Vec<f64>>], shift: f64, lo_in: i32, lo_out: i32) -> Vec
                     if m > 0 {
                         binom = binom * (n - m + 1) as f64 / m as f64;
                     }
-                    // binom here is C(n, m)
-                    out[k - skip][m][i] += b[i][k][n] * binom * shift.abs().powi((n - m) as i32);
+                    out[k_out][m][i] += b[i][k_in][n] * binom * shift.abs().powi((n - m) as i32);
                 }
             }
         }
