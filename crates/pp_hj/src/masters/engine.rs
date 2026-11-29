@@ -1,0 +1,1323 @@
+//! The engine of the QCD master integrals: the DiffExp vectors of the one- and two-loop
+//! bases ([`super::systems`]) at any physical point and loop mass, from the boundary
+//! grid's point banks ([`crate::cache::v2`], [`super::banks`]).
+//!
+//! # What a request gets
+//!
+//! A [`VectorRequest`] names the system, the grid mass whose bank holds the sources (top or
+//! bottom) and the target `(pp4, s, t)` in units of the loop mass squared
+//! (`pp4 = mH^2/m^2`; any mass ratio). [`MasterEngine::vector`] returns the vector there:
+//!
+//! 1. **Bank node.** A record at the target, exactly or within a relative
+//!    [`EngineOptions::snap`] in `s` and `t` at the same `pp4` (targets that come from
+//!    binary64 invariants), is returned as it is, with its stored error estimates and the
+//!    effect of the snap added.
+//! 2. **Transport.** Otherwise a source and a path are chosen ([`MasterEngine::plan`]): at
+//!    the grid's mass ratio by [`select_source`] (the nearest record of the target's cell
+//!    whose straight segment avoids the singular set, else a two-segment path through a
+//!    waypoint of the cell); at another mass ratio from the records nearest to the same
+//!    physical point at the grid mass, along one straight segment in all three coordinates
+//!    `(pp4, s, t)`, else through that physical point at the grid mass and then along the
+//!    ray `x -> x m^2/m'^2` (the change of the mass alone). Every segment passes the exact
+//!    test of [`SingularSet::check_segment`] before any numerical work. The vector is then
+//!    transported by a [`MasterTransport`]: RustFlow's general route
+//!    ([`GeneralRouteTransport`]) until a faster kernel implements the same trait. If the
+//!    bank of the requested grid mass offers no path, the other grid mass's bank is tried.
+//!
+//! Where no record shares the target's cell (only outside the grid's range, see
+//! [`super::singular`]), the error names the loci that separate the target from the
+//! nearest records: reaching it needs a path through complex kinematics, which the general
+//! route does not provide.
+//!
+//! # Errors of transported vectors
+//!
+//! A transport is linear in the boundary values, so the source's errors propagate through
+//! the (unknown) transport matrix. The banks assign every coefficient of a master the same
+//! relative error `rho` on the scale of that master's largest coefficient
+//! ([`super::banks`]); a transported vector gets the same kind of model:
+//!
+//! ```text
+//! error(i, k) = (SEGMENT_SAFETY^segments * rho_source + tau) * max_k' |v(i, k')| + a_source
+//! ```
+//!
+//! with `rho_source` the largest relative error of the source record (over its masters),
+//! `a_source` the largest absolute error of its vanishing masters, and `tau` the
+//! transport's own relative error (RustFlow's target digits, with one digit of margin).
+//! The model is conservative: transports between stored neighbours reproduce the stored
+//! values to 30-86 digits where the banks claim 11-22 (`work/qcd/systems`), and the
+//! tests compare transported vectors with stored neighbours against these estimates.
+//!
+//! # Region
+//!
+//! The grid covers `sqrt(s)/mH = 129/125 .. 30099/125` and `z = -t/(s - mH^2) = 0.005 ..
+//! 0.995` ([`in_grid_range`]). [`RegionPolicy::Anywhere`] (the default) transports targets
+//! outside that range from the nearest admissible record like any other (the old code did
+//! the same); such transports are longer, the collinear edges `z -> 0, 1` and the soft edge
+//! `s -> mH^2` need many short charts, and the result reports the distance travelled.
+//! [`RegionPolicy::GridRange`] refuses them; [`RegionPolicy::NodesOnly`] refuses every
+//! target that is not a bank node.
+//!
+//! # Threads and the licence
+//!
+//! The general route uses Symbolica's symbolic kernel for every segment (and to build its
+//! systems, about half a minute for the two-loop system, once per process and route). With
+//! a licence [`MasterEngine::vectors`] runs the requests of a batch in parallel; without
+//! one they run one after the other on the calling thread, which must be (or become) the
+//! owner of the restricted state ([`crate::symbolic_guard`]). Bank lookups need no licence.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
+
+use rayon::prelude::*;
+use serde::Serialize;
+use symbolica::domains::float::{Complex, Float, RealLike};
+use symbolica::domains::rational::Rational;
+use symbolica_amflow::{FlowOptions, RunContext};
+
+use super::banks::{Mass, bank_files, default_bank_dirs};
+use super::singular::{SingularSet, SourcePlan, SourceSearch, select_source};
+use super::systems::System;
+use super::transport::{GeneralRoute, StageSeconds};
+use crate::cache::v2::{BankFile, CODE_QCD_ONE_LOOP, CODE_QCD_TWO_LOOP, Record};
+use crate::qcd_amplitude::masters::{DiffExpVector, ORDERS};
+use crate::{Error, Result};
+
+/// Binary precision of the master values handed out (about 58 digits; the banks hold 25-30
+/// correct digits and the transports deliver 30-40).
+pub const MASTER_BITS: u32 = 192;
+
+/// The default relative distance within which a target's `s` and `t` (in units of the loop
+/// mass squared, same `pp4`) are taken to be those of a bank node.
+pub const DEFAULT_SNAP: f64 = 1e-13;
+
+/// Factor applied to the relative offset of a snapped target, as the error estimate of
+/// using the node's values there (the masters' logarithmic derivatives are moderate).
+pub const SNAP_SAFETY: f64 = 1e3;
+
+/// Amplification assumed per transport segment for the source's relative error.
+pub const SEGMENT_SAFETY: f64 = 4.0;
+
+/// The default number of vectors kept by an engine (two-loop vectors take about 0.3 MB).
+pub const DEFAULT_CACHE_CAPACITY: usize = 64;
+
+/// What the engine does with targets outside the grid's range (module documentation).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub enum RegionPolicy {
+    /// Transport every physical target from the nearest admissible record (default).
+    #[default]
+    Anywhere,
+    /// Refuse targets outside the grid's range; transport within it.
+    GridRange,
+    /// Bank nodes only: refuse every target that needs a transport.
+    NodesOnly,
+}
+
+impl RegionPolicy {
+    /// Parse `anywhere`, `grid` (or `grid-range`) or `nodes`.
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] for another name.
+    pub fn parse(text: &str) -> Result<RegionPolicy> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "anywhere" | "any" | "default" => Ok(RegionPolicy::Anywhere),
+            "grid" | "grid-range" | "grid_range" => Ok(RegionPolicy::GridRange),
+            "nodes" | "nodes-only" | "nodes_only" | "no-transport" => Ok(RegionPolicy::NodesOnly),
+            other => Err(Error::InvalidInput(format!(
+                "unknown QCD region policy '{other}' (anywhere, grid or nodes)"
+            ))),
+        }
+    }
+
+    /// The name of the policy.
+    pub fn name(self) -> &'static str {
+        match self {
+            RegionPolicy::Anywhere => "anywhere",
+            RegionPolicy::GridRange => "grid",
+            RegionPolicy::NodesOnly => "nodes",
+        }
+    }
+}
+
+/// The grid's range in `s/mH^2`: `(129/125)^2 .. (30099/125)^2`.
+pub fn grid_s_range() -> (Rational, Rational) {
+    (Rational::from((129 * 129, 125 * 125)), Rational::from((30099 * 30099, 125 * 125)))
+}
+
+/// The grid's range in `z = -t/(s - mH^2)`: `1/200 .. 199/200`.
+pub fn grid_z_range() -> (Rational, Rational) {
+    (Rational::from((1, 200)), Rational::from((199, 200)))
+}
+
+/// Whether a point `(pp4, s, t)` (units of any loop mass squared; `pp4 = mH^2/m^2`) lies in
+/// the grid's range of `s/mH^2` and `z = -t/(s - mH^2)` (both ends included).
+pub fn in_grid_range(point: &[Rational; 3]) -> bool {
+    let [pp4, s, t] = point;
+    if pp4.is_zero() || s <= pp4 {
+        return false;
+    }
+    let x = s / pp4;
+    let z = -(t / &(s - pp4));
+    let (s_lo, s_hi) = grid_s_range();
+    let (z_lo, z_hi) = grid_z_range();
+    x >= s_lo && x <= s_hi && z >= z_lo && z <= z_hi
+}
+
+/// Options of a [`MasterEngine`].
+#[derive(Clone, Debug)]
+pub struct EngineOptions {
+    /// Directories searched for the banks, in order ([`default_bank_dirs`]: the installed
+    /// release in `$PP_HJ_CACHE_DIR/qcd`, then the shipped subset). Per system and grid
+    /// mass the first directory that has the bank is used ([`bank_files`]).
+    pub directories: Vec<PathBuf>,
+    /// Bank files given explicitly (`qcd-*.pphj`); they are used before the directories.
+    pub files: Vec<PathBuf>,
+    /// Relative distance within which a target is taken to be a node ([`DEFAULT_SNAP`]).
+    pub snap: f64,
+    /// How far the source selection searches.
+    pub search: SourceSearch,
+    /// Targets outside the grid's range.
+    pub region: RegionPolicy,
+    /// Vectors kept between requests ([`DEFAULT_CACHE_CAPACITY`]).
+    pub cache_capacity: usize,
+}
+
+impl Default for EngineOptions {
+    fn default() -> Self {
+        EngineOptions {
+            directories: default_bank_dirs(),
+            files: Vec::new(),
+            snap: DEFAULT_SNAP,
+            search: SourceSearch::default(),
+            region: RegionPolicy::default(),
+            cache_capacity: DEFAULT_CACHE_CAPACITY,
+        }
+    }
+}
+
+/// A request for one DiffExp vector.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct VectorRequest {
+    /// The basis.
+    pub system: System,
+    /// The grid mass whose bank holds the sources (the loop's own: top for the top loop).
+    pub mass: Mass,
+    /// The target `(pp4, s, t)` in units of the loop mass squared.
+    pub point: [Rational; 3],
+}
+
+impl VectorRequest {
+    /// The target as `(s, t, pp4)`, the order of [`DiffExpVector::point`].
+    pub fn vector_point(&self) -> [Rational; 3] {
+        [self.point[1].clone(), self.point[2].clone(), self.point[0].clone()]
+    }
+}
+
+/// Where a vector came from.
+#[derive(Clone, Debug, Serialize)]
+pub enum VectorOrigin {
+    /// A bank record at the target (or within the snap).
+    Node {
+        /// The bank file.
+        bank: String,
+        /// The record's index in the file.
+        record: usize,
+        /// The largest relative offset of the target's `s`, `t` from the node's (0 for an
+        /// exact hit).
+        snapped: f64,
+    },
+    /// Transported from a bank record.
+    Transported {
+        /// The bank file of the source.
+        bank: String,
+        /// The source record's index in the file.
+        record: usize,
+        /// The source point `(pp4, s, t)` as text.
+        start: [String; 3],
+        /// Straight segments travelled.
+        segments: usize,
+        /// The transport's name ([`MasterTransport::name`]).
+        route: &'static str,
+        /// Log-scaled distance of the source from the target (or its image at the grid
+        /// mass).
+        distance: f64,
+        /// Working precision in bits.
+        bits: u32,
+        /// Notes of the transport (retries at a higher precision).
+        notes: Vec<String>,
+    },
+}
+
+impl VectorOrigin {
+    /// Whether the vector was transported.
+    pub fn is_transported(&self) -> bool {
+        matches!(self, VectorOrigin::Transported { .. })
+    }
+}
+
+/// Wall-clock seconds of one vector.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct VectorSeconds {
+    /// Opening the banks (first use of a system and mass only).
+    pub open: f64,
+    /// Node lookup.
+    pub lookup: f64,
+    /// Source selection (exact segment tests included).
+    pub plan: f64,
+    /// The transport's stages (zero for a node).
+    pub transport: StageSeconds,
+    /// Building the transport's system (first use of a route only).
+    pub route: f64,
+    /// Reading and converting the record.
+    pub convert: f64,
+}
+
+impl VectorSeconds {
+    /// Sum of all stages.
+    pub fn total(&self) -> f64 {
+        self.open + self.lookup + self.plan + self.transport.total() + self.route + self.convert
+    }
+}
+
+/// A DiffExp vector with its origin and cost.
+#[derive(Clone, Debug)]
+pub struct MasterVector {
+    /// The vector (point `(s, t, pp4)`, values `eps^0..eps^5`, absolute error estimates).
+    pub vector: DiffExpVector<Float>,
+    /// Where it came from.
+    pub origin: VectorOrigin,
+    /// What it cost.
+    pub seconds: VectorSeconds,
+}
+
+/// One transport: boundary values at `start` carried along straight segments through
+/// `path` (waypoints, then the destination).
+pub struct TransportJob<'a> {
+    /// The basis.
+    pub system: System,
+    /// The grid mass of the source bank (sets the precision of the route).
+    pub mass: Mass,
+    /// The source point `(pp4, s, t)`.
+    pub start: &'a [Rational; 3],
+    /// `values[k][i]`: `eps^k` coefficient of master `i` at the start, on the physical
+    /// (principal) root sheets.
+    pub values: &'a [Vec<Complex<Float>>],
+    /// The points after the start: waypoints, then the destination.
+    pub path: &'a [[Rational; 3]],
+}
+
+/// The result of a [`TransportJob`].
+#[derive(Clone, Debug)]
+pub struct TransportOutcome {
+    /// `values[k][i]` at the destination.
+    pub values: Vec<Vec<Complex<Float>>>,
+    /// The transport's own relative error on each master's scale (boundary errors not
+    /// included).
+    pub relative_error: f64,
+    /// Stage timings, summed over the segments.
+    pub seconds: StageSeconds,
+    /// Seconds spent building the route's system (zero once built).
+    pub route_seconds: f64,
+    /// Working precision in bits.
+    pub bits: u32,
+    /// Notes (retries).
+    pub notes: Vec<String>,
+}
+
+/// A transport of the QCD masters along straight segments. The engine chooses sources and
+/// paths and propagates the errors; an implementation only carries the values.
+pub trait MasterTransport: Send + Sync {
+    /// A short name for reports.
+    fn name(&self) -> &'static str;
+
+    /// Whether [`MasterTransport::transport`] uses Symbolica's symbolic kernel (then it is
+    /// subject to the one-thread rule without a licence, [`crate::symbolic_guard`]).
+    fn uses_symbolic_kernel(&self) -> bool;
+
+    /// Carry `job.values` from `job.start` along `job.path`.
+    ///
+    /// # Errors
+    /// A segment the transport refuses or cannot complete.
+    fn transport(&self, job: &TransportJob<'_>) -> Result<TransportOutcome>;
+}
+
+/// Digits, guard digits and series order of the general route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct FlowSettings {
+    /// Target decimal digits.
+    pub digits: u32,
+    /// Guard digits of the working precision.
+    pub guard_digits: u32,
+    /// Taylor order of the charts.
+    pub series_order: usize,
+}
+
+impl FlowSettings {
+    /// The defaults per system and grid mass (the timing spike of the systems: the two-loop
+    /// system at the bottom mass needs about 70 working digits to compile its pole
+    /// locations, the others 40).
+    pub fn default_for(system: System, mass: Mass) -> FlowSettings {
+        match (system, mass) {
+            (System::TwoLoop, Mass::Bottom) => FlowSettings {
+                digits: 40,
+                guard_digits: 30,
+                series_order: 60,
+            },
+            _ => FlowSettings {
+                digits: 30,
+                guard_digits: 10,
+                series_order: 60,
+            },
+        }
+    }
+}
+
+/// Key of a route: the system and the fixed mass ratio (`None`: `pp4` is a coordinate).
+type RouteKey = (System, Option<Rational>);
+
+/// RustFlow's general route as a [`MasterTransport`] ([`GeneralRoute`]): a route per system
+/// and fixed mass ratio (built once, about half a minute for the two-loop system); segments
+/// at a fixed `pp4` use the route with `pp4` substituted, others the route in all three
+/// coordinates. A segment whose compilation fails in the pole-root finding is retried with
+/// 30 more guard digits (twice at most).
+pub struct GeneralRouteTransport {
+    routes: Mutex<HashMap<RouteKey, Arc<Mutex<Option<Arc<GeneralRoute>>>>>>,
+    overrides: Mutex<HashMap<(System, Mass), FlowSettings>>,
+}
+
+impl Default for GeneralRouteTransport {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Debug for GeneralRouteTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let routes = self.routes.lock().map(|r| r.len()).unwrap_or(0);
+        f.debug_struct("GeneralRouteTransport").field("routes", &routes).finish()
+    }
+}
+
+impl GeneralRouteTransport {
+    /// A transport with the default settings ([`FlowSettings::default_for`]).
+    pub fn new() -> Self {
+        GeneralRouteTransport {
+            routes: Mutex::new(HashMap::new()),
+            overrides: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Use other flow settings for a system and grid mass.
+    pub fn with_settings(self, system: System, mass: Mass, settings: FlowSettings) -> Self {
+        self.overrides
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((system, mass), settings);
+        self
+    }
+
+    /// The flow settings of a system and grid mass.
+    pub fn settings(&self, system: System, mass: Mass) -> FlowSettings {
+        self.overrides
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(system, mass))
+            .copied()
+            .unwrap_or_else(|| FlowSettings::default_for(system, mass))
+    }
+
+    /// The route of a system, built on first use; returns it and the seconds spent building.
+    fn route(&self, system: System, fixed: Option<Rational>) -> Result<(Arc<GeneralRoute>, f64)> {
+        let slot = {
+            let mut routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
+            routes
+                .entry((system, fixed.clone()))
+                .or_insert_with(|| Arc::new(Mutex::new(None)))
+                .clone()
+        };
+        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(route) = guard.as_ref() {
+            return Ok((route.clone(), 0.0));
+        }
+        let clock = Instant::now();
+        let route = Arc::new(match &fixed {
+            Some(pp4) => GeneralRoute::at_mass_ratio(system, pp4)?,
+            None => GeneralRoute::new(system)?,
+        });
+        *guard = Some(route.clone());
+        Ok((route, clock.elapsed().as_secs_f64()))
+    }
+}
+
+/// Whether a failure of the general route is the pole-root finding that more working
+/// digits cure.
+fn retry_with_more_digits(error: &Error) -> bool {
+    let text = error.to_string();
+    text.contains("did not converge") || text.contains("root finding") || text.contains("InsufficientPrecision")
+}
+
+impl MasterTransport for GeneralRouteTransport {
+    fn name(&self) -> &'static str {
+        "general-route"
+    }
+
+    fn uses_symbolic_kernel(&self) -> bool {
+        true
+    }
+
+    fn transport(&self, job: &TransportJob<'_>) -> Result<TransportOutcome> {
+        let fixed = job.path.iter().all(|p| p[0] == job.start[0]);
+        let (route, route_seconds) = self.route(job.system, fixed.then(|| job.start[0].clone()))?;
+        let mut settings = self.settings(job.system, job.mass);
+        let mut notes = Vec::new();
+        let context = RunContext::default();
+        for attempt in 0..3 {
+            let flow = FlowOptions {
+                digits: settings.digits,
+                guard_digits: settings.guard_digits,
+                series_order: settings.series_order,
+                ..Default::default()
+            };
+            match route.transport_path(job.start, job.values, job.path, &flow, &context) {
+                Ok(done) => {
+                    return Ok(TransportOutcome {
+                        values: done.values,
+                        relative_error: 10f64.powi(1 - settings.digits as i32),
+                        seconds: done.seconds,
+                        route_seconds,
+                        bits: done.bits,
+                        notes,
+                    });
+                }
+                Err(error) if attempt < 2 && retry_with_more_digits(&error) => {
+                    notes.push(format!(
+                        "retried with {} guard digits after: {error}",
+                        settings.guard_digits + 30
+                    ));
+                    settings.guard_digits += 30;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        unreachable!("the loop returns")
+    }
+}
+
+/// A bank file with a lookup of its nodes.
+struct IndexedBank {
+    name: String,
+    file: BankFile,
+    pp4: Rational,
+    /// `s` (binary64 bits of a positive number, ordered as the values) to the records of
+    /// that energy: `(t in binary64, index)`.
+    rows: BTreeMap<u64, Vec<(f64, usize)>>,
+}
+
+impl IndexedBank {
+    fn open(path: &Path, system: System, mass: Mass) -> Result<IndexedBank> {
+        let file = BankFile::open(path)?;
+        let expected = match system {
+            System::OneLoop => CODE_QCD_ONE_LOOP,
+            System::TwoLoop => CODE_QCD_TWO_LOOP,
+        };
+        if file.layout.code != expected {
+            return Err(Error::Cache(format!(
+                "{}: family code {} is not that of the {system} system",
+                path.display(),
+                file.layout.code
+            )));
+        }
+        let pp4 = mass.pp4();
+        let mut rows: BTreeMap<u64, Vec<(f64, usize)>> = BTreeMap::new();
+        for (index, entry) in file.index.iter().enumerate() {
+            let point = &entry.head.point;
+            if point[0] != pp4 {
+                return Err(Error::Cache(format!(
+                    "{}: record {index} has pp4 = {}, not the grid's {} pp4 = {pp4}",
+                    path.display(),
+                    point[0],
+                    mass.name()
+                )));
+            }
+            let s = point[1].to_f64();
+            if !(s > 0.0) {
+                return Err(Error::Cache(format!("{}: record {index} has s <= 0", path.display())));
+            }
+            rows.entry(s.to_bits()).or_default().push((point[2].to_f64(), index));
+        }
+        Ok(IndexedBank {
+            name: path.display().to_string(),
+            file,
+            pp4,
+            rows,
+        })
+    }
+
+    /// The record at `point` exactly, else the one within the relative `snap` in `s` and
+    /// `t` (same `pp4`), with the largest relative offset.
+    fn node(&self, point: &[Rational; 3], snap: f64) -> Option<(usize, f64)> {
+        if point[0] != self.pp4 {
+            return None;
+        }
+        let (s, t) = (point[1].to_f64(), point[2].to_f64());
+        if !(s > 0.0) || !t.is_finite() {
+            return None;
+        }
+        let low = (s * (1.0 - 2.0 * snap)).max(0.0).to_bits();
+        let high = (s * (1.0 + 2.0 * snap)).to_bits();
+        let mut best: Option<(usize, f64)> = None;
+        for (&key, list) in self.rows.range(low..=high) {
+            let ds = (f64::from_bits(key) - s).abs() / s;
+            for &(tr, index) in list {
+                let dt = (tr - t).abs() / t.abs().max(f64::MIN_POSITIVE);
+                if ds <= snap && dt <= snap {
+                    let entry = &self.file.index[index].head.point;
+                    if entry[1] == point[1] && entry[2] == point[2] {
+                        return Some((index, 0.0));
+                    }
+                    let offset = ds.max(dt);
+                    if best.is_none_or(|(_, o)| offset < o) {
+                        best = Some((index, offset));
+                    }
+                }
+            }
+        }
+        best
+    }
+}
+
+/// The vector of a bank record at [`MASTER_BITS`] (its point in the order `(s, t, pp4)`).
+///
+/// # Errors
+/// A record that does not hold `eps^0..eps^5` or lies on a non-principal root sheet.
+pub fn vector_of_record(record: &Record, leading: i8) -> Result<DiffExpVector<Float>> {
+    if leading != 0 || record.coefficients.len() != ORDERS {
+        return Err(Error::InvalidInput(format!(
+            "a QCD master record holds eps^0..eps^{} (leading power {leading}, {} orders)",
+            ORDERS - 1,
+            record.coefficients.len()
+        )));
+    }
+    if record.root_sheets.iter().any(|&sheet| sheet) {
+        return Err(Error::Unsupported(
+            "a master record on a non-principal root sheet (the grid's records are all principal)".into(),
+        ));
+    }
+    let masters = record.coefficients[0].len();
+    let values = (0..masters)
+        .map(|i| {
+            std::array::from_fn(|k| {
+                let z = &record.coefficients[k][i];
+                Complex::new(widen(&z.re), widen(&z.im))
+            })
+        })
+        .collect();
+    let errors = (0..masters)
+        .map(|i| std::array::from_fn(|k| record.errors[k][i].to_f64()))
+        .collect();
+    Ok(DiffExpVector {
+        point: [record.point[1].clone(), record.point[2].clone(), record.point[0].clone()],
+        values,
+        errors,
+    })
+}
+
+/// A copy of `x` at [`MASTER_BITS`].
+fn widen(x: &Float) -> Float {
+    let mut y = x.clone();
+    y.set_prec(MASTER_BITS);
+    y
+}
+
+/// The magnitude of a complex number in binary64.
+fn magnitude(z: &Complex<Float>) -> f64 {
+    z.re.to_f64().hypot(z.im.to_f64())
+}
+
+/// `(rho, a)`: the largest error relative to its master's scale (masters with a non-zero
+/// scale) and the largest absolute error of a master that vanishes.
+fn error_profile(values: &[Vec<Complex<Float>>], errors: &[Vec<Float>]) -> (f64, f64) {
+    let masters = values.first().map_or(0, Vec::len);
+    let mut rho = 0.0f64;
+    let mut absolute = 0.0f64;
+    for i in 0..masters {
+        let scale = values.iter().map(|row| magnitude(&row[i])).fold(0.0, f64::max);
+        let error = errors.iter().map(|row| row[i].to_f64()).fold(0.0, f64::max);
+        if scale > 0.0 {
+            rho = rho.max(error / scale);
+        } else {
+            absolute = absolute.max(error);
+        }
+    }
+    (rho, absolute)
+}
+
+/// The vector at the destination of a transport, with the error model of the module
+/// documentation.
+fn transported_vector(
+    point: [Rational; 3],
+    outcome: &TransportOutcome,
+    source_profile: (f64, f64),
+    segments: usize,
+) -> DiffExpVector<Float> {
+    let masters = outcome.values.first().map_or(0, Vec::len);
+    let amplification = SEGMENT_SAFETY.powi(segments as i32);
+    let (rho, absolute) = source_profile;
+    let relative = amplification * rho + outcome.relative_error;
+    let values: Vec<[Complex<Float>; ORDERS]> = (0..masters)
+        .map(|i| {
+            std::array::from_fn(|k| {
+                let z = &outcome.values[k][i];
+                Complex::new(widen(&z.re), widen(&z.im))
+            })
+        })
+        .collect();
+    let errors = values
+        .iter()
+        .map(|series| {
+            let scale = series.iter().map(magnitude).fold(0.0, f64::max);
+            let e = relative * scale + amplification * absolute;
+            [e; ORDERS]
+        })
+        .collect();
+    DiffExpVector {
+        point: [point[1].clone(), point[2].clone(), point[0].clone()],
+        values,
+        errors,
+    }
+}
+
+/// A plan: the bank part, the plan within it.
+struct Plan {
+    part: usize,
+    plan: SourcePlan,
+}
+
+/// The plan of [`MasterEngine::plan`], for reports.
+#[derive(Clone, Debug, Serialize)]
+pub struct PlanReport {
+    /// The bank file of the source.
+    pub bank: String,
+    /// The grid mass of that bank.
+    pub mass: Mass,
+    /// The source record's index.
+    pub record: usize,
+    /// The source point `(pp4, s, t)`.
+    pub start: [String; 3],
+    /// Waypoints and target.
+    pub path: Vec<[String; 3]>,
+    /// Log-scaled distance.
+    pub distance: f64,
+    /// Whether the target is a node (then no path).
+    pub node: bool,
+}
+
+fn text_point(p: &[Rational; 3]) -> [String; 3] {
+    [p[0].to_string(), p[1].to_string(), p[2].to_string()]
+}
+
+/// The plan to a target at another mass ratio than the bank's (module documentation).
+fn plan_other_ratio(
+    bank: &BankFile,
+    bank_pp4: &Rational,
+    set: &SingularSet,
+    target: &[Rational; 3],
+    search: SourceSearch,
+) -> Result<SourcePlan> {
+    let factor = bank_pp4 / &target[0];
+    // the same physical point at the bank's mass ratio
+    let image = [bank_pp4.clone(), &target[1] * &factor, &target[2] * &factor];
+    let cell = set.signs(&image);
+    if cell.iter().all(|&s| s != 0) {
+        for (index, distance) in bank.candidates(&image, Some(&cell)).into_iter().take(search.direct) {
+            let point = &bank.index[index].head.point;
+            let start = [point[0].clone(), point[1].clone(), point[2].clone()];
+            if set.check_segment(&start, target).is_ok() {
+                return Ok(SourcePlan {
+                    source: index,
+                    start,
+                    path: vec![target.clone()],
+                    distance,
+                });
+            }
+        }
+    }
+    // through the image: a plan at the bank's ratio, then the change of mass alone
+    set.check_segment(&image, target).map_err(|obstruction| {
+        Error::Cache(format!(
+            "no straight segment reaches the mass ratio pp4 = {} from the {} bank (pp4 = {bank_pp4}) at \
+             this point: {obstruction}",
+            target[0],
+            set.system()
+        ))
+    })?;
+    let mut plan = select_source(bank, set, &image, search)?;
+    plan.path.push(target.clone());
+    Ok(plan)
+}
+
+/// The vectors kept by an engine (oldest evicted first beyond the capacity).
+struct VectorCache {
+    entries: HashMap<VectorRequest, Arc<MasterVector>>,
+    order: VecDeque<VectorRequest>,
+    capacity: usize,
+    base: usize,
+}
+
+impl VectorCache {
+    fn get(&self, key: &VectorRequest) -> Option<Arc<MasterVector>> {
+        self.entries.get(key).cloned()
+    }
+
+    fn insert(&mut self, key: VectorRequest, value: Arc<MasterVector>) {
+        if self.entries.insert(key.clone(), value).is_none() {
+            self.order.push_back(key);
+        }
+        while self.entries.len() > self.capacity.max(1) {
+            let Some(oldest) = self.order.pop_front() else { break };
+            self.entries.remove(&oldest);
+        }
+    }
+}
+
+/// Counters of an engine.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct EngineStatistics {
+    /// Vectors served from the cache.
+    pub cached: usize,
+    /// Bank nodes (exact or snapped).
+    pub nodes: usize,
+    /// Transports.
+    pub transports: usize,
+    /// Seconds of all transports.
+    pub transport_seconds: f64,
+}
+
+/// The engine of the QCD master integrals (module documentation).
+pub struct MasterEngine {
+    options: EngineOptions,
+    transport: Arc<dyn MasterTransport>,
+    banks: Mutex<HashMap<(System, Mass), Arc<Mutex<Option<Arc<Vec<IndexedBank>>>>>>>,
+    cache: Mutex<VectorCache>,
+    inflight: Mutex<HashMap<VectorRequest, Arc<Mutex<()>>>>,
+    /// Requests that failed (not for a missing licence): repeated requests fail at once
+    /// instead of repeating a transport ([`MasterEngine::forget_failures`]).
+    failures: Mutex<HashMap<VectorRequest, (crate::ErrorKind, String)>>,
+    statistics: Mutex<EngineStatistics>,
+}
+
+impl std::fmt::Debug for MasterEngine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MasterEngine")
+            .field("options", &self.options)
+            .field("transport", &self.transport.name())
+            .finish()
+    }
+}
+
+impl MasterEngine {
+    /// An engine with the given options and transport.
+    pub fn new(options: EngineOptions, transport: Arc<dyn MasterTransport>) -> MasterEngine {
+        let capacity = options.cache_capacity.max(1);
+        MasterEngine {
+            options,
+            transport,
+            banks: Mutex::new(HashMap::new()),
+            cache: Mutex::new(VectorCache {
+                entries: HashMap::new(),
+                order: VecDeque::new(),
+                capacity,
+                base: capacity,
+            }),
+            inflight: Mutex::new(HashMap::new()),
+            failures: Mutex::new(HashMap::new()),
+            statistics: Mutex::new(EngineStatistics::default()),
+        }
+    }
+
+    /// Forget the failed requests, so that they are tried again.
+    pub fn forget_failures(&self) {
+        self.failures.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+
+    /// An engine over the default bank directories with RustFlow's general route.
+    pub fn with_defaults() -> MasterEngine {
+        MasterEngine::new(EngineOptions::default(), Arc::new(GeneralRouteTransport::new()))
+    }
+
+    /// The options.
+    pub fn options(&self) -> &EngineOptions {
+        &self.options
+    }
+
+    /// The transport.
+    pub fn transport(&self) -> &Arc<dyn MasterTransport> {
+        &self.transport
+    }
+
+    /// The counters so far.
+    pub fn statistics(&self) -> EngineStatistics {
+        self.statistics.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Keep at least `vectors` vectors until the next call (the vectors of one batch);
+    /// `0` restores the configured capacity.
+    pub fn reserve(&self, vectors: usize) {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.capacity = cache.base.max(vectors);
+    }
+
+    /// The bank files of a system and grid mass: the explicit files of the options that
+    /// hold them, else the first directory that has them ([`bank_files`]).
+    pub fn bank_paths(&self, system: System, mass: Mass) -> Vec<PathBuf> {
+        let explicit: Vec<PathBuf> = self
+            .options
+            .files
+            .iter()
+            .filter(|path| {
+                BankFile::open(path).is_ok_and(|file| {
+                    let code = match system {
+                        System::OneLoop => CODE_QCD_ONE_LOOP,
+                        System::TwoLoop => CODE_QCD_TWO_LOOP,
+                    };
+                    file.layout.code == code && file.index.first().is_some_and(|e| e.head.point[0] == mass.pp4())
+                })
+            })
+            .cloned()
+            .collect();
+        if !explicit.is_empty() {
+            return explicit;
+        }
+        bank_files(&self.options.directories, system, mass)
+    }
+
+    /// The opened banks of a system and grid mass, with the seconds spent opening them.
+    fn banks(&self, system: System, mass: Mass) -> Result<(Arc<Vec<IndexedBank>>, f64)> {
+        let slot = {
+            let mut banks = self.banks.lock().unwrap_or_else(|e| e.into_inner());
+            banks
+                .entry((system, mass))
+                .or_insert_with(|| Arc::new(Mutex::new(None)))
+                .clone()
+        };
+        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(banks) = guard.as_ref() {
+            return Ok((banks.clone(), 0.0));
+        }
+        let clock = Instant::now();
+        let paths = self.bank_paths(system, mass);
+        if paths.is_empty() {
+            let searched: Vec<String> = self
+                .options
+                .files
+                .iter()
+                .chain(&self.options.directories)
+                .map(|p| p.display().to_string())
+                .collect();
+            return Err(Error::Cache(format!(
+                "no {} bank of the {} grid mass ({}-{}.pphj) in {}; install the QCD grid with \
+                 `pp_hj_cache qcd fetch` (into $PP_HJ_CACHE_DIR/qcd)",
+                system,
+                mass.name(),
+                system.name(),
+                mass.name(),
+                if searched.is_empty() { "no directory".to_string() } else { searched.join(", ") }
+            )));
+        }
+        let opened = paths
+            .iter()
+            .map(|path| IndexedBank::open(path, system, mass))
+            .collect::<Result<Vec<_>>>()?;
+        let opened = Arc::new(opened);
+        *guard = Some(opened.clone());
+        Ok((opened, clock.elapsed().as_secs_f64()))
+    }
+
+    /// The node of the target in the banks of its grid mass, if any.
+    fn find_node(&self, banks: &[IndexedBank], point: &[Rational; 3]) -> Option<(usize, usize, f64)> {
+        let mut best: Option<(usize, usize, f64)> = None;
+        for (part, bank) in banks.iter().enumerate() {
+            if let Some((index, offset)) = bank.node(point, self.options.snap)
+                && best.is_none_or(|(_, _, o)| offset < o)
+            {
+                best = Some((part, index, offset));
+                if offset == 0.0 {
+                    break;
+                }
+            }
+        }
+        best
+    }
+
+    /// The source and path for a target in the banks of one grid mass.
+    fn plan_in(&self, system: System, banks: &[IndexedBank], target: &[Rational; 3]) -> Result<Plan> {
+        let set = SingularSet::of(system)?;
+        let mut best: Option<Plan> = None;
+        let mut first_error: Option<Error> = None;
+        for (part, bank) in banks.iter().enumerate() {
+            let result = if target[0] == bank.pp4 {
+                select_source(&bank.file, set, target, self.options.search)
+            } else {
+                plan_other_ratio(&bank.file, &bank.pp4, set, target, self.options.search)
+            };
+            match result {
+                Ok(plan) => {
+                    if best.as_ref().is_none_or(|b| plan.distance < b.plan.distance) {
+                        best = Some(Plan { part, plan });
+                    }
+                }
+                Err(error) => {
+                    if first_error.is_none() {
+                        first_error = Some(error);
+                    }
+                }
+            }
+        }
+        best.ok_or_else(|| first_error.unwrap_or_else(|| Error::Cache("no bank to plan in".into())))
+    }
+
+    /// Check a target: physical (`s > pp4`, `t < 0`, `u = pp4 - s - t < 0`), off the
+    /// singular set of the system, and allowed by the region policy.
+    fn check_target(&self, request: &VectorRequest) -> Result<()> {
+        let [pp4, s, t] = &request.point;
+        let zero = Rational::zero();
+        let u = &(pp4 - s) - t;
+        if !(pp4 > &zero && s > pp4 && t < &zero && u < zero) {
+            return Err(Error::Kinematics(format!(
+                "the {} masters are needed at (pp4, s, t) = ({pp4}, {s}, {t}) in units of the loop \
+                 mass squared, which is not a physical point of p p > H j (s > mH^2, t < 0, u < 0)",
+                request.system
+            )));
+        }
+        let set = SingularSet::of(request.system)?;
+        let vanishing = set.vanishing(&request.point);
+        if !vanishing.is_empty() {
+            let names: Vec<&str> = vanishing.iter().map(|&k| set.factors()[k].text()).collect();
+            return Err(Error::Kinematics(format!(
+                "the target lies on the singular set of the {} system ({} = 0): the differential \
+                 equations of the masters are singular there and no transport can end on it",
+                request.system,
+                names.join(" = 0, ")
+            )));
+        }
+        Ok(())
+    }
+
+    /// The plan for a request without carrying it out: `None` for a node.
+    ///
+    /// # Errors
+    /// As [`MasterEngine::vector`] before the transport.
+    pub fn plan(&self, request: &VectorRequest) -> Result<PlanReport> {
+        self.check_target(request)?;
+        let (banks, _) = self.banks(request.system, request.mass)?;
+        if let Some((part, index, _)) = self.find_node(&banks, &request.point) {
+            let point = &banks[part].file.index[index].head.point;
+            let start = [point[0].clone(), point[1].clone(), point[2].clone()];
+            return Ok(PlanReport {
+                bank: banks[part].name.clone(),
+                mass: request.mass,
+                record: index,
+                start: text_point(&start),
+                path: Vec::new(),
+                distance: 0.0,
+                node: true,
+            });
+        }
+        let (plan, mass, banks) = self.plan_with_fallback(request, banks)?;
+        Ok(PlanReport {
+            bank: banks[plan.part].name.clone(),
+            mass,
+            record: plan.plan.source,
+            start: text_point(&plan.plan.start),
+            path: plan.plan.path.iter().map(text_point).collect(),
+            distance: plan.plan.distance,
+            node: false,
+        })
+    }
+
+    /// The plan in the banks of the requested grid mass, else in those of the other.
+    fn plan_with_fallback(
+        &self,
+        request: &VectorRequest,
+        banks: Arc<Vec<IndexedBank>>,
+    ) -> Result<(Plan, Mass, Arc<Vec<IndexedBank>>)> {
+        match self.plan_in(request.system, &banks, &request.point) {
+            Ok(plan) => Ok((plan, request.mass, banks)),
+            Err(error) => {
+                let other = match request.mass {
+                    Mass::Top => Mass::Bottom,
+                    Mass::Bottom => Mass::Top,
+                };
+                if request.point[0] == request.mass.pp4() {
+                    return Err(error);
+                }
+                let Ok((other_banks, _)) = self.banks(request.system, other) else {
+                    return Err(error);
+                };
+                match self.plan_in(request.system, &other_banks, &request.point) {
+                    Ok(plan) => Ok((plan, other, other_banks)),
+                    Err(_) => Err(error),
+                }
+            }
+        }
+    }
+
+    /// The DiffExp vector of a request (module documentation), from the cache when it was
+    /// computed before.
+    ///
+    /// # Errors
+    /// [`Error::Kinematics`] for an unphysical target or one on the singular set;
+    /// [`Error::Cache`] without banks, without an admissible source, or when the region
+    /// policy refuses the target; the transport's errors.
+    pub fn vector(&self, request: &VectorRequest) -> Result<Arc<MasterVector>> {
+        if let Some(hit) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(request) {
+            self.statistics.lock().unwrap_or_else(|e| e.into_inner()).cached += 1;
+            return Ok(hit);
+        }
+        if let Some((kind, message)) = self.failures.lock().unwrap_or_else(|e| e.into_inner()).get(request) {
+            return Err(kind.with_message(message.clone()));
+        }
+        let slot = {
+            let mut inflight = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+            inflight
+                .entry(request.clone())
+                .or_insert_with(|| Arc::new(Mutex::new(())))
+                .clone()
+        };
+        let result = {
+            let _busy = slot.lock().unwrap_or_else(|e| e.into_inner());
+            let failed = self.failures.lock().unwrap_or_else(|e| e.into_inner()).get(request).cloned();
+            if let Some(hit) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(request) {
+                self.statistics.lock().unwrap_or_else(|e| e.into_inner()).cached += 1;
+                Ok(hit)
+            } else if let Some((kind, message)) = failed {
+                Err(kind.with_message(message))
+            } else {
+                match self.compute(request) {
+                    Ok(vector) => {
+                        let vector = Arc::new(vector);
+                        self.cache
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .insert(request.clone(), vector.clone());
+                        Ok(vector)
+                    }
+                    Err(error) => {
+                        if !crate::symbolic_guard::is_licence_error(&error) {
+                            let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+                            if failures.len() >= 4096 {
+                                failures.clear();
+                            }
+                            failures.insert(request.clone(), (error.kind(), error.message()));
+                        }
+                        Err(error)
+                    }
+                }
+            }
+        };
+        let mut inflight = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+        if Arc::strong_count(&slot) <= 2 {
+            inflight.remove(request);
+        }
+        result
+    }
+
+    /// The vectors of several requests: in parallel on `pool` (or rayon's global pool) when
+    /// the transport may run on several threads, else one after the other on this thread.
+    pub fn vectors(&self, requests: &[VectorRequest], pool: Option<&rayon::ThreadPool>) -> Vec<Result<Arc<MasterVector>>> {
+        let parallel = !self.transport.uses_symbolic_kernel() || crate::symbolic_guard::is_licensed();
+        if !parallel || requests.len() <= 1 {
+            return requests.iter().map(|r| self.vector(r)).collect();
+        }
+        let run = || requests.par_iter().map(|r| self.vector(r)).collect();
+        match pool {
+            Some(pool) => pool.install(run),
+            None => run(),
+        }
+    }
+
+    fn compute(&self, request: &VectorRequest) -> Result<MasterVector> {
+        self.check_target(request)?;
+        let mut seconds = VectorSeconds::default();
+        let (banks, open) = self.banks(request.system, request.mass)?;
+        seconds.open = open;
+        let clock = Instant::now();
+        let node = self.find_node(&banks, &request.point);
+        seconds.lookup = clock.elapsed().as_secs_f64();
+        if let Some((part, index, offset)) = node {
+            let clock = Instant::now();
+            let bank = &banks[part];
+            let record = bank.file.record(index)?;
+            let mut vector = vector_of_record(&record, bank.file.layout.leading)?;
+            if offset > 0.0 {
+                // the node's values stand for the target's: add the effect of the offset
+                for (series, errors) in vector.values.iter().zip(vector.errors.iter_mut()) {
+                    let scale = series.iter().map(magnitude).fold(0.0, f64::max);
+                    for e in errors.iter_mut() {
+                        *e += SNAP_SAFETY * offset * scale;
+                    }
+                }
+            }
+            seconds.convert = clock.elapsed().as_secs_f64();
+            self.statistics.lock().unwrap_or_else(|e| e.into_inner()).nodes += 1;
+            return Ok(MasterVector {
+                vector,
+                origin: VectorOrigin::Node {
+                    bank: bank.name.clone(),
+                    record: index,
+                    snapped: offset,
+                },
+                seconds,
+            });
+        }
+        match self.options.region {
+            RegionPolicy::NodesOnly => {
+                return Err(Error::Cache(format!(
+                    "the {} masters at (pp4, s, t) = ({}, {}, {}) are not a node of the {} bank and \
+                     transports are switched off (region policy 'nodes')",
+                    request.system,
+                    request.point[0],
+                    request.point[1],
+                    request.point[2],
+                    request.mass.name()
+                )));
+            }
+            RegionPolicy::GridRange if !in_grid_range(&request.point) => {
+                return Err(Error::Cache(format!(
+                    "the point (s/mH^2, z) = ({:.6}, {:.6}) lies outside the QCD grid's range \
+                     (sqrt(s)/mH = 1.032..240.8, i.e. 129..30099 GeV at mH = 125, and z = 0.005..0.995) \
+                     and the region policy 'grid' refuses transports beyond it",
+                    (&request.point[1] / &request.point[0]).to_f64(),
+                    (-(&request.point[2] / &(&request.point[1] - &request.point[0]))).to_f64()
+                )));
+            }
+            _ => {}
+        }
+        let clock = Instant::now();
+        let (plan, mass, banks) = self.plan_with_fallback(request, banks)?;
+        seconds.plan = clock.elapsed().as_secs_f64();
+        let bank = &banks[plan.part];
+        let clock = Instant::now();
+        let record = bank.file.record(plan.plan.source)?;
+        let source = vector_of_record(&record, bank.file.layout.leading)?;
+        let values: Vec<Vec<Complex<Float>>> = (0..ORDERS)
+            .map(|k| source.values.iter().map(|series| series[k].clone()).collect())
+            .collect();
+        let profile = error_profile(&values, &record.errors);
+        seconds.convert = clock.elapsed().as_secs_f64();
+        let outcome = self.transport.transport(&TransportJob {
+            system: request.system,
+            mass,
+            start: &plan.plan.start,
+            values: &values,
+            path: &plan.plan.path,
+        })?;
+        seconds.transport = outcome.seconds.clone();
+        seconds.route = outcome.route_seconds;
+        let segments = plan.plan.path.len();
+        let vector = transported_vector(request.point.clone(), &outcome, profile, segments);
+        {
+            let mut statistics = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
+            statistics.transports += 1;
+            statistics.transport_seconds += outcome.seconds.total();
+        }
+        Ok(MasterVector {
+            vector,
+            origin: VectorOrigin::Transported {
+                bank: bank.name.clone(),
+                record: plan.plan.source,
+                start: text_point(&plan.plan.start),
+                segments,
+                route: self.transport.name(),
+                distance: plan.plan.distance,
+                bits: outcome.bits,
+                notes: outcome.notes,
+            },
+            seconds,
+        })
+    }
+
+    /// Read the record of a node (for tests and diagnostics): the vector at the grid
+    /// point `(pp4, s, t)` exactly.
+    ///
+    /// # Errors
+    /// No bank, or no record at the point.
+    pub fn node_vector(&self, system: System, mass: Mass, point: &[Rational; 3]) -> Result<DiffExpVector<Float>> {
+        let (banks, _) = self.banks(system, mass)?;
+        for bank in banks.iter() {
+            if let Some(index) = bank.file.find(point) {
+                return vector_of_record(&bank.file.record(index)?, bank.file.layout.leading);
+            }
+        }
+        Err(Error::Cache(format!(
+            "no {system} record of the {} bank at (pp4, s, t) = ({}, {}, {})",
+            mass.name(),
+            point[0],
+            point[1],
+            point[2]
+        )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(n: i64, d: i64) -> Rational {
+        Rational::from((n, d))
+    }
+
+    #[test]
+    fn grid_range_is_the_grids() {
+        let pp4 = Mass::Top.pp4();
+        // sqrt(s) = 1000 GeV, z = 0.3 in units of mt^2 = 359375/12
+        let m2 = Mass::Top.mass_squared();
+        let s = &Rational::from(1_000_000) / &m2;
+        let t = -(&(&s - &pp4) * &r(3, 10));
+        assert!(in_grid_range(&[pp4.clone(), s.clone(), t]));
+        let t = -(&(&s - &pp4) * &r(999, 1000));
+        assert!(!in_grid_range(&[pp4.clone(), s.clone(), t]));
+        let s_low = &Rational::from(128 * 128) / &m2;
+        let t = -(&(&s_low - &pp4) * &r(1, 2));
+        assert!(!in_grid_range(&[pp4.clone(), s_low, t]));
+        // the grid's own corners are inside
+        let s_edge = &Rational::from(129 * 129) / &m2;
+        let t = -(&(&s_edge - &pp4) * &r(1, 200));
+        assert!(in_grid_range(&[pp4, s_edge, t]));
+    }
+
+    #[test]
+    fn region_policies_parse() {
+        assert_eq!(RegionPolicy::parse("grid").unwrap(), RegionPolicy::GridRange);
+        assert_eq!(RegionPolicy::parse("Anywhere").unwrap(), RegionPolicy::Anywhere);
+        assert_eq!(RegionPolicy::parse("nodes").unwrap(), RegionPolicy::NodesOnly);
+        assert!(RegionPolicy::parse("everywhere").is_err());
+    }
+
+    #[test]
+    fn error_profile_and_model() {
+        let c = |x: f64| Complex::new(Float::with_val(64, x), Float::with_val(64, 0.0));
+        let values = vec![vec![c(2.0), c(0.0)], vec![c(-4.0), c(0.0)]];
+        let errors = vec![
+            vec![Float::with_val(64, 1e-20), Float::with_val(64, 3e-30)],
+            vec![Float::with_val(64, 4e-20), Float::with_val(64, 0.0)],
+        ];
+        let (rho, absolute) = error_profile(&values, &errors);
+        assert!((rho - 1e-20).abs() < 1e-35);
+        assert!((absolute - 3e-30).abs() < 1e-45);
+        let outcome = TransportOutcome {
+            values: vec![vec![c(1.0), c(0.5)], vec![c(-8.0), c(0.0)]],
+            relative_error: 1e-29,
+            seconds: StageSeconds::default(),
+            route_seconds: 0.0,
+            bits: 149,
+            notes: Vec::new(),
+        };
+        let v = transported_vector([r(12, 23), r(30, 1), r(-10, 1)], &outcome, (rho, absolute), 2);
+        assert_eq!(v.point[2], r(12, 23));
+        let expected = (16.0 * 1e-20 + 1e-29) * 8.0 + 16.0 * 3e-30;
+        assert!((v.errors[0][0] - expected).abs() <= 1e-12 * expected);
+        assert!(v.errors[0].iter().all(|e| *e == v.errors[0][0]));
+    }
+}

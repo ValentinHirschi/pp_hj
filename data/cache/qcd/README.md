@@ -22,11 +22,19 @@ for each system and loop mass:
 | `qcd-2l-top.pphj` | `qcd-2l` (447 masters) | top | 12/23 |
 | `qcd-2l-bottom.pphj` | `qcd-2l` | bottom | 390625/441 |
 
-They are test data (`crates/pp_hj/tests/qcd_systems.rs`) and seeds; the full banks
-(41,800 records per system and mass, 3.5 GB in all) are release assets listed in
-`QCD_MANIFEST.json` of the release `qcd-banks-v1`, to be installed into
-`$PP_HJ_CACHE_DIR/qcd/` (`pp_hj::masters::banks::default_bank_dirs` searches there first,
-then here). These files are not version-1 banks: the electroweak loaders read only the
+They are test data (`crates/pp_hj/tests/qcd_systems.rs`, `qcd_provider.rs`) and seeds:
+without the full grid the two-loop provider transports every other point from these
+records (slowly, from far away). The full banks (41,800 records per system and mass,
+3.5 GB in all) are the assets of the release `qcd-grid-v1`, listed with their sizes and
+SHA-256 in `data/cache/QCD_GRID_MANIFEST.json`;
+
+```sh
+export PP_HJ_CACHE_DIR=/a/directory/with/4GB/free
+pp_hj_cache qcd fetch            # downloads, checks and installs them into $PP_HJ_CACHE_DIR/qcd/
+```
+
+`pp_hj::masters::banks::default_bank_dirs` searches `$PP_HJ_CACHE_DIR/qcd/` first, then
+here. These files are not version-1 banks: the electroweak loaders read only the
 `*.pphj` files of this directory's parent and skip version-2 files with a note.
 
 Each record stores its cell, the signs of the factors of its system's singular set

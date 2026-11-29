@@ -5,9 +5,11 @@
 //! **Status: in development.** The one-loop pieces ([`Contribution::TopLoop`],
 //! [`Contribution::BottomLoop`]) are available for every subprocess at `eps^0`, and for
 //! the quark channels also at `eps^1` and `eps^2`; HEFT is available for every subprocess.
-//! The six two-loop pieces have their interface ([`provider::QcdFormFactorProvider`],
-//! [`options::QcdOptions`], the term names and the output modes) but no form factors yet:
-//! requests fail with [`crate::Error::Unsupported`] saying so.
+//! The six two-loop pieces (and the one-loop amplitudes to `eps^2`) come from
+//! [`grid_provider::GridProvider`], registered by default: the master integrals of the QCD
+//! boundary grid at its nodes, transported elsewhere ([`crate::masters::engine`]), turned
+//! into the plugin's form factors and pp_hj's normalisation. Without the full grid
+//! (`pp_hj_cache qcd fetch`) only the points near the shipped test subset are cheap.
 //!
 //! # Pieces
 //!
@@ -54,6 +56,7 @@ use crate::Contribution;
 
 pub mod evaluator;
 pub mod gg_basis;
+pub mod grid_provider;
 pub mod integrals;
 pub mod one_loop;
 pub mod options;

@@ -25,7 +25,11 @@
 //! development) also take `--nf`, `--qcd-mu-r`, `--mass-scheme`, `--yukawa-scheme` and
 //! `--qcd-output`; a card's `MU_R` (`Block LOOP`) and `PPHJ_nf` (`Block PPHJ`) set the
 //! defaults of `--qcd-mu-r` and `--nf`, and a `mu_r` column of `eval` gives the scale point
-//! by point.
+//! by point. The two-loop pieces (and the one-loop amplitudes to `eps^2`) come from the
+//! master integrals of the QCD boundary grid: bank nodes, or transports from the nearest
+//! record (minutes per two-loop point on RustFlow's general route); `pp_hj_cache qcd
+//! fetch` installs the full grid, `--qcd-bank` adds banks and `--qcd-region` decides about
+//! points outside the grid's range.
 //!
 //! Run `pp_hj help <command>` for the options. Errors go to standard error with exit
 //! status 1; a closed output pipe ends the program with status 0. Input is checked before
@@ -166,6 +170,16 @@ struct Global {
     /// amplitudes, default orders:0,0), laurent:k (eps^k of the squared terms) or remainder
     #[arg(long, global = true, value_name = "MODE")]
     qcd_output: Option<String>,
+    /// QCD: bank of the QCD master integrals (a qcd-*.pphj file or a directory of them;
+    /// repeatable), searched before $PP_HJ_CACHE_DIR/qcd (where `pp_hj_cache qcd fetch`
+    /// installs the full grid) and the shipped subset
+    #[arg(long = "qcd-bank", global = true, value_name = "PATH")]
+    qcd_banks: Vec<PathBuf>,
+    /// QCD: points outside the grid's range (sqrt(s) 129..30099 GeV at MH = 125,
+    /// z = 0.005..0.995): anywhere (default: transport from the nearest admissible record),
+    /// grid (refuse them) or nodes (bank nodes only, no transport)
+    #[arg(long, global = true, value_name = "POLICY")]
+    qcd_region: Option<String>,
     /// Relative precision target on every quantity [default: 1e-5]
     #[arg(long, global = true, value_name = "TARGET", allow_hyphen_values = true)]
     precision: Option<f64>,
@@ -213,8 +227,9 @@ enum Command {
     Bank,
     /// Print the form factors of a QCD piece for a subprocess at one point
     QcdFormFactors(QcdFormFactorArgs),
-    /// Print the QCD plugin's validation numbers next to pp_hj's (one loop; the two-loop
-    /// pieces are not yet available)
+    /// Print the QCD plugin's validation numbers next to pp_hj's (the two-loop rows
+    /// transport the master integrals to the validation card's top mass, off the grid:
+    /// several minutes on RustFlow's general route)
     QcdCheck,
 }
 
@@ -467,6 +482,12 @@ impl Global {
         }
         for path in &self.banks {
             builder = builder.bank(path.clone());
+        }
+        for path in &self.qcd_banks {
+            builder = builder.qcd_bank(path.clone());
+        }
+        if let Some(text) = &self.qcd_region {
+            builder = builder.qcd_region(pp_hj::masters::engine::RegionPolicy::parse(text)?);
         }
         if let Some(tolerance) = self.momentum_tolerance {
             builder = builder.momentum_tolerance(tolerance);

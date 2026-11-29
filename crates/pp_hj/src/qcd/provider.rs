@@ -69,6 +69,10 @@ impl LaurentFormFactors {
         let mut bounds = [0.0; 4];
         for (n, (row, error)) in coefficients.iter().zip(errors).enumerate() {
             let weight = log.powi(n as i32);
+            if weight == 0.0 {
+                // L = 0: only L^0 contributes (an infinite bound times 0 is no error)
+                continue;
+            }
             for i in 0..4 {
                 values[i] = values[i] + Complex::new(row[i].re * weight, row[i].im * weight);
                 bounds[i] += error[i] * weight.abs();
@@ -81,6 +85,20 @@ impl LaurentFormFactors {
 /// A source of the two-loop QCD form factors (implemented with the transported masters in
 /// a later version).
 pub trait QcdFormFactorProvider: Send + Sync + std::fmt::Debug {
+    /// Announce every QCD contribution that an evaluation is about to ask for at the points
+    /// of `points` (before the per-contribution calls), so that a source that computes the
+    /// master integrals can obtain all of them at once, in parallel. The default does
+    /// nothing; errors concern the whole call (a missing bank or licence).
+    fn prepare(
+        &self,
+        _contributions: &[Contribution],
+        _subprocess: Subprocess,
+        _points: &KinematicsBatch<f64>,
+        _inputs: &TwoLoopInputs,
+    ) -> Result<()> {
+        Ok(())
+    }
+
     /// The form factors of a two-loop piece (one of [`Contribution::QCD_TWO_LOOP`]) for
     /// `subprocess` at every point of `points` (invariants `s, t, u` of pp_hj's convention
     /// at the batch's `mh2`), renormalised and not IR-subtracted, as Laurent coefficients
@@ -93,6 +111,27 @@ pub trait QcdFormFactorProvider: Send + Sync + std::fmt::Debug {
         points: &KinematicsBatch<f64>,
         inputs: &TwoLoopInputs,
     ) -> Result<Vec<Result<LaurentFormFactors>>>;
+
+    /// The form factors of a one-loop piece ([`Contribution::TopLoop`] or
+    /// [`Contribution::BottomLoop`]) at `eps^0..eps^2` from the transported one-loop
+    /// masters, as Laurent coefficients (`leading_order` 0) and polynomials in `L`. The
+    /// evaluator asks for them where the closed forms of [`super::one_loop`] stop: the
+    /// `eps^1` and `eps^2` coefficients of `g g > H g`. The default has none
+    /// ([`Error::Unsupported`]).
+    fn one_loop(
+        &self,
+        contribution: Contribution,
+        _subprocess: Subprocess,
+        _points: &KinematicsBatch<f64>,
+        _inputs: &TwoLoopInputs,
+    ) -> Result<Vec<Result<LaurentFormFactors>>> {
+        Err(Error::Unsupported(format!(
+            "the eps^1 and eps^2 coefficients of the one-loop g g > H g amplitude ({}) are not \
+             yet available here: they need the one-loop master integrals at the point (a node \
+             of the QCD master banks, or their transport)",
+            contribution.plugin_switch().unwrap_or("top")
+        )))
+    }
 }
 
 /// The message of a two-loop piece that is not available yet.

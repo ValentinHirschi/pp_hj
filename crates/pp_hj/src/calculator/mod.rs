@@ -93,7 +93,9 @@ use crate::matrix_element::{
     AlphaS, DEFAULT_PRECISION_TARGET, DetailedEvaluation, HelicitySelection, MatrixElement, Term,
 };
 use crate::params::{Parameters, SmInputs, decimal_from_f64};
-use crate::qcd::provider::{QcdFormFactorProvider, TwoLoopUnavailable};
+use crate::masters::engine::RegionPolicy;
+use crate::qcd::grid_provider::{GridProvider, GridProviderOptions};
+use crate::qcd::provider::QcdFormFactorProvider;
 use crate::qcd::{QcdEvaluator, QcdOptions, RenormalisationScale, Subprocess};
 use crate::{Contribution, Error, FormFactors, Result};
 
@@ -310,6 +312,8 @@ pub struct CalculatorBuilder {
     inputs: SmInputs,
     qcd: QcdOptions,
     two_loop: Option<Arc<dyn QcdFormFactorProvider>>,
+    qcd_banks: Vec<PathBuf>,
+    qcd_region: RegionPolicy,
     parameters: Option<Parameters>,
     precision_target: f64,
     threads: usize,
@@ -325,6 +329,8 @@ impl Default for CalculatorBuilder {
             inputs: SmInputs::pp_hj_default(),
             qcd: QcdOptions::default(),
             two_loop: None,
+            qcd_banks: Vec::new(),
+            qcd_region: RegionPolicy::default(),
             parameters: None,
             precision_target: DEFAULT_PRECISION_TARGET,
             threads: 1,
@@ -420,10 +426,26 @@ impl CalculatorBuilder {
         self
     }
 
-    /// A source of the two-loop QCD form factors (none by default: the two-loop pieces
-    /// are reported as not yet available).
+    /// Another source of the two-loop QCD form factors than the default
+    /// [`GridProvider`] (the master integrals of the QCD boundary grid: bank nodes and
+    /// transports, [`crate::qcd::grid_provider`]).
     pub fn qcd_two_loop(mut self, provider: Arc<dyn QcdFormFactorProvider>) -> Self {
         self.two_loop = Some(provider);
+        self
+    }
+
+    /// A bank of the QCD master integrals for the default two-loop source: a `qcd-*.pphj`
+    /// file or a directory of them (repeatable; searched before `$PP_HJ_CACHE_DIR/qcd` and
+    /// the shipped subset, [`crate::masters::banks::default_bank_dirs`]).
+    pub fn qcd_bank(mut self, path: impl Into<PathBuf>) -> Self {
+        self.qcd_banks.push(path.into());
+        self
+    }
+
+    /// What the default two-loop source does with points outside the QCD grid's range
+    /// ([`RegionPolicy`]; default: transport from the nearest admissible record).
+    pub fn qcd_region(mut self, region: RegionPolicy) -> Self {
+        self.qcd_region = region;
         self
     }
 
@@ -576,10 +598,34 @@ impl CalculatorBuilder {
         }
         let mut engine_options = self.engine_options;
         engine_options.threads = if licensed { self.threads } else { 1 };
+        if let Some(missing) = self.qcd_banks.iter().find(|path| !path.exists()) {
+            return Err(Error::InvalidInput(format!(
+                "the QCD bank {} does not exist",
+                missing.display()
+            )));
+        }
+        let grid = if self.two_loop.is_none() {
+            let mut options = GridProviderOptions::default();
+            let (directories, files): (Vec<PathBuf>, Vec<PathBuf>) =
+                self.qcd_banks.iter().cloned().partition(|path| path.is_dir());
+            options.engine.files = files;
+            options.engine.directories = directories.into_iter().chain(options.engine.directories).collect();
+            options.engine.region = self.qcd_region;
+            options.threads = (self.threads > 1).then_some(self.threads);
+            Some(Arc::new(GridProvider::new(options)))
+        } else {
+            None
+        };
+        let two_loop: Arc<dyn QcdFormFactorProvider> = match (&self.two_loop, &grid) {
+            (Some(provider), _) => provider.clone(),
+            (None, Some(grid)) => grid.clone(),
+            (None, None) => unreachable!("a default source when none is given"),
+        };
         Ok(Calculator {
             parameters,
             qcd,
-            two_loop: self.two_loop.unwrap_or_else(|| Arc::new(TwoLoopUnavailable)),
+            two_loop,
+            grid,
             base,
             pool,
             threads: self.threads,
@@ -625,6 +671,7 @@ pub struct Calculator {
     parameters: Parameters,
     qcd: QcdOptions,
     two_loop: Arc<dyn QcdFormFactorProvider>,
+    grid: Option<Arc<GridProvider>>,
     base: MatrixElement,
     pool: Option<Arc<rayon::ThreadPool>>,
     threads: usize,
@@ -990,6 +1037,12 @@ impl Calculator {
     /// The options of the QCD pieces.
     pub fn qcd_options(&self) -> &QcdOptions {
         &self.qcd
+    }
+
+    /// The default two-loop source ([`GridProvider`]: its engine, reports and statistics),
+    /// unless another one was given ([`CalculatorBuilder::qcd_two_loop`]).
+    pub fn qcd_grid(&self) -> Option<&Arc<GridProvider>> {
+        self.grid.as_ref()
     }
 
     /// The evaluator of the QCD pieces with this calculator's parameters, QCD options and
