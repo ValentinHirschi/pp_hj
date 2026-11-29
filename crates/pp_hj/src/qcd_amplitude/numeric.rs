@@ -31,6 +31,11 @@ pub trait QcdReal: Real + SingleFloat + RealLike + Clone + Send + Sync + Debug +
     fn pool(cache: &EvaluatorCache) -> &Mutex<Vec<(u32, ExpressionEvaluator<Complex<Self>>)>>;
 }
 
+/// Idle evaluators kept per binary64 or double-double pool.
+pub const IDLE_FIXED: usize = 8;
+/// Idle evaluators kept in the MPFR pool (all widths together).
+pub const IDLE_MULTIPLE: usize = 2;
+
 /// Compiled evaluators of one template, mapped to each arithmetic on demand and reused.
 pub struct EvaluatorCache {
     template: ExpressionEvaluator<Complex<Rational>>,
@@ -70,8 +75,11 @@ impl EvaluatorCache {
         let zero = Complex::new(prototype.zero(), prototype.zero());
         let mut out = vec![zero; self.outputs];
         evaluator.evaluate(params, &mut out);
+        // keep a few idle evaluators per arithmetic (each holds a copy of the program;
+        // the two-loop g g > H g one is about 0.1 GB in double-double, more in MPFR)
         if let Ok(mut pool) = T::pool(self).lock() {
-            if pool.len() < 64 {
+            let limit = if bits > 106 { IDLE_MULTIPLE } else { IDLE_FIXED };
+            if pool.len() < limit {
                 pool.push((bits, evaluator));
             }
         }

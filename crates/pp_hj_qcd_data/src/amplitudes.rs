@@ -752,3 +752,87 @@ fn swapped_root_map(m: &HashMap<String, String>) -> HashMap<String, String> {
 fn abs(c: Complex<f64>) -> f64 {
     c.re.hypot(c.im)
 }
+
+/// Compare `qqhg3` with `qqhg2` with the two form factors exchanged, key by key (top-only
+/// files): returns the keys that differ (numerically, at a test point).
+pub fn check_qqhg3(dir: &Path, loops: u8) -> Result<Vec<String>, String> {
+    let cx = Context {
+        eps: match parse_atom("eps")?.as_view() {
+            AtomView::Var(v) => v.get_symbol(),
+            _ => unreachable!(),
+        },
+        lnmt2: parse_atom("lnmt2")?,
+        lnmb2: parse_atom("lnmb2")?,
+    };
+    let max_order: i64 = if loops == 1 { 2 } else { 0 };
+    let root_map: HashMap<String, String> = radicands(dir)?.into_iter().collect();
+    let mut report = Vec::new();
+    for (ff3, ff2) in [(1u8, 2u8), (2, 1)] {
+        let a = decompose_file(&dir.join(format!("qqhg3-top/ff{loops}l_{ff3}.sym")), &cx, max_order)?;
+        let b = decompose_file(&dir.join(format!("qqhg2-top/ff{loops}l_{ff2}.sym")), &cx, max_order)?;
+        let mut keys: Vec<&Key> = a.keys().chain(b.keys()).collect();
+        keys.sort();
+        keys.dedup();
+        let sum = |d: &Decomposed, k: &Key| d.get(k).map_or(Atom::num(0), |cs| cs.iter().fold(Atom::num(0), |x, y| x + y));
+        let atoms: Vec<Atom> = keys.iter().map(|k| sum(&a, k) - sum(&b, k)).collect();
+        let scale_atoms: Vec<Atom> = keys.iter().map(|k| sum(&b, k)).collect();
+        let mut params = std::collections::BTreeSet::new();
+        for x in atoms.iter().chain(&scale_atoms) {
+            params.extend(symbols_in(x));
+        }
+        let params: Vec<String> = params.into_iter().filter(|s| s != "𝑖").collect();
+        let values = test_values(&params, &root_map, false)?;
+        let diffs = evaluate_all(&atoms, &params, &values)?;
+        let scales = evaluate_all(&scale_atoms, &params, &values)?;
+        for ((k, d), s) in keys.iter().zip(&diffs).zip(&scales) {
+            let rel = abs(*d) / abs(*s).max(1e-300);
+            if rel > 1e-8 {
+                report.push(format!("qqhg3 FF{ff3} vs qqhg2 FF{ff2}: {:?} {:?} eps^{}: relative difference {rel:.3e}", k.piece, k.master, k.eps));
+            }
+        }
+    }
+    Ok(report)
+}
+
+fn nodes(a: &Atom) -> usize {
+    let mut n = 0usize;
+    a.visitor(&mut |_| {
+        n += 1;
+        true
+    });
+    n
+}
+
+/// Experiment: node counts of a sample of coefficients before and after `together` and
+/// `cancel` (top-only file, first form factor).
+pub fn simplify_sample(dir: &Path, set: &str, loops: u8, count: usize) -> Result<(), String> {
+    let cx = Context {
+        eps: match parse_atom("eps")?.as_view() {
+            AtomView::Var(v) => v.get_symbol(),
+            _ => unreachable!(),
+        },
+        lnmt2: parse_atom("lnmt2")?,
+        lnmb2: parse_atom("lnmb2")?,
+    };
+    let max_order: i64 = if loops == 1 { 2 } else { 0 };
+    let d = decompose_file(&dir.join(format!("{set}-top/ff{loops}l_1.sym")), &cx, max_order)?;
+    let mut total = [0usize; 3];
+    let watch = std::time::Instant::now();
+    for (k, cs) in d.values().take(count).enumerate() {
+        let c = cs.iter().fold(Atom::num(0), |a, b| a + b);
+        let t = c.together();
+        let n = [nodes(&c), nodes(&t), 0];
+        total[0] += n[0];
+        total[1] += n[1];
+        if k < 5 {
+            eprintln!("coefficient {k}: {} nodes, together {}", n[0], n[1]);
+        }
+    }
+    eprintln!(
+        "{count} coefficients: {} nodes as given, {} after together ({:.1} s)",
+        total[0],
+        total[1],
+        watch.elapsed().as_secs_f64()
+    );
+    Ok(())
+}

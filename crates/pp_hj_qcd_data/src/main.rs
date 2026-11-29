@@ -45,6 +45,20 @@ fn run() -> Result<(), String> {
             let record = amplitudes::generate(&PathBuf::from(&args[2]), &args[3], loops)?;
             write_json(&record, &PathBuf::from(&args[5]))
         }
+        Some("simplify-sample") if args.len() == 6 => {
+            let loops: u8 = args[4].parse().map_err(|_| "loops")?;
+            let n: usize = args[5].parse().map_err(|_| "count")?;
+            amplitudes::simplify_sample(&PathBuf::from(&args[2]), &args[3], loops, n)
+        }
+        Some("check-qqhg3") if args.len() == 4 => {
+            let loops: u8 = args[3].parse().map_err(|_| "loops must be 1 or 2")?;
+            let report = amplitudes::check_qqhg3(&PathBuf::from(&args[2]), loops)?;
+            for line in &report {
+                println!("{line}");
+            }
+            println!("{} differing coefficients", report.len());
+            Ok(())
+        }
         Some("formfactors") if args.len() == 4 => {
             let record = integrals::convert_formfactors(&PathBuf::from(&args[2]))?;
             write_json(&record, &PathBuf::from(&args[3]))

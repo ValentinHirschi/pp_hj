@@ -11,6 +11,7 @@ use pp_hj::qcd_amplitude::form_factors::{QcdFormFactorEvaluator, QcdFormFactors,
 use pp_hj::qcd_amplitude::masters::{DiffExpVector, MasterRules, MasterValues};
 use pp_hj::symbolica::domains::float::{Float, RealLike, SingleFloat};
 use pp_hj::symbolica::domains::rational::Rational;
+use pp_hj::symbolica::domains::float::FloatLike;
 
 fn read<T: serde::de::DeserializeOwned>(name: &str) -> T {
     let path = format!("{}/tests/qcd_data/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -197,4 +198,107 @@ fn plugin_values_match_the_old_worker() {
     }
     eprintln!("plugin values against the old worker: worst |difference|/scale {worst:.1e}");
     assert!(worst < 1e-11, "{worst}");
+}
+
+/// Dimensional analysis: scaling every dimensionful input by `lambda` (masses and `mu` by
+/// `lambda`, invariants by `lambda^2`) must scale each form factor by `lambda^d` at fixed
+/// `ln(mu^2)` shifted by `ln lambda^2`. The two-mass pieces `ytmb`, `ybmt` of the old code
+/// (He masters normalised by the Higgs-coupled loop mass, amplitude written with
+/// `(mu^2)^(2 eps)` in GeV) fail this by `2 P ln lambda^2`, `P` the `1/eps` pole of the He
+/// block; with He masters in GeV units, `He_GeV = He * (m^2)^(-2 eps)`, they pass. The
+/// plugin-equivalent output reproduces the old code (see the chain tests); this test
+/// records the finding.
+#[test]
+fn dimensional_analysis_of_the_pieces() {
+    let (masters, point) = validation_masters(256);
+    let lambda2 = Rational::from(4); // lambda = 2
+    let scaled = QcdPoint {
+        s: &point.s * &lambda2,
+        t: &point.t * &lambda2,
+        mh2: &point.mh2 * &lambda2,
+        mt2: &point.mt2 * &lambda2,
+        mb2: &point.mb2 * &lambda2,
+    };
+    let p = Float::new(256);
+    let ln4 = pp_hj::symbolica::domains::float::Real::log(&p.from_i64(4));
+    // He masters in GeV units (HeNormalisation::Absolute) at a point
+    let rules = MasterRules::shared().unwrap();
+    let gev = |m: &MasterValues<Float>, pt: &QcdPoint| -> MasterValues<Float> {
+        let mut out = m.clone();
+        out.extend(
+            MasterValues::he_with(m, m, &pt.mt2, &pt.mb2, rules.he_factors(), pp_hj::qcd_amplitude::masters::HeNormalisation::Absolute)
+                .unwrap(),
+        );
+        out
+    };
+    let settings = CounterTermSettings::default();
+    let mut results = Vec::new();
+    for set in AmplitudeSet::ALL {
+        let amp1 = CompiledAmplitude::shared(set, 1).unwrap();
+        // the dimension of the form factors from the one-loop piece
+        let a = amp1.evaluate(QcdPiece::Top, &point, &masters, &settings, &p).unwrap();
+        let b = amp1.evaluate(QcdPiece::Top, &scaled, &masters, &settings, &p).unwrap();
+        for piece in QcdPiece::ALL {
+            let amp = CompiledAmplitude::shared(set, piece.loops()).unwrap();
+            for (convention, m0, m1) in [
+                ("as the old code", masters.clone(), masters.clone()),
+                ("He in GeV units", gev(&masters, &point), gev(&masters, &scaled)),
+            ] {
+                if convention == "He in GeV units" && !matches!(piece, QcdPiece::TopBottomBubble | QcdPiece::BottomTopBubble) {
+                    continue;
+                }
+                let f0 = amp.evaluate(piece, &point, &m0, &settings, &p).unwrap();
+                let f1 = amp.evaluate(piece, &scaled, &m1, &settings, &p).unwrap();
+                let mut worst = 0.0f64;
+                for i in 0..set.form_factors() {
+                    // dimension: ratio of the one-loop eps^0 coefficients
+                    let r = {
+                        let x = a.values[i].get(0, 0).unwrap();
+                        let y = b.values[i].get(0, 0).unwrap();
+                        (y.re.to_f64().hypot(y.im.to_f64())) / (x.re.to_f64().hypot(x.im.to_f64()))
+                    };
+                    let shifted = f1.values[i].shift_log(&ln4);
+                    let mut scale = 0.0f64;
+                    let mut diff = 0.0f64;
+                    for k in 0..f0.values[i].c.len() {
+                        for n in 0..f0.values[i].c[k].len() {
+                            let order = f0.values[i].lo + k as i32;
+                            let x = f0.values[i].get(order, n).unwrap();
+                            let (yr, yi) = shifted.get(order, n).map_or((0.0, 0.0), |y| (y.re.to_f64(), y.im.to_f64()));
+                            let (xr, xi) = (x.re.to_f64() * r, x.im.to_f64() * r);
+                            scale = scale.max(xr.hypot(xi));
+                            diff = diff.max((yr - xr).hypot(yi - xi));
+                        }
+                    }
+                    if scale > 0.0 {
+                        worst = worst.max(diff / scale);
+                    }
+                }
+                eprintln!("{set:?} {} ({convention}): scaling violation {worst:.1e}", piece.plugin_name());
+                if convention == "He in GeV units" {
+                    // size of the change of normalisation at the point itself (eps^0, mu = mH)
+                    let old = amp.evaluate(piece, &point, &masters, &settings, &p).unwrap();
+                    let mut change = 0.0f64;
+                    for i in 0..set.form_factors() {
+                        let l = pp_hj::symbolica::domains::float::Real::log(&p.from_rational(&point.mh2));
+                        let (a, b) = (old.values[i].shift_log(&l), f0.values[i].shift_log(&l));
+                        let x = a.get(0, 0).unwrap();
+                        let y = b.get(0, 0).unwrap();
+                        let d = (x.re.to_f64() - y.re.to_f64()).hypot(x.im.to_f64() - y.im.to_f64());
+                        change = change.max(d / x.re.to_f64().hypot(x.im.to_f64()).max(1e-300));
+                    }
+                    eprintln!("  eps^0 at mu = mH: |absolute - old| / |old| = {change:.2e}");
+                }
+                results.push((set, piece, convention, worst));
+            }
+        }
+    }
+    for (set, piece, convention, worst) in results {
+        let expected_to_fail = convention == "as the old code"
+            && matches!(piece, QcdPiece::TopBottomBubble | QcdPiece::BottomTopBubble)
+            && set != AmplitudeSet::Gghg;
+        if !expected_to_fail {
+            assert!(worst < 1e-20, "{set:?} {piece:?} {convention}: {worst}");
+        }
+    }
 }

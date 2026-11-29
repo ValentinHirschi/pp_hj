@@ -22,7 +22,7 @@ use symbolica::domains::float::{Complex, DoubleFloat, Float, Real, SingleFloat};
 
 use super::coefficients::{AmplitudeSet, CompiledAmplitude, CounterTermSettings, PieceFormFactors, QcdPiece, QcdPoint};
 use super::labels::MassLabel;
-use super::masters::{DiffExpVector, MasterRules, MasterValues};
+use super::masters::{DiffExpVector, HeNormalisation, MasterRules, MasterValues};
 use symbolica::domains::rational::Rational;
 use super::numeric::QcdReal;
 use crate::{Error, Result};
@@ -383,6 +383,21 @@ pub fn masters_from_vectors(
     mt2: &Rational,
     mb2: &Rational,
 ) -> Result<MasterValues<Float>> {
+    masters_from_vectors_with(rules, top, bottom, mt2, mb2, HeNormalisation::default())
+}
+
+/// As [`masters_from_vectors`] with the given He normalisation (masses in GeV^2).
+///
+/// # Errors
+/// As [`masters_from_vectors`].
+pub fn masters_from_vectors_with(
+    rules: &MasterRules,
+    top: (Option<&DiffExpVector<Float>>, Option<&DiffExpVector<Float>>),
+    bottom: (Option<&DiffExpVector<Float>>, Option<&DiffExpVector<Float>>),
+    mt2: &Rational,
+    mb2: &Rational,
+    normalisation: HeNormalisation,
+) -> Result<MasterValues<Float>> {
     let mut out = MasterValues::default();
     let mut one = [None, None];
     for (k, (pair, mass)) in [(top, MassLabel::Top), (bottom, MassLabel::Bottom)].into_iter().enumerate() {
@@ -401,7 +416,7 @@ pub fn masters_from_vectors(
         }
     }
     if let [Some(t), Some(b)] = &one {
-        out.extend(MasterValues::he(t, b, mt2, mb2, rules.he_factors())?);
+        out.extend(MasterValues::he_with(t, b, mt2, mb2, rules.he_factors(), normalisation)?);
     }
     Ok(out)
 }

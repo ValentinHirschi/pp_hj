@@ -232,13 +232,26 @@ impl<T: QcdReal> MasterValues<T> {
     }
 
     /// The `He` masters of both orientations from the one-loop masters of the top and the
-    /// bottom loop, with `mt2`, `mb2` the squared masses (same units).
+    /// bottom loop, with `mt2`, `mb2` the squared masses (GeV^2), in the old code's
+    /// normalisation ([`HeNormalisation::HiggsLoopMass`]).
     pub fn he(
         top: &MasterValues<T>,
         bottom: &MasterValues<T>,
         mt2: &Rational,
         mb2: &Rational,
         factors: &[HeFactorRecord],
+    ) -> Result<MasterValues<T>> {
+        Self::he_with(top, bottom, mt2, mb2, factors, HeNormalisation::HiggsLoopMass)
+    }
+
+    /// As [`MasterValues::he`] in the given normalisation.
+    pub fn he_with(
+        top: &MasterValues<T>,
+        bottom: &MasterValues<T>,
+        mt2: &Rational,
+        mb2: &Rational,
+        factors: &[HeFactorRecord],
+        normalisation: HeNormalisation,
     ) -> Result<MasterValues<T>> {
         let prototype = top
             .values
@@ -261,8 +274,25 @@ impl<T: QcdReal> MasterValues<T> {
             }
             s.try_into().expect("six orders")
         };
-        let scale_tb = scale(1.0); // (mb^2/mt^2)^(-eps)
-        let scale_bt = scale(-1.0); // (mt^2/mb^2)^(-eps)
+        let mut scale_tb = scale(1.0); // (mb^2/mt^2)^(-eps)
+        let mut scale_bt = scale(-1.0); // (mt^2/mb^2)^(-eps)
+        if normalisation == HeNormalisation::Absolute {
+            // (mt^2 mb^2)^(-eps) for both orientations: times (mt^2)^(-2 eps), (mb^2)^(-2 eps)
+            let power = |m2: &Rational| -> Series<T> {
+                let x = -(prototype.from_i64(2) * prototype.from_rational(m2).log());
+                let mut s: Vec<Complex<T>> = Vec::with_capacity(ORDERS);
+                let mut term = prototype.one();
+                for k in 0..ORDERS {
+                    if k > 0 {
+                        term = term * &x / &prototype.from_i64(k as i64);
+                    }
+                    s.push(Complex::new(term.clone(), prototype.zero()));
+                }
+                s.try_into().expect("six orders")
+            };
+            scale_tb = multiply(&scale_tb, &power(mt2));
+            scale_bt = multiply(&scale_bt, &power(mb2));
+        }
         for perm in Perm::ALL {
             for f in factors {
                 for (mass, first, second, scale) in [
@@ -308,6 +338,27 @@ impl<T: QcdReal> MasterValues<T> {
         }
         Ok(out)
     }
+}
+
+/// The normalisation of the two-mass (`He`) masters.
+///
+/// The amplitude files multiply the He masters by `(mu^2)^(2 eps)` with `mu` in GeV, i.e.
+/// they expect the masters of the dimensionful integrals, `He = s_k O_i O_j (mb^2 mt^2)^(-eps)`
+/// with the masses in GeV ([`HeNormalisation::Absolute`]; the old code until May 2022
+/// evaluated He at the point in GeV^2). The current old code evaluates He at the point
+/// divided by the squared mass of the Higgs-coupled loop, `(mb^2/mt^2)^(-eps)` for
+/// `topbottom` ([`HeNormalisation::HiggsLoopMass`]). Where the He block of a piece has an
+/// `eps` pole (the quark channels' `ytmb`, `ybmt`), the two differ in the finite part by
+/// `2 P ln(m^2/GeV^2)`, and only the absolute normalisation respects dimensional analysis
+/// (test `qcd_form_factors::dimensional_analysis_of_the_pieces`). `g g > H g` is the same in
+/// both.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum HeNormalisation {
+    /// As the current old code (plugin-equivalent output).
+    #[default]
+    HiggsLoopMass,
+    /// Masters of the dimensionful integrals, masses in GeV (dimensionally consistent).
+    Absolute,
 }
 
 /// Product of two truncated series.
