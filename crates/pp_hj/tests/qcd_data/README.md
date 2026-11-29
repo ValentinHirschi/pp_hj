@@ -29,3 +29,19 @@ protocol without MadGraph, in its top+bottom mode, at two sets of masses (`mt = 
 `yt` and `yb`, `eps^0..eps^2` and `mu_R = 125/2, 125, 250`. Values are the returned form
 factors (Yukawa coupling `yt`/`yb` of the entry and fudge factor included) as `[re, im]`
 binary64 numbers.
+
+`ir_node_N{1..4}_{top,bottom}{1,2}.json.gz` (`tests/qcd_ir.rs`) are the boundary grid's one-
+and two-loop DiffExp vectors (`1LCombined`, `2LCombined` `DataPoints`, top and bottom
+normalisations) at the four exact grid nodes of the old worker's validation campaign:
+`sqrt(s) = 201, 600, 1500, 4089` GeV with the angle indices `m = 4, 11, 17, 8`
+(`z = -t/(s - mH^2) = (7 + 66 m)/1400`), converted by `pp_hj_qcd_data integrals` and
+truncated to 40 significant digits (no error estimates). `ir_oracle_nodes.json.gz` holds the
+old worker's form factors at these nodes (driven through its FIFO protocol, top+bottom mode,
+grid masses, `y = sqrt(2) m/v` with `Gf = 1.16639e-5`): per subprocess orientation the
+one-loop `yt`, `yb` at `eps^0..eps^2` and the six two-loop pieces at `eps^-2..eps^0` for
+`mu_R = 125`, `nf = 5`, MSbar, the variations `nf = 4` and `mu_R = 62.5, 250`, and the
+on-shell schemes (`Kmos`, `Kyos`); returned values (Yukawa coupling and fudge factor
+included) as `[re, im]` binary64 numbers. The `q~ g > H q~` lines carry the two-loop `eps^0`
+of `ytqcd`, `ybqcd` from `qqhg2` with `FF1 <-> FF2` (the plugin's own `qqhg3` files hold one
+wrong coefficient); the quark channels' `ytmb`, `ybmt` are the old worker's (He masters
+normalised by the Higgs-coupled loop mass, see `data/qcd/README.md`).
