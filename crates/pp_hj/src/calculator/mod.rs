@@ -93,7 +93,7 @@ use crate::matrix_element::{
     AlphaS, DEFAULT_PRECISION_TARGET, DetailedEvaluation, HelicitySelection, MatrixElement, Term,
 };
 use crate::params::{Parameters, SmInputs, decimal_from_f64};
-use crate::masters::engine::RegionPolicy;
+use crate::masters::engine::{RegionPolicy, TransportBudget};
 use crate::qcd::grid_provider::{GridProvider, GridProviderOptions};
 use crate::qcd::provider::QcdFormFactorProvider;
 use crate::qcd::{QcdEvaluator, QcdOptions, RenormalisationScale, Subprocess};
@@ -314,6 +314,7 @@ pub struct CalculatorBuilder {
     two_loop: Option<Arc<dyn QcdFormFactorProvider>>,
     qcd_banks: Vec<PathBuf>,
     qcd_region: RegionPolicy,
+    qcd_budget: TransportBudget,
     parameters: Option<Parameters>,
     precision_target: f64,
     threads: usize,
@@ -331,6 +332,7 @@ impl Default for CalculatorBuilder {
             two_loop: None,
             qcd_banks: Vec::new(),
             qcd_region: RegionPolicy::default(),
+            qcd_budget: TransportBudget::default(),
             parameters: None,
             precision_target: DEFAULT_PRECISION_TARGET,
             threads: 1,
@@ -446,6 +448,16 @@ impl CalculatorBuilder {
     /// ([`RegionPolicy`]; default: transport from the nearest admissible record).
     pub fn qcd_region(mut self, region: RegionPolicy) -> Self {
         self.qcd_region = region;
+        self
+    }
+
+    /// The budget of every master transport of the default two-loop source
+    /// ([`TransportBudget`]: Taylor charts, deterministic, and a wall-clock cap; default
+    /// [`crate::masters::engine::DEFAULT_TRANSPORT_STEPS`] charts and
+    /// [`crate::masters::engine::DEFAULT_TRANSPORT_SECONDS`] s). A transport that uses it
+    /// up fails for its point with [`Error::Budget`]; the other points are served.
+    pub fn qcd_transport_budget(mut self, budget: TransportBudget) -> Self {
+        self.qcd_budget = budget;
         self
     }
 
@@ -604,6 +616,7 @@ impl CalculatorBuilder {
                 missing.display()
             )));
         }
+        self.qcd_budget.validate()?;
         let grid = if self.two_loop.is_none() {
             let mut options = GridProviderOptions::default();
             let (directories, files): (Vec<PathBuf>, Vec<PathBuf>) =
@@ -611,7 +624,10 @@ impl CalculatorBuilder {
             options.engine.files = files;
             options.engine.directories = directories.into_iter().chain(options.engine.directories).collect();
             options.engine.region = self.qcd_region;
-            options.threads = (self.threads > 1).then_some(self.threads);
+            options.engine.budget = self.qcd_budget;
+            // the calculator's threads bound the transports too (one thread: one after
+            // the other)
+            options.threads = Some(self.threads);
             Some(Arc::new(GridProvider::new(options)))
         } else {
             None

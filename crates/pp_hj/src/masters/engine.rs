@@ -29,10 +29,14 @@
 //!    faster kernel implements the same trait. If the bank of the requested grid mass
 //!    offers no path, the other grid mass's bank is tried.
 //!
-//! Where no record shares the target's cell (only outside the grid's range, see
-//! [`super::singular`]), the error names the loci that separate the target from the
-//! nearest records: reaching it needs a path through complex kinematics, which the general
-//! route does not provide.
+//! Where no record shares the target's cell, the error ([`Error::Cache`]) names the loci
+//! that separate the target from the nearest records: reaching it needs a path through
+//! complex kinematics, which the general route does not provide. Such cells lie below
+//! `sqrt(s) = 129 GeV` and in thin slivers just above the top threshold at the edge angles;
+//! two of the slivers reach into the grid's range, for the two-loop top system:
+//! `sqrt(s)` = 346.11..346.90 GeV at `z < 0.00524` and at `z > 0.99476` (see
+//! [`super::singular`]). The one-loop systems and the bottom mass have no such cells
+//! there.
 //!
 //! # Errors of transported vectors
 //!
@@ -62,6 +66,25 @@
 //! [`RegionPolicy::GridRange`] refuses them; [`RegionPolicy::NodesOnly`] refuses every
 //! target that is not a bank node.
 //!
+//! # Budget
+//!
+//! Every transport runs within a [`TransportBudget`] ([`EngineOptions::budget`]): a
+//! deterministic number of Taylor charts over all its segments (RustFlow's predicate
+//! evaluations, [`FlowOptions::max_steps`] of each segment set to what the earlier ones
+//! left), and a wall-clock cap as a safety net (a deadline thread cancels the RustFlow
+//! run; RustFlow checks the cancellation between charts and in the exact preparation, the
+//! transport between the stages of a segment). The defaults
+//! ([`DEFAULT_TRANSPORT_STEPS`], [`DEFAULT_TRANSPORT_SECONDS`]) are far above what the
+//! transports in the bulk of the grid need (two-loop: 25-110 charts and 6-19 minutes; one
+//! loop: below 60 charts and about a second), while a two-loop top transport next to the
+//! grid's collinear edges (`z` near 0.005 or 0.995) or far outside its range, which on the
+//! general route needs thousands of charts and hours, fails after about three times the
+//! cost of a typical bulk transport with [`Error::Budget`]. The failure is per point and
+//! remembered (a repeated request fails at once), the other points of a batch are served;
+//! its message names the point, the system, the plan and how to raise the budget. Every
+//! other failure of a transport is an [`Error::Transport`] with the same description. The
+//! counts of every transport are reported ([`VectorOrigin::Transported`]).
+//!
 //! # Another transport
 //!
 //! A faster kernel (RustFlow's single-pass kernel for non-canonical systems, in
@@ -87,20 +110,20 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
 use serde::Serialize;
 use symbolica::domains::float::{Complex, Float, RealLike};
 use symbolica::domains::rational::Rational;
-use symbolica_amflow::{FlowOptions, RunContext};
+use symbolica_amflow::{FlowOptions, Progress, RunContext};
 
 use super::banks::{Mass, bank_files, default_bank_dirs};
 use super::singular::{SingularSet, SourcePlan, SourceSearch, select_source};
 use super::systems::System;
-use super::transport::{GeneralRoute, StageSeconds};
+use super::transport::{ChartCounts, GeneralRoute, StageSeconds};
 use crate::cache::v2::{BankFile, CODE_QCD_ONE_LOOP, CODE_QCD_TWO_LOOP, Record};
 use crate::qcd_amplitude::masters::{DiffExpVector, ORDERS};
 use crate::{Error, Result};
@@ -122,6 +145,125 @@ pub const SEGMENT_SAFETY: f64 = 4.0;
 
 /// The default number of vectors kept by an engine (two-loop vectors take about 0.3 MB).
 pub const DEFAULT_CACHE_CAPACITY: usize = 64;
+
+/// The default chart budget of one transport ([`TransportBudget::steps`]).
+pub const DEFAULT_TRANSPORT_STEPS: usize = 400;
+
+/// The default wall-clock cap of one transport in seconds ([`TransportBudget::seconds`]).
+pub const DEFAULT_TRANSPORT_SECONDS: f64 = 3600.0;
+
+/// The budget of one transport of the masters (module documentation, "Budget").
+///
+/// The deterministic limit is the number of Taylor charts ([`TransportBudget::steps`]),
+/// counted over every segment of the transport, so that whether a point is served does not
+/// depend on the machine, its load or the number of threads; the wall-clock cap
+/// ([`TransportBudget::seconds`]) is a safety net for stages that do not count charts. A
+/// transport that uses either up fails with [`Error::Budget`] (per point; the other points
+/// of a batch are not affected), naming the point, the system, the plan and how to raise
+/// the budget.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct TransportBudget {
+    /// The most Taylor charts a transport may evaluate over all its segments (RustFlow's
+    /// predicate evaluations: every proposed step checked, accepted or rejected;
+    /// [`DEFAULT_TRANSPORT_STEPS`]). At least 1.
+    pub steps: usize,
+    /// The wall-clock cap of a transport in seconds, counted from its first segment
+    /// (building the route, once per process, is not included) and checked between the
+    /// stages of a segment and between its charts ([`DEFAULT_TRANSPORT_SECONDS`]; `inf`:
+    /// no cap). Positive.
+    pub seconds: f64,
+}
+
+impl Default for TransportBudget {
+    fn default() -> Self {
+        TransportBudget {
+            steps: DEFAULT_TRANSPORT_STEPS,
+            seconds: DEFAULT_TRANSPORT_SECONDS,
+        }
+    }
+}
+
+impl TransportBudget {
+    /// No limit (reference transports and measurements).
+    pub fn unlimited() -> TransportBudget {
+        TransportBudget {
+            steps: usize::MAX,
+            seconds: f64::INFINITY,
+        }
+    }
+
+    /// Check the budget.
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] for zero steps or seconds that are not positive.
+    pub fn validate(&self) -> Result<()> {
+        if self.steps == 0 {
+            return Err(Error::InvalidInput("the QCD transport budget needs at least one Taylor chart".into()));
+        }
+        if !(self.seconds > 0.0) {
+            return Err(Error::InvalidInput(format!(
+                "the QCD transport wall-clock cap must be positive (or inf), got {}",
+                self.seconds
+            )));
+        }
+        Ok(())
+    }
+
+    /// How to raise the budget, for messages.
+    pub fn how_to_raise(&self) -> String {
+        format!(
+            "raise the transport budget (now {} Taylor charts and {} s; defaults {DEFAULT_TRANSPORT_STEPS} \
+             and {DEFAULT_TRANSPORT_SECONDS:.0} s) with `--qcd-transport-steps N` and \
+             `--qcd-transport-seconds S` (Python `qcd_transport_steps=`, `qcd_transport_seconds=`; \
+             Rust `CalculatorBuilder::qcd_transport_budget`)",
+            self.steps_text(),
+            self.seconds_text()
+        )
+    }
+
+    fn steps_text(&self) -> String {
+        if self.steps == usize::MAX { "unlimited".into() } else { self.steps.to_string() }
+    }
+
+    fn seconds_text(&self) -> String {
+        if self.seconds.is_finite() { format!("{:.0}", self.seconds) } else { "inf".into() }
+    }
+}
+
+/// A deadline that cancels a RustFlow run: a thread waits until the deadline or until
+/// the guard is dropped (the transport ended), whichever comes first.
+struct Deadline {
+    _stop: std::sync::mpsc::Sender<()>,
+    fired: Arc<AtomicBool>,
+}
+
+impl Deadline {
+    /// Arm a deadline `seconds` from now on the run's cancellation flag; `None` without a
+    /// cap.
+    fn arm(context: &RunContext, seconds: f64) -> Result<Option<Deadline>> {
+        if !seconds.is_finite() {
+            return Ok(None);
+        }
+        let duration = Duration::try_from_secs_f64(seconds.max(0.0)).unwrap_or(Duration::MAX);
+        let (stop, wait) = std::sync::mpsc::channel::<()>();
+        let flag = context.cancellation.flag();
+        let fired = Arc::new(AtomicBool::new(false));
+        let mark = fired.clone();
+        std::thread::Builder::new()
+            .name("pp_hj-qcd-deadline".into())
+            .spawn(move || {
+                if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(duration) {
+                    mark.store(true, Ordering::Relaxed);
+                    flag.store(true, Ordering::Relaxed);
+                }
+            })?;
+        Ok(Some(Deadline { _stop: stop, fired }))
+    }
+
+    fn fired(deadline: &Option<Deadline>) -> bool {
+        deadline.as_ref().is_some_and(|d| d.fired.load(Ordering::Relaxed))
+    }
+}
 
 /// What the engine does with targets outside the grid's range (module documentation).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
@@ -185,6 +327,14 @@ pub fn in_grid_range(point: &[Rational; 3]) -> bool {
     x >= s_lo && x <= s_hi && z >= z_lo && z <= z_hi
 }
 
+/// `(sqrt(s)/mH, z)` of a point `(pp4, s, t)` (`z = -t/(s - mH^2)`), in binary64.
+fn physical(point: &[Rational; 3]) -> (f64, f64) {
+    let [pp4, s, t] = point;
+    let x = (s / pp4).to_f64();
+    let z = if s == pp4 { f64::NAN } else { (-(t / &(s - pp4))).to_f64() };
+    (x.sqrt(), z)
+}
+
 /// Options of a [`MasterEngine`].
 #[derive(Clone, Debug)]
 pub struct EngineOptions {
@@ -202,6 +352,8 @@ pub struct EngineOptions {
     pub region: RegionPolicy,
     /// Vectors kept between requests ([`DEFAULT_CACHE_CAPACITY`]).
     pub cache_capacity: usize,
+    /// The budget of every transport ([`TransportBudget`]).
+    pub budget: TransportBudget,
 }
 
 impl Default for EngineOptions {
@@ -213,6 +365,7 @@ impl Default for EngineOptions {
             search: SourceSearch::default(),
             region: RegionPolicy::default(),
             cache_capacity: DEFAULT_CACHE_CAPACITY,
+            budget: TransportBudget::default(),
         }
     }
 }
@@ -276,6 +429,8 @@ pub enum VectorOrigin {
         distance: f64,
         /// Working precision in bits.
         bits: u32,
+        /// The Taylor charts of the transport (its deterministic work).
+        charts: ChartCounts,
         /// Notes of the transport (retries at a higher precision).
         notes: Vec<String>,
     },
@@ -342,6 +497,10 @@ pub struct TransportJob<'a> {
     pub values: &'a [Vec<Complex<Float>>],
     /// The points after the start: waypoints, then the destination.
     pub path: &'a [[Rational; 3]],
+    /// The budget of the transport: an implementation stops with [`Error::Budget`] when it
+    /// would evaluate more charts (or its own deterministic unit) than `budget.steps` or
+    /// run beyond `budget.seconds`.
+    pub budget: TransportBudget,
 }
 
 /// The result of a [`TransportJob`].
@@ -358,6 +517,8 @@ pub struct TransportOutcome {
     pub route_seconds: f64,
     /// Working precision in bits.
     pub bits: u32,
+    /// The Taylor charts evaluated (the deterministic measure of the work).
+    pub charts: ChartCounts,
     /// Notes (retries).
     pub notes: Vec<String>,
 }
@@ -372,10 +533,12 @@ pub trait MasterTransport: Send + Sync {
     /// subject to the one-thread rule without a licence, [`crate::symbolic_guard`]).
     fn uses_symbolic_kernel(&self) -> bool;
 
-    /// Carry `job.values` from `job.start` along `job.path`.
+    /// Carry `job.values` from `job.start` along `job.path` within `job.budget`.
     ///
     /// # Errors
-    /// A segment the transport refuses or cannot complete.
+    /// [`Error::Budget`] when the budget is used up (a short statement of which limit, the
+    /// engine adds the point, the plan and how to raise it); otherwise a segment the
+    /// transport refuses or cannot complete.
     fn transport(&self, job: &TransportJob<'_>) -> Result<TransportOutcome>;
 }
 
@@ -487,6 +650,12 @@ impl GeneralRouteTransport {
     }
 }
 
+/// Whether a failure of the general route is RustFlow's chart budget
+/// ([`FlowOptions::max_steps`]) used up.
+fn step_budget_exhausted(error: &Error) -> bool {
+    matches!(error, Error::RustFlow(symbolica_amflow::Error::Limit(message)) if message.contains("budget exhausted"))
+}
+
 /// Whether a failure of the general route is the pole-root finding that more working
 /// digits cure.
 fn retry_with_more_digits(error: &Error) -> bool {
@@ -504,16 +673,41 @@ impl MasterTransport for GeneralRouteTransport {
     }
 
     fn transport(&self, job: &TransportJob<'_>) -> Result<TransportOutcome> {
+        job.budget.validate()?;
         let fixed = job.path.iter().all(|p| p[0] == job.start[0]);
         let (route, route_seconds) = self.route(job.system, fixed.then(|| job.start[0].clone()))?;
         let mut settings = self.settings(job.system, job.mass);
         let mut notes = Vec::new();
-        let context = RunContext::default();
+        // accepted steps reported by RustFlow (a lower bound of the charts of a failed
+        // attempt, charged to the budget before a retry)
+        let steps = Arc::new(AtomicUsize::new(0));
+        let counter = steps.clone();
+        let context = RunContext {
+            progress: Some(Arc::new(move |event| {
+                if let Progress::Step { .. } = event {
+                    counter.fetch_add(1, Ordering::Relaxed);
+                }
+            })),
+            ..RunContext::default()
+        };
+        let clock = Instant::now();
+        let deadline = Deadline::arm(&context, job.budget.seconds)?;
+        let mut spent = 0usize;
         for attempt in 0..3 {
+            let left = job.budget.steps.saturating_sub(spent);
+            if left == 0 {
+                return Err(Error::Budget(format!(
+                    "the transport used its {} Taylor charts in {:.0} s (with a retry at more guard digits)",
+                    job.budget.steps,
+                    clock.elapsed().as_secs_f64()
+                )));
+            }
+            steps.store(0, Ordering::Relaxed);
             let flow = FlowOptions {
                 digits: settings.digits,
                 guard_digits: settings.guard_digits,
                 series_order: settings.series_order,
+                max_steps: left,
                 ..Default::default()
             };
             match route.transport_path(job.start, job.values, job.path, &flow, &context) {
@@ -524,8 +718,28 @@ impl MasterTransport for GeneralRouteTransport {
                         seconds: done.seconds,
                         route_seconds,
                         bits: done.bits,
+                        charts: ChartCounts {
+                            evaluated: done.charts.evaluated + spent,
+                            ..done.charts
+                        },
                         notes,
                     });
+                }
+                Err(_) if Deadline::fired(&deadline) => {
+                    return Err(Error::Budget(format!(
+                        "the transport reached its wall-clock cap of {} s ({} accepted Taylor steps in the \
+                         last attempt)",
+                        job.budget.seconds_text(),
+                        steps.load(Ordering::Relaxed)
+                    )));
+                }
+                Err(error) if step_budget_exhausted(&error) => {
+                    return Err(Error::Budget(format!(
+                        "the transport used its {} Taylor charts in {:.0} s without reaching the end of the \
+                         path ({error})",
+                        job.budget.steps,
+                        clock.elapsed().as_secs_f64()
+                    )));
                 }
                 Err(error) if attempt < 2 && retry_with_more_digits(&error) => {
                     notes.push(format!(
@@ -533,6 +747,7 @@ impl MasterTransport for GeneralRouteTransport {
                         settings.guard_digits + 30
                     ));
                     settings.guard_digits += 30;
+                    spent += steps.load(Ordering::Relaxed);
                 }
                 Err(error) => return Err(error),
             }
@@ -1181,7 +1396,7 @@ impl MasterEngine {
                 .chain(&self.options.directories)
                 .map(|p| p.display().to_string())
                 .collect();
-            return Err(Error::Cache(format!(
+            return Err(Error::MissingBank(format!(
                 "no {} bank of the {} grid mass ({}-{}.pphj) in {}; install the QCD grid with \
                  `pp_hj_cache qcd fetch` (into $PP_HJ_CACHE_DIR/qcd)",
                 system,
@@ -1452,8 +1667,9 @@ impl MasterEngine {
     ///
     /// # Errors
     /// [`Error::Kinematics`] for an unphysical target or one on the singular set;
-    /// [`Error::Cache`] without banks, without an admissible source, or when the region
-    /// policy refuses the target; the transport's errors.
+    /// [`Error::MissingBank`] without banks; [`Error::Cache`] without an admissible source;
+    /// [`Error::Unsupported`] when the region policy refuses the target; [`Error::Budget`]
+    /// when the transport uses up its budget, [`Error::Transport`] when it fails otherwise.
     pub fn vector(&self, request: &VectorRequest) -> Result<Arc<MasterVector>> {
         if let Some(hit) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(request) {
             self.statistics.lock().unwrap_or_else(|e| e.into_inner()).cached += 1;
@@ -1588,12 +1804,11 @@ impl MasterEngine {
                 )));
             }
             RegionPolicy::GridRange if !in_grid_range(&request.point) => {
+                let (root_s, z) = physical(&request.point);
                 return Err(Error::Unsupported(format!(
-                    "the point (s/mH^2, z) = ({:.6}, {:.6}) lies outside the QCD grid's range \
+                    "the point (sqrt(s)/mH, z) = ({root_s:.6}, {z:.6}) lies outside the QCD grid's range \
                      (sqrt(s)/mH = 1.032..240.8, i.e. 129..30099 GeV at mH = 125, and z = 0.005..0.995) \
-                     and the region policy 'grid' refuses transports beyond it",
-                    (&request.point[1] / &request.point[0]).to_f64(),
-                    (-(&request.point[2] / &(&request.point[1] - &request.point[0]))).to_f64()
+                     and the region policy 'grid' refuses transports beyond it"
                 )));
             }
             _ => {}
@@ -1610,13 +1825,20 @@ impl MasterEngine {
             .collect();
         let profile = error_profile(&values, &record.errors);
         seconds.convert = clock.elapsed().as_secs_f64();
-        let outcome = self.transport.transport(&TransportJob {
-            system: request.system,
-            mass,
-            start: &plan.plan.start,
-            values: &values,
-            path: &plan.plan.path,
-        })?;
+        let outcome = self
+            .transport
+            .transport(&TransportJob {
+                system: request.system,
+                mass,
+                start: &plan.plan.start,
+                values: &values,
+                path: &plan.plan.path,
+                budget: self.options.budget,
+            })
+            .map_err(|error| {
+                let destination = if crossed { &crossed_request.point } else { &request.point };
+                self.transport_failure(request, &bank.name, mass, &plan.plan, destination, crossed, error)
+            })?;
         seconds.transport = outcome.seconds.clone();
         seconds.route = outcome.route_seconds;
         let segments = plan.plan.path.len();
@@ -1638,10 +1860,61 @@ impl MasterEngine {
                 route: self.transport.name(),
                 distance: plan.plan.distance,
                 bits: outcome.bits,
+                charts: outcome.charts,
                 notes: outcome.notes,
             },
             seconds,
         })
+    }
+
+    /// The error of a failed transport with what a user needs to know: the point, the
+    /// system and loop, the plan, and for a budget how to raise it. A missing licence is
+    /// passed on as it is; every other failure becomes [`Error::Transport`].
+    #[allow(clippy::too_many_arguments)]
+    fn transport_failure(
+        &self,
+        request: &VectorRequest,
+        bank: &str,
+        mass: Mass,
+        plan: &SourcePlan,
+        destination: &[Rational; 3],
+        crossed: bool,
+        error: Error,
+    ) -> Error {
+        if crate::symbolic_guard::is_licence_error(&error) {
+            return error;
+        }
+        let (root_s, z) = physical(&request.point);
+        let approx = |p: &[Rational; 3]| format!("({:.6}, {:.6}, {:.6})", p[0].to_f64(), p[1].to_f64(), p[2].to_f64());
+        let segments = plan.path.len();
+        let what = format!(
+            "the {} masters of the {} loop at (sqrt(s)/mH, z) = ({root_s:.6}, {z:.6}) [(pp4, s, t) = {} in units \
+             of the loop mass squared]",
+            request.system,
+            request.mass.name(),
+            approx(&request.point)
+        );
+        let route = format!(
+            "plan: {segments} straight segment{} from record {} of {bank} ({} grid mass) at (pp4, s, t) = {} to {}{} \
+             (log-distance {:.4}), transport '{}'",
+            if segments == 1 { "" } else { "s" },
+            plan.source,
+            mass.name(),
+            approx(&plan.start),
+            approx(destination),
+            if crossed { ", the crossed target (t <-> u)" } else { "" },
+            plan.distance,
+            self.transport.name()
+        );
+        match error {
+            Error::Budget(detail) => Error::Budget(format!(
+                "{what} were not reached within the transport budget: {detail}; {route}. Points next to \
+                 the grid's collinear edges (z near 0.005 or 0.995) and outside its range need far more \
+                 Taylor charts on the general route; to try anyway, {}",
+                self.options.budget.how_to_raise()
+            )),
+            other => Error::Transport(format!("{what} could not be transported: {other}; {route}")),
+        }
     }
 
     /// Read the record of a node (for tests and diagnostics): the vector at the grid
@@ -1721,6 +1994,7 @@ mod tests {
             seconds: StageSeconds::default(),
             route_seconds: 0.0,
             bits: 149,
+            charts: ChartCounts::default(),
             notes: Vec::new(),
         };
         let v = transported_vector([r(12, 23), r(30, 1), r(-10, 1)], &outcome, (rho, absolute), 2);

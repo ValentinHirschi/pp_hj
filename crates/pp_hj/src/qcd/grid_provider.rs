@@ -42,8 +42,12 @@
 //!
 //! Errors: the estimates of the ladder (rounding, binary64 output and the propagated master
 //! errors, which include those of the transports) and what is dropped beyond `eps^-2` and
-//! `L^2`. A point that cannot be served is an error in its slot; a missing bank or a
-//! missing Symbolica licence fails the whole call.
+//! `L^2`. A point that cannot be served is an error in its slot (its message starts with
+//! the point's `sqrt(s)` and `z`): [`Error::Budget`] when a transport uses up its budget
+//! ([`crate::masters::engine::TransportBudget`], [`GridProviderOptions::engine`]),
+//! [`Error::Transport`] when a transport fails otherwise, [`Error::Cache`] when no record
+//! can reach the point. A missing bank ([`Error::MissingBank`]) or a missing Symbolica
+//! licence fails the whole call.
 //!
 //! # Refused points
 //!
@@ -60,7 +64,8 @@
 //! With a Symbolica licence the transports and the coefficient evaluations of a batch run
 //! on a private pool of [`GridProviderOptions::threads`] threads; without one, on the
 //! calling thread (the general route uses the symbolic kernel for every segment, see
-//! [`crate::symbolic_guard`]).
+//! [`crate::symbolic_guard`]). The `Calculator` passes its own thread count
+//! (`--threads`, Python `threads=`, default 1: the transports one after the other).
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -194,6 +199,12 @@ struct ExactPoint {
 }
 
 impl ExactPoint {
+    /// `sqrt(s)` in GeV and `z = -t/(s - mH^2)` (pp_hj's `t`), for messages.
+    fn describe(&self) -> String {
+        let z = if self.s == self.mh2 { f64::NAN } else { (-(&self.t / &(&self.s - &self.mh2))).to_f64() };
+        format!("sqrt(s) = {:.6} GeV, z = {z:.6}", self.s.to_f64().sqrt())
+    }
+
     /// The point of `points[index]` with the masses of `inputs`; a mass ratio within
     /// `mass_snap` of the grid's is the grid's.
     fn new(points: &KinematicsBatch<f64>, index: usize, inputs: &TwoLoopInputs, mass_snap: f64) -> Result<ExactPoint> {
@@ -401,8 +412,7 @@ impl Failure {
 
 /// Whether an error concerns the whole call rather than one point: no licence, no bank.
 fn is_global(error: &Error) -> bool {
-    crate::symbolic_guard::is_licence_error(error)
-        || matches!(error, Error::Cache(message) if message.contains("pp_hj_cache qcd fetch"))
+    crate::symbolic_guard::is_licence_error(error) || matches!(error, Error::MissingBank(_))
 }
 
 impl GridProvider {
@@ -617,6 +627,10 @@ impl GridProvider {
                     .iter()
                     .flat_map(|&piece| Self::requests(piece, point))
                     .find_map(|request| failed.get(&request).cloned())
+                    .map(|failure| Failure {
+                        message: format!("at {}: {}", point.describe(), failure.message),
+                        ..failure
+                    })
             })
             .collect())
     }

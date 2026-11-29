@@ -32,7 +32,7 @@ create_exception!(
     pp_hj,
     PpHjError,
     PyException,
-    "A computation of pp_hj failed (base of CacheError, AccuracyError, UnsupportedError)."
+    "A computation of pp_hj failed (base of CacheError, AccuracyError, UnsupportedError; BudgetError, TransportError and MissingBankError derive from CacheError)."
 );
 create_exception!(
     pp_hj,
@@ -45,6 +45,26 @@ create_exception!(
     CacheError,
     PpHjError,
     "No stored boundary value can reach the point, or a bank file is damaged."
+);
+create_exception!(
+    pp_hj,
+    MissingBankError,
+    CacheError,
+    "A bank of master integrals the request needs is not installed (for the two-loop QCD pieces: \
+     install the QCD grid with `pp_hj_cache qcd fetch`)."
+);
+create_exception!(
+    pp_hj,
+    TransportError,
+    CacheError,
+    "A transport of master integrals could not carry the boundary values to the point."
+);
+create_exception!(
+    pp_hj,
+    BudgetError,
+    TransportError,
+    "A transport used up its budget (Taylor charts or wall-clock seconds) before it reached the \
+     point; the message names the point, the plan and how to raise the budget."
 );
 create_exception!(
     pp_hj,
@@ -102,6 +122,9 @@ fn to_py(error: Error) -> PyErr {
         Error::InvalidInput(_) => PyValueError::new_err(message),
         Error::Kinematics(_) => KinematicsError::new_err(message),
         Error::Cache(_) => CacheError::new_err(message),
+        Error::MissingBank(_) => MissingBankError::new_err(message),
+        Error::Transport(_) => TransportError::new_err(message),
+        Error::Budget(_) => BudgetError::new_err(message),
         Error::Accuracy(_) => AccuracyError::new_err(message),
         Error::Unsupported(_) => UnsupportedError::new_err(message),
         Error::Io(_) => PyOSError::new_err(message),
@@ -736,6 +759,13 @@ fn verify_report<'py>(py: Python<'py>, report: &VerifyReport) -> PyResult<Bound<
 /// The electroweak engine (about 7 s to build once per process) and the point bank are
 /// created on the first evaluation that needs an electroweak amplitude.
 ///
+/// ``qcd_transport_steps``, ``qcd_transport_seconds``: the budget of every transport of
+/// the QCD master integrals (None: 400 Taylor charts, deterministic, and a wall-clock cap
+/// of 3600 s). A two-loop transport in the bulk of the grid needs 25-110 charts (6-19
+/// minutes of one core); one that uses up the budget raises ``BudgetError`` for its point
+/// (with ``detailed=True`` the failure is reported per point and the others are served).
+/// ``threads`` also bounds the transports (1: one after the other).
+///
 /// ``work_budget``: the deterministic work budget of every electroweak point in
 /// kernel-chart units (about 10 ms of one core each; None: 15000). It is counted from
 /// what the transports do, not from time, so results do not depend on the machine's
@@ -763,7 +793,7 @@ impl PyCalculator {
 #[pymethods]
 impl PyCalculator {
     #[new]
-    #[pyo3(signature = (parameters=None, *, precision_target=1e-5, threads=1, banks=None, default_banks=true, grow_bank=false, momentum_tolerance=1e-6, work_budget=None, qcd=None, qcd_banks=None, qcd_region=None))]
+    #[pyo3(signature = (parameters=None, *, precision_target=1e-5, threads=1, banks=None, default_banks=true, grow_bank=false, momentum_tolerance=1e-6, work_budget=None, qcd=None, qcd_banks=None, qcd_region=None, qcd_transport_steps=None, qcd_transport_seconds=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         parameters: Option<&PyParameters>,
@@ -777,6 +807,8 @@ impl PyCalculator {
         qcd: Option<&PyQcdOptions>,
         qcd_banks: Option<Vec<PathBuf>>,
         qcd_region: Option<String>,
+        qcd_transport_steps: Option<usize>,
+        qcd_transport_seconds: Option<f64>,
     ) -> PyResult<Self> {
         let mut builder = Calculator::builder();
         if let Some(parameters) = parameters {
@@ -805,6 +837,18 @@ impl PyCalculator {
         }
         if let Some(region) = qcd_region {
             builder = builder.qcd_region(pp_hj::masters::engine::RegionPolicy::parse(&region).py_err()?);
+        }
+        // The budget of every QCD master transport: Taylor charts (deterministic) and a
+        // wall-clock cap; a transport that uses it up raises BudgetError for its point.
+        if qcd_transport_steps.is_some() || qcd_transport_seconds.is_some() {
+            let mut budget = pp_hj::masters::engine::TransportBudget::default();
+            if let Some(steps) = qcd_transport_steps {
+                budget.steps = steps;
+            }
+            if let Some(seconds) = qcd_transport_seconds {
+                budget.seconds = seconds;
+            }
+            builder = builder.qcd_transport_budget(budget);
         }
         // Parameters are derived symbolically on this thread (without a licence it must
         // be the thread that owns Symbolica in this process; LicenceError otherwise),
@@ -1497,6 +1541,9 @@ fn _pp_hj(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("PpHjError", py.get_type::<PpHjError>())?;
     m.add("KinematicsError", py.get_type::<KinematicsError>())?;
     m.add("CacheError", py.get_type::<CacheError>())?;
+    m.add("MissingBankError", py.get_type::<MissingBankError>())?;
+    m.add("TransportError", py.get_type::<TransportError>())?;
+    m.add("BudgetError", py.get_type::<BudgetError>())?;
     m.add("AccuracyError", py.get_type::<AccuracyError>())?;
     m.add("UnsupportedError", py.get_type::<UnsupportedError>())?;
     let licence_error =

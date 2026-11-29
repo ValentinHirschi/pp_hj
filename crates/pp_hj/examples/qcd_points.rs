@@ -8,7 +8,7 @@
 //! cargo run --release -p pp_hj --example qcd_points -- \
 //!     --points points.json [--mt 173.0547|grid] [--mb 4.2|grid|0] [--process "g g > h g"]... \
 //!     [--piece ytqcd]... [--mu 125]... [--nf 5] [--qcd-bank DIR]... [--region anywhere] \
-//!     [--threads 8] [--output out.jsonl]
+//!     [--threads 8] [--steps 400|unlimited] [--seconds 3600|inf] [--output out.jsonl]
 //! ```
 //!
 //! `points.json` is a list of `{"id": ..., "s": "...", "t": "..."}` (exact rationals or
@@ -22,7 +22,7 @@ use std::time::Instant;
 
 use pp_hj::Contribution;
 use pp_hj::kinematics::KinematicsBatch;
-use pp_hj::masters::engine::{EngineOptions, RegionPolicy};
+use pp_hj::masters::engine::{EngineOptions, RegionPolicy, TransportBudget};
 use pp_hj::qcd::grid_provider::{GridProvider, GridProviderOptions};
 use pp_hj::qcd::one_loop;
 use pp_hj::qcd::provider::{QcdFormFactorProvider, TwoLoopInputs};
@@ -63,6 +63,7 @@ fn main() {
     let mut banks: Vec<PathBuf> = Vec::new();
     let mut region = RegionPolicy::Anywhere;
     let mut threads = None;
+    let mut budget = TransportBudget::default();
     let mut output = None;
     let mut mass_on_shell = false;
     let mut yukawa_on_shell = false;
@@ -80,6 +81,11 @@ fn main() {
             "--qcd-bank" => banks.push(PathBuf::from(value())),
             "--region" => region = RegionPolicy::parse(&value()).unwrap(),
             "--threads" => threads = Some(value().parse::<usize>().unwrap()),
+            "--steps" => {
+                let text = value();
+                budget.steps = if text == "unlimited" { usize::MAX } else { text.parse().unwrap() };
+            }
+            "--seconds" => budget.seconds = value().parse::<f64>().unwrap(),
             "--output" => output = Some(value()),
             "--on-shell-mass" => {
                 mass_on_shell = true;
@@ -124,6 +130,7 @@ fn main() {
     };
     let mut engine = EngineOptions {
         region,
+        budget,
         ..EngineOptions::default()
     };
     if !banks.is_empty() {

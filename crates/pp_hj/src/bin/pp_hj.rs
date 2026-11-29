@@ -32,8 +32,12 @@
 //! (and the one-loop `g g > H g` beyond `eps^0`) come from the master integrals of the QCD
 //! boundary grid: bank nodes, or transports from the nearest record (minutes per two-loop
 //! point on RustFlow's general route); `pp_hj_cache qcd fetch` installs the full grid,
-//! `--qcd-bank` adds banks (searched first) and `--qcd-region` decides about points
-//! outside the grid's range (`nodes`: bank nodes only).
+//! `--qcd-bank` adds banks (searched first), `--qcd-region` decides about points
+//! outside the grid's range (`nodes`: bank nodes only), and `--qcd-transport-steps`,
+//! `--qcd-transport-seconds` set the budget of every transport (a point whose transport
+//! uses it up fails with a budget error; the default lets every transport in the bulk of
+//! the grid through and stops the pathological ones next to the collinear edges and far
+//! outside the grid after about three times the cost of a typical one).
 //!
 //! Run `pp_hj help <command>` for the options. Errors go to standard error with exit
 //! status 1; a closed output pipe ends the program with status 0. Input is checked before
@@ -198,6 +202,15 @@ struct Global {
     /// grid (refuse them) or nodes (bank nodes only, no transport)
     #[arg(long, global = true, value_name = "POLICY")]
     qcd_region: Option<String>,
+    /// QCD: the most Taylor charts one master transport may evaluate (deterministic; a
+    /// two-loop transport in the bulk of the grid needs 25-110) [default: 400]; a
+    /// transport that uses it up fails for its point with a budget error
+    #[arg(long, global = true, value_name = "CHARTS")]
+    qcd_transport_steps: Option<usize>,
+    /// QCD: wall-clock cap of one master transport in seconds (a safety net behind
+    /// --qcd-transport-steps; `inf`: none) [default: 3600]
+    #[arg(long, global = true, value_name = "SECONDS")]
+    qcd_transport_seconds: Option<f64>,
     /// Relative precision target on every quantity [default: 1e-5]
     #[arg(long, global = true, value_name = "TARGET", allow_hyphen_values = true)]
     precision: Option<f64>,
@@ -517,6 +530,16 @@ impl Global {
         }
         if let Some(text) = &self.qcd_region {
             builder = builder.qcd_region(pp_hj::masters::engine::RegionPolicy::parse(text)?);
+        }
+        if self.qcd_transport_steps.is_some() || self.qcd_transport_seconds.is_some() {
+            let mut budget = pp_hj::masters::engine::TransportBudget::default();
+            if let Some(steps) = self.qcd_transport_steps {
+                budget.steps = steps;
+            }
+            if let Some(seconds) = self.qcd_transport_seconds {
+                budget.seconds = seconds;
+            }
+            builder = builder.qcd_transport_budget(budget);
         }
         if let Some(tolerance) = self.momentum_tolerance {
             builder = builder.momentum_tolerance(tolerance);

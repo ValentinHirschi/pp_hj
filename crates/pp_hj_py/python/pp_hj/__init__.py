@@ -24,13 +24,16 @@ evaluations work on any thread. See ``licence_status()`` and the README.
 
 from ._pp_hj import (
     AccuracyError,
+    BudgetError,
     CacheError,
     Calculator,
     KinematicsError,
     LicenceError,
+    MissingBankError,
     Parameters,
     PpHjError,
     QcdOptions,
+    TransportError,
     UnsupportedError,
     __version__,
     check_momenta,
@@ -59,13 +62,16 @@ def licence_status() -> dict:
 
 __all__ = [
     "AccuracyError",
+    "BudgetError",
     "CacheError",
     "Calculator",
     "KinematicsError",
     "LicenceError",
+    "MissingBankError",
     "Parameters",
     "PpHjError",
     "QcdOptions",
+    "TransportError",
     "UnsupportedError",
     "__version__",
     "check_momenta",
