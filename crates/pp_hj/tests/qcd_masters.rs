@@ -116,7 +116,7 @@ fn shipped_subset_has_every_point_and_verifies() {
 
 /// Transport the subset record at `from` to `to` and return the agreement with the record
 /// stored there, in digits relative to each master's size.
-fn transport_digits(system: System, mass: Mass, from: (u32, u32), to: (u32, u32), digits: u32) -> f64 {
+fn transport_digits(system: System, mass: Mass, from: (u32, u32), to: (u32, u32), digits: u32, guard: u32) -> f64 {
     symbolic(move || {
         let bank = BankFile::open(&subset(system, mass)).unwrap();
         let (a, b) = (grid_point(mass, from.0, from.1), grid_point(mass, to.0, to.1));
@@ -125,7 +125,7 @@ fn transport_digits(system: System, mass: Mass, from: (u32, u32), to: (u32, u32)
         let route = GeneralRoute::at_mass_ratio(system, &mass.pp4()).unwrap();
         let flow = FlowOptions {
             digits,
-            guard_digits: 10,
+            guard_digits: guard,
             series_order: 60,
             ..FlowOptions::default()
         };
@@ -140,23 +140,27 @@ fn transport_digits(system: System, mass: Mass, from: (u32, u32), to: (u32, u32)
 #[test]
 fn one_loop_transports_reproduce_the_neighbouring_records() {
     for mass in Mass::ALL {
-        let bulk = transport_digits(System::OneLoop, mass, (999, 6), (1002, 6), 34);
+        let bulk = transport_digits(System::OneLoop, mass, (999, 6), (1002, 6), 34, 10);
         assert!(bulk > 26.0, "{mass:?} at 1 TeV: {bulk:.1} digits");
-        let angle = transport_digits(System::OneLoop, mass, (999, 6), (999, 7), 34);
+        let angle = transport_digits(System::OneLoop, mass, (999, 6), (999, 7), 34, 10);
         assert!(angle > 26.0, "{mass:?} in the angle: {angle:.1} digits");
-        let corner = transport_digits(System::OneLoop, mass, (129, 21), (132, 21), 34);
+        let corner = transport_digits(System::OneLoop, mass, (129, 21), (132, 21), 34, 10);
         assert!(corner > 25.0, "{mass:?} at the corner: {corner:.1} digits");
     }
 }
 
-/// About 6 minutes per transport in a release build.
+/// About 5-6 minutes per transport in a release build. The bottom-mass segment needs more
+/// working digits: at 40 (30 + 10) RustFlow's compilation does not find the poles of a
+/// degree-4 factor along it. The bottom records are rounded at about 1e-27 of each master's
+/// size (rho = 1.8e-20, 24 guard bits) and the transport amplifies that rounding (23.6
+/// digits measured), still far beyond their claimed 11-15 verified digits.
 #[test]
 #[ignore = "slow: two-loop general-route transports, run with --include-ignored in a release build"]
 fn two_loop_transports_reproduce_the_neighbouring_records() {
-    for mass in Mass::ALL {
-        let bulk = transport_digits(System::TwoLoop, mass, (999, 6), (1002, 6), 30);
-        assert!(bulk > 25.0, "{mass:?} at 1 TeV: {bulk:.1} digits");
-    }
+    let top = transport_digits(System::TwoLoop, Mass::Top, (999, 6), (1002, 6), 30, 10);
+    assert!(top > 25.0, "top at 1 TeV: {top:.1} digits");
+    let bottom = transport_digits(System::TwoLoop, Mass::Bottom, (999, 6), (1002, 6), 40, 30);
+    assert!(bottom > 20.0, "bottom at 1 TeV: {bottom:.1} digits");
 }
 
 #[test]
