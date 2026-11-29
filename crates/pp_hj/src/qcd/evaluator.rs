@@ -191,6 +191,16 @@ impl QcdEvaluator {
         OneLoopInputs::new(&self.parameters, self.mu_r())
     }
 
+    /// The inputs of the two-loop source for `contribution`: the schemes of the quark it
+    /// couples to ([`QcdOptions::schemes`]).
+    fn two_loop_inputs_for(&self, contribution: Contribution) -> TwoLoopInputs {
+        let mut inputs = self.two_loop_inputs();
+        if let Some(quark) = contribution.yukawa() {
+            (inputs.mass_scheme, inputs.yukawa_scheme) = self.options.schemes(quark);
+        }
+        inputs
+    }
+
     fn two_loop_inputs(&self) -> TwoLoopInputs {
         let values = self.parameters.values();
         let inputs = self.parameters.inputs();
@@ -467,7 +477,8 @@ impl QcdEvaluator {
                 // g g > H g beyond eps^0: the one-loop masters of the two-loop source
                 let higher: Option<Vec<Result<LaurentFormFactors>>> =
                     if !subprocess.has_quarks() && high > 0 && m > 0.0 {
-                        let results = self.two_loop.one_loop(contribution, subprocess, points, &self.two_loop_inputs())?;
+                        let results =
+                            self.two_loop.one_loop(contribution, subprocess, points, &self.two_loop_inputs_for(contribution))?;
                         if results.len() != n {
                             return Err(Error::InvalidInput(format!(
                                 "the one-loop source returned {} results for {n} points",
@@ -579,7 +590,7 @@ impl QcdEvaluator {
                         contribution.plugin_switch().unwrap_or("?")
                     )));
                 }
-                let inputs = self.two_loop_inputs();
+                let inputs = self.two_loop_inputs_for(contribution);
                 let results = self.two_loop.two_loop(contribution, subprocess, points, &inputs)?;
                 if results.len() != n {
                     return Err(Error::InvalidInput(format!(
@@ -590,7 +601,10 @@ impl QcdEvaluator {
                 // a separate scale of the MSbar masses and Yukawa couplings: the difference
                 // of the on-shell and MSbar counterterms (module documentation)
                 let on_shell = match self.options.mu_m {
-                    Some(_) if ir::infrared_partner(contribution).is_some() && self.options.has_running_masses() => {
+                    Some(_)
+                        if ir::infrared_partner(contribution).is_some()
+                            && contribution.yukawa().is_some_and(|q| self.options.has_running_masses(q)) =>
+                    {
                         let os = TwoLoopInputs {
                             mass_scheme: Scheme::OnShell,
                             yukawa_scheme: Scheme::OnShell,

@@ -24,7 +24,8 @@
 //!
 //! The QCD pieces (`top`, `bottom` and the two-loop `ytqcd`, ... of [`pp_hj::qcd`], in
 //! development) also take `--nf`, `--qcd-mu-r`, `--qcd-mu-m`, `--mass-scheme`,
-//! `--yukawa-scheme` and `--qcd-output` (the plugin's amplitude orders, the Laurent
+//! `--yukawa-scheme` (and per quark `--bottom-mass-scheme`, `--bottom-yukawa-scheme`) and
+//! `--qcd-output` (the plugin's amplitude orders, the Laurent
 //! coefficients of the squared terms, or the IR-subtracted finite remainder); a card's
 //! `MU_R` (`Block LOOP`) and `PPHJ_nf` (`Block PPHJ`) set the defaults of `--qcd-mu-r` and
 //! `--nf`, and a `mu_r` column of `eval` gives the scale point by point. The two-loop pieces
@@ -171,6 +172,13 @@ struct Global {
     /// QCD: scheme of the Yukawa couplings, msbar (default) or on-shell
     #[arg(long, global = true, value_name = "SCHEME")]
     yukawa_scheme: Option<String>,
+    /// QCD: scheme of the bottom mass when it differs from --mass-scheme (e.g. top on
+    /// shell, bottom msbar)
+    #[arg(long, global = true, value_name = "SCHEME")]
+    bottom_mass_scheme: Option<String>,
+    /// QCD: scheme of the bottom Yukawa coupling when it differs from --yukawa-scheme
+    #[arg(long, global = true, value_name = "SCHEME")]
+    bottom_yukawa_scheme: Option<String>,
     /// QCD output: orders[:a,b] (the plugin's eps orders of the one- and two-loop
     /// amplitudes, renormalised and not IR-subtracted; default orders:0,0), laurent:k
     /// (eps^k of the squared terms) or remainder (the Catani-subtracted finite remainder)
@@ -412,6 +420,12 @@ impl Global {
         if let Some(text) = &self.yukawa_scheme {
             options.yukawa_scheme = Scheme::parse(text)?;
         }
+        if let Some(text) = &self.bottom_mass_scheme {
+            options.bottom_mass_scheme = Some(Scheme::parse(text)?);
+        }
+        if let Some(text) = &self.bottom_yukawa_scheme {
+            options.bottom_yukawa_scheme = Some(Scheme::parse(text)?);
+        }
         if let Some(text) = &self.qcd_output {
             options.output = QcdOutput::parse(text)?;
         }
@@ -533,8 +547,8 @@ fn inputs_document(calculator: &Calculator, per_point_mu_r: bool) -> Value {
             "nf": qcd.nf,
             "mu_r": if per_point_mu_r { json!("per point") } else { json!(qcd.mu_r_or(parameters.mh())) },
             "mu_m": match qcd.mu_m { Some(mu) => json!(mu), None => json!("mu_r") },
-            "mass_scheme": qcd.mass_scheme.name(),
-            "yukawa_scheme": qcd.yukawa_scheme.name(),
+            "mass_scheme": qcd.scheme_label(false),
+            "yukawa_scheme": qcd.scheme_label(true),
             "output": qcd.output.label(),
         },
     })
@@ -1385,8 +1399,8 @@ fn qcd_form_factors(global: &Global, args: &QcdFormFactorArgs) -> Outcome<()> {
         "mu_r": calculator.qcd_options().mu_r_or(parameters.mh()),
         "mu_m": calculator.qcd_options().mu_m_or(calculator.qcd_options().mu_r_or(parameters.mh())),
         "nf": calculator.qcd_options().nf,
-        "mass_scheme": calculator.qcd_options().mass_scheme.name(),
-        "yukawa_scheme": calculator.qcd_options().yukawa_scheme.name(),
+        "mass_scheme": calculator.qcd_options().scheme_label(false),
+        "yukawa_scheme": calculator.qcd_options().scheme_label(true),
         "form_factors": values,
     });
     emit(&format!("{}\n", serde_json::to_string_pretty(&output).map_err(|e| Failure(e.to_string()))?))

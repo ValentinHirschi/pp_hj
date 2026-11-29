@@ -358,7 +358,8 @@ fn contribution_of(name: &str) -> PyResult<Contribution> {
 /// ``nf``: light flavours (default 5); ``mu_r``: renormalisation scale in GeV (default
 /// MH); ``mu_m``: scale of the MSbar masses and Yukawa couplings in GeV (default: the
 /// renormalisation scale); ``mass_scheme``, ``yukawa_scheme``: ``"msbar"`` (default) or
-/// ``"on-shell"``; ``output``: ``"orders"`` / ``"orders:a,b"`` (the plugin's eps orders of
+/// ``"on-shell"`` (``bottom_mass_scheme``, ``bottom_yukawa_scheme``: the bottom quark's when
+/// they differ, None: the same); ``output``: ``"orders"`` / ``"orders:a,b"`` (the plugin's eps orders of
 /// the one- and two-loop amplitudes, renormalised and not IR-subtracted, default
 /// ``"orders:0,0"``), ``"laurent:k"`` (eps^k of the squared terms) or ``"remainder"`` (the
 /// Catani-subtracted finite remainder).
@@ -370,7 +371,8 @@ struct PyQcdOptions {
 #[pymethods]
 impl PyQcdOptions {
     #[new]
-    #[pyo3(signature = (*, nf=5, mu_r=None, mass_scheme="msbar", yukawa_scheme="msbar", output="orders", mu_m=None))]
+    #[pyo3(signature = (*, nf=5, mu_r=None, mass_scheme="msbar", yukawa_scheme="msbar", output="orders", mu_m=None, bottom_mass_scheme=None, bottom_yukawa_scheme=None))]
+    #[allow(clippy::too_many_arguments)]
     fn new(
         nf: u8,
         mu_r: Option<f64>,
@@ -378,6 +380,8 @@ impl PyQcdOptions {
         yukawa_scheme: &str,
         output: &str,
         mu_m: Option<f64>,
+        bottom_mass_scheme: Option<&str>,
+        bottom_yukawa_scheme: Option<&str>,
     ) -> PyResult<Self> {
         let inner = QcdOptions {
             nf,
@@ -385,6 +389,8 @@ impl PyQcdOptions {
             mu_m,
             mass_scheme: Scheme::parse(mass_scheme).py_err()?,
             yukawa_scheme: Scheme::parse(yukawa_scheme).py_err()?,
+            bottom_mass_scheme: bottom_mass_scheme.map(Scheme::parse).transpose().py_err()?,
+            bottom_yukawa_scheme: bottom_yukawa_scheme.map(Scheme::parse).transpose().py_err()?,
             output: QcdOutput::parse(output).py_err()?,
         };
         inner.validate().py_err()?;
@@ -425,11 +431,23 @@ impl PyQcdOptions {
         self.inner.yukawa_scheme.name()
     }
 
+    /// The scheme of the bottom mass (that of ``mass_scheme`` when not given).
+    #[getter]
+    fn bottom_mass_scheme(&self) -> &'static str {
+        self.inner.schemes(pp_hj::types::HeavyQuark::Bottom).0.name()
+    }
+
+    /// The scheme of the bottom Yukawa coupling (that of ``yukawa_scheme`` when not given).
+    #[getter]
+    fn bottom_yukawa_scheme(&self) -> &'static str {
+        self.inner.schemes(pp_hj::types::HeavyQuark::Bottom).1.name()
+    }
+
     /// The options with a MadGraph param_card's ``MU_R`` (Block LOOP 1) and ``PPHJ_nf``
     /// (Block PPHJ 10010) as ``mu_r`` and ``nf`` where it has them; keywords as in the
     /// constructor (``nf`` and ``mu_r`` given here take precedence over the card).
     #[staticmethod]
-    #[pyo3(signature = (path, *, nf=None, mu_r=None, mass_scheme="msbar", yukawa_scheme="msbar", output="orders", mu_m=None))]
+    #[pyo3(signature = (path, *, nf=None, mu_r=None, mass_scheme="msbar", yukawa_scheme="msbar", output="orders", mu_m=None, bottom_mass_scheme=None, bottom_yukawa_scheme=None))]
     #[allow(clippy::too_many_arguments)]
     fn from_param_card(
         path: PathBuf,
@@ -439,6 +457,8 @@ impl PyQcdOptions {
         yukawa_scheme: &str,
         output: &str,
         mu_m: Option<f64>,
+        bottom_mass_scheme: Option<&str>,
+        bottom_yukawa_scheme: Option<&str>,
     ) -> PyResult<Self> {
         let text = std::fs::read_to_string(&path)
             .map_err(|e| PyOSError::new_err(format!("cannot read {}: {e}", path.display())))?;
@@ -450,6 +470,8 @@ impl PyQcdOptions {
             yukawa_scheme,
             output,
             mu_m,
+            bottom_mass_scheme,
+            bottom_yukawa_scheme,
         )
     }
 
@@ -459,8 +481,8 @@ impl PyQcdOptions {
             self.inner.nf,
             self.inner.mu_r,
             self.inner.mu_m,
-            self.inner.mass_scheme.name(),
-            self.inner.yukawa_scheme.name(),
+            self.inner.scheme_label(false),
+            self.inner.scheme_label(true),
             self.inner.output.label()
         )
     }
@@ -1326,8 +1348,8 @@ fn inputs_dict<'py>(
         Some(mu) => qcd.set_item("mu_m", mu)?,
         None => qcd.set_item("mu_m", "mu_r")?,
     }
-    qcd.set_item("mass_scheme", options.mass_scheme.name())?;
-    qcd.set_item("yukawa_scheme", options.yukawa_scheme.name())?;
+    qcd.set_item("mass_scheme", options.scheme_label(false))?;
+    qcd.set_item("yukawa_scheme", options.scheme_label(true))?;
     qcd.set_item("output", options.output.label())?;
     dict.set_item("qcd", qcd)?;
     Ok(dict)

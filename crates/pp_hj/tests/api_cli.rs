@@ -1073,3 +1073,53 @@ fn one_default_parameter_set_and_echoed_inputs() {
     assert!(help.contains("MT, MZ, MH, ymt, MB and ymb"), "{help}");
     std::fs::remove_dir_all(&directory).ok();
 }
+
+#[test]
+fn qcd_two_loop_pieces_at_grid_nodes_from_the_banks() {
+    // Two nodes of the shipped QCD bank subset: sqrt(s) = 999 GeV (the bank holds the
+    // crossed point) and 1005 GeV.
+    let banks = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/cache/qcd");
+    let banks = banks.to_str().unwrap();
+    let directory = scratch("qcd_nodes");
+    let input = directory.join("nodes.json");
+    let (s2, t2) = (1005.0f64 * 1005.0, -(1005.0f64 * 1005.0 - 15625.0) * 535.0 / 1400.0);
+    std::fs::write(&input, format!(r#"{{"s": [998001.0, {s2:e}], "t": [-653280.04, {t2:e}]}}"#)).unwrap();
+    let input = input.to_str().unwrap();
+    let evaluate = |arguments: &[&str]| -> Value { serde_json::from_str(&stdout(&run(arguments))).unwrap() };
+    let values = |document: &Value| -> Vec<f64> {
+        document["terms"][0]["values"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect()
+    };
+    let term = "2Re((ytqcd+ytmt) top*)";
+    let orders = evaluate(&["--qcd-bank", banks, "eval", input, "--process", "d g > h d", "--term", term]);
+    let remainder = evaluate(&["--qcd-bank", banks, "--qcd-output", "remainder", "eval", input, "--process", "d g > h d", "--term", term]);
+    assert_eq!(remainder["inputs"]["qcd"]["output"], "remainder");
+    assert_eq!(remainder["inputs"]["qcd"]["mu_m"], "mu_r");
+    for (a, b) in values(&orders).iter().zip(values(&remainder)) {
+        assert!(a.is_finite() && b.is_finite() && (a - b).abs() > 1e-6 * a.abs(), "{a} {b}");
+    }
+    // a separate scale of the MSbar masses moves the two-loop values
+    let shifted = evaluate(&["--qcd-bank", banks, "--qcd-mu-m", "80", "eval", input, "--process", "d g > h d", "--term", term]);
+    assert_eq!(shifted["inputs"]["qcd"]["mu_m"], 80.0);
+    assert_ne!(values(&shifted), values(&orders));
+    // g g > H g one loop beyond eps^0 at the nodes
+    let laurent = evaluate(&["--qcd-bank", banks, "--qcd-output", "laurent:2", "eval", input, "--term", "top2"]);
+    assert!(values(&laurent).iter().all(|x| x.is_finite() && *x > 0.0));
+    fails_with(
+        &["--qcd-bank", banks, "--qcd-output", "remainder", "eval", input, "--term", "|ytqcd|^2"],
+        "not defined",
+    );
+    // off the nodes: no transport
+    let off = directory.join("off.json");
+    std::fs::write(&off, r#"{"s": [1.0e6], "t": [-3.0e5]}"#).unwrap();
+    fails_with(&["--qcd-bank", banks, "eval", off.to_str().unwrap(), "--term", term], "not a stored node");
+    // the amplitude-level remainder
+    let ff: Value = serde_json::from_str(&stdout(&run(&[
+        "--qcd-bank", banks, "qcd-form-factors", "--process", "g d > h d", "--s", "998001", "--t", "-653280.04",
+        "--contribution", "ytqcd", "--remainder",
+    ])))
+    .unwrap();
+    assert_eq!(ff["eps_order"], "remainder");
+    assert_eq!(ff["form_factors"].as_array().unwrap().len(), 2);
+    assert!(ff["form_factors"][0]["re"].as_f64().unwrap().is_finite());
+    std::fs::remove_dir_all(&directory).ok();
+}

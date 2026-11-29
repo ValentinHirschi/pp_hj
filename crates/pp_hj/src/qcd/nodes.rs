@@ -22,10 +22,13 @@
 //!
 //! The renormalisation settings are those of [`TwoLoopInputs`] (`nf`, the schemes). The
 //! error bounds are the evaluator's estimates (rounding and master errors), with what is
-//! dropped beyond `eps^-2` and `L^2` added.
+//! dropped beyond `eps^-2` and `L^2` added. Results are kept (up to
+//! [`CACHE_ENTRIES`], keyed by the piece, the subprocess, the binary64 point, the masses
+//! and the settings), since the evaluator asks for the same piece in several modes.
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use symbolica::domains::float::{Complex, Float, RealLike};
 use symbolica::domains::rational::Rational;
@@ -50,6 +53,14 @@ const MASTER_BITS: u32 = 256;
 /// The default relative distance within which a requested point or mass ratio is taken
 /// to be a stored one.
 pub const DEFAULT_SNAP: f64 = 1e-13;
+
+/// The largest number of results kept by a [`NodeProvider`] (the cache is emptied when
+/// it is full).
+pub const CACHE_ENTRIES: usize = 4096;
+
+/// What a result depends on: piece, subprocess, the point and masses as binary64 bits,
+/// `nf` and the schemes.
+type CacheKey = (QcdPiece, Subprocess, [u64; 5], u8, bool, bool);
 
 /// The plugin's piece of a QCD contribution.
 pub fn piece(contribution: Contribution) -> Option<QcdPiece> {
@@ -101,6 +112,7 @@ pub struct NodeProvider {
     target: f64,
     max_bits: u32,
     snap: f64,
+    cache: Mutex<HashMap<CacheKey, LaurentFormFactors>>,
 }
 
 impl std::fmt::Debug for NodeProvider {
@@ -185,6 +197,7 @@ impl NodeProvider {
             target: 1e-12,
             max_bits: 848,
             snap: DEFAULT_SNAP,
+            cache: Mutex::new(HashMap::new()),
         }
     }
 
@@ -500,7 +513,27 @@ impl NodeProvider {
             .filter(|p| p.loops() == loops)
             .ok_or_else(|| Error::Unsupported(format!("{contribution:?} is not a {loops}-loop QCD piece")))?;
         Ok((0..points.len())
-            .map(|index| self.evaluate(piece, subprocess, points, index, inputs))
+            .map(|index| {
+                let k = points.get(index);
+                let key: CacheKey = (
+                    piece,
+                    subprocess,
+                    [k.s.to_bits(), k.t.to_bits(), inputs.mh2.to_bits(), inputs.mt.to_bits(), inputs.mb.to_bits()],
+                    inputs.nf,
+                    inputs.mass_scheme == Scheme::OnShell,
+                    inputs.yukawa_scheme == Scheme::OnShell,
+                );
+                if let Some(hit) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+                    return Ok(hit.clone());
+                }
+                let result = self.evaluate(piece, subprocess, points, index, inputs)?;
+                let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                if cache.len() >= CACHE_ENTRIES {
+                    cache.clear();
+                }
+                cache.insert(key, result.clone());
+                Ok(result)
+            })
             .collect())
     }
 }

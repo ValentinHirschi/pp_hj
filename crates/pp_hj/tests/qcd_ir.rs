@@ -198,6 +198,92 @@ fn poles_cancel_at_grid_nodes() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+/// The pole check on a sample of the full grid: set `PP_HJ_QCD_BANK_DIR` to the directory
+/// of the full banks (`qcd-banks-v1`), optionally `PP_HJ_QCD_SAMPLE` (nodes, default 64) and
+/// `PP_HJ_QCD_THREADS` (default 8). Every subprocess and piece at `mu = 62.5, 125, 500` GeV,
+/// `nf = 4, 5`.
+#[test]
+#[ignore = "needs the full QCD banks (PP_HJ_QCD_BANK_DIR)"]
+fn poles_cancel_on_a_sample_of_the_full_grid() {
+    let Some(dir) = std::env::var_os("PP_HJ_QCD_BANK_DIR") else {
+        eprintln!("PP_HJ_QCD_BANK_DIR is not set");
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    let count: usize = std::env::var("PP_HJ_QCD_SAMPLE").ok().and_then(|v| v.parse().ok()).unwrap_or(64);
+    let threads: usize = std::env::var("PP_HJ_QCD_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
+    warm_up();
+    let provider = Arc::new(NodeProvider::from_bank_dir(&dir).unwrap());
+    // the nodes of the two-loop top bank, every k-th
+    let bank = pp_hj::cache::v2::BankFile::open(&dir.join("qcd-2l-top.pphj")).unwrap();
+    let mt2 = qcd_support::rational("359375/12");
+    let step = (bank.len() / count).max(1);
+    let nodes: Vec<(f64, f64)> = (0..count.min(bank.len()))
+        .map(|k| {
+            let p = &bank.index[(k * step + step / 2) % bank.len()].head.point;
+            ((&p[1] * &mt2).to_f64(), (&p[2] * &mt2).to_f64())
+        })
+        .collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let results = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(&(s, t)) = nodes.get(i) else { break };
+                let u = MH2 - s - t;
+                let points = batch(s, t);
+                let started = std::time::Instant::now();
+                let mut worst = [0.0f64; 2];
+                let mut failures = Vec::new();
+                for subprocess in Subprocess::ALL {
+                    for nf in [4u8, 5] {
+                        let inputs = grid_inputs(nf, Scheme::MsBar, Scheme::MsBar);
+                        for contribution in TWO_LOOP {
+                            let two = match provider.two_loop(contribution, subprocess, &points, &inputs).map(|mut v| v.remove(0)) {
+                                Ok(Ok(f)) => f,
+                                other => {
+                                    failures.push(format!("{s} {t} {subprocess:?} {contribution:?}: {other:?}"));
+                                    continue;
+                                }
+                            };
+                            let partner = ir::infrared_partner(contribution)
+                                .map(|p| laurent(provider.as_ref(), p, subprocess, &points, &inputs));
+                            for mu in [62.5, 125.0, 500.0] {
+                                let log = (mu * mu / MH2).ln();
+                                let op = CataniOperator::new(subprocess, s, t, u, mu, nf).unwrap();
+                                let one = partner.as_ref().map(|p| orders(p, 0, 1, log));
+                                let check = ir::check_poles(&orders(&two, -2, 0, log), one.as_deref(), &op);
+                                for k in 0..2 {
+                                    worst[k] = worst[k].max(check.relative[k]);
+                                }
+                                if check.relative.iter().any(|&r| !(r <= 1e-10)) {
+                                    failures.push(format!("{s} {t} {subprocess:?} {contribution:?} nf {nf} mu {mu}: {:?}", check.relative));
+                                }
+                            }
+                        }
+                    }
+                }
+                let line = format!(
+                    "sqrt(s) = {:.1} GeV, z = {:.4}: eps^-2 {:.1e}, eps^-1 {:.1e} ({:.1} s)",
+                    s.sqrt(),
+                    -t / (s - MH2),
+                    worst[0],
+                    worst[1],
+                    started.elapsed().as_secs_f64()
+                );
+                eprintln!("{line}");
+                results.lock().unwrap().push((worst, failures));
+            });
+        }
+    });
+    let results = results.into_inner().unwrap();
+    let worst = results.iter().fold([0.0f64; 2], |a, (w, _)| [a[0].max(w[0]), a[1].max(w[1])]);
+    let failures: Vec<&String> = results.iter().flat_map(|(_, f)| f).collect();
+    eprintln!("{} nodes: worst eps^-2 {:.1e}, eps^-1 {:.1e}; {} failures", results.len(), worst[0], worst[1], failures.len());
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
 #[test]
 fn the_evaluator_checks_the_poles_and_the_remainder_is_finite_part_minus_operator() {
     warm_up();
@@ -736,7 +822,7 @@ fn mass_derivative(contribution: Contribution, subprocess: Subprocess, s: f64, t
         } else {
             inputs.mb *= factor;
         }
-        one_loop::form_factors_to_tolerance(contribution, subprocess, s, t, u, &inputs, 0, 1e-15).unwrap().0[0].values
+        one_loop::form_factors_to_tolerance(contribution, subprocess, s, t, u, &inputs, 0, 1e-13).unwrap().0[0].values
     };
     let central = |h: f64| -> [C; 4] {
         let (a, b) = (at(1.0 + h), at(1.0 - h));
@@ -941,4 +1027,39 @@ fn output_modes_through_the_calculator() {
             assert!(difference(&back, &pp.values[p]).iter().all(|&d| d <= 1e-12 * scale));
         }
     }
+}
+
+#[test]
+fn schemes_per_quark() {
+    warm_up();
+    let provider: Arc<dyn QcdFormFactorProvider> = Arc::new(NodeProvider::from_bank_dir(&subset_dir()).unwrap());
+    let parameters = pp_hj::params::Parameters::new(SmInputs::pp_hj_default()).unwrap();
+    let (s, t, _) = node(999.0, 5);
+    let points = batch(s, t);
+    let form_factors = |options: QcdOptions, contribution: Contribution| {
+        QcdEvaluator::new(parameters.clone(), options)
+            .unwrap()
+            .with_two_loop(provider.clone())
+            .form_factors(contribution, Subprocess::QgHq, &points, 0)
+            .unwrap()
+            .remove(0)
+            .unwrap()
+            .0
+    };
+    // the top on shell, the bottom MSbar (mass and Yukawa coupling)
+    let mixed = QcdOptions {
+        mass_scheme: Scheme::OnShell,
+        yukawa_scheme: Scheme::OnShell,
+        bottom_mass_scheme: Some(Scheme::MsBar),
+        bottom_yukawa_scheme: Some(Scheme::MsBar),
+        ..QcdOptions::default()
+    };
+    let on_shell = QcdOptions { mass_scheme: Scheme::OnShell, yukawa_scheme: Scheme::OnShell, ..QcdOptions::default() };
+    let msbar = QcdOptions::default();
+    assert_eq!(form_factors(mixed, Contribution::TopTwoLoopQcd), form_factors(on_shell, Contribution::TopTwoLoopQcd));
+    assert_eq!(form_factors(mixed, Contribution::BottomTwoLoopQcd), form_factors(msbar, Contribution::BottomTwoLoopQcd));
+    assert_ne!(form_factors(msbar, Contribution::TopTwoLoopQcd), form_factors(on_shell, Contribution::TopTwoLoopQcd));
+    // the closed-loop pieces do not depend on the schemes
+    assert_eq!(form_factors(mixed, Contribution::TopTwoLoopBottomBubble), form_factors(msbar, Contribution::TopTwoLoopBottomBubble));
+    assert_eq!(mixed.scheme_label(false), "top on-shell, bottom msbar");
 }

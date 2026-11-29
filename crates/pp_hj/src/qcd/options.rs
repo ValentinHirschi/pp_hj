@@ -10,6 +10,7 @@
 //! | `mu_m`           | (the plugin used `MU_R`)       | `mu_r` |
 //! | `mass_scheme`    | `Kmos` (0 = MSbar, 1 = on-shell) | MSbar |
 //! | `yukawa_scheme`  | `Kyos`                         | MSbar |
+//! | `bottom_mass_scheme`, `bottom_yukawa_scheme` | (global in the plugin) | as the two above |
 //! | `output`         | `UPDATE_LINLO_EPSORD`          | [`QcdOutput::AmplitudeOrders`] `{0, 0}` |
 //!
 //! The masses and Yukawa couplings are those of the [`crate::params::Parameters`]
@@ -84,8 +85,11 @@ pub enum QcdOutput {
     },
     /// The `eps^order` coefficient of each squared term, cross terms included:
     /// `[2Re(A2 conj A1)]_k = sum_j 2Re(A2^(k-j) conj A1^(j))`,
-    /// `[|A1|^2]_k = sum_j A1^(j) conj A1^(k-j)`. The bilinear form is the
-    /// four-dimensional (tHV) one of the tensor structures.
+    /// `[|A1|^2]_k = sum_j A1^(j) conj A1^(k-j)`. Defined for `[|A1|^2]_k`, `k = 0..2`
+    /// (the one-loop amplitude is known to `eps^2`), `[2Re(A2 conj A1)]_k`, `k = -2..0`, and
+    /// `[|A2|^2]_k`, `k <= -2`; other orders are refused. The bilinear form is the
+    /// four-dimensional (tHV) one of the tensor structures: a `d`-dimensional (CDR) Gram
+    /// matrix would change these coefficients, but not the finite remainder.
     Laurent {
         /// The order in `eps`.
         order: i8,
@@ -236,10 +240,18 @@ pub struct QcdOptions {
     /// two-loop `ytqcd` and `ybqcd` with an MSbar scheme depend on it (module
     /// documentation).
     pub mu_m: Option<f64>,
-    /// Scheme of the heavy-quark masses in the propagators.
+    /// Scheme of the heavy-quark masses in the propagators (of the bottom quark too unless
+    /// [`Self::bottom_mass_scheme`] is given).
     pub mass_scheme: Scheme,
-    /// Scheme of the Yukawa couplings.
+    /// Scheme of the Yukawa couplings (of the bottom quark too unless
+    /// [`Self::bottom_yukawa_scheme`] is given).
     pub yukawa_scheme: Scheme,
+    /// Scheme of the bottom mass when it differs from [`Self::mass_scheme`] (e.g. the top
+    /// mass on shell and the bottom mass MSbar). The counterterms of a quark's mass enter
+    /// the two-loop piece of its own Yukawa coupling only (`ytqcd`, `ybqcd`).
+    pub bottom_mass_scheme: Option<Scheme>,
+    /// Scheme of the bottom Yukawa coupling when it differs from [`Self::yukawa_scheme`].
+    pub bottom_yukawa_scheme: Option<Scheme>,
     /// What a term evaluates to.
     pub output: QcdOutput,
 }
@@ -252,6 +264,8 @@ impl Default for QcdOptions {
             mu_m: None,
             mass_scheme: Scheme::MsBar,
             yukawa_scheme: Scheme::MsBar,
+            bottom_mass_scheme: None,
+            bottom_yukawa_scheme: None,
             output: QcdOutput::default(),
         }
     }
@@ -294,9 +308,37 @@ impl QcdOptions {
         self.mu_m.unwrap_or(mu_r)
     }
 
-    /// Whether a scheme is MSbar, so that the two-loop amplitudes depend on `mu_m`.
-    pub fn has_running_masses(&self) -> bool {
-        self.mass_scheme == Scheme::MsBar || self.yukawa_scheme == Scheme::MsBar
+    /// The schemes `(mass, Yukawa)` of a heavy quark.
+    pub fn schemes(&self, quark: crate::types::HeavyQuark) -> (Scheme, Scheme) {
+        match quark {
+            crate::types::HeavyQuark::Top => (self.mass_scheme, self.yukawa_scheme),
+            crate::types::HeavyQuark::Bottom => (
+                self.bottom_mass_scheme.unwrap_or(self.mass_scheme),
+                self.bottom_yukawa_scheme.unwrap_or(self.yukawa_scheme),
+            ),
+        }
+    }
+
+    /// Whether the mass or Yukawa scheme of `quark` is MSbar, so that the two-loop
+    /// amplitudes of its Yukawa coupling depend on `mu_m`.
+    pub fn has_running_masses(&self, quark: crate::types::HeavyQuark) -> bool {
+        let (mass, yukawa) = self.schemes(quark);
+        mass == Scheme::MsBar || yukawa == Scheme::MsBar
+    }
+
+    /// A short description of the schemes: `msbar`, `on-shell`, or per quark
+    /// (`top: ..., bottom: ...`), for the mass or the Yukawa coupling.
+    pub fn scheme_label(&self, yukawa: bool) -> String {
+        let pick = |quark| {
+            let (m, y) = self.schemes(quark);
+            if yukawa { y } else { m }
+        };
+        let (top, bottom) = (pick(crate::types::HeavyQuark::Top), pick(crate::types::HeavyQuark::Bottom));
+        if top == bottom {
+            top.name().to_string()
+        } else {
+            format!("top {}, bottom {}", top.name(), bottom.name())
+        }
     }
 
     /// The warning for terms with a bottom-mass piece ([`crate::Contribution::has_massive_bottom`])
@@ -366,10 +408,14 @@ mod tests {
         assert!(QcdOptions { mu_m: Some(0.0), ..QcdOptions::default() }.validate().is_err());
         let options = QcdOptions { mu_m: Some(80.0), ..QcdOptions::default() };
         assert_eq!((options.mu_m_or(125.0), QcdOptions::default().mu_m_or(125.0)), (80.0, 125.0));
-        assert!(options.has_running_masses());
-        assert!(
-            !QcdOptions { mass_scheme: Scheme::OnShell, yukawa_scheme: Scheme::OnShell, ..options }
-                .has_running_masses()
-        );
+        use crate::types::HeavyQuark::{Bottom, Top};
+        assert!(options.has_running_masses(Top) && options.has_running_masses(Bottom));
+        let on_shell = QcdOptions { mass_scheme: Scheme::OnShell, yukawa_scheme: Scheme::OnShell, ..options };
+        assert!(!on_shell.has_running_masses(Top) && !on_shell.has_running_masses(Bottom));
+        let mixed = QcdOptions { bottom_mass_scheme: Some(Scheme::MsBar), ..on_shell };
+        assert!(!mixed.has_running_masses(Top) && mixed.has_running_masses(Bottom));
+        assert_eq!(mixed.schemes(Bottom), (Scheme::MsBar, Scheme::OnShell));
+        assert_eq!(mixed.scheme_label(false), "top on-shell, bottom msbar");
+        assert_eq!(mixed.scheme_label(true), "on-shell");
     }
 }

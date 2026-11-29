@@ -126,7 +126,8 @@ class QcdOptions:
     ``Calculator.warnings``); ``mu_r``: renormalisation scale in GeV (None: MH; the
     ``mu_r`` of ``Calculator.evaluate`` replaces it per call or per point); ``mu_m``:
     scale of the MSbar masses and Yukawa couplings in GeV (None: the renormalisation
-    scale); ``mass_scheme``, ``yukawa_scheme``: ``"msbar"`` (default) or ``"on-shell"``;
+    scale); ``mass_scheme``, ``yukawa_scheme``: ``"msbar"`` (default) or ``"on-shell"``
+    (``bottom_mass_scheme``, ``bottom_yukawa_scheme``: the bottom quark's when they differ);
     ``output``: ``"orders"`` / ``"orders:a,b"`` (the plugin's eps orders of the one- and
     two-loop amplitudes, default ``"orders:0,0"``), ``"laurent:k"`` (eps^k of the squared
     terms) or ``"remainder"`` (Catani-subtracted finite remainder).
@@ -141,6 +142,8 @@ class QcdOptions:
         yukawa_scheme: str = "msbar",
         output: str = "orders",
         mu_m: float | None = None,
+        bottom_mass_scheme: str | None = None,
+        bottom_yukawa_scheme: str | None = None,
     ) -> None: ...
     @property
     def nf(self) -> int: ...
@@ -154,6 +157,10 @@ class QcdOptions:
     def mass_scheme(self) -> str: ...
     @property
     def yukawa_scheme(self) -> str: ...
+    @property
+    def bottom_mass_scheme(self) -> str: ...
+    @property
+    def bottom_yukawa_scheme(self) -> str: ...
     @staticmethod
     def from_param_card(
         path: _Path,
@@ -164,6 +171,8 @@ class QcdOptions:
         yukawa_scheme: str = "msbar",
         output: str = "orders",
         mu_m: float | None = None,
+        bottom_mass_scheme: str | None = None,
+        bottom_yukawa_scheme: str | None = None,
     ) -> QcdOptions:
         """The options with a param_card's MU_R (Block LOOP 1) and PPHJ_nf (Block PPHJ
         10010) where the keywords do not give them."""

@@ -5,9 +5,13 @@
 //! **Status: in development.** The one-loop pieces ([`Contribution::TopLoop`],
 //! [`Contribution::BottomLoop`]) are available for every subprocess at `eps^0`, and for
 //! the quark channels also at `eps^1` and `eps^2`; HEFT is available for every subprocess.
-//! The six two-loop pieces have their interface ([`provider::QcdFormFactorProvider`],
-//! [`options::QcdOptions`], the term names and the output modes) but no form factors yet:
-//! requests fail with [`crate::Error::Unsupported`] saying so.
+//! The six two-loop pieces (and the one-loop `g g > H g` beyond `eps^0`) come from a
+//! [`provider::QcdFormFactorProvider`]: [`nodes::NodeProvider`] gives them at the exact
+//! nodes of the QCD master banks (and at points whose master integrals are given); the
+//! transport of the masters to other points is not part of this version, and without a
+//! provider requests fail with [`crate::Error::Unsupported`] saying so. The output modes,
+//! the infrared structure and the finite remainder ([`ir`]) and the schemes
+//! ([`options`]) work with any provider.
 //!
 //! # Pieces
 //!
@@ -33,7 +37,10 @@
 //! * Quark tensor structures, Gram matrix, helicity classes: [`quark_tensor`].
 //! * The plugin's `g g > H g` basis and normalisation against pp_hj's: [`gg_basis`].
 //! * Form-factor normalisations and the one-loop amplitudes: [`one_loop`].
-//! * Renormalisation and output modes: [`options`]; assembly: [`evaluator`].
+//! * Renormalisation, scales and output modes: [`options`]; assembly: [`evaluator`].
+//! * Infrared poles, Catani's operator, the normalisation in `eps` and the finite
+//!   remainder: [`ir`].
+//! * Form factors at the nodes of the master banks: [`nodes`].
 //!
 //! The masses are those of [`crate::params::Parameters`]; the one default parameter set of
 //! pp_hj ([`crate::params::SmInputs::pp_hj_default`]) has the masses of the QCD boundary
@@ -45,10 +52,11 @@
 //! binary64 does not reach it ([`one_loop`], [`evaluator`]); a bottom-mass piece with
 //! `nf = 5` is flagged ([`options::QcdOptions::bottom_counted_twice`]).
 //!
-//! The finite remainder ([`options::QcdOutput::FiniteRemainder`]) will subtract Catani's
-//! operator `I^(1)(eps)` acting on the full one-loop amplitude in MSbar with
-//! `S_eps = (4 pi)^eps e^(-eps gammaE)` per loop, which is also the plugin's per-loop
-//! normalisation ([`one_loop`]).
+//! The finite remainder ([`options::QcdOutput::FiniteRemainder`]) subtracts Catani's
+//! operator acting on the full one-loop amplitude; it is the remainder of the MSbar
+//! convention with `S_eps = (4 pi)^eps e^(-eps gammaE)` per loop (the plugin's one-loop
+//! normalisation, [`one_loop`]); the plugin's two-loop amplitudes carry
+//! `e^(-eps gammaE) Gamma(1 - eps)` per extra loop beyond it ([`ir`]).
 
 use crate::Contribution;
 
