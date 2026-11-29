@@ -72,7 +72,7 @@
   "prof_ew_per": {
    "mode": "persistent",
    "channels": ["Z", "W"],
-   "runtree": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/speedup/old/runtree",
+   "runtree": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/speedup/old/runtree",
    "workers": 4,
    "cpus": [243, 253, 235, 244],
    "loadavg_start": [230.0, 205.0, 196.0],
@@ -90,7 +90,7 @@
   "ctl_ew_per": {
    "mode": "persistent",
    "channels": ["Z", "W"],
-   "runtree": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runtree",
+   "runtree": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/baseline/runtree",
    "workers": 4,
    "cpus": [157, 238, 141, 226],
    "loadavg_start": [230.0, 205.0, 196.0],
@@ -103,7 +103,7 @@
   "prof_top_per": {
    "mode": "persistent",
    "channels": ["top"],
-   "runtree": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/speedup/old/runtree",
+   "runtree": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/speedup/old/runtree",
    "workers": 4,
    "cpus": [182, 239, 212, 243],
    "loadavg_start": [196.0, 190.0, 196.0],
@@ -121,7 +121,7 @@
   "ctl_top_per": {
    "mode": "persistent",
    "channels": ["top"],
-   "runtree": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runtree",
+   "runtree": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/baseline/runtree",
    "workers": 4,
    "cpus": [241, 135, 252, 223],
    "loadavg_start": [196.0, 190.0, 196.0],
@@ -134,7 +134,7 @@
   "prof_ew_per2": {
    "mode": "persistent",
    "channels": ["Z", "W"],
-   "runtree": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/speedup/old/runtree",
+   "runtree": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/speedup/old/runtree",
    "workers": 8,
    "cpus": [182, 150, 183, 157, 141, 132, 151, 175],
    "loadavg_start": [176.0, 185.0, 193.0],
@@ -152,7 +152,7 @@
   "prof_ew_sys": {
    "mode": "syscall",
    "channels": ["Z", "W"],
-   "runtree": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/speedup/old/runtree",
+   "runtree": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/speedup/old/runtree",
    "workers": 4,
    "cpus": [143, 139, 182, 151],
    "loadavg_start": [177.0, 191.0, 196.0],
@@ -170,7 +170,7 @@
   "prof_top_sys": {
    "mode": "syscall",
    "channels": ["top"],
-   "runtree": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/speedup/old/runtree",
+   "runtree": "$PP_HJ_WORKSPACE/SCRATCHPAD/work/speedup/old/runtree",
    "workers": 4,
    "cpus": [154, 153, 145, 157],
    "loadavg_start": [177.0, 191.0, 196.0],
