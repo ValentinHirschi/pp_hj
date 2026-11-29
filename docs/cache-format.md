@@ -1010,9 +1010,11 @@ half a rounding step, every exact zero kept.
 The loci between the cells are listed in `pp_hj::masters::singular` (`t = u`,
 `z = (3 -+ sqrt 3)/6`, the top threshold, and for the top mass three pairs of lines of
 constant `t` and `u`); `pp_hj_cache qcd cells --scan ENERGIES,ANGLES` lists the records per
-cell and the cells of a fine scan of the physical region that hold no record (at 4000 x 400
-points: none inside the grid's range; outside it, below `sqrt(s) = 129 GeV` and slivers at
-`z < 0.005` and `z > 0.995` just above the top threshold).
+cell and the cells of a fine scan of the physical region that hold no record. Such cells
+exist below `sqrt(s) = 129 GeV` and in thin slivers just above the top threshold at the edge
+angles; two of the slivers reach into the grid's range (`sqrt(s)` from 346.11 to 346.90 GeV
+at `z < 0.00524` and `z > 0.99476`; a 4000 x 400 scan is too coarse to see them), and a
+target there gets an error naming the locus instead of a source.
 
 They are published as release assets (each under 2 GB) with `QCD_MANIFEST.json` and
 `SHA256SUMS`, to be installed into `$PP_HJ_CACHE_DIR/qcd/`; `data/cache/qcd/` ships a
