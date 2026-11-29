@@ -27,7 +27,7 @@ use pp_hj::ew::engine::{EngineOptions, EwEngine, KernelSettings};
 use pp_hj::ew::projection::Arithmetic;
 use pp_hj::ew::transport::EwPoint;
 use pp_hj::kinematics::MomentumBatch;
-use pp_hj::params::Parameters;
+use pp_hj::params::{Parameters, SmInputs};
 
 mod old_code;
 
@@ -383,7 +383,9 @@ fn displacement_bound_calibration() {
     let mut all_ratios = Vec::new();
     for (card, parameters) in [
         ("old", old_code::parameters()),
-        ("default", Parameters::default()),
+        // The table's momenta are at MH = 125.09: the electroweak reference masses, not
+        // pp_hj's defaults (MH = 125).
+        ("default", Parameters::new(SmInputs::electroweak_reference()).unwrap()),
     ] {
         // Points at the grid's mass ratio and the points at the requested masses, in
         // pairs.
