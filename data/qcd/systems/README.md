@@ -9,6 +9,11 @@ Exact data read by `pp_hj::masters::systems` (embedded in the library).
 
 `pp_hj_qcd_systems info` prints these facts, the non-zero counts and the checksums.
 
+| file | system | singular factors (in denominators) | fingerprint of the singular set |
+|---|---|---:|---|
+| `1l-singular.json` | `qcd-1l` | 14 (13) | `bc6c251f00abc31c2a8c79907c804c518f9707cfc61949cd97414551bb214eac` |
+| `2l-singular.json` | `qcd-2l` | 56 (50) | `cd1e800c100811d3b8bb4ec0cd1b37e512f442e5c5a2435dd19484a834070df4` |
+
 ## Content
 
 Each file is gzip-compressed JSON (schema `pp_hj-qcd-de-system-v1`):
@@ -25,6 +30,26 @@ Each file is gzip-compressed JSON (schema `pp_hj-qcd-de-system-v1`):
   syntax, exact (rationals, `𝑖` for the imaginary unit, `r_n` for the roots; a half-integer
   power `R^(j/2)` is `r_n^j`, and distinct radicands are never merged);
 - `provenance`: the export file and its SHA-256, the export tools, the solver settings.
+
+The singular sets (`*-singular.json`, schema `pp_hj-qcd-singular-set-v1`, plain JSON) are
+derived from the systems: the distinct irreducible factors over the integers (primitive,
+first term positive in the lexicographic order `pp4 > s > t`) of every base of a negative
+power in the matrix entries and of every radicand, in a canonical order (degree, number of
+terms, terms), each with its integer terms, the number of matrix entries that have it in a
+denominator and the roots whose radicand it divides, and the factorisation of every
+radicand. The cell of a point is the sign vector of these factors; the point banks store
+it per record (`docs/cache-format.md`, section 14.2), and transports check their straight
+segments against them exactly (`pp_hj::masters::singular`). The plugin's `+i0`
+prescription polynomials are the radicands and miss 21 two-loop denominator factors,
+among them loci inside the physical region (`t = u`, and `(s - mH^2)^2 (1 - 6z + 6z^2) = 0`
+with `z = -t/(s - mH^2)`). The files are rebuilt from the shipped systems by
+
+```text
+pp_hj_qcd_systems singular --system 1l data/qcd/systems/1l-singular.json
+pp_hj_qcd_systems singular --system 2l data/qcd/systems/2l-singular.json
+```
+
+and a unit test checks that they equal the derived sets.
 
 Conventions (part of the fingerprint, see `pp_hj::masters::systems::CONVENTIONS`): the
 masters are normalised to start at `eps^0`; the matrices are truncated after `eps^5`, which
@@ -80,6 +105,6 @@ factors, so its values follow from the one-loop system.
 
 ## Licence and citation
 
-The data are distributed with `pp_hj` under its licence (0BSD). If you use them, please
-cite arXiv:2206.10490, the work for which `linlo_pp_hj` was written, and DiffExp
-(M. Hidding, Comput. Phys. Commun. 269 (2021) 108125, arXiv:2006.05510).
+The licence of these data is to be confirmed by the owner. Please cite arXiv:2206.10490,
+the work for which `linlo_pp_hj` was written, and DiffExp (M. Hidding, Comput. Phys.
+Commun. 269 (2021) 108125, arXiv:2006.05510).

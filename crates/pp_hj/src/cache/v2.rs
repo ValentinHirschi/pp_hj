@@ -14,9 +14,12 @@
 //!   power of `eps` and the number of orders, and the family's mathematical fingerprint;
 //!   a reader refuses a file whose shape or fingerprint differs from its own build's;
 //! * a record carries `coordinates` exact rationals, its root sheets, and its *cell*: the
-//!   signs of the family's cell polynomials at the point (for the QCD families the `+i0`
-//!   prescription polynomials of the plugin's solver), so that sources can be matched to
-//!   targets by cell without decoding payloads;
+//!   signs of the family's cell polynomials at the point. For the QCD families these are
+//!   the factors of the system's singular set ([`crate::masters::singular`]: the
+//!   denominators of the matrices and the radicands), whose identity the header records,
+//!   so that candidate sources can be matched to targets by cell without decoding
+//!   payloads (equal cells are necessary for a straight transport segment, not
+//!   sufficient: [`crate::masters::singular::select_source`] also tests the segment);
 //! * the coefficient and error tables are `orders x masters`.
 //!
 //! Version-1 files are untouched and remain readable by [`crate::cache::PointBank`]; a
@@ -26,7 +29,7 @@
 //! when sealed, and read lazily ([`BankFile`]): opening reads header, trailer and footer
 //! (the index); a record's payload is read and checked when it is requested.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -74,15 +77,19 @@ pub struct Layout {
     pub orders: usize,
     /// Number of cell polynomials (signs stored per record).
     pub cell_polynomials: usize,
+    /// Identity of the cell polynomials: the first 8 bytes of their fingerprint
+    /// ([`crate::masters::singular::SingularSet::cell_id`]).
+    pub cell_set: [u8; 8],
     /// Mathematical fingerprint (64 hexadecimal digits).
     pub fingerprint: String,
 }
 
 impl Layout {
-    /// The layout of a QCD system: coordinates `pp4, s, t`, `eps^0..eps^5`, the system's
-    /// prescription polynomials as cell polynomials.
+    /// The layout of a QCD system: coordinates `pp4, s, t`, `eps^0..eps^5`, the factors
+    /// of the system's singular set as cell polynomials.
     pub fn qcd(system: crate::masters::System) -> Result<Layout> {
         let document = system.document()?;
+        let singular = crate::masters::singular::SingularSet::of(system)?;
         Ok(Layout {
             code: match system {
                 crate::masters::System::OneLoop => CODE_QCD_ONE_LOOP,
@@ -94,7 +101,8 @@ impl Layout {
             masters: document.masters.len(),
             leading: 0,
             orders: document.orders,
-            cell_polynomials: document.prescriptions.len(),
+            cell_polynomials: singular.len(),
+            cell_set: singular.cell_id(),
             fingerprint: system.fingerprint()?.to_owned(),
         })
     }
@@ -121,7 +129,7 @@ impl Layout {
 
     /// The 128-byte header of a file of this family.
     pub fn header(&self) -> Result<[u8; HEADER_LEN as usize]> {
-        if self.fingerprint.len() > 72
+        if self.fingerprint.len() > 64
             || self.coordinates.len() > 255
             || self.roots > 255
             || self.masters > usize::from(u16::MAX)
@@ -141,9 +149,14 @@ impl Layout {
         header[19] = self.orders as u8;
         header[20..22].copy_from_slice(&(self.fingerprint.len() as u16).to_le_bytes());
         header[22..22 + self.fingerprint.len()].copy_from_slice(self.fingerprint.as_bytes());
+        header[86..94].copy_from_slice(&self.cell_set);
         header[95] = self.cell_polynomials as u8;
         Ok(finish_header(header))
     }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Write the BLAKE3 of bytes `0..96` at `96..128`.
@@ -170,11 +183,11 @@ pub fn parse_header(header: &[u8]) -> Result<Layout> {
     let code = u16::from_le_bytes([header[12], header[13]]);
     let expected = Layout::for_code(code)?;
     let length = usize::from(u16::from_le_bytes([header[20], header[21]]));
-    if length > 72 {
+    if length > 64 {
         return Err(bad("fingerprint too long"));
     }
     let fingerprint = std::str::from_utf8(&header[22..22 + length]).map_err(|_| bad("fingerprint"))?;
-    if header[22 + length..95].iter().any(|&b| b != 0) {
+    if header[22 + length..86].iter().any(|&b| b != 0) || header[94] != 0 {
         return Err(bad("non-zero padding"));
     }
     let declared = Layout {
@@ -186,12 +199,24 @@ pub fn parse_header(header: &[u8]) -> Result<Layout> {
         leading: header[18] as i8,
         orders: usize::from(header[19]),
         cell_polynomials: usize::from(header[95]),
+        cell_set: header[86..94].try_into().expect("eight bytes"),
         fingerprint: fingerprint.to_owned(),
     };
     if usize::from(header[14]) != expected.coordinates.len() || declared != expected {
+        let cells = if (declared.cell_polynomials, declared.cell_set) != (expected.cell_polynomials, expected.cell_set) {
+            format!(
+                "; its {} cell polynomials ({}) are not this build's {} ({}): convert it again",
+                declared.cell_polynomials,
+                hex(&declared.cell_set),
+                expected.cell_polynomials,
+                hex(&expected.cell_set)
+            )
+        } else {
+            String::new()
+        };
         return Err(bad(&format!(
             "the file declares a {} layout or fingerprint other than this build's ({} masters, \
-             {} roots, fingerprint {})",
+             {} roots, fingerprint {}){cells}",
             expected.name, expected.masters, expected.roots, expected.fingerprint
         )));
     }
@@ -823,6 +848,7 @@ pub struct BankFile {
     file: File,
     path: PathBuf,
     size: u64,
+    footer_offset: u64,
 }
 
 impl BankFile {
@@ -910,6 +936,7 @@ impl BankFile {
             file,
             path: path.to_owned(),
             size,
+            footer_offset,
         })
     }
 
@@ -960,16 +987,21 @@ impl BankFile {
         decode(&self.layout, &payload, &|hash| self.strings.get(&hash).cloned())
     }
 
-    /// Indices of the records whose point and root sheets equal the given ones.
+    /// The index of the first record at `point` (points only; the root sheets of a
+    /// record are not compared).
     pub fn find(&self, point: &[Rational]) -> Option<usize> {
         self.index.iter().position(|entry| entry.head.point == point)
     }
 
-    /// The `count` records nearest to `target` among those with the same first coordinate
-    /// (the mass ratio `pp4` for the QCD families) and, if `cell` is given, the same cell,
-    /// by the Euclidean distance of `asinh` of the other coordinates (a logarithmic scale
-    /// away from zero).
-    pub fn nearest(&self, target: &[Rational], cell: Option<&[i8]>, count: usize) -> Vec<(usize, f64)> {
+    /// The records with the same first coordinate as `target` (the mass ratio `pp4` for
+    /// the QCD families) and, if `cell` is given, the same cell, nearest first by the
+    /// Euclidean distance of `asinh` of the other coordinates (a logarithmic scale away
+    /// from zero), with that distance.
+    ///
+    /// This is an ordering of candidates, not a choice of transport source: equal cells
+    /// do not guarantee that the straight segment avoids the singular set. For the QCD
+    /// families, [`crate::masters::singular::select_source`] makes the choice.
+    pub fn candidates(&self, target: &[Rational], cell: Option<&[i8]>) -> Vec<(usize, f64)> {
         let scaled = |point: &[Rational]| -> Vec<f64> {
             point[1..].iter().map(|v| v.to_f64().asinh()).collect()
         };
@@ -988,47 +1020,83 @@ impl BankFile {
             })
             .collect();
         candidates.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
-        candidates.truncate(count);
         candidates
     }
 
+    /// Read the provenance frames from `position` up to `end`; each must be listed in the
+    /// footer and appear once.
+    fn read_string_frames(&self, position: &mut u64, end: u64, before: &str, seen: &mut HashSet<u64>) -> Result<()> {
+        while *position < end {
+            if *position + 5 > end {
+                return Err(corrupt(format!("stray bytes {before}")));
+            }
+            let mut prefix = [0u8; 5];
+            read_at(&self.file, &mut prefix, *position)?;
+            let length = u32::from_le_bytes(prefix[1..].try_into().expect("four bytes")) as u64;
+            if prefix[0] != FRAME_STRING {
+                return Err(corrupt(format!("unexpected frame kind {} {before}", prefix[0])));
+            }
+            if *position + FRAME_OVERHEAD + length > end {
+                return Err(corrupt(format!("a provenance frame overlaps the next frame {before}")));
+            }
+            let mut body = vec![0u8; length as usize + 16];
+            read_at(&self.file, &mut body, *position + 5)?;
+            let text = &body[..length as usize];
+            if frame_check(FRAME_STRING, text) != body[length as usize..] {
+                return Err(corrupt("provenance frame fails its check"));
+            }
+            let text = std::str::from_utf8(text).map_err(|_| corrupt("provenance text is not UTF-8"))?;
+            let hash = provenance_hash(text);
+            if self.strings.get(&hash).map(String::as_str) != Some(text) {
+                return Err(corrupt(format!("a provenance frame {before} is not in the footer")));
+            }
+            if !seen.insert(hash) {
+                return Err(corrupt(format!("a provenance text is written twice ({before})")));
+            }
+            *position += FRAME_OVERHEAD + length;
+        }
+        Ok(())
+    }
+
     /// Read every frame in order, compare it with the index, decode every record and check
-    /// its accuracy claim.
+    /// its accuracy claim. Every byte between the header and the footer must belong to a
+    /// record frame of the index or to a provenance frame whose text the footer lists, and
+    /// every text the footer lists must have its frame, before the first record that uses
+    /// it.
     pub fn verify(&self) -> Result<VerifyReport> {
         let mut digits: BTreeMap<u32, usize> = BTreeMap::new();
-        let mut expected_offset = HEADER_LEN;
-        let mut strings_seen = 0usize;
+        let mut position = HEADER_LEN;
+        let mut seen: HashSet<u64> = HashSet::new();
         for (i, entry) in self.index.iter().enumerate() {
-            // Provenance frames may precede the record frame.
             let start = entry.offset - 5;
-            let mut position = expected_offset;
-            while position < start {
-                let mut prefix = [0u8; 5];
-                read_at(&self.file, &mut prefix, position)?;
-                let length = u32::from_le_bytes(prefix[1..].try_into().expect("four bytes")) as u64;
-                if prefix[0] != FRAME_STRING {
-                    return Err(corrupt(format!("unexpected frame kind {} before record {i}", prefix[0])));
-                }
-                let mut body = vec![0u8; length as usize + 16];
-                read_at(&self.file, &mut body, position + 5)?;
-                if frame_check(FRAME_STRING, &body[..length as usize]) != body[length as usize..] {
-                    return Err(corrupt("provenance frame fails its check"));
-                }
-                strings_seen += 1;
-                position += FRAME_OVERHEAD + length;
-            }
+            self.read_string_frames(&mut position, start, &format!("before record {i}"), &mut seen)?;
             if position != start {
                 return Err(corrupt(format!("record {i} does not start where the index says")));
+            }
+            if !seen.contains(&entry.head.provenance) {
+                return Err(corrupt(format!("record {i} precedes the frame of its provenance text")));
             }
             let record = self.record(i)?;
             validate_shape(&self.layout, &record)?;
             validate_accuracy(&record)?;
             *digits.entry(record.verified_digits).or_insert(0) += 1;
-            expected_offset = entry.offset + u64::from(entry.length) + 16;
+            position = entry.offset + u64::from(entry.length) + 16;
+        }
+        // Nothing but provenance frames of the footer may follow the last record.
+        self.read_string_frames(&mut position, self.footer_offset, "after the last record", &mut seen)?;
+        if position != self.footer_offset {
+            return Err(corrupt("the frames do not end where the footer starts"));
+        }
+        if seen.len() != self.strings.len() {
+            return Err(corrupt(format!(
+                "the footer lists {} provenance texts, the file has frames for {}",
+                self.strings.len(),
+                seen.len()
+            )));
         }
         Ok(VerifyReport {
             records: self.index.len(),
-            provenance_texts: strings_seen,
+            provenance_texts: seen.len(),
             verified_digits: digits,
         })
     }
@@ -1120,6 +1188,15 @@ mod tests {
         let mut code = layout.clone();
         code.code = 99;
         assert!(parse_header(&code.header().unwrap()).is_err(), "unknown family");
+        // A file whose cells are another set of polynomials (e.g. converted by an older
+        // build) is refused with a clear message.
+        let mut cells = layout.clone();
+        cells.cell_set[0] ^= 1;
+        let message = parse_header(&cells.header().unwrap()).unwrap_err().to_string();
+        assert!(message.contains("cell polynomials"), "{message}");
+        let mut count = layout.clone();
+        count.cell_polynomials = 35;
+        assert!(parse_header(&count.header().unwrap()).is_err(), "cell count");
         assert!(Layout::for_code(1).is_err());
     }
 
@@ -1169,9 +1246,12 @@ mod tests {
         assert_eq!(verified.records, 5);
         assert_eq!(verified.provenance_texts, 5);
         let target = vec![Rational::from((12, 23)), Rational::from((42, 7)), Rational::from((-3, 11))];
-        let nearest = bank.nearest(&target, None, 2);
-        assert_eq!(nearest[0].0, 2);
-        assert!(bank.nearest(&target, Some(&vec![0; 35]), 2).is_empty(), "no record in that cell");
+        let candidates = bank.candidates(&target, None);
+        assert_eq!(candidates.len(), 5);
+        assert_eq!(candidates[0].0, 2);
+        assert!(candidates.windows(2).all(|w| w[0].1 <= w[1].1));
+        assert!(bank.candidates(&target, Some(&vec![0; layout.cell_polynomials])).is_empty(), "no record in that cell");
+        assert_eq!(bank.candidates(&target, Some(&records[0].cell)).len(), 5);
         // Writing the same records again gives the same bytes.
         let again = directory.join("again.pphj");
         let mut writer = Writer::create(&again, &layout).unwrap();
@@ -1195,6 +1275,45 @@ mod tests {
         // The version-1 reader refuses a version-2 file.
         let v1 = crate::cache::PointBank::new();
         assert!(v1.load(&path).is_err());
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+    #[test]
+    fn verify_accounts_for_every_byte_and_every_provenance_text() {
+        let layout = layout();
+        let directory = scratch("gaps");
+        let records: Vec<Record> = (0..3).map(|i| record(i, 40 + i)).collect();
+        // A provenance frame after the last record that the footer does not list.
+        let path = directory.join("stray.pphj");
+        let mut writer = Writer::create(&path, &layout).unwrap();
+        for r in &records {
+            writer.add(r).unwrap();
+        }
+        writer.frame(FRAME_STRING, b"orphan text").unwrap();
+        writer.finish().unwrap();
+        let bank = BankFile::open(&path).unwrap();
+        let message = bank.verify().unwrap_err().to_string();
+        assert!(message.contains("after the last record"), "{message}");
+        // A text in the footer without its frame.
+        let path = directory.join("missing.pphj");
+        let mut writer = Writer::create(&path, &layout).unwrap();
+        for r in &records {
+            writer.add(r).unwrap();
+        }
+        writer.strings.push((provenance_hash("never written"), "never written".to_owned()));
+        writer.finish().unwrap();
+        let bank = BankFile::open(&path).unwrap();
+        let message = bank.verify().unwrap_err().to_string();
+        assert!(message.contains("provenance texts"), "{message}");
+        // Bytes that are no frame between the last record and the footer.
+        let path = directory.join("junk.pphj");
+        let mut writer = Writer::create(&path, &layout).unwrap();
+        for r in &records {
+            writer.add(r).unwrap();
+        }
+        writer.out.write_all(&[0u8; 7]).unwrap();
+        writer.offset += 7;
+        writer.finish().unwrap();
+        assert!(BankFile::open(&path).unwrap().verify().is_err());
         std::fs::remove_dir_all(&directory).unwrap();
     }
 }

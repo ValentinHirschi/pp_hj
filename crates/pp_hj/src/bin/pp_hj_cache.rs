@@ -412,6 +412,20 @@ enum QcdCommand {
         #[arg(long)]
         output_dir: PathBuf,
     },
+    /// Records per cell of the system's singular set; with --scan, also the cells of a
+    /// fine scan of the physical region that hold no record (a target there can be reached
+    /// only through complex kinematics).
+    Cells {
+        /// Bank files.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+        /// Scan with this many energies (logarithmic) and angles, as ENERGIES,ANGLES.
+        #[arg(long)]
+        scan: Option<String>,
+        /// sqrt(s) range of the scan in GeV, as LOW,HIGH.
+        #[arg(long, default_value = "125.5,30099")]
+        range: String,
+    },
     /// Write QCD_MANIFEST.json and SHA256SUMS for the bank files of a directory.
     Package {
         /// Directory of the assets.
@@ -510,6 +524,8 @@ fn run_qcd(command: QcdCommand) -> Result<()> {
                         "leading": bank.layout.leading,
                         "orders": bank.layout.orders,
                         "cell_polynomials": bank.layout.cell_polynomials,
+                        "cell_set": bank.layout.cell_set.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+                        "singular_set_fingerprint": pp_hj::masters::singular::SingularSet::of(System::parse(&bank.layout.name)?)?.fingerprint(),
                         "fingerprint": bank.layout.fingerprint,
                     },
                     "asset": asset,
@@ -614,6 +630,56 @@ fn run_qcd(command: QcdCommand) -> Result<()> {
                 let count = release::write_subset(&bank, &wanted, &output)?;
                 say!("{}: {count} records", output.display());
             }
+        }
+        QcdCommand::Cells { files, scan, range } => {
+            use pp_hj::masters::singular::{self, SingularSet};
+            let pair = |text: &str, what: &str| -> Result<(f64, f64)> {
+                let (a, b) = text
+                    .split_once(',')
+                    .ok_or_else(|| Error::InvalidInput(format!("{what} '{text}' is not A,B")))?;
+                Ok((
+                    a.trim().parse().map_err(|_| Error::InvalidInput(format!("bad {what} '{text}'")))?,
+                    b.trim().parse().map_err(|_| Error::InvalidInput(format!("bad {what} '{text}'")))?,
+                ))
+            };
+            let range = pair(&range, "range")?;
+            let scan = scan.map(|text| pair(&text, "scan")).transpose()?;
+            let mut out = Vec::new();
+            for path in &files {
+                let bank = BankFile::open(path)?;
+                let system = System::parse(&bank.layout.name)?;
+                let set = SingularSet::of(system)?;
+                let pp4 = bank
+                    .index
+                    .first()
+                    .map(|e| e.head.point[0].clone())
+                    .ok_or_else(|| Error::InvalidInput(format!("{}: empty bank", path.display())))?;
+                let mass = Mass::of_pp4(&pp4)
+                    .ok_or_else(|| Error::InvalidInput(format!("{}: unknown mass", path.display())))?;
+                let census = singular::census(&bank, &mass.mass_squared());
+                let empty = scan.map(|(energies, angles)| {
+                    singular::empty_cells(
+                        set,
+                        &census,
+                        pp4.to_f64(),
+                        mass.mass_squared().to_f64(),
+                        range,
+                        energies as usize,
+                        angles as usize,
+                    )
+                });
+                out.push(serde_json::json!({
+                    "file": path.display().to_string(),
+                    "system": system.name(),
+                    "mass": mass.name(),
+                    "factors": set.len(),
+                    "singular_set_fingerprint": set.fingerprint(),
+                    "census": census,
+                    "scan": scan.map(|(e, a)| serde_json::json!({"energies": e, "angles": a, "sqrt_s_gev": range})),
+                    "scan_cells_without_records": empty,
+                }));
+            }
+            print_json(&serde_json::Value::Array(out))?;
         }
         QcdCommand::Package { dir, release: tag } => {
             let manifest = release::write_manifest(&dir, &tag)?;
@@ -1677,6 +1743,9 @@ fn run(command: Command) -> Result<()> {
             for report in &defaults.sources {
                 warn_damage(report);
             }
+            for skipped in &defaults.skipped {
+                eprintln!("note: {} skipped: {}", skipped.path.display(), skipped.reason);
+            }
             let embedded: Vec<serde_json::Value> = cache::embedded_files()
                 .iter()
                 .map(|(name, bytes)| {
@@ -1705,6 +1774,11 @@ fn run(command: Command) -> Result<()> {
                     "embedded_bank": cache::EMBEDDED_BANK,
                     "embedded_files": embedded,
                     "sources": defaults.sources.iter().map(load_report_json).collect::<Vec<_>>(),
+                    "skipped": defaults
+                        .skipped
+                        .iter()
+                        .map(|s| serde_json::json!({"file": s.path.display().to_string(), "reason": s.reason}))
+                        .collect::<Vec<_>>(),
                     "families": families,
                 }))?;
             } else {

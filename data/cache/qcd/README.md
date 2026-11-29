@@ -2,7 +2,7 @@
 
 Schema-v2 point banks (`docs/cache-format.md`, section 14) of the one- and two-loop QCD
 master integrals, cut from the full banks of the boundary grid of the `linlo_pp_hj`
-plugin by `pp_hj_cache qcd subset`. They hold the 28 grid points
+plugin by `pp_hj_cache qcd subset`. They hold the 44 grid points
 
 | region | sqrt(s) [GeV] | angle index m, z = (7 + 66 m)/1400 |
 |---|---|---|
@@ -10,6 +10,8 @@ plugin by `pp_hj_cache qcd subset`. They hold the 28 grid points
 | the corner of the grid | 129, 132 | 20, 21 |
 | a high-energy line | 3009, 3012 | 10, 11 |
 | the end of the grid | 30069, 30099 | 0, 1 |
+| both sides of the two-loop loci `z = (3 -+ sqrt 3)/6` and `z = 1/2` (`t = u`) | 2001, 2004 | 4, 5, 10, 11, 16, 17 |
+| both sides of the threshold `s = 4 MT^2` (346.1 GeV) | 345, 348 | 6, 7 |
 
 for each system and loop mass:
 
@@ -20,11 +22,15 @@ for each system and loop mass:
 | `qcd-2l-top.pphj` | `qcd-2l` (447 masters) | top | 12/23 |
 | `qcd-2l-bottom.pphj` | `qcd-2l` | bottom | 390625/441 |
 
-They are test data (`crates/pp_hj/tests/qcd_masters.rs`) and seeds; the full banks
+They are test data (`crates/pp_hj/tests/qcd_systems.rs`) and seeds; the full banks
 (41,800 records per system and mass, 3.5 GB in all) are release assets listed in
-`QCD_MANIFEST.json` of the release `qcd-banks-v1`. These files are not version-1 banks:
-`PointBank::load_dir` reads only this directory's parent, never this directory.
+`QCD_MANIFEST.json` of the release `qcd-banks-v1`, to be installed into
+`$PP_HJ_CACHE_DIR/qcd/` (`pp_hj::masters::banks::default_bank_dirs` searches there first,
+then here). These files are not version-1 banks: the electroweak loaders read only the
+`*.pphj` files of this directory's parent and skip version-2 files with a note.
 
-Provenance and accuracy are those of the full banks (`pp_hj::masters::banks`): values
-rounded 24 bits below an error of `rho` times each master's largest `eps` coefficient,
-with `rho` from the plugin solver's own error estimates; please cite arXiv:2206.10490.
+Each record stores its cell, the signs of the factors of its system's singular set
+(`data/qcd/systems/*-singular.json`). Provenance and accuracy are those of the full banks
+(`pp_hj::masters::banks`): values rounded 24 bits below an error of `rho` times each
+master's largest `eps` coefficient, with `rho` from the plugin solver's own error
+estimates. Licence to be confirmed by the owner; cite arXiv:2206.10490.

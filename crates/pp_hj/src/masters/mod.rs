@@ -8,7 +8,10 @@
 //! * [`banks`]: the conversion of the grid into schema-v2 point banks
 //!   ([`crate::cache::v2`]), with the accuracy assigned to its values.
 //! * [`release`]: release assets, manifest and checksums, and the shipped test subset.
-//! * [`transport`]: one straight-segment transport with RustFlow's general route.
+//! * [`singular`]: the singular set of each system (the factors of the matrices'
+//!   denominators and of the radicands), the cells of points, the exact test of a straight
+//!   segment, and the choice of transport sources in a bank.
+//! * [`transport`]: straight-segment transports with RustFlow's general route.
 //!
 //! The coordinates of both systems are `pp4 = mH^2/m^2`, `s` and `t` in units of the loop
 //! mass squared, so one system serves the top and the bottom loop.
@@ -16,6 +19,7 @@
 pub mod banks;
 pub mod grid;
 pub mod release;
+pub mod singular;
 pub mod systems;
 pub mod transport;
 

@@ -3,6 +3,7 @@
 //! ```text
 //! pp_hj_qcd_systems info                         facts and fingerprints of the shipped systems
 //! pp_hj_qcd_systems pack EXPORT.json OUT.json.gz pack an export of the plugin's sessions
+//! pp_hj_qcd_systems singular --system 2l OUT     derive the singular set (cell polynomials)
 //! pp_hj_qcd_systems integrability --system 2l    numerical integrability check at random points
 //! pp_hj_qcd_systems euler EXPORT.json            sum_v v A_v of an exported system
 //! pp_hj_qcd_systems transport ...                one general-route transport between grid records
@@ -37,6 +38,15 @@ enum Command {
         /// The name of the export recorded in the provenance (default: the file name).
         #[arg(long)]
         name: Option<String>,
+    },
+    /// Derive the singular set of a shipped system (the irreducible factors of the
+    /// matrices' denominators and of the radicands) and write it as the shipped JSON.
+    Singular {
+        /// `1l` or `2l`.
+        #[arg(long)]
+        system: String,
+        /// Write the document here (default: standard output).
+        output: Option<PathBuf>,
     },
     /// Check the integrability conditions order by order at random real points.
     Integrability {
@@ -164,6 +174,8 @@ fn run(cli: Cli) -> pp_hj::Result<()> {
                     "variables": document.variables,
                     "nonzero": nonzero,
                     "fingerprint": system.fingerprint()?,
+                    "singular_factors": pp_hj::masters::singular::SingularSet::of(system)?.len(),
+                    "singular_set_fingerprint": pp_hj::masters::singular::SingularSet::of(system)?.fingerprint(),
                     "compressed_bytes": system.compressed_document().len(),
                     "compressed_sha256": sha256(system.compressed_document()),
                 }));
@@ -202,6 +214,27 @@ fn run(cli: Cli) -> pp_hj::Result<()> {
                     "sha256": sha256(&packed),
                 })
             );
+        }
+        Command::Singular { system, output } => {
+            let system = System::parse(&system)?;
+            let clock = std::time::Instant::now();
+            let parsed = ParsedSystem::load(system, &format!("pp_hj_qcd_singular_{}", system.name().replace('-', "_")))?;
+            let parse_seconds = clock.elapsed().as_secs_f64();
+            let document = pp_hj::masters::singular::derive(&parsed)?;
+            let text = document.to_json()?;
+            eprintln!(
+                "{}: {} factors ({} from denominators), fingerprint {}, parse {:.1} s, derive {:.1} s",
+                system,
+                document.factors.len(),
+                document.factors.iter().filter(|f| f.denominator_entries > 0).count(),
+                document.fingerprint(),
+                parse_seconds,
+                clock.elapsed().as_secs_f64() - parse_seconds
+            );
+            match output {
+                Some(path) => std::fs::write(path, text)?,
+                None => print!("{text}"),
+            }
         }
         Command::Integrability {
             system,
@@ -270,6 +303,13 @@ fn run(cli: Cli) -> pp_hj::Result<()> {
             };
             let (from, to) = (read(&source)?, read(&target)?);
             let (a, b) = (from.one_mass_point()?, to.one_mass_point()?);
+            // The exact segment test first: a segment that meets the singular set is
+            // refused before the route is built.
+            let clock = std::time::Instant::now();
+            pp_hj::masters::singular::SingularSet::of(system)?
+                .check_segment(&a, &b)
+                .map_err(pp_hj::Error::from)?;
+            eprintln!("segment admitted by the singular set ({:.3} s)", clock.elapsed().as_secs_f64());
             let clock = std::time::Instant::now();
             let route = if fix_pp4 {
                 GeneralRoute::at_mass_ratio(system, &a[0])?
