@@ -5,7 +5,11 @@
 //! * the two-loop pieces at bank nodes, for every subprocess, without a transport;
 //! * pruning (top pieces never touch the bottom banks), the caches, the Bose-symmetric
 //!   orientation of `g g > H g`, crossing and charge conjugation of the squares;
-//! * refusals: `t = u`, the region policies, the singular loci, cells without records;
+//! * refusals: `t = u`, the region policies, the singular loci, cells without records
+//!   (also the two slivers inside the grid's range next to the top threshold);
+//! * the transport budget (Taylor charts and the wall-clock cap: [`Error::Budget`] per
+//!   point, naming the plan), missing banks ([`Error::MissingBank`]), the calculator's
+//!   threads and budget;
 //! * plans for any mass ratio (the validation card's top mass is off the grid);
 //! * one-loop transports through the engine against stored neighbours, with the error
 //!   model;
@@ -27,13 +31,16 @@ use pp_hj::calculator::{Calculator, NamedTerm};
 use pp_hj::kinematics::KinematicsBatch;
 use pp_hj::masters::System;
 use pp_hj::masters::banks::Mass;
-use pp_hj::masters::engine::{EngineOptions, MasterEngine, RegionPolicy, VectorRequest};
+use pp_hj::masters::engine::{
+    DEFAULT_TRANSPORT_STEPS, EngineOptions, GeneralRouteTransport, MasterEngine, RegionPolicy, TransportBudget, VectorOrigin,
+    VectorRequest,
+};
 use pp_hj::masters::release::{grid_point, write_subset};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
 use pp_hj::qcd::grid_provider::{GridProvider, GridProviderOptions};
 use pp_hj::qcd::one_loop;
 use pp_hj::qcd::provider::{QcdFormFactorProvider, TwoLoopInputs};
-use pp_hj::qcd::{QcdOptions, RenormalisationScale, Scheme, Subprocess};
+use pp_hj::qcd::{QcdOptions, QcdOutput, RenormalisationScale, Scheme, Subprocess};
 use pp_hj::symbolica::domains::float::{Complex, RealLike};
 use pp_hj::symbolica::domains::rational::Rational;
 use pp_hj::{Contribution, Error, ErrorKind};
@@ -173,15 +180,15 @@ fn two_loop_pieces_at_nodes_need_no_transport() {
             for (q, values) in evaluation.values.iter().enumerate() {
                 for (i, value) in values.iter().enumerate() {
                     assert!(value.is_finite() && *value != 0.0, "{subprocess} quantity {q} point {i}: {value}");
-                    // the top pieces meet the default target with the banks' error claims; the
-                    // bottom pieces' estimates are dominated by the two-loop bottom bank's
-                    // conservative claims (module documentation of the provider)
+                    // both terms meet the default target with the banks' error claims (the
+                    // two-loop bottom bank's are conservative: they dominate the estimates of
+                    // the bottom pieces, about 1e-10..1e-8 of the term at these nodes)
                     assert!(
-                        q == 1 || evaluation.term_met[q][i],
+                        evaluation.term_met[q][i],
                         "{subprocess} quantity {q} point {i}: {}",
                         evaluation.relative_errors[q][i]
                     );
-                    assert!(evaluation.relative_errors[q][i] < 1e-2, "{subprocess} quantity {q}: {}", evaluation.relative_errors[q][i]);
+                    assert!(evaluation.relative_errors[q][i] < 1e-7, "{subprocess} quantity {q}: {}", evaluation.relative_errors[q][i]);
                 }
             }
         }
@@ -337,6 +344,38 @@ fn the_engine_refuses_singular_targets_and_names_the_loci_of_empty_cells() {
         };
         let error = engine.plan(&empty).unwrap_err();
         assert!(error.to_string().contains("complex kinematics"), "{error}");
+        // inside the grid's range: the two slivers just above the top threshold at the edge
+        // angles (sqrt(s) = 346.11..346.90 GeV, z < 0.00524 or z > 0.99476) have no record
+        // of the two-loop top system (no grid node lies in their cells: checked here for
+        // every integer sqrt(s) from 300 to 400 GeV and every angle); the error is
+        // Error::Cache naming the loci, and the one-loop systems are served there
+        let pp4 = Mass::Top.pp4();
+        let set = pp_hj::masters::singular::SingularSet::of(System::TwoLoop).unwrap();
+        let s = &Rational::from((3465 * 3465, 100)) / &m2;
+        for z in [Rational::from((51, 10000)), Rational::from((9949, 10000))] {
+            let t = -(&z * &(&s - &pp4));
+            let point = [pp4.clone(), s.clone(), t];
+            assert!(pp_hj::masters::engine::in_grid_range(&point));
+            let cell = set.signs(&point);
+            for e in 300..=400 {
+                for m in 0..=20 {
+                    assert_ne!(set.signs(&grid_point(Mass::Top, e, m)), cell, "({e}, {m}) in the sliver's cell");
+                }
+            }
+            let sliver = VectorRequest {
+                system: System::TwoLoop,
+                mass: Mass::Top,
+                point: point.clone(),
+            };
+            let error = engine.plan(&sliver).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Cache, "{error}");
+            assert!(error.to_string().contains("complex kinematics"), "{error}");
+            let one_loop = VectorRequest {
+                system: System::OneLoop,
+                ..sliver
+            };
+            assert!(engine.plan(&one_loop).is_ok(), "{z}");
+        }
     });
 }
 
@@ -899,4 +938,194 @@ fn the_grid_is_installed_only_with_the_manifests_checksums() {
     options.only = vec!["qcd-9l-top.pphj".into()];
     assert!(fetch::fetch(&manifest, &options, &quiet).is_err());
     std::fs::remove_dir_all(&directory).ok();
+}
+
+// -------------------------------------------------------------------------------------
+// The transport budget, missing banks, the calculator's threads
+// -------------------------------------------------------------------------------------
+
+/// An engine that sees only the one-loop record of the top bank at (999, 6).
+fn one_record_engine(budget: TransportBudget, tag: &str) -> (MasterEngine, PathBuf) {
+    let file = reduced_bank(System::OneLoop, Mass::Top, &[(999, 6)], tag);
+    let engine = MasterEngine::new(
+        EngineOptions {
+            directories: Vec::new(),
+            files: vec![file.clone()],
+            budget,
+            ..EngineOptions::default()
+        },
+        Arc::new(GeneralRouteTransport::new()),
+    );
+    (engine, file)
+}
+
+#[test]
+fn transports_stay_within_their_budget() {
+    symbolic(|| {
+        // far enough from the record at (999, 6) to need several Taylor charts (a
+        // neighbouring node needs one)
+        let request = VectorRequest {
+            system: System::OneLoop,
+            mass: Mass::Top,
+            point: grid_point(Mass::Top, 2001, 6),
+        };
+        // the default budget: the transport and its chart count
+        let (engine, file) = one_record_engine(TransportBudget::default(), "budget_default");
+        let vector = engine.vector(&request).unwrap();
+        let VectorOrigin::Transported { charts, .. } = &vector.origin else {
+            panic!("{:?}", vector.origin)
+        };
+        println!("1L top (999, 6) -> (2001, 6): {charts:?}");
+        assert!(charts.evaluated >= charts.accepted && charts.evaluated >= 2, "{charts:?}");
+        assert!(charts.evaluated < DEFAULT_TRANSPORT_STEPS, "{charts:?}");
+        std::fs::remove_dir_all(file.parent().unwrap()).ok();
+        // fewer charts than the transport needs: Error::Budget, naming the point, the
+        // system, the plan and how to raise the budget
+        let tight = TransportBudget {
+            steps: charts.evaluated - 1,
+            ..TransportBudget::default()
+        };
+        let (engine, file) = one_record_engine(tight, "budget_steps");
+        let error = engine.vector(&request).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Budget, "{error}");
+        let text = error.to_string();
+        for needle in ["qcd-1l masters of the top loop", "Taylor charts", "plan: 1 straight segment", "record 0", "--qcd-transport-steps", "qcd_transport_steps"] {
+            assert!(text.contains(needle), "{needle}: {text}");
+        }
+        // remembered: the same request fails at once
+        let clock = std::time::Instant::now();
+        assert_eq!(engine.vector(&request).unwrap_err().kind(), ErrorKind::Budget);
+        assert!(clock.elapsed().as_secs_f64() < 0.1);
+        // exactly the charts it needs: served, with the same values
+        let exact = TransportBudget {
+            steps: charts.evaluated,
+            ..TransportBudget::default()
+        };
+        let (engine, exact_file) = one_record_engine(exact, "budget_exact");
+        let again = engine.vector(&request).unwrap();
+        assert_eq!(again.vector.values, vector.vector.values);
+        std::fs::remove_dir_all(file.parent().unwrap()).ok();
+        std::fs::remove_dir_all(exact_file.parent().unwrap()).ok();
+        // the wall-clock cap: a millisecond stops the transport between its stages
+        let capped = TransportBudget {
+            seconds: 1e-3,
+            ..TransportBudget::default()
+        };
+        let (engine, file) = one_record_engine(capped, "budget_seconds");
+        let error = engine.vector(&request).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Budget, "{error}");
+        assert!(error.to_string().contains("wall-clock cap"), "{error}");
+        std::fs::remove_dir_all(file.parent().unwrap()).ok();
+        // an invalid budget
+        assert!(TransportBudget { steps: 0, ..TransportBudget::default() }.validate().is_err());
+        assert!(TransportBudget { seconds: 0.0, ..TransportBudget::default() }.validate().is_err());
+        assert!(TransportBudget::unlimited().validate().is_ok());
+    });
+}
+
+#[test]
+fn a_budget_failure_is_per_point() {
+    symbolic(|| {
+        // a millisecond: no transport fits, nodes are served
+        let provider = GridProvider::new(GridProviderOptions {
+            engine: EngineOptions {
+                budget: TransportBudget {
+                    seconds: 1e-3,
+                    ..TransportBudget::default()
+                },
+                ..subset_engine(RegionPolicy::Anywhere)
+            },
+            ..GridProviderOptions::default()
+        });
+        // g g > H g at one loop beyond eps^0 needs the one-loop masters: at a node from the
+        // bank, off the nodes from a transport
+        let points = [node(999, 6), (1.0e6, -3.0e5)];
+        let results = provider.one_loop(Contribution::TopLoop, Subprocess::GgHg, &batch(&points), &grid_inputs()).unwrap();
+        assert!(results[0].is_ok(), "{:?}", results[0]);
+        let error = results[1].as_ref().unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Budget, "{error}");
+        assert!(error.to_string().contains("at sqrt(s) = 1000.000000 GeV"), "{error}");
+        assert!(error.to_string().contains("wall-clock cap of 0.001 s"), "{error}");
+    });
+}
+
+#[test]
+fn a_missing_bank_fails_the_whole_call() {
+    symbolic(|| {
+        let empty = std::env::temp_dir().join(format!("pp_hj_qcd_provider_no_banks_{}", std::process::id()));
+        std::fs::create_dir_all(&empty).unwrap();
+        let options = EngineOptions {
+            directories: vec![empty.clone()],
+            ..EngineOptions::default()
+        };
+        let engine = MasterEngine::new(options.clone(), Arc::new(GeneralRouteTransport::new()));
+        let request = VectorRequest {
+            system: System::TwoLoop,
+            mass: Mass::Top,
+            point: grid_point(Mass::Top, 999, 6),
+        };
+        let error = engine.vector(&request).unwrap_err();
+        assert!(matches!(error, Error::MissingBank(_)), "{error}");
+        assert!(error.to_string().contains("pp_hj_cache qcd fetch"), "{error}");
+        let provider = GridProvider::new(GridProviderOptions {
+            engine: options,
+            ..GridProviderOptions::default()
+        });
+        let error = provider
+            .two_loop(Contribution::TopTwoLoopQcd, Subprocess::GgHg, &batch(&[node(999, 6), node(1002, 7)]), &grid_inputs())
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::MissingBank, "{error}");
+        std::fs::remove_dir_all(&empty).ok();
+    });
+}
+
+#[test]
+fn the_calculator_passes_its_threads_and_budget_to_the_grid_provider() {
+    symbolic(|| {
+        let one = Calculator::builder().qcd_bank(shipped()).build().unwrap();
+        let grid = one.qcd_grid().unwrap();
+        assert_eq!(grid.threads(), 1, "threads(1) bounds the transports too");
+        assert_eq!(grid.engine().options().budget, TransportBudget::default());
+        let budget = TransportBudget {
+            steps: 50,
+            seconds: 120.0,
+        };
+        let three = Calculator::builder().qcd_bank(shipped()).threads(3).qcd_transport_budget(budget).build().unwrap();
+        let grid = three.qcd_grid().unwrap();
+        assert_eq!(grid.threads(), 3);
+        assert_eq!(grid.engine().options().budget, budget);
+        let error = Calculator::builder()
+            .qcd_transport_budget(TransportBudget { steps: 0, seconds: 1.0 })
+            .build()
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput, "{error}");
+    });
+}
+
+#[test]
+fn the_generic_entry_points_follow_the_qcd_output_mode() {
+    symbolic(|| {
+        // a QCD output mode whose one-loop order is not eps^0 sends g g > H g to the QCD
+        // evaluator, which has the electroweak amplitudes at eps^0 only: refused
+        // (documented on Calculator::evaluate)
+        for output in [QcdOutput::Laurent { order: 1 }, QcdOutput::parse("orders:1,0").unwrap()] {
+            let calculator = Calculator::builder()
+                .qcd_options(QcdOptions {
+                    output,
+                    ..QcdOptions::default()
+                })
+                .qcd_bank(shipped())
+                .qcd_region(RegionPolicy::NodesOnly)
+                .build()
+                .unwrap();
+            let points = calculator.invariants(vec![1.0e6], vec![-3.0e5]).unwrap();
+            let term = NamedTerm::parse("ew2").unwrap();
+            let error = calculator
+                .evaluate(std::slice::from_ref(&term), &points, AlphaS::Reference, HelicitySelection::Summed)
+                .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Unsupported, "{output:?}: {error}");
+            assert!(error.to_string().contains("eps^"), "{error}");
+            println!("{output:?}: {error}");
+        }
+    });
 }

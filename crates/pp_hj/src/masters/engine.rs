@@ -226,7 +226,7 @@ impl TransportBudget {
     }
 
     fn seconds_text(&self) -> String {
-        if self.seconds.is_finite() { format!("{:.0}", self.seconds) } else { "inf".into() }
+        if self.seconds.is_finite() { self.seconds.to_string() } else { "inf".into() }
     }
 }
 

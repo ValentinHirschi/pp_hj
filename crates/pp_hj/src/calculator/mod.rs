@@ -1014,9 +1014,21 @@ impl Calculator {
     /// Points that miss the target keep their best values ([`Self::evaluate_detailed`]
     /// flags them).
     ///
+    /// The quantities are those of `g g > H g`. When they contain a two-loop QCD piece, or
+    /// when the QCD output mode is not the plugin's `eps^0` ([`QcdOptions::output`]), the
+    /// whole request goes to the QCD evaluator, as [`Self::evaluate_subprocess`] with
+    /// [`Subprocess::GgHg`] (and the CLI and Python) does: the output mode then applies to
+    /// every quantity, and quantities that have no such order are refused. In particular
+    /// electroweak quantities (`|EW|^2`, `2Re(EW top*)`, ...), which exist at `eps^0`
+    /// only, fail with `--qcd-output laurent:1` or `orders:1,0` with [`Error::Unsupported`]
+    /// instead of returning their `eps^0` values as before the QCD pieces existed; ask for
+    /// them with the default output (or `laurent:0`, or `remainder`, whose one-loop orders
+    /// are `eps^0`).
+    ///
     /// # Errors
     /// Invalid input (named point), a missing provider, or a provider failure at a point
-    /// (named point and contribution).
+    /// (named point and contribution); [`Error::Unsupported`] for quantities without the
+    /// order the QCD output mode asks for (above).
     pub fn evaluate(
         &self,
         quantities: &[NamedTerm],
