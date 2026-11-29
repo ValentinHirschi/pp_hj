@@ -818,8 +818,10 @@ pub fn simplify_sample(dir: &Path, set: &str, loops: u8, count: usize) -> Result
     let d = decompose_file(&dir.join(format!("{set}-top/ff{loops}l_1.sym")), &cx, max_order)?;
     let mut total = [0usize; 3];
     let watch = std::time::Instant::now();
-    for (k, cs) in d.values().take(count).enumerate() {
-        let c = cs.iter().fold(Atom::num(0), |a, b| a + b);
+    let mut all: Vec<Atom> = d.values().map(|cs| cs.iter().fold(Atom::num(0), |a, b| a + b)).collect();
+    all.sort_by_key(|a| std::cmp::Reverse(nodes(a)));
+    eprintln!("{} coefficients, {} nodes in all", all.len(), all.iter().map(nodes).sum::<usize>());
+    for (k, c) in all.into_iter().take(count).enumerate() {
         let t = c.together();
         let n = [nodes(&c), nodes(&t), 0];
         total[0] += n[0];
