@@ -212,7 +212,8 @@ impl PyParameters {
         })
     }
 
-    /// The exact inputs as decimal strings (rationals where not decimal).
+    /// The exact inputs as decimal strings (rationals where not decimal): aewm1, gf, mz,
+    /// mh, mt, ymt, alpha_s, mb, ymb.
     fn inputs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let inputs = self.inner.inputs();
         let dict = PyDict::new(py);
@@ -224,6 +225,8 @@ impl PyParameters {
             ("mt", &inputs.mt),
             ("ymt", &inputs.ymt),
             ("alpha_s", &inputs.alpha_s),
+            ("mb", &inputs.mb),
+            ("ymb", &inputs.ymb),
         ] {
             dict.set_item(name, format_rational(value))?;
         }
@@ -252,6 +255,12 @@ impl PyParameters {
     #[getter]
     fn mt(&self) -> f64 {
         self.inner.mt()
+    }
+
+    /// Bottom mass in the loop of the QCD pieces in GeV.
+    #[getter]
+    fn mb(&self) -> f64 {
+        self.inner.mb()
     }
 
     /// Higgs vacuum expectation value in GeV (derived).

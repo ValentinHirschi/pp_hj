@@ -67,12 +67,18 @@ class Parameters:
         mt: _Number | None = None,
         ymt: _Number | None = None,
         alpha_s: _Number | None = None,
-    ) -> None: ...
+        mb: _Number | None = None,
+        ymb: _Number | None = None,
+        qcd_grid: bool = False,
+    ) -> None:
+        """``mb``, ``ymb``: bottom mass and Yukawa mass of the QCD pieces (default 4.2).
+        ``qcd_grid=True`` starts from the masses of the QCD boundary grid: MH = 125,
+        MT = ymt = 125 sqrt(23/12), MB = ymb = 4.2."""
     @staticmethod
     def from_param_card(path: _Path) -> Parameters:
         """Read a MadGraph param_card.dat; inputs it lacks keep the pp_hj defaults."""
     def inputs(self) -> dict[str, str]:
-        """The exact inputs as decimal strings: aewm1, gf, mz, mh, mt, ymt, alpha_s."""
+        """The exact inputs as decimal strings: aewm1, gf, mz, mh, mt, ymt, alpha_s, mb, ymb."""
     @property
     def mh(self) -> float:
         """Higgs mass in GeV."""
@@ -86,11 +92,45 @@ class Parameters:
     def mt(self) -> float:
         """Top mass in the loop in GeV."""
     @property
+    def mb(self) -> float:
+        """Bottom mass in the loop of the QCD pieces in GeV."""
+    @property
     def vev(self) -> float:
         """Higgs vacuum expectation value in GeV."""
     @property
     def alpha_s(self) -> float:
         """Reference strong coupling."""
+
+class QcdOptions:
+    """Options of the QCD pieces (in development).
+
+    ``nf``: light flavours (default 5); ``mu_r``: renormalisation scale in GeV (None:
+    MH); ``mass_scheme``, ``yukawa_scheme``: ``"msbar"`` (default) or ``"on-shell"``;
+    ``output``: ``"orders"`` / ``"orders:a,b"`` (the plugin's eps orders of the one- and
+    two-loop amplitudes, default ``"orders:0,0"``), ``"laurent:k"`` (eps^k of the squared
+    terms) or ``"remainder"`` (Catani-subtracted finite remainder).
+    """
+
+    def __init__(
+        self,
+        *,
+        nf: int = 5,
+        mu_r: float | None = None,
+        mass_scheme: str = "msbar",
+        yukawa_scheme: str = "msbar",
+        output: str = "orders",
+    ) -> None: ...
+    @property
+    def nf(self) -> int: ...
+    @property
+    def mu_r(self) -> float | None: ...
+    @property
+    def output(self) -> str: ...
+
+class _QcdFormFactors(TypedDict):
+    values: _ComplexArray
+    errors: _FloatArray
+    failures: list[str | None]
 
 class _Detailed(TypedDict):
     values: dict[str, _FloatArray]
@@ -146,7 +186,11 @@ class Calculator:
         grow_bank: bool = False,
         momentum_tolerance: float = 1e-6,
         work_budget: int | None = None,
-    ) -> None: ...
+        qcd: QcdOptions | None = None,
+    ) -> None:
+        """``qcd``: options of the QCD pieces; with them and without ``parameters`` the
+        calculator uses the masses of the QCD boundary grid (MH = 125,
+        MT = ymt = 125 sqrt(23/12), MB = ymb = 4.2)."""
     def evaluate(
         self,
         momenta: _ArrayLike | None = None,
@@ -158,8 +202,14 @@ class Calculator:
         alpha_s: float | _ArrayLike | None = None,
         helicity: _Helicity = None,
         detailed: bool = False,
+        process: str = "g g > h g",
     ) -> dict[str, Any]:
         """Evaluate quantities over a batch to the precision target.
+
+        ``process``: the partonic subprocess (``"g g > h g"``, ``"d d~ > h g"``,
+        ``"d g > h d"``, ``"g u~ > h u~"``, ...; MadGraph order, the same ``s``, ``t`` for
+        every subprocess). Quark subprocesses take HEFT and the QCD pieces (``top``,
+        ``bottom``, ...).
 
         ``momenta``: shape (n, 4, 4) or (n, 16), MadGraph order g g > H g, each
         (E, px, py, pz) in GeV; or ``s`` and ``t`` (and optionally ``u``) in GeV^2.
@@ -187,6 +237,22 @@ class Calculator:
     ) -> _FormFactors:
         """Form factors F1..F4 (complex, shape (n, 4)) in the old scripts' normalisation,
         with the relative error of the amplitude in the helicity-summed Gram norm."""
+    def qcd_form_factors(
+        self,
+        contribution: str,
+        momenta: _ArrayLike | None = None,
+        *,
+        s: _ArrayLike | None = None,
+        t: _ArrayLike | None = None,
+        u: _ArrayLike | None = None,
+        process: str = "g g > h g",
+        eps_order: int = 0,
+        plugin: bool = False,
+    ) -> _QcdFormFactors:
+        """Form factors of a QCD piece (``"top"``, ``"bottom"``, ``"ytqcd"``, ...,
+        ``"heft"``) for ``process`` at ``eps^eps_order``: pp_hj's normalisation, or the old
+        plugin's with ``plugin=True``; complex, shape (n, 4) for ``g g > h g`` and (n, 2)
+        for a quark subprocess, with absolute error bounds."""
     def helicity_amplitudes(
         self,
         contributions: _Contribution | Sequence[_Contribution],

@@ -183,7 +183,7 @@ def test_helicity_sums(old_card):
 
 def test_errors(default):
     with pytest.raises(ValueError):
-        default.evaluate(s=[S], t=[T], terms=["|bottom|^2"])
+        default.evaluate(s=[S], t=[T], terms=["|charm|^2"])
     with pytest.raises(ValueError):
         default.evaluate(s=[S], t=[T], terms=["QCD^2==4"])
     with pytest.raises(ValueError):
@@ -207,7 +207,7 @@ def test_errors(default):
     with pytest.raises(ValueError):
         default.helicity_amplitudes(["heft"], np.zeros(15))
     with pytest.raises(ValueError):
-        default.form_factors("bottom", s=S, t=T)
+        default.form_factors("charm", s=S, t=T)
     with pytest.raises(ValueError):
         pp_hj.Calculator(threads=0)
     with pytest.raises(ValueError):
@@ -400,7 +400,7 @@ def test_qcd_options_grid_masses_and_unavailable_two_loop():
     with pytest.raises(ValueError):
         pp_hj.QcdOptions(output="orders:3,0")
     calculator = pp_hj.Calculator(qcd=pp_hj.QcdOptions())
-    parameters = calculator.parameters()
+    parameters = calculator.parameters
     assert parameters.mh == 125.0
     assert abs(parameters.mt / (125.0 * (23.0 / 12.0) ** 0.5) - 1.0) < 1e-15
     s, t = np.array([1.0e6]), np.array([-3.0e5])
