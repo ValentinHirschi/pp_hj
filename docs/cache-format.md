@@ -706,9 +706,9 @@ command, source grid, parameters and statistics of the conversion).
 
 | file | uncompressed | gzip -9 | xz -9 | zstd -19 |
 |---|---:|---:|---:|---:|
-| `planar-full.pphj` | 169,015,847 | 120,865,976 (71.5%) | 104,291,728 (61.7%) | 107,794,087 (63.8%) |
-| `nonplanar-full.pphj` | 226,319,868 | 174,696,651 (77.2%) | 156,387,080 (69.1%) | 161,030,853 (71.2%) |
-| both | 395,335,715 | 295,562,627 (74.8%) | 260,678,808 (65.9%) | 268,824,940 (68.0%) |
+| `planar-full.pphj` | 169,015,847 | 120,865,976 (71.5%) | 104,295,144 (61.7%) | 107,794,190 (63.8%) |
+| `nonplanar-full.pphj` | 226,319,868 | 174,696,651 (77.2%) | 156,386,724 (69.1%) | 161,031,073 (71.2%) |
+| both | 395,335,715 | 295,562,627 (74.8%) | 260,681,868 (65.9%) | 268,825,263 (68.0%) |
 | decompression, planar / non-planar (median of 3) | | 0.65 s / 0.95 s | 3.35 s / 4.88 s | 0.27 s / 0.36 s |
 
 The mantissas of exact dyadic numbers are close to random bits, so no method gains
