@@ -2597,6 +2597,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "pp_hj_qcd_data"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "flate2",
+ "pp_hj",
+ "rayon",
+ "serde",
+ "serde_json",
+ "symbolica",
+]
+
+[[package]]
 name = "ppv-lite86"
 version = "0.2.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
