@@ -443,8 +443,11 @@ def test_qcd_options_defaults_and_unavailable_two_loop():
         assert np.array_equal(alone, calculator.evaluate(s=s, t=t, terms=["top2"], process=process)["top2"])
     values = calculator.evaluate(s=s, t=t, terms=["|qcd1l|^2", "2Re(top HEFT*)"], process="u~ g > h u~")
     assert values["|qcd1l|^2"][0] > 0.0
-    with pytest.raises(pp_hj.UnsupportedError, match="not yet available"):
-        calculator.evaluate(s=s, t=t, terms=["2Re((ytqcd+ytmt) top*)"], process="d g > h d")
+    # off the nodes of the QCD banks the two-loop pieces need a transport (minutes on
+    # RustFlow's general route): with transports switched off they are refused
+    nodes_only = pp_hj.Calculator(qcd=pp_hj.QcdOptions(), qcd_region="nodes")
+    with pytest.raises(pp_hj.UnsupportedError, match="not a stored node"):
+        nodes_only.evaluate(s=s, t=t, terms=["2Re((ytqcd+ytmt) top*)"], process="d g > h d")
     plugin = calculator.qcd_form_factors("bottom", s=s, t=t, process="d d~ > h g", eps_order=2, plugin=True)
     assert plugin["values"].shape == (1, 2) and plugin["values"][0, 0] == plugin["values"][0, 1]
     assert plugin["errors"][0, 0] < 1e-10 * abs(plugin["values"][0, 0])

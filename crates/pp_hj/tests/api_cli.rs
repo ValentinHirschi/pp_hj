@@ -966,15 +966,17 @@ fn readme_command_line_examples_run_as_written() {
 #[test]
 fn qcd_check_subprocesses_and_form_factors() {
     // The QCD plugin's validation numbers: one loop to rounding (at the top mass of the
-    // printed numbers, MT = ymt = 173.0547), two loop not yet available.
-    let text = stdout(&run(&["qcd-check"]));
+    // printed numbers, MT = ymt = 173.0547); the two-loop rows need a transport of the
+    // masters to that top mass (minutes), switched off here (the ignored tests of
+    // qcd_provider.rs run it).
+    let text = stdout(&run(&["--qcd-region", "nodes", "qcd-check"]));
     assert!(text.contains("MT = 173.0547"), "{text}");
     for label in ["P50 g g > h g", "P60 d d~ > h g", "P70 d g > h d", "P80 g d > h d"] {
         let line = text.lines().find(|line| line.starts_with(label)).unwrap();
         let relative: f64 = line.split_whitespace().last().unwrap().parse().unwrap();
         assert!(relative.abs() < 1e-12, "{line}");
     }
-    assert!(text.contains("not yet available"));
+    assert!(text.contains("not a stored node"), "{text}");
     // eval with a quark subprocess (grid masses by default) and an output mode.
     let directory = scratch("qcd");
     let input = directory.join("points.json");
@@ -997,10 +999,13 @@ fn qcd_check_subprocesses_and_form_factors() {
     }
     let laurent = values(&["--qcd-output", "laurent:2", "eval", input, "--process", "u u~ > h g", "--term", "top2"]);
     assert!(laurent.iter().all(|x| x.is_finite()));
-    fails_with(
-        &["eval", input, "--process", "d g > h d", "--term", "2Re(ytqcd top*)"],
-        "not yet available",
-    );
+    // two-loop pieces off the nodes with transports switched off: flagged points
+    let flagged: Value = serde_json::from_str(&stdout(&run(&[
+        "--qcd-region", "nodes", "eval", input, "--process", "d g > h d", "--term", "2Re(ytqcd top*)",
+    ])))
+    .unwrap();
+    assert_eq!(flagged["met"][0], false);
+    assert!(flagged["failures"][0].as_str().unwrap().contains("not a stored node"), "{flagged}");
     fails_with(&["eval", input, "--process", "d u~ > h g", "--term", "top2"], "flavours");
     fails_with(&["--qcd-output", "orders:5,0", "eval", input, "--term", "top2"], "amplitude orders");
     // Form factors in both normalisations.
@@ -1013,10 +1018,15 @@ fn qcd_check_subprocesses_and_form_factors() {
     assert_eq!(ff["MH"], 125.0);
     assert_eq!(ff["ymb"], 4.2);
     assert_eq!(ff["form_factors"].as_array().unwrap().len(), 2);
-    fails_with(
-        &["qcd-form-factors", "--s", "1e6", "--t", "-3e5", "--eps-order", "1"],
-        "not yet available",
-    );
+    // g g > H g at one loop beyond eps^0: the one-loop masters transported from the
+    // shipped subset (about a second)
+    let gg: Value = serde_json::from_str(&stdout(&run(&[
+        "qcd-form-factors", "--s", "1e6", "--t", "-3e5", "--eps-order", "1",
+    ])))
+    .unwrap();
+    let form_factors = gg["form_factors"].as_array().unwrap();
+    assert_eq!(form_factors.len(), 4);
+    assert!(form_factors.iter().all(|f| f["re"].as_f64().unwrap().is_finite() && f["error"].as_f64().unwrap() < 1e-6 * f["re"].as_f64().unwrap().hypot(f["im"].as_f64().unwrap()).max(1e-300)), "{gg}");
     std::fs::remove_dir_all(&directory).ok();
 }
 

@@ -300,8 +300,12 @@ pub struct PointReport {
     pub form_factor_seconds: f64,
     /// The arithmetic the ladder settled on.
     pub arithmetic: String,
+    /// The relative error estimate of the returned orders (`eps^-2..eps^0` at two loops,
+    /// `eps^0..eps^2` at one loop, `L^0..L^2`; rounding, masters, dropped terms) on each
+    /// form factor's scale, in pp_hj's normalisation.
+    pub kept_relative_error: f64,
     /// The ladder's relative error estimate (rounding and masters) on the form factors'
-    /// scales.
+    /// scales, over every order it computed (also the vanishing `eps^-3` and `L^3, L^4`).
     pub relative_error: f64,
     /// Its master part.
     pub master_relative_error: f64,
@@ -648,6 +652,7 @@ impl GridProvider {
                 Arithmetic::DoubleDouble => "double-double".into(),
                 Arithmetic::Multiple(bits) => format!("mpfr-{bits}"),
             },
+            kept_relative_error: kept_relative_error(&laurent),
             relative_error: ff.relative_error(),
             master_relative_error: ff.master_relative_error(),
             target_met: ff.target_met,
@@ -762,6 +767,19 @@ impl GridProvider {
         let exact: Vec<Result<ExactPoint>> = (0..points.len()).map(|i| ExactPoint::new(points, i, inputs, self.options.mass_snap)).collect();
         self.gather(&pieces, &exact).map(|_| ())
     }
+}
+
+/// The largest error of a Laurent table relative to its form factor's largest coefficient.
+fn kept_relative_error(laurent: &LaurentFormFactors) -> f64 {
+    let mut worst = 0.0f64;
+    for i in 0..4 {
+        let scale = laurent.coefficients.iter().flatten().map(|row| row[i].re.hypot(row[i].im)).fold(0.0, f64::max);
+        let error = laurent.errors.iter().flatten().map(|row| row[i]).fold(0.0, f64::max);
+        if scale > 0.0 {
+            worst = worst.max(error / scale);
+        }
+    }
+    worst
 }
 
 /// The plugin's form factors (per unit Yukawa coupling, without the fudge factor) of an
