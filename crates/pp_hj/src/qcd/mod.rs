@@ -55,6 +55,8 @@ use crate::Contribution;
 pub mod evaluator;
 pub mod gg_basis;
 pub mod integrals;
+pub mod ir;
+pub mod nodes;
 pub mod one_loop;
 pub mod options;
 pub mod provider;

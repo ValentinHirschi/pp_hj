@@ -124,8 +124,9 @@ class QcdOptions:
 
     ``nf``: light flavours (default 5; a bottom-mass piece with nf = 5 records a warning,
     ``Calculator.warnings``); ``mu_r``: renormalisation scale in GeV (None: MH; the
-    ``mu_r`` of ``Calculator.evaluate`` replaces it per call or per point);
-    ``mass_scheme``, ``yukawa_scheme``: ``"msbar"`` (default) or ``"on-shell"``;
+    ``mu_r`` of ``Calculator.evaluate`` replaces it per call or per point); ``mu_m``:
+    scale of the MSbar masses and Yukawa couplings in GeV (None: the renormalisation
+    scale); ``mass_scheme``, ``yukawa_scheme``: ``"msbar"`` (default) or ``"on-shell"``;
     ``output``: ``"orders"`` / ``"orders:a,b"`` (the plugin's eps orders of the one- and
     two-loop amplitudes, default ``"orders:0,0"``), ``"laurent:k"`` (eps^k of the squared
     terms) or ``"remainder"`` (Catani-subtracted finite remainder).
@@ -139,11 +140,14 @@ class QcdOptions:
         mass_scheme: str = "msbar",
         yukawa_scheme: str = "msbar",
         output: str = "orders",
+        mu_m: float | None = None,
     ) -> None: ...
     @property
     def nf(self) -> int: ...
     @property
     def mu_r(self) -> float | None: ...
+    @property
+    def mu_m(self) -> float | None: ...
     @property
     def output(self) -> str: ...
     @property
@@ -159,6 +163,7 @@ class QcdOptions:
         mass_scheme: str = "msbar",
         yukawa_scheme: str = "msbar",
         output: str = "orders",
+        mu_m: float | None = None,
     ) -> QcdOptions:
         """The options with a param_card's MU_R (Block LOOP 1) and PPHJ_nf (Block PPHJ
         10010) where the keywords do not give them."""
@@ -223,9 +228,13 @@ class Calculator:
         momentum_tolerance: float = 1e-6,
         work_budget: int | None = None,
         qcd: QcdOptions | None = None,
+        qcd_banks: Sequence[_Path] | None = None,
     ) -> None:
         """``parameters``: None gives ``Parameters()``, the one default set; ``qcd``:
-        options of the QCD pieces (they do not change the masses)."""
+        options of the QCD pieces (they do not change the masses); ``qcd_banks``: QCD
+        master banks (``qcd-*.pphj`` files or directories, e.g. the shipped subset
+        ``data/cache/qcd``) whose exact nodes give the two-loop pieces (and the one-loop
+        ``g g > h g`` beyond eps^0) without a transport."""
     def evaluate(
         self,
         momenta: _ArrayLike | None = None,
@@ -287,11 +296,13 @@ class Calculator:
         process: str = "g g > h g",
         eps_order: int = 0,
         plugin: bool = False,
+        remainder: bool = False,
     ) -> _QcdFormFactors:
         """Form factors of a QCD piece (``"top"``, ``"bottom"``, ``"ytqcd"``, ...,
-        ``"heft"``) for ``process`` at ``eps^eps_order``: pp_hj's normalisation, or the old
-        plugin's with ``plugin=True``; complex, shape (n, 4) for ``g g > h g`` and (n, 2)
-        for a quark subprocess, with absolute error bounds."""
+        ``"heft"``) for ``process`` at ``eps^eps_order``, or with ``remainder=True`` the
+        finite remainder of the amplitude (Catani-subtracted, eps -> 0): pp_hj's
+        normalisation, or the old plugin's with ``plugin=True``; complex, shape (n, 4) for
+        ``g g > h g`` and (n, 2) for a quark subprocess, with absolute error bounds."""
     def helicity_amplitudes(
         self,
         contributions: _Contribution | Sequence[_Contribution],

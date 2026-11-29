@@ -11,6 +11,7 @@
 //! pp_hj --qcd-output laurent:1 eval points.json --process "d d~ > h g" --term qcd1l2
 //! pp_hj qcd-form-factors --process "g d > h d" --s 1e6 --t -2.9575e5 --contribution bottom --eps-order 2
 //! pp_hj qcd-check                                 # the QCD plugin's validation numbers
+//! pp_hj --qcd-bank data/cache/qcd --qcd-output remainder eval nodes.json --process "d g > h d" --term "2Re(qcd2l qcd1l*)"
 //! ```
 //!
 //! Every command starts from the one default parameter set of pp_hj: `MH = 125`,
@@ -22,10 +23,14 @@
 //! `MT = ymt = 173`) instead. `eval` echoes the inputs it used.
 //!
 //! The QCD pieces (`top`, `bottom` and the two-loop `ytqcd`, ... of [`pp_hj::qcd`], in
-//! development) also take `--nf`, `--qcd-mu-r`, `--mass-scheme`, `--yukawa-scheme` and
-//! `--qcd-output`; a card's `MU_R` (`Block LOOP`) and `PPHJ_nf` (`Block PPHJ`) set the
-//! defaults of `--qcd-mu-r` and `--nf`, and a `mu_r` column of `eval` gives the scale point
-//! by point.
+//! development) also take `--nf`, `--qcd-mu-r`, `--qcd-mu-m`, `--mass-scheme`,
+//! `--yukawa-scheme` and `--qcd-output` (the plugin's amplitude orders, the Laurent
+//! coefficients of the squared terms, or the IR-subtracted finite remainder); a card's
+//! `MU_R` (`Block LOOP`) and `PPHJ_nf` (`Block PPHJ`) set the defaults of `--qcd-mu-r` and
+//! `--nf`, and a `mu_r` column of `eval` gives the scale point by point. The two-loop pieces
+//! (and the one-loop `g g > H g` beyond `eps^0`) are available at the nodes of the QCD
+//! master banks given with `--qcd-bank` (e.g. the shipped subset `data/cache/qcd`); other
+//! points need the transport of the masters, which is not part of this version.
 //!
 //! Run `pp_hj help <command>` for the options. Errors go to standard error with exit
 //! status 1; a closed output pipe ends the program with status 0. Input is checked before
@@ -156,6 +161,10 @@ struct Global {
     /// input with a mu_r column sets it point by point instead
     #[arg(long, global = true, value_name = "GEV", allow_hyphen_values = true)]
     qcd_mu_r: Option<f64>,
+    /// QCD: scale of the MSbar masses and Yukawa couplings in GeV [default: the
+    /// renormalisation scale]; a separate value costs one more evaluation of ytqcd and ybqcd
+    #[arg(long, global = true, value_name = "GEV", allow_hyphen_values = true)]
+    qcd_mu_m: Option<f64>,
     /// QCD: scheme of the heavy-quark masses, msbar (default) or on-shell
     #[arg(long, global = true, value_name = "SCHEME")]
     mass_scheme: Option<String>,
@@ -163,9 +172,15 @@ struct Global {
     #[arg(long, global = true, value_name = "SCHEME")]
     yukawa_scheme: Option<String>,
     /// QCD output: orders[:a,b] (the plugin's eps orders of the one- and two-loop
-    /// amplitudes, default orders:0,0), laurent:k (eps^k of the squared terms) or remainder
+    /// amplitudes, renormalised and not IR-subtracted; default orders:0,0), laurent:k
+    /// (eps^k of the squared terms) or remainder (the Catani-subtracted finite remainder)
     #[arg(long, global = true, value_name = "MODE")]
     qcd_output: Option<String>,
+    /// QCD: bank of the QCD master integrals (a qcd-*.pphj file or a directory of them;
+    /// repeatable): the two-loop pieces, and g g > H g at one loop beyond eps^0, at its
+    /// exact nodes (no transport)
+    #[arg(long = "qcd-bank", global = true, value_name = "PATH")]
+    qcd_banks: Vec<PathBuf>,
     /// Relative precision target on every quantity [default: 1e-5]
     #[arg(long, global = true, value_name = "TARGET", allow_hyphen_values = true)]
     precision: Option<f64>,
@@ -235,6 +250,10 @@ struct QcdFormFactorArgs {
     /// The order in eps (0..2 at one loop, -2..0 at two loops)
     #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
     eps_order: i8,
+    /// Print the finite remainder of the amplitude (Catani-subtracted, eps -> 0) instead of
+    /// one order
+    #[arg(long, conflicts_with = "eps_order")]
+    remainder: bool,
     /// Print the form factors as the old plugin returned them (its tensor basis, Yukawa
     /// coupling and overall factor included) instead of pp_hj's normalisation
     #[arg(long)]
@@ -386,6 +405,7 @@ impl Global {
             options.nf = nf;
         }
         options.mu_r = self.qcd_mu_r.or(card.and_then(|c| c.mu_r));
+        options.mu_m = self.qcd_mu_m;
         if let Some(text) = &self.mass_scheme {
             options.mass_scheme = Scheme::parse(text)?;
         }
@@ -468,6 +488,17 @@ impl Global {
         for path in &self.banks {
             builder = builder.bank(path.clone());
         }
+        if !self.qcd_banks.is_empty() {
+            let mut provider = pp_hj::qcd::nodes::NodeProvider::new();
+            for path in &self.qcd_banks {
+                if path.is_dir() {
+                    provider.add_bank_dir(path)?;
+                } else {
+                    provider.add_bank(path)?;
+                }
+            }
+            builder = builder.qcd_two_loop(std::sync::Arc::new(provider));
+        }
         if let Some(tolerance) = self.momentum_tolerance {
             builder = builder.momentum_tolerance(tolerance);
         }
@@ -501,6 +532,7 @@ fn inputs_document(calculator: &Calculator, per_point_mu_r: bool) -> Value {
         "qcd": {
             "nf": qcd.nf,
             "mu_r": if per_point_mu_r { json!("per point") } else { json!(qcd.mu_r_or(parameters.mh())) },
+            "mu_m": match qcd.mu_m { Some(mu) => json!(mu), None => json!("mu_r") },
             "mass_scheme": qcd.mass_scheme.name(),
             "yukawa_scheme": qcd.yukawa_scheme.name(),
             "output": qcd.output.label(),
@@ -1321,8 +1353,11 @@ fn qcd_form_factors(global: &Global, args: &QcdFormFactorArgs) -> Outcome<()> {
     let (builder, _) = global.builder()?;
     let calculator = builder.build()?;
     let points = calculator.invariants(vec![args.s], vec![args.t])?;
-    let evaluation =
-        calculator.qcd_form_factors(contribution, subprocess, &points, args.eps_order, args.plugin)?;
+    let evaluation = if args.remainder {
+        calculator.qcd_finite_remainder(contribution, subprocess, &points, args.plugin)?
+    } else {
+        calculator.qcd_form_factors(contribution, subprocess, &points, args.eps_order, args.plugin)?
+    };
     if let Some(failure) = &evaluation.failures[0] {
         return fail(failure.clone());
     }
@@ -1337,7 +1372,7 @@ fn qcd_form_factors(global: &Global, args: &QcdFormFactorArgs) -> Outcome<()> {
         "process": subprocess.label(),
         "channel": subprocess.channel().plugin_set(),
         "contribution": args.contribution.to_ascii_lowercase(),
-        "eps_order": args.eps_order,
+        "eps_order": if args.remainder { json!("remainder") } else { json!(args.eps_order) },
         "normalisation": if args.plugin { "plugin" } else { "pp_hj" },
         "s": args.s,
         "t": args.t,
@@ -1348,7 +1383,10 @@ fn qcd_form_factors(global: &Global, args: &QcdFormFactorArgs) -> Outcome<()> {
         "ymt": parameters.values().ymt,
         "ymb": parameters.values().ymb,
         "mu_r": calculator.qcd_options().mu_r_or(parameters.mh()),
+        "mu_m": calculator.qcd_options().mu_m_or(calculator.qcd_options().mu_r_or(parameters.mh())),
         "nf": calculator.qcd_options().nf,
+        "mass_scheme": calculator.qcd_options().mass_scheme.name(),
+        "yukawa_scheme": calculator.qcd_options().yukawa_scheme.name(),
         "form_factors": values,
     });
     emit(&format!("{}\n", serde_json::to_string_pretty(&output).map_err(|e| Failure(e.to_string()))?))

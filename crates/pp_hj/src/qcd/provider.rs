@@ -93,6 +93,26 @@ pub trait QcdFormFactorProvider: Send + Sync + std::fmt::Debug {
         points: &KinematicsBatch<f64>,
         inputs: &TwoLoopInputs,
     ) -> Result<Vec<Result<LaurentFormFactors>>>;
+
+    /// The form factors of a one-loop piece ([`Contribution::TopLoop`] or
+    /// [`Contribution::BottomLoop`]) at `eps^0..eps^2` from the transported one-loop
+    /// masters, as Laurent coefficients (`leading_order` 0) and polynomials in `L`. The
+    /// evaluator asks for them where the closed forms of [`super::one_loop`] stop: the
+    /// `eps^1` and `eps^2` coefficients of `g g > H g`. The default has none
+    /// ([`Error::Unsupported`]).
+    fn one_loop(
+        &self,
+        contribution: Contribution,
+        _subprocess: Subprocess,
+        _points: &KinematicsBatch<f64>,
+        _inputs: &TwoLoopInputs,
+    ) -> Result<Vec<Result<LaurentFormFactors>>> {
+        Err(Error::Unsupported(format!(
+            "the eps^1 and eps^2 coefficients of the one-loop g g > H g amplitude ({}) are not \
+             available from this source: they need the one-loop master integrals at the point",
+            contribution.plugin_switch().unwrap_or("top")
+        )))
+    }
 }
 
 /// The message of a two-loop piece that is not available yet.

@@ -356,9 +356,12 @@ fn contribution_of(name: &str) -> PyResult<Contribution> {
 /// Options of the QCD pieces (pp_hj.qcd, in development).
 ///
 /// ``nf``: light flavours (default 5); ``mu_r``: renormalisation scale in GeV (default
-/// MH); ``mass_scheme``, ``yukawa_scheme``: ``"msbar"`` (default) or ``"on-shell"``;
-/// ``output``: ``"orders"`` / ``"orders:a,b"`` (the plugin's eps orders of the one- and
-/// two-loop amplitudes, default ``"orders:0,0"``), ``"laurent:k"`` or ``"remainder"``.
+/// MH); ``mu_m``: scale of the MSbar masses and Yukawa couplings in GeV (default: the
+/// renormalisation scale); ``mass_scheme``, ``yukawa_scheme``: ``"msbar"`` (default) or
+/// ``"on-shell"``; ``output``: ``"orders"`` / ``"orders:a,b"`` (the plugin's eps orders of
+/// the one- and two-loop amplitudes, renormalised and not IR-subtracted, default
+/// ``"orders:0,0"``), ``"laurent:k"`` (eps^k of the squared terms) or ``"remainder"`` (the
+/// Catani-subtracted finite remainder).
 #[pyclass(frozen, name = "QcdOptions", module = "pp_hj")]
 struct PyQcdOptions {
     inner: QcdOptions,
@@ -367,17 +370,19 @@ struct PyQcdOptions {
 #[pymethods]
 impl PyQcdOptions {
     #[new]
-    #[pyo3(signature = (*, nf=5, mu_r=None, mass_scheme="msbar", yukawa_scheme="msbar", output="orders"))]
+    #[pyo3(signature = (*, nf=5, mu_r=None, mass_scheme="msbar", yukawa_scheme="msbar", output="orders", mu_m=None))]
     fn new(
         nf: u8,
         mu_r: Option<f64>,
         mass_scheme: &str,
         yukawa_scheme: &str,
         output: &str,
+        mu_m: Option<f64>,
     ) -> PyResult<Self> {
         let inner = QcdOptions {
             nf,
             mu_r,
+            mu_m,
             mass_scheme: Scheme::parse(mass_scheme).py_err()?,
             yukawa_scheme: Scheme::parse(yukawa_scheme).py_err()?,
             output: QcdOutput::parse(output).py_err()?,
@@ -394,6 +399,13 @@ impl PyQcdOptions {
     #[getter]
     fn mu_r(&self) -> Option<f64> {
         self.inner.mu_r
+    }
+
+    /// The scale of the MSbar masses and Yukawa couplings (None: the renormalisation
+    /// scale).
+    #[getter]
+    fn mu_m(&self) -> Option<f64> {
+        self.inner.mu_m
     }
 
     #[getter]
@@ -417,7 +429,8 @@ impl PyQcdOptions {
     /// (Block PPHJ 10010) as ``mu_r`` and ``nf`` where it has them; keywords as in the
     /// constructor (``nf`` and ``mu_r`` given here take precedence over the card).
     #[staticmethod]
-    #[pyo3(signature = (path, *, nf=None, mu_r=None, mass_scheme="msbar", yukawa_scheme="msbar", output="orders"))]
+    #[pyo3(signature = (path, *, nf=None, mu_r=None, mass_scheme="msbar", yukawa_scheme="msbar", output="orders", mu_m=None))]
+    #[allow(clippy::too_many_arguments)]
     fn from_param_card(
         path: PathBuf,
         nf: Option<u8>,
@@ -425,6 +438,7 @@ impl PyQcdOptions {
         mass_scheme: &str,
         yukawa_scheme: &str,
         output: &str,
+        mu_m: Option<f64>,
     ) -> PyResult<Self> {
         let text = std::fs::read_to_string(&path)
             .map_err(|e| PyOSError::new_err(format!("cannot read {}: {e}", path.display())))?;
@@ -435,14 +449,16 @@ impl PyQcdOptions {
             mass_scheme,
             yukawa_scheme,
             output,
+            mu_m,
         )
     }
 
     fn __repr__(&self) -> String {
         format!(
-            "QcdOptions(nf={}, mu_r={:?}, mass_scheme='{}', yukawa_scheme='{}', output='{}')",
+            "QcdOptions(nf={}, mu_r={:?}, mu_m={:?}, mass_scheme='{}', yukawa_scheme='{}', output='{}')",
             self.inner.nf,
             self.inner.mu_r,
+            self.inner.mu_m,
             self.inner.mass_scheme.name(),
             self.inner.yukawa_scheme.name(),
             self.inner.output.label()
@@ -720,7 +736,7 @@ impl PyCalculator {
 #[pymethods]
 impl PyCalculator {
     #[new]
-    #[pyo3(signature = (parameters=None, *, precision_target=1e-5, threads=1, banks=None, default_banks=true, grow_bank=false, momentum_tolerance=1e-6, work_budget=None, qcd=None))]
+    #[pyo3(signature = (parameters=None, *, precision_target=1e-5, threads=1, banks=None, default_banks=true, grow_bank=false, momentum_tolerance=1e-6, work_budget=None, qcd=None, qcd_banks=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         parameters: Option<&PyParameters>,
@@ -732,6 +748,7 @@ impl PyCalculator {
         momentum_tolerance: f64,
         work_budget: Option<u64>,
         qcd: Option<&PyQcdOptions>,
+        qcd_banks: Option<Vec<PathBuf>>,
     ) -> PyResult<Self> {
         let mut builder = Calculator::builder();
         if let Some(parameters) = parameters {
@@ -752,6 +769,18 @@ impl PyCalculator {
         }
         if let Some(units) = work_budget {
             builder = builder.work_budget(units);
+        }
+        // The QCD master banks (files or directories): the two-loop pieces at their nodes.
+        if let Some(paths) = qcd_banks.filter(|p| !p.is_empty()) {
+            let mut provider = pp_hj::qcd::nodes::NodeProvider::new();
+            for path in paths {
+                if path.is_dir() {
+                    provider.add_bank_dir(&path).py_err()?;
+                } else {
+                    provider.add_bank(&path).py_err()?;
+                }
+            }
+            builder = builder.qcd_two_loop(std::sync::Arc::new(provider));
         }
         // Parameters are derived symbolically on this thread (without a licence it must
         // be the thread that owns Symbolica in this process; LicenceError otherwise),
@@ -933,11 +962,13 @@ impl PyCalculator {
     }
 
     /// The form factors of a QCD piece (``"top"``, ``"bottom"``, ``"ytqcd"``, ...,
-    /// ``"heft"``) for ``process`` at ``eps^eps_order``: pp_hj's normalisation, or the old
-    /// plugin's with ``plugin=True`` (its tensor basis, Yukawa coupling and overall factor
-    /// included). Returns ``values`` (complex, shape (n, 4) for ``g g > h g``, (n, 2) for a
-    /// quark subprocess), ``errors`` (absolute bounds, same shape) and ``failures``.
-    #[pyo3(signature = (contribution, momenta=None, *, s=None, t=None, u=None, process="g g > h g", eps_order=0, plugin=false))]
+    /// ``"heft"``) for ``process`` at ``eps^eps_order``, or with ``remainder=True`` the
+    /// finite remainder of the amplitude (Catani-subtracted, eps -> 0): pp_hj's
+    /// normalisation, or the old plugin's with ``plugin=True`` (its tensor basis, Yukawa
+    /// coupling and overall factor included). Returns ``values`` (complex, shape (n, 4) for
+    /// ``g g > h g``, (n, 2) for a quark subprocess), ``errors`` (absolute bounds, same
+    /// shape) and ``failures``.
+    #[pyo3(signature = (contribution, momenta=None, *, s=None, t=None, u=None, process="g g > h g", eps_order=0, plugin=false, remainder=false))]
     #[allow(clippy::too_many_arguments)]
     fn qcd_form_factors<'py>(
         &self,
@@ -950,6 +981,7 @@ impl PyCalculator {
         process: &str,
         eps_order: i8,
         plugin: bool,
+        remainder: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         let contribution = contribution_of(contribution)?;
         let subprocess = Subprocess::parse(process).py_err()?;
@@ -962,7 +994,13 @@ impl PyCalculator {
             u.as_ref(),
         )?;
         let evaluation = py
-            .detach(|| calculator.qcd_form_factors(contribution, subprocess, &points, eps_order, plugin))
+            .detach(|| {
+                if remainder {
+                    calculator.qcd_finite_remainder(contribution, subprocess, &points, plugin)
+                } else {
+                    calculator.qcd_form_factors(contribution, subprocess, &points, eps_order, plugin)
+                }
+            })
             .py_err()?;
         let n = evaluation.values.len();
         let k = subprocess.channel().form_factor_count();
@@ -1283,6 +1321,10 @@ fn inputs_dict<'py>(
         qcd.set_item("mu_r", "per point")?;
     } else {
         qcd.set_item("mu_r", options.mu_r_or(parameters.mh()))?;
+    }
+    match options.mu_m {
+        Some(mu) => qcd.set_item("mu_m", mu)?,
+        None => qcd.set_item("mu_m", "mu_r")?,
     }
     qcd.set_item("mass_scheme", options.mass_scheme.name())?;
     qcd.set_item("yukawa_scheme", options.yukawa_scheme.name())?;
