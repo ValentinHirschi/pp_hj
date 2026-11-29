@@ -375,7 +375,8 @@ bank` the point bank; `pp_hj help <command>` documents the rest.
 > The two-loop master integrals come from the boundary grid of the plugin
 > ([The QCD grid](#the-qcd-grid-and-the-cost-of-a-two-loop-point)): at its nodes in
 > milliseconds, elsewhere transported with RustFlow's general route, which takes minutes
-> per two-loop point (a faster transport kernel is in preparation).
+> per two-loop point (longer next to the grid's collinear edges, see below; a faster
+> transport kernel is in preparation).
 
 **Subprocesses.** `g g > h g`, `q q~ > h g`, `q~ q > h g`, `q g > h q`, `g q > h q`,
 `q~ g > h q~` and `g q~ > h q~`, with `q` any massless quark (`d u s c b`; one amplitude
@@ -510,18 +511,21 @@ banks:
 * **Elsewhere** the masters are transported from the nearest record of the target's cell
   of the differential equations' singular set (or of the crossed target's, `t <-> u`) whose
   straight segment avoids every singular locus (exact test), else along two segments; at
-  another mass ratio than the grid's
-  (`MT`, `MB` off the grid) the segment also moves in `mH^2/m^2`. RustFlow's general route
-  takes about 5-8 minutes of one core per two-loop transport (0.6-1 GB), one second per
-  one-loop transport. A point needs at most two two-loop transports (top and bottom loop),
-  only those of the pieces asked for (top pieces never touch the bottom banks), shared by
-  every piece and orientation at that point; with a Symbolica licence the transports of a
-  batch run in parallel on `--threads` threads (Rust `CalculatorBuilder::threads`). Every
-  transported vector carries an error estimate (the source record's, a factor 4 per
-  segment, and the transport's own digits).
+  another mass ratio than the grid's (`MT`, `MB` off the grid) the segment also moves in
+  `mH^2/m^2`. RustFlow's general route takes 6-10 minutes of one core per two-loop
+  transport in the bulk of the grid (0.6-1 GB; 15 minutes when the mass ratio changes),
+  one second per one-loop transport. Next to the collinear edges (`z` = 0.005) the
+  two-loop top system needs far more steps: 69 minutes at 450 GeV, and at 9 TeV it
+  exhausts RustFlow's step budget after two hours (an error for that point). A point
+  needs at most two two-loop transports (top and bottom loop), only those of the pieces
+  asked for (top pieces never touch the bottom banks), shared by every piece and
+  orientation at that point; with a Symbolica licence the transports of a batch run in
+  parallel on `--threads` threads (Rust `CalculatorBuilder::threads`). Every transported
+  vector carries an error estimate (the source record's, a factor 4 per segment, and the
+  transport's own digits).
 * **Region** (`--qcd-region`, Python `qcd_region=`, Rust `CalculatorBuilder::qcd_region`):
   `anywhere` (default) transports from the nearest admissible record also outside the
-  grid's range, as the plugin did (longer and slower: soft and collinear edges need many
+  grid's range, as the plugin did (slow, see above: the soft and collinear edges need many
   short steps); `grid` refuses points outside the range; `nodes` serves the grid's nodes
   only. Points on a singular locus (`t = u` exactly, `s = 4 MT^2`, ...) are refused, and
   where no record shares the target's cell (only outside the grid's range: below
@@ -545,6 +549,22 @@ coefficients of `2Re(A2 A1*)` too; the one-loop `g g > h g` at `eps^1, eps^2` to
 scale dependence follows the renormalisation group (`alpha_s`, and the masses and Yukawa
 couplings in MSbar; the on-shell counterterms are `-C_F (4 + 3 ln(mu^2/m^2))` times the
 one-loop amplitude and times its mass derivative).
+
+**Validation of the grid provider** (transported master integrals included;
+`tests/qcd_provider.rs`). At all 22,000 nodes of the plugin's interpolation tables
+(`sqrt(s)` = 129..3126 GeV, top loop, `MB = 0`, every order and power of `ln(mu)`: 1.76
+million coefficients) the form factors agree with the tables to `2.3e-14` (`g g > h g`)
+and `1e-15` (quark channels) of their scale, within pp_hj's estimates. They agree with the
+old worker at the validation point (every subprocess, orientation, piece and order) to
+`4.6e-14`, also at `MT = 173.0547`, off the grid (the masters are transported in the mass
+ratio), and at four grid nodes and twelve points near and between the nodes
+(`sqrt(s)` = 150..9009 GeV; at 9009 GeV without the two-loop top pieces, see above) to
+`2e-14` (one loop), `9e-14` (top pieces) and `2e-13` (bottom pieces, within their
+estimates): the old worker's own precision is the limit there (its `g g > h g` form
+factors violate Bose symmetry by `7e-15..7e-14` at the same points). `pp_hj qcd-check`
+reproduces the printed two-loop numbers to `2.3e-14` with pp_hj's own transported masters,
+and transports between stored neighbours reproduce the banks to 28.6-29.5 digits, within
+their estimates.
 
 **Validation so far.** The one-loop form factors reproduce the plugin's own (its final
 amplitude files with its processed master integrals at exact grid points) to `2.3e-13`
