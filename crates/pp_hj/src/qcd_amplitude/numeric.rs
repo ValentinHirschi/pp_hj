@@ -25,6 +25,8 @@ pub trait QcdReal: Real + SingleFloat + RealLike + Clone + Send + Sync + Debug +
     fn unit(&self) -> f64 {
         2f64.powi(-(self.bits() as i32))
     }
+    /// `x` in this arithmetic (rounded).
+    fn from_float(prototype: &Self, x: &Float) -> Self;
     /// The pool of compiled evaluators of this arithmetic in `cache`.
     fn pool(cache: &EvaluatorCache) -> &Mutex<Vec<(u32, ExpressionEvaluator<Complex<Self>>)>>;
 }
@@ -92,6 +94,9 @@ impl QcdReal for f64 {
     fn pool(cache: &EvaluatorCache) -> &Mutex<Vec<(u32, ExpressionEvaluator<Complex<Self>>)>> {
         &cache.binary64
     }
+    fn from_float(_prototype: &Self, x: &Float) -> Self {
+        x.to_f64()
+    }
     fn parse_decimal(_prototype: &Self, text: &str) -> Result<Self> {
         text.trim()
             .parse::<f64>()
@@ -113,6 +118,9 @@ impl QcdReal for DoubleFloat {
     }
     fn pool(cache: &EvaluatorCache) -> &Mutex<Vec<(u32, ExpressionEvaluator<Complex<Self>>)>> {
         &cache.double
+    }
+    fn from_float(_prototype: &Self, x: &Float) -> Self {
+        x.to_double_float()
     }
     fn parse_decimal(_prototype: &Self, text: &str) -> Result<Self> {
         Ok(Float::parse(text.trim(), Some(240))
@@ -142,6 +150,11 @@ impl QcdReal for Float {
     }
     fn pool(cache: &EvaluatorCache) -> &Mutex<Vec<(u32, ExpressionEvaluator<Complex<Self>>)>> {
         &cache.multiple
+    }
+    fn from_float(prototype: &Self, x: &Float) -> Self {
+        let mut y = x.clone();
+        y.set_prec(prototype.prec());
+        y
     }
     fn parse_decimal(prototype: &Self, text: &str) -> Result<Self> {
         Float::parse(text.trim(), Some(prototype.prec()))

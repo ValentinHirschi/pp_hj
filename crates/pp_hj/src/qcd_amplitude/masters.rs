@@ -204,6 +204,27 @@ impl<T: QcdReal> MasterValues<T> {
         }
     }
 
+    /// The same values in another arithmetic (rounded; errors unchanged).
+    pub fn convert<U: QcdReal>(&self, prototype: &U) -> MasterValues<U>
+    where
+        T: Into<symbolica::domains::float::Float> + Clone,
+    {
+        let c = |z: &Complex<T>| {
+            Complex::new(
+                U::from_float(prototype, &z.re.clone().into()),
+                U::from_float(prototype, &z.im.clone().into()),
+            )
+        };
+        MasterValues {
+            values: self
+                .values
+                .iter()
+                .map(|(l, s)| (*l, s.clone().map(|z| c(&z))))
+                .collect(),
+            errors: self.errors.clone(),
+        }
+    }
+
     /// Add the masters of `other` (labels must not overlap).
     pub fn extend(&mut self, other: MasterValues<T>) {
         self.values.extend(other.values);

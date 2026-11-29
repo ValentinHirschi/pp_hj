@@ -69,7 +69,22 @@ enum Tok {
 }
 
 fn tokenize(text: &str) -> Result<Vec<Tok>, String> {
-    let chars: Vec<char> = text.chars().collect();
+    // a backslash at the end of a line continues the current token on the next line
+    let mut joined = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(k) = rest.find('\\') {
+        joined.push_str(&rest[..k]);
+        let after = &rest[k + 1..];
+        let trimmed = after.trim_start_matches([' ', '\t', '\r']);
+        if let Some(next) = trimmed.strip_prefix('\n') {
+            rest = next.trim_start_matches([' ', '\t']);
+        } else {
+            joined.push('\\');
+            rest = after;
+        }
+    }
+    joined.push_str(rest);
+    let chars: Vec<char> = joined.chars().collect();
     let mut i = 0;
     let mut out = Vec::new();
     while i < chars.len() {

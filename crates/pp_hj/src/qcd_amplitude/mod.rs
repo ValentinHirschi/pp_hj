@@ -7,10 +7,13 @@
 //! * [`masters`]: evaluator #1, DiffExp basis vectors to `MS` values;
 //! * [`coefficients`]: evaluator #2, compiled amplitude coefficients and the Laurent and
 //!   logarithm assembly;
-//! * [`series`]: series in `eps` with logarithmic coefficients, scale kernels.
+//! * [`series`]: series in `eps` with logarithmic coefficients, scale kernels;
+//! * [`form_factors`]: the interface, [`form_factors::QcdFormFactors`] with error
+//!   estimates from a precision ladder.
 
 pub mod coefficients;
 pub mod data;
+pub mod form_factors;
 pub mod labels;
 pub mod masters;
 pub mod numeric;
