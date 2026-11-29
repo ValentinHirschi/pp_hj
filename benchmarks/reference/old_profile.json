@@ -1,0 +1,2585 @@
+{
+ "schema": "pp_hj.old_code_profile.v1",
+ "description": "Stage-by-stage profile of the old code (two-loop W and Z form factors, one-loop top amplitude) on a stratified sample of mc200; see benchmarks/old_code/PROFILE.md",
+ "sample": {
+  "method": "per stratum of mc200: the points at the 1/6, 1/2 and 5/6 quantiles of the reference persistent W+Z CPU time (the middles of the three thirds of the stratum's cost distribution); warm-up points (the cheapest remaining points: bulk for W, Z; any stratum for top) are the first request of every kernel and are left out of the statistics",
+  "sample": {
+   "bulk": ["mc200-26027", "mc200-15654", "mc200-16546"],
+   "collinear": ["mc200-11101", "mc200-09657", "mc200-05050"],
+   "multi_tev": ["mc200-23824", "mc200-22444", "mc200-11819"],
+   "tev": ["mc200-22507", "mc200-22508", "mc200-19895"],
+   "threshold": ["mc200-06714", "mc200-10772", "mc200-02695"],
+   "threshold_deep": ["mc200-18645", "mc200-25310", "mc200-17255"]
+  },
+  "warmup_ew": ["mc200-22013", "mc200-21557", "mc200-22008", "mc200-07015", "mc200-13723", "mc200-05755", "mc200-08662", "mc200-20674"],
+  "warmup_top": ["mc200-27821", "mc200-03913", "mc200-25136", "mc200-06539", "mc200-23818", "mc200-14523", "mc200-26447", "mc200-26462"]
+ },
+ "stage_definitions": {
+  "parse_inputs": "rationalise s, t, mH, mV; snap the mass ratio; physicality check; the four crossings",
+  "load_package": "Get of the engine package (ExpCan4_Reg.wl / ExpCan3_Resc.m: definitions and the symbolic table of primitives of Log^n x^m)",
+  "script_head": "start of the original script: working directory, output file header",
+  "script_definitions": "definitions and constants of the request loop script",
+  "preload_static_data": "persistent start-up: entry of the one-off loading",
+  "load_de_matrices": "per family: DE matrix atilde, pre-canonical functions, letter lists (DEFactors, DEFactorsRat via RationalDen, AlgebraicArguments); a cache lookup when preloaded",
+  "load_grid_index": "two-loop, per family: import and parse the index of grid points of the boson (ImportBCRegion, ~16300 lines); a cache lookup when preloaded",
+  "load_ff_expressions": "form-factor expressions (FFlist.mx / FFlist_HJ1L.txt); a check when preloaded",
+  "start_point_search": "two-loop Setp0: keep grid points in the sign region of the end point, Nearest",
+  "grid_index_read": "one-loop ImportBC: read and parse the (growing) index file, sign filter, Nearest[.., 10]",
+  "start_point": "one-loop Setp0: take the nearest grid point, hash it",
+  "read_boundary": "SetGlobalV: straight-line contour p0 -> p1 and three Gets of the start point's boundary file",
+  "contour_setup": "SetGlobalV: signs of i0 per variable, square-root replacement tables",
+  "singularities": "FindExpSegments: NSolve for the zeros of every letter on the contour (high precision)",
+  "segmentation": "FindExpSegments: expansion points and radii (segments) from the singularities",
+  "contour_checks": "CheckEndPSing, CheckSegments, IntersectionSpuriousPhysicalQ (Solve, Simplify, RationalDen)",
+  "segment_setup": "per segment: centre, boundary point, radius, branch replacements above thresholds",
+  "de_on_contour": "per segment: substitute the contour into the DE matrix (DEcov) and Expand",
+  "root_branch_series": "per segment: Series of the square-root letters (order 200/220 at 300/420 digits) to fix the sign of the expansion variable",
+  "dlog_setup": "per segment: rescaled logs, their derivatives, 1/letters on the segment",
+  "truncation_order_search": "per segment: While loop raising the series order until the expanded letters (two-loop: 1/letters; one-loop: dlogs) match at the segment ends to 1e-20/1e-22",
+  "dlog_series": "two-loop, per segment: Series of the dlogs at the final order, assembly of the expanded DE",
+  "de_series_assembly": "one-loop, per segment: assembly of the expanded DE, SetPrecision, chop",
+  "de_checks": "two-loop, per segment: negative powers, variable list of the expanded DE",
+  "boundary_prepare": "per segment: accuracy checks and SetAccuracy/SetPrecision of the boundary values",
+  "eps_integration": "per segment and eps order: primitive of dxse.solution (Expand, chop, rule-based integration with the table of primitives)",
+  "bc_equations": "two-loop, per segment and eps order: matching equations at the segment's boundary point",
+  "bc_solve": "per segment and eps order: NSolve (two-loop, WorkingPrecision 2 acc) / Solve (one-loop) for the integration constants",
+  "bc_apply": "per segment and eps order: accuracy checks, SetAccuracy, Rationalize of the constants, substitution",
+  "solution_assembly": "per segment: collect the eps orders; rescale the series back to the contour variable",
+  "error_estimate": "per segment: esterr (truncation error from the dropped highest powers)",
+  "consistency_checks": "two-loop, per segment: small denominators, absent thresholds, vanishing roots",
+  "spurious_log_check": "per segment: coefficients of spurious logarithms (CheckSpuriousLogs)",
+  "sqrt_cut_check": "per segment: square-root cuts of the pre-canonical functions (CheckSpuriousSR, Series)",
+  "transport_finish": "per transport: error sum and checks after the last segment",
+  "save_boundary": "SaveExpm(Region): evaluate the series at the end point, Put the boundary file (one-loop: and append the point to the grid index)",
+  "family_loop": "between transports and families",
+  "read_masters": "Get of the eight (one-loop: four) boundary files just written",
+  "projection": "substitute the masters into the form-factor expressions, Rationalize",
+  "delete_temp_files": "two-loop: delete the eight temporary boundary files",
+  "output": "format the eight numbers; two-loop: write the result file through an external python3 process"
+ },
+ "groups": {
+  "start point and boundary file": ["start_point_search", "grid_index_read", "start_point", "read_boundary"],
+  "singularities and segments of the contour": ["contour_setup", "singularities", "segmentation", "contour_checks"],
+  "expansion of the DE on each segment": ["segment_setup", "de_on_contour", "root_branch_series", "dlog_setup", "truncation_order_search", "dlog_series", "de_series_assembly", "de_checks"],
+  "integration order by order in eps": ["eps_integration", "solution_assembly"],
+  "matching at the segment boundaries": ["boundary_prepare", "bc_equations", "bc_solve", "bc_apply"],
+  "error estimate and consistency checks": ["error_estimate", "consistency_checks", "spurious_log_check", "sqrt_cut_check", "transport_finish"],
+  "writing the boundary values": ["save_boundary"],
+  "masters, projection, output": ["read_masters", "projection", "delete_temp_files", "output", "load_ff_expressions"],
+  "inputs and per-family setup": ["parse_inputs", "load_de_matrices", "load_grid_index", "family_loop", "script_head", "script_definitions", "load_package", "preload_static_data"]
+ },
+ "runs": {
+  "prof_ew_per": {
+   "mode": "persistent",
+   "channels": ["Z", "W"],
+   "runtree": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/speedup/old/runtree",
+   "workers": 4,
+   "cpus": [243, 253, 235, 244],
+   "loadavg_start": [230.0, 205.0, 196.0],
+   "loadavg_end": [149.0, 181.0, 193.0],
+   "started_utc": "2026-11-29T02:08:06Z",
+   "wall_s": 821.0,
+   "n_evaluations": 44,
+   "loadavg_1min_at_requests": {
+    "n": 44,
+    "median": 205.0,
+    "min": 149.0,
+    "max": 279.0
+   }
+  },
+  "ctl_ew_per": {
+   "mode": "persistent",
+   "channels": ["Z", "W"],
+   "runtree": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runtree",
+   "workers": 4,
+   "cpus": [157, 238, 141, 226],
+   "loadavg_start": [230.0, 205.0, 196.0],
+   "loadavg_end": [162.0, 183.0, 193.0],
+   "started_utc": "2026-11-29T02:08:06Z",
+   "wall_s": 830.0,
+   "n_evaluations": 44,
+   "loadavg_1min_at_requests": null
+  },
+  "prof_top_per": {
+   "mode": "persistent",
+   "channels": ["top"],
+   "runtree": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/speedup/old/runtree",
+   "workers": 4,
+   "cpus": [182, 239, 212, 243],
+   "loadavg_start": [196.0, 190.0, 196.0],
+   "loadavg_end": [186.0, 193.0, 196.0],
+   "started_utc": "2026-11-29T02:22:38Z",
+   "wall_s": 322.0,
+   "n_evaluations": 22,
+   "loadavg_1min_at_requests": {
+    "n": 22,
+    "median": 216.0,
+    "min": 178.0,
+    "max": 242.0
+   }
+  },
+  "ctl_top_per": {
+   "mode": "persistent",
+   "channels": ["top"],
+   "runtree": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/baseline/runtree",
+   "workers": 4,
+   "cpus": [241, 135, 252, 223],
+   "loadavg_start": [196.0, 190.0, 196.0],
+   "loadavg_end": [190.0, 194.0, 197.0],
+   "started_utc": "2026-11-29T02:22:38Z",
+   "wall_s": 314.0,
+   "n_evaluations": 22,
+   "loadavg_1min_at_requests": null
+  },
+  "prof_ew_per2": {
+   "mode": "persistent",
+   "channels": ["Z", "W"],
+   "runtree": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/speedup/old/runtree",
+   "workers": 8,
+   "cpus": [182, 150, 183, 157, 141, 132, 151, 175],
+   "loadavg_start": [176.0, 185.0, 193.0],
+   "loadavg_end": [209.0, 215.0, 205.0],
+   "started_utc": "2026-11-29T02:31:56Z",
+   "wall_s": 582.0,
+   "n_evaluations": 52,
+   "loadavg_1min_at_requests": {
+    "n": 52,
+    "median": 188.0,
+    "min": 167.0,
+    "max": 280.0
+   }
+  },
+  "prof_ew_sys": {
+   "mode": "syscall",
+   "channels": ["Z", "W"],
+   "runtree": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/speedup/old/runtree",
+   "workers": 4,
+   "cpus": [143, 139, 182, 151],
+   "loadavg_start": [177.0, 191.0, 196.0],
+   "loadavg_end": [182.0, 187.0, 193.0],
+   "started_utc": "2026-11-29T02:28:16Z",
+   "wall_s": 198.0,
+   "n_evaluations": 12,
+   "loadavg_1min_at_requests": {
+    "n": 12,
+    "median": 174.0,
+    "min": 169.0,
+    "max": 191.0
+   }
+  },
+  "prof_top_sys": {
+   "mode": "syscall",
+   "channels": ["top"],
+   "runtree": "/shared/vhirschi/t3code/pp_hj/SCRATCHPAD/work/speedup/old/runtree",
+   "workers": 4,
+   "cpus": [154, 153, 145, 157],
+   "loadavg_start": [177.0, 191.0, 196.0],
+   "loadavg_end": [177.0, 188.0, 194.0],
+   "started_utc": "2026-11-29T02:28:16Z",
+   "wall_s": 102.0,
+   "n_evaluations": 6,
+   "loadavg_1min_at_requests": {
+    "n": 6,
+    "median": 181.0,
+    "min": 177.0,
+    "max": 190.0
+   }
+  }
+ },
+ "validation": {
+  "W+Z": {
+   "n_evaluations": 44,
+   "n_identical_printed_digits": 44,
+   "max_diff_rel_to_largest": 0.0,
+   "not_identical": 0
+  },
+  "top": {
+   "n_evaluations": 22,
+   "n_identical_printed_digits": 22,
+   "max_diff_rel_to_largest": 0.0,
+   "not_identical": 0
+  },
+  "W+Z repeat": {
+   "n_evaluations": 52,
+   "n_identical_printed_digits": 52,
+   "max_diff_rel_to_largest": 0.0,
+   "not_identical": 0
+  },
+  "W+Z per call": {
+   "n_evaluations": 12,
+   "n_identical_printed_digits": 12,
+   "not_identical": 0
+  },
+  "top per call": {
+   "n_evaluations": 6,
+   "n_identical_printed_digits": 6,
+   "not_identical": 0
+  }
+ },
+ "overhead": {
+  "W+Z": {
+   "instrumented_over_control_cpu": {
+    "n": 36,
+    "median": 1.0,
+    "min": 0.975,
+    "max": 1.03
+   },
+   "instrumented_over_control_wall": {
+    "n": 36,
+    "median": 1.0,
+    "min": 0.97,
+    "max": 1.03
+   },
+   "control_over_reference_cpu": {
+    "n": 36,
+    "median": 0.963,
+    "min": 0.857,
+    "max": 1.03
+   },
+   "instrumented_over_reference_cpu": {
+    "n": 36,
+    "median": 0.963,
+    "min": 0.865,
+    "max": 1.02
+   },
+   "instrumented_over_reference_wall": {
+    "n": 36,
+    "median": 0.96,
+    "min": 0.862,
+    "max": 1.04
+   },
+   "sum_ratio_instrumented_over_control_cpu": 1.0,
+   "sum_ratio_instrumented_over_reference_cpu": 0.959,
+   "profiled_share_of_request_wall": {
+    "n": 36,
+    "median": 0.994,
+    "min": 0.993,
+    "max": 0.996
+   },
+   "probe_share_of_request_wall": {
+    "n": 36,
+    "median": 0.00558,
+    "min": 0.00426,
+    "max": 0.00741
+   },
+   "control_identical_values": 44
+  },
+  "top": {
+   "instrumented_over_control_cpu": {
+    "n": 18,
+    "median": 1.0,
+    "min": 0.953,
+    "max": 1.04
+   },
+   "instrumented_over_control_wall": {
+    "n": 18,
+    "median": 0.996,
+    "min": 0.927,
+    "max": 1.06
+   },
+   "control_over_reference_cpu": {
+    "n": 18,
+    "median": 1.0,
+    "min": 0.967,
+    "max": 1.05
+   },
+   "instrumented_over_reference_cpu": {
+    "n": 18,
+    "median": 1.0,
+    "min": 0.971,
+    "max": 1.04
+   },
+   "instrumented_over_reference_wall": {
+    "n": 18,
+    "median": 1.01,
+    "min": 0.973,
+    "max": 1.05
+   },
+   "sum_ratio_instrumented_over_control_cpu": 0.997,
+   "sum_ratio_instrumented_over_reference_cpu": 0.998,
+   "profiled_share_of_request_wall": {
+    "n": 18,
+    "median": 0.998,
+    "min": 0.997,
+    "max": 0.999
+   },
+   "probe_share_of_request_wall": {
+    "n": 18,
+    "median": 0.00169,
+    "min": 0.00136,
+    "max": 0.00339
+   },
+   "control_identical_values": 22
+  },
+  "W+Z repeat": {
+   "instrumented_over_control_cpu": null,
+   "instrumented_over_control_wall": null,
+   "control_over_reference_cpu": null,
+   "instrumented_over_reference_cpu": {
+    "n": 36,
+    "median": 1.0,
+    "min": 0.911,
+    "max": 1.14
+   },
+   "instrumented_over_reference_wall": {
+    "n": 36,
+    "median": 1.01,
+    "min": 0.911,
+    "max": 1.71
+   },
+   "sum_ratio_instrumented_over_control_cpu": null,
+   "sum_ratio_instrumented_over_reference_cpu": 0.992,
+   "profiled_share_of_request_wall": {
+    "n": 36,
+    "median": 0.983,
+    "min": 0.972,
+    "max": 0.99
+   },
+   "probe_share_of_request_wall": {
+    "n": 36,
+    "median": 0.017,
+    "min": 0.0105,
+    "max": 0.0285
+   },
+   "control_identical_values": 0
+  }
+ },
+ "persistent": {
+  "W+Z": {
+   "by_stratum": {
+    "bulk": {
+     "n_evaluations": 6,
+     "own_wall_s": {
+      "n": 6,
+      "median": 14.6,
+      "min": 11.6,
+      "max": 17.6
+     },
+     "own_cpu_s": {
+      "n": 6,
+      "median": 14.3,
+      "min": 11.4,
+      "max": 17.4
+     },
+     "probe_s": {
+      "n": 6,
+      "median": 0.089,
+      "min": 0.0782,
+      "max": 0.102
+     },
+     "stages": {
+      "bc_apply": [0.162, 0.0109],
+      "bc_equations": [0.0653, 0.00455],
+      "bc_solve": [2.02, 0.144],
+      "boundary_prepare": [0.00434, 0.000301],
+      "consistency_checks": [0.00169, 0.000265],
+      "contour_checks": [0.352, 0.0241],
+      "contour_setup": [0.0242, 0.00166],
+      "de_checks": [0.0795, 0.00571],
+      "de_on_contour": [0.519, 0.0354],
+      "delete_temp_files": [0.00145, 9.79e-05],
+      "dlog_series": [1.94, 0.145],
+      "dlog_setup": [0.0719, 0.00493],
+      "eps_integration": [4.86, 0.369],
+      "error_estimate": [0.852, 0.0596],
+      "family_loop": [0.000983, 6.7e-05],
+      "load_de_matrices": [0.000664, 4.54e-05],
+      "load_ff_expressions": [0.0028, 0.000194],
+      "load_grid_index": [0.000362, 2.51e-05],
+      "output": [0.0291, 0.00198],
+      "parse_inputs": [0.0174, 0.00115],
+      "projection": [0.579, 0.0396],
+      "read_boundary": [0.0972, 0.00681],
+      "read_masters": [0.0229, 0.00157],
+      "root_branch_series": [0.122, 0.00838],
+      "save_boundary": [0.263, 0.0185],
+      "segment_setup": [0.0024, 0.000164],
+      "segmentation": [0.00208, 0.000144],
+      "singularities": [0.254, 0.0175],
+      "solution_assembly": [0.164, 0.0113],
+      "spurious_log_check": [0.000295, 0.000109],
+      "sqrt_cut_check": [0.00138, 0.0163],
+      "start_point_search": [0.582, 0.0405],
+      "transport_finish": [0.162, 0.0117],
+      "truncation_order_search": [0.228, 0.0181]
+     },
+     "groups": {
+      "start point and boundary file": [0.681, 0.0473],
+      "singularities and segments of the contour": [0.633, 0.0434],
+      "expansion of the DE on each segment": [3.02, 0.218],
+      "integration order by order in eps": [5.02, 0.381],
+      "matching at the segment boundaries": [2.25, 0.16],
+      "error estimate and consistency checks": [1.06, 0.088],
+      "writing the boundary values": [0.263, 0.0185],
+      "masters, projection, output": [0.636, 0.0435],
+      "inputs and per-family setup": [0.0194, 0.00129]
+     },
+     "counts": {
+      "transports": [8.0, 8, 8],
+      "transports_on_grid": [0.0, 0, 0],
+      "segments": [8.0, 8, 8],
+      "segments_per_transport": [1.0, 1, 1],
+      "distance": [0.0174, 0.00895, 0.0778],
+      "passes_per_segment": [1.0, 1, 2],
+      "truncation_iterations_per_segment": [2.0, 1, 3],
+      "truncation_order": [15.0, 10, 20],
+      "series_digits": [115.0, 110, 120],
+      "root_series_order": [200.0, 200, 200],
+      "root_series_digits": [300.0, 300, 300],
+      "dimension": [54.5, 48, 61],
+      "de_monomials": [8650.0, 4532, 14773],
+      "de_nonzero_entries": [537.0, 412, 662],
+      "de_precision": [108.0, 101.0, 114.0],
+      "boundary_accuracy": [150.0, 150.0, 150.0],
+      "solution_accuracy": [112.0, 108.0, 118.0],
+      "bc_working_precision": [200.0, 200, 200],
+      "singularity_working_precision": [320.0, 320, 320],
+      "n_letters": [29.5, 22, 37],
+      "n_singular_points": [0.0, 0, 2],
+      "solve_calls": [32.0, 32, 40],
+      "eps_integrations": [32.0, 32, 40],
+      "restarts": [0.0, 0, 2]
+     },
+     "share_of_table": 0.874
+    },
+    "collinear": {
+     "n_evaluations": 6,
+     "own_wall_s": {
+      "n": 6,
+      "median": 121.0,
+      "min": 115.0,
+      "max": 142.0
+     },
+     "own_cpu_s": {
+      "n": 6,
+      "median": 120.0,
+      "min": 113.0,
+      "max": 140.0
+     },
+     "probe_s": {
+      "n": 6,
+      "median": 0.555,
+      "min": 0.521,
+      "max": 0.651
+     },
+     "stages": {
+      "bc_apply": [1.24, 0.0105],
+      "bc_equations": [1.44, 0.0129],
+      "bc_solve": [7.83, 0.0656],
+      "boundary_prepare": [0.0123, 9.9e-05],
+      "consistency_checks": [0.144, 0.00123],
+      "contour_checks": [0.371, 0.00299],
+      "contour_setup": [0.0245, 0.000199],
+      "de_checks": [0.704, 0.00586],
+      "de_on_contour": [1.64, 0.0131],
+      "delete_temp_files": [0.00153, 1.13e-05],
+      "dlog_series": [14.9, 0.115],
+      "dlog_setup": [0.493, 0.00407],
+      "eps_integration": [68.2, 0.571],
+      "error_estimate": [10.6, 0.0954],
+      "family_loop": [0.00118, 9.56e-06],
+      "load_de_matrices": [0.000831, 6.59e-06],
+      "load_ff_expressions": [0.00629, 6.33e-05],
+      "load_grid_index": [0.000411, 3.27e-06],
+      "output": [0.0295, 0.000237],
+      "parse_inputs": [0.0185, 0.000145],
+      "projection": [0.604, 0.00483],
+      "read_boundary": [0.105, 0.000829],
+      "read_masters": [0.0257, 0.000205],
+      "root_branch_series": [0.368, 0.003],
+      "save_boundary": [0.874, 0.0073],
+      "segment_setup": [0.00775, 6.21e-05],
+      "segmentation": [0.00269, 2.18e-05],
+      "singularities": [0.262, 0.00211],
+      "solution_assembly": [2.79, 0.0242],
+      "spurious_log_check": [0.0191, 0.000157],
+      "sqrt_cut_check": [1.5, 0.0125],
+      "start_point_search": [0.651, 0.00516],
+      "transport_finish": [0.423, 0.00347],
+      "truncation_order_search": [4.24, 0.038]
+     },
+     "groups": {
+      "start point and boundary file": [0.753, 0.00599],
+      "singularities and segments of the contour": [0.658, 0.00532],
+      "expansion of the DE on each segment": [23.2, 0.179],
+      "integration order by order in eps": [71.0, 0.595],
+      "matching at the segment boundaries": [10.5, 0.0891],
+      "error estimate and consistency checks": [12.6, 0.113],
+      "writing the boundary values": [0.874, 0.0073],
+      "masters, projection, output": [0.669, 0.00534],
+      "inputs and per-family setup": [0.021, 0.000165]
+     },
+     "counts": {
+      "transports": [8.0, 8, 8],
+      "transports_on_grid": [0.0, 0, 0],
+      "segments": [24.0, 24, 24],
+      "segments_per_transport": [3.0, 3, 3],
+      "distance": [0.0112, 0.00479, 0.0789],
+      "passes_per_segment": [1.0, 1, 3],
+      "truncation_iterations_per_segment": [6.0, 2, 15],
+      "truncation_order": [35.0, 15, 80],
+      "series_digits": [135.0, 115, 180],
+      "root_series_order": [200.0, 200, 200],
+      "root_series_digits": [300.0, 300, 300],
+      "dimension": [48.0, 48, 61],
+      "de_monomials": [19300.0, 6366, 53622],
+      "de_nonzero_entries": [537.0, 412, 662],
+      "de_precision": [126.0, 102.0, 172.0],
+      "boundary_accuracy": [150.0, 150.0, 150.0],
+      "solution_accuracy": [118.0, 106.0, 119.0],
+      "bc_working_precision": [200.0, 200, 200],
+      "singularity_working_precision": [320.0, 320, 320],
+      "n_letters": [29.5, 22, 37],
+      "n_singular_points": [1.0, 1, 3],
+      "solve_calls": [120.0, 120, 140],
+      "eps_integrations": [120.0, 120, 140],
+      "restarts": [6.0, 6, 11]
+     },
+     "share_of_table": 0.00637
+    },
+    "multi_tev": {
+     "n_evaluations": 6,
+     "own_wall_s": {
+      "n": 6,
+      "median": 40.6,
+      "min": 26.5,
+      "max": 146.0
+     },
+     "own_cpu_s": {
+      "n": 6,
+      "median": 40.0,
+      "min": 25.8,
+      "max": 144.0
+     },
+     "probe_s": {
+      "n": 6,
+      "median": 0.216,
+      "min": 0.137,
+      "max": 0.728
+     },
+     "stages": {
+      "bc_apply": [0.501, 0.0115],
+      "bc_equations": [0.172, 0.00707],
+      "bc_solve": [3.72, 0.0762],
+      "boundary_prepare": [0.00653, 0.000121],
+      "consistency_checks": [0.00178, 4.23e-05],
+      "contour_checks": [0.362, 0.00515],
+      "contour_setup": [0.0248, 0.000355],
+      "de_checks": [0.275, 0.00632],
+      "de_on_contour": [0.538, 0.0126],
+      "delete_temp_files": [0.00127, 1.77e-05],
+      "dlog_series": [5.08, 0.119],
+      "dlog_setup": [0.0763, 0.00309],
+      "eps_integration": [23.6, 0.622],
+      "error_estimate": [2.49, 0.0582],
+      "family_loop": [0.0012, 1.74e-05],
+      "load_de_matrices": [0.000679, 1e-05],
+      "load_ff_expressions": [0.00326, 5.93e-05],
+      "load_grid_index": [0.000378, 5.39e-06],
+      "output": [0.0284, 0.000399],
+      "parse_inputs": [0.0182, 0.00025],
+      "projection": [0.582, 0.00822],
+      "read_boundary": [0.0995, 0.0014],
+      "read_masters": [0.0251, 0.000354],
+      "root_branch_series": [0.129, 0.00284],
+      "save_boundary": [0.296, 0.00475],
+      "segment_setup": [0.00244, 5.83e-05],
+      "segmentation": [0.00415, 5.98e-05],
+      "singularities": [0.262, 0.00368],
+      "solution_assembly": [0.632, 0.0185],
+      "spurious_log_check": [0.000307, 7.34e-06],
+      "sqrt_cut_check": [0.0014, 3.35e-05],
+      "start_point_search": [0.659, 0.00917],
+      "transport_finish": [0.341, 0.00472],
+      "truncation_order_search": [0.671, 0.024]
+     },
+     "groups": {
+      "start point and boundary file": [0.759, 0.0106],
+      "singularities and segments of the contour": [0.654, 0.00925],
+      "expansion of the DE on each segment": [6.75, 0.168],
+      "integration order by order in eps": [24.2, 0.64],
+      "matching at the segment boundaries": [4.4, 0.0948],
+      "error estimate and consistency checks": [2.83, 0.063],
+      "writing the boundary values": [0.296, 0.00475],
+      "masters, projection, output": [0.638, 0.00905],
+      "inputs and per-family setup": [0.0204, 0.000283]
+     },
+     "counts": {
+      "transports": [8.0, 8, 8],
+      "transports_on_grid": [0.0, 0, 0],
+      "segments": [8.0, 8, 24],
+      "segments_per_transport": [1.0, 1, 3],
+      "distance": [302.0, 40.3, 516.0],
+      "passes_per_segment": [2.0, 1, 2],
+      "truncation_iterations_per_segment": [4.0, 2, 12],
+      "truncation_order": [25.0, 15, 65],
+      "series_digits": [125.0, 115, 165],
+      "root_series_order": [200.0, 200, 200],
+      "root_series_digits": [300.0, 300, 300],
+      "dimension": [61, 48, 61],
+      "de_monomials": [13900.0, 6592, 43692],
+      "de_nonzero_entries": [537.0, 412, 662],
+      "de_precision": [114.0, 104.0, 152.0],
+      "boundary_accuracy": [150.0, 150.0, 150.0],
+      "solution_accuracy": [118.0, 109.0, 119.0],
+      "bc_working_precision": [200, 200, 200],
+      "singularity_working_precision": [320.0, 320, 320],
+      "n_letters": [29.5, 22, 37],
+      "n_singular_points": [3.0, 0, 20],
+      "solve_calls": [56.0, 40, 144],
+      "eps_integrations": [56.0, 40, 144],
+      "restarts": [6.0, 2, 12]
+     },
+     "share_of_table": 0.00223
+    },
+    "tev": {
+     "n_evaluations": 6,
+     "own_wall_s": {
+      "n": 6,
+      "median": 25.0,
+      "min": 17.6,
+      "max": 54.6
+     },
+     "own_cpu_s": {
+      "n": 6,
+      "median": 24.6,
+      "min": 17.3,
+      "max": 53.9
+     },
+     "probe_s": {
+      "n": 6,
+      "median": 0.15,
+      "min": 0.118,
+      "max": 0.318
+     },
+     "stages": {
+      "bc_apply": [0.337, 0.0123],
+      "bc_equations": [0.126, 0.00575],
+      "bc_solve": [3.52, 0.0995],
+      "boundary_prepare": [0.0063, 0.000191],
+      "consistency_checks": [0.0022, 6.9e-05],
+      "contour_checks": [0.358, 0.0112],
+      "contour_setup": [0.0241, 0.000759],
+      "de_checks": [0.158, 0.00637],
+      "de_on_contour": [0.541, 0.0198],
+      "delete_temp_files": [0.00147, 4.22e-05],
+      "dlog_series": [4.01, 0.135],
+      "dlog_setup": [0.0775, 0.00364],
+      "eps_integration": [11.0, 0.522],
+      "error_estimate": [1.67, 0.0615],
+      "family_loop": [0.00108, 3.45e-05],
+      "load_de_matrices": [0.000763, 2.42e-05],
+      "load_ff_expressions": [0.00169, 5.52e-05],
+      "load_grid_index": [0.000396, 1.21e-05],
+      "output": [0.0293, 0.000904],
+      "parse_inputs": [0.0174, 0.000553],
+      "projection": [0.586, 0.0182],
+      "read_boundary": [0.0976, 0.00306],
+      "read_masters": [0.0242, 0.000757],
+      "root_branch_series": [0.132, 0.00495],
+      "save_boundary": [0.255, 0.00874],
+      "segment_setup": [0.0025, 9.18e-05],
+      "segmentation": [0.00235, 9.63e-05],
+      "singularities": [0.265, 0.00824],
+      "solution_assembly": [0.374, 0.016],
+      "spurious_log_check": [0.000311, 1.14e-05],
+      "sqrt_cut_check": [0.00149, 5.32e-05],
+      "start_point_search": [0.642, 0.0204],
+      "transport_finish": [0.276, 0.0093],
+      "truncation_order_search": [0.408, 0.0302]
+     },
+     "groups": {
+      "start point and boundary file": [0.739, 0.0235],
+      "singularities and segments of the contour": [0.649, 0.0203],
+      "expansion of the DE on each segment": [5.29, 0.2],
+      "integration order by order in eps": [11.4, 0.538],
+      "matching at the segment boundaries": [4.14, 0.118],
+      "error estimate and consistency checks": [1.9, 0.0709],
+      "writing the boundary values": [0.255, 0.00874],
+      "masters, projection, output": [0.644, 0.0199],
+      "inputs and per-family setup": [0.0197, 0.000624]
+     },
+     "counts": {
+      "transports": [8.0, 8, 8],
+      "transports_on_grid": [0.0, 0, 0],
+      "segments": [8.0, 8, 13],
+      "segments_per_transport": [1.0, 1, 4],
+      "distance": [14.0, 7.23, 102.0],
+      "passes_per_segment": [1, 1, 2],
+      "truncation_iterations_per_segment": [3, 2, 12],
+      "truncation_order": [20, 15, 65],
+      "series_digits": [120, 115, 165],
+      "root_series_order": [200, 200, 200],
+      "root_series_digits": [300, 300, 300],
+      "dimension": [61, 48, 61],
+      "de_monomials": [13902, 6592, 43692],
+      "de_nonzero_entries": [662, 412, 662],
+      "de_precision": [110.0, 103.0, 149.0],
+      "boundary_accuracy": [150.0, 150.0, 150.0],
+      "solution_accuracy": [116.0, 110.0, 119.0],
+      "bc_working_precision": [200, 200, 200],
+      "singularity_working_precision": [320.0, 320, 320],
+      "n_letters": [29.5, 22, 37],
+      "n_singular_points": [2.0, 0, 21],
+      "solve_calls": [54.0, 32, 64],
+      "eps_integrations": [54.0, 32, 64],
+      "restarts": [2.0, 0, 6]
+     },
+     "share_of_table": 0.00847
+    },
+    "threshold": {
+     "n_evaluations": 6,
+     "own_wall_s": {
+      "n": 6,
+      "median": 17.0,
+      "min": 14.6,
+      "max": 21.5
+     },
+     "own_cpu_s": {
+      "n": 6,
+      "median": 16.7,
+      "min": 14.4,
+      "max": 21.1
+     },
+     "probe_s": {
+      "n": 6,
+      "median": 0.112,
+      "min": 0.104,
+      "max": 0.119
+     },
+     "stages": {
+      "bc_apply": [0.215, 0.0123],
+      "bc_equations": [0.0767, 0.00439],
+      "bc_solve": [2.08, 0.117],
+      "boundary_prepare": [0.00483, 0.00027],
+      "consistency_checks": [0.00172, 9.67e-05],
+      "contour_checks": [0.363, 0.0205],
+      "contour_setup": [0.0245, 0.00138],
+      "de_checks": [0.107, 0.00604],
+      "de_on_contour": [0.53, 0.0299],
+      "delete_temp_files": [0.00146, 8.35e-05],
+      "dlog_series": [2.17, 0.128],
+      "dlog_setup": [0.0768, 0.00432],
+      "eps_integration": [7.57, 0.449],
+      "error_estimate": [1.02, 0.0594],
+      "family_loop": [0.000986, 5.64e-05],
+      "load_de_matrices": [0.000699, 3.91e-05],
+      "load_ff_expressions": [0.00172, 0.000129],
+      "load_grid_index": [0.000396, 2.2e-05],
+      "output": [0.0285, 0.00184],
+      "parse_inputs": [0.0175, 0.00098],
+      "projection": [0.574, 0.0325],
+      "read_boundary": [0.0982, 0.00571],
+      "read_masters": [0.0231, 0.00131],
+      "root_branch_series": [0.128, 0.00727],
+      "save_boundary": [0.238, 0.014],
+      "segment_setup": [0.00249, 0.000141],
+      "segmentation": [0.00236, 0.000133],
+      "singularities": [0.267, 0.015],
+      "solution_assembly": [0.213, 0.0122],
+      "spurious_log_check": [0.000299, 1.7e-05],
+      "sqrt_cut_check": [0.00139, 7.94e-05],
+      "start_point_search": [0.629, 0.0359],
+      "transport_finish": [0.245, 0.0137],
+      "truncation_order_search": [0.359, 0.0254]
+     },
+     "groups": {
+      "start point and boundary file": [0.732, 0.0416],
+      "singularities and segments of the contour": [0.656, 0.0371],
+      "expansion of the DE on each segment": [3.37, 0.202],
+      "integration order by order in eps": [7.78, 0.461],
+      "matching at the segment boundaries": [2.36, 0.134],
+      "error estimate and consistency checks": [1.27, 0.0733],
+      "writing the boundary values": [0.238, 0.014],
+      "masters, projection, output": [0.631, 0.0359],
+      "inputs and per-family setup": [0.0196, 0.0011]
+     },
+     "counts": {
+      "transports": [8.0, 8, 8],
+      "transports_on_grid": [0.0, 0, 0],
+      "segments": [8.0, 8, 8],
+      "segments_per_transport": [1.0, 1, 1],
+      "distance": [0.00133, 0.000588, 0.00302],
+      "passes_per_segment": [1.0, 1, 1],
+      "truncation_iterations_per_segment": [3.0, 2, 4],
+      "truncation_order": [20.0, 15, 25],
+      "series_digits": [120.0, 115, 125],
+      "root_series_order": [200.0, 200, 200],
+      "root_series_digits": [300.0, 300, 300],
+      "dimension": [54.5, 48, 61],
+      "de_monomials": [10700.0, 6592, 17212],
+      "de_nonzero_entries": [537.0, 412, 662],
+      "de_precision": [114.0, 107.0, 120.0],
+      "boundary_accuracy": [150.0, 150.0, 150.0],
+      "solution_accuracy": [117.0, 110.0, 120.0],
+      "bc_working_precision": [200.0, 200, 200],
+      "singularity_working_precision": [320.0, 320, 320],
+      "n_letters": [29.5, 22, 37],
+      "n_singular_points": [0.0, 0, 2],
+      "solve_calls": [32.0, 32, 32],
+      "eps_integrations": [32.0, 32, 32],
+      "restarts": [0.0, 0, 0]
+     },
+     "share_of_table": 0.0947
+    },
+    "threshold_deep": {
+     "n_evaluations": 6,
+     "own_wall_s": {
+      "n": 6,
+      "median": 101.0,
+      "min": 23.2,
+      "max": 152.0
+     },
+     "own_cpu_s": {
+      "n": 6,
+      "median": 100.0,
+      "min": 22.8,
+      "max": 149.0
+     },
+     "probe_s": {
+      "n": 6,
+      "median": 0.444,
+      "min": 0.147,
+      "max": 0.887
+     },
+     "stages": {
+      "bc_apply": [1.01, 0.00982],
+      "bc_equations": [1.31, 0.0101],
+      "bc_solve": [5.49, 0.0539],
+      "boundary_prepare": [0.00919, 9.27e-05],
+      "consistency_checks": [0.104, 0.000957],
+      "contour_checks": [0.366, 0.00391],
+      "contour_setup": [0.0242, 0.000259],
+      "de_checks": [0.599, 0.00619],
+      "de_on_contour": [1.38, 0.0139],
+      "delete_temp_files": [0.00144, 1.61e-05],
+      "dlog_series": [12.1, 0.119],
+      "dlog_setup": [0.192, 0.00285],
+      "eps_integration": [59.8, 0.595],
+      "error_estimate": [8.83, 0.0781],
+      "family_loop": [0.00105, 1.13e-05],
+      "load_de_matrices": [0.000665, 7.18e-06],
+      "load_ff_expressions": [0.0038, 3.61e-05],
+      "load_grid_index": [0.000356, 3.88e-06],
+      "output": [0.0289, 0.000307],
+      "parse_inputs": [0.0163, 0.000175],
+      "projection": [0.576, 0.00622],
+      "read_boundary": [0.107, 0.00117],
+      "read_masters": [0.0236, 0.000254],
+      "root_branch_series": [0.359, 0.0034],
+      "save_boundary": [0.73, 0.00962],
+      "segment_setup": [0.00664, 6.54e-05],
+      "segmentation": [0.00385, 3.77e-05],
+      "singularities": [0.261, 0.0028],
+      "solution_assembly": [2.06, 0.0197],
+      "spurious_log_check": [0.000974, 9.67e-06],
+      "sqrt_cut_check": [0.0037, 3.67e-05],
+      "start_point_search": [0.618, 0.00664],
+      "transport_finish": [0.491, 0.0051],
+      "truncation_order_search": [5.07, 0.0507]
+     },
+     "groups": {
+      "start point and boundary file": [0.732, 0.00781],
+      "singularities and segments of the contour": [0.656, 0.007],
+      "expansion of the DE on each segment": [19.7, 0.196],
+      "integration order by order in eps": [61.8, 0.614],
+      "matching at the segment boundaries": [7.82, 0.074],
+      "error estimate and consistency checks": [9.43, 0.0842],
+      "writing the boundary values": [0.73, 0.00962],
+      "masters, projection, output": [0.631, 0.00684],
+      "inputs and per-family setup": [0.0184, 0.000198]
+     },
+     "counts": {
+      "transports": [8.0, 8, 8],
+      "transports_on_grid": [0.0, 0, 0],
+      "segments": [20.5, 8, 29],
+      "segments_per_transport": [2.5, 1, 5],
+      "distance": [0.000259, 0.000114, 0.000708],
+      "passes_per_segment": [1, 1, 2],
+      "truncation_iterations_per_segment": [6, 2, 16],
+      "truncation_order": [35, 15, 85],
+      "series_digits": [135, 115, 185],
+      "root_series_order": [200, 200, 200],
+      "root_series_digits": [300, 300, 300],
+      "dimension": [61, 48, 61],
+      "de_monomials": [20522, 6592, 56932],
+      "de_nonzero_entries": [662, 412, 662],
+      "de_precision": [128.0, 105.0, 178.0],
+      "boundary_accuracy": [150.0, 150.0, 150.0],
+      "solution_accuracy": [118.0, 107.0, 119.0],
+      "bc_working_precision": [200, 200, 200],
+      "singularity_working_precision": [320.0, 320, 320],
+      "n_letters": [29.5, 22, 37],
+      "n_singular_points": [3.0, 0, 11],
+      "solve_calls": [86.0, 32, 116],
+      "eps_integrations": [86.0, 32, 116],
+      "restarts": [0.0, 0, 1]
+     },
+     "share_of_table": 0.0141
+    }
+   },
+   "all": {
+    "n_evaluations": 36,
+    "own_wall_s": {
+     "n": 36,
+     "median": 27.9,
+     "min": 11.6,
+     "max": 152.0
+    },
+    "own_cpu_s": {
+     "n": 36,
+     "median": 27.3,
+     "min": 11.4,
+     "max": 149.0
+    },
+    "probe_s": {
+     "n": 36,
+     "median": 0.153,
+     "min": 0.0782,
+     "max": 0.887
+    },
+    "stages": {
+     "bc_apply": [0.337, 0.0108],
+     "bc_equations": [0.126, 0.00958],
+     "bc_solve": [3.16, 0.0735],
+     "boundary_prepare": [0.00609, 0.000127],
+     "consistency_checks": [0.00186, 0.000718],
+     "contour_checks": [0.362, 0.00615],
+     "contour_setup": [0.0243, 0.000416],
+     "de_checks": [0.168, 0.00609],
+     "de_on_contour": [0.543, 0.0156],
+     "delete_temp_files": [0.00147, 2.38e-05],
+     "dlog_series": [4.03, 0.121],
+     "dlog_setup": [0.0776, 0.00356],
+     "eps_integration": [14.8, 0.569],
+     "error_estimate": [1.71, 0.077],
+     "family_loop": [0.00108, 1.86e-05],
+     "load_de_matrices": [0.000691, 1.22e-05],
+     "load_ff_expressions": [0.00223, 6.33e-05],
+     "load_grid_index": [0.000385, 6.49e-06],
+     "output": [0.029, 0.0005],
+     "parse_inputs": [0.0175, 0.000294],
+     "projection": [0.582, 0.0099],
+     "read_boundary": [0.0995, 0.00172],
+     "read_masters": [0.0241, 0.000409],
+     "root_branch_series": [0.136, 0.00368],
+     "save_boundary": [0.29, 0.00833],
+     "segment_setup": [0.00252, 7.31e-05],
+     "segmentation": [0.00253, 5.1e-05],
+     "singularities": [0.263, 0.00444],
+     "solution_assembly": [0.386, 0.02],
+     "spurious_log_check": [0.000312, 6.57e-05],
+     "sqrt_cut_check": [0.00146, 0.00512],
+     "start_point_search": [0.637, 0.0107],
+     "transport_finish": [0.276, 0.00553],
+     "truncation_order_search": [0.655, 0.0364]
+    },
+    "groups": {
+     "start point and boundary file": [0.738, 0.0124],
+     "singularities and segments of the contour": [0.652, 0.0111],
+     "expansion of the DE on each segment": [5.42, 0.186],
+     "integration order by order in eps": [15.2, 0.589],
+     "matching at the segment boundaries": [3.76, 0.094],
+     "error estimate and consistency checks": [2.03, 0.0884],
+     "writing the boundary values": [0.29, 0.00833],
+     "masters, projection, output": [0.639, 0.0109],
+     "inputs and per-family setup": [0.0195, 0.000331]
+    },
+    "counts": {
+     "transports": [8.0, 8, 8],
+     "transports_on_grid": [0.0, 0, 0],
+     "segments": [8.0, 8, 29],
+     "segments_per_transport": [1.0, 1, 5],
+     "distance": [0.0152, 0.000114, 516.0],
+     "passes_per_segment": [1.0, 1, 3],
+     "truncation_iterations_per_segment": [4.0, 1, 16],
+     "truncation_order": [25.0, 10, 85],
+     "series_digits": [125.0, 110, 185],
+     "root_series_order": [200.0, 200, 200],
+     "root_series_digits": [300.0, 300, 300],
+     "dimension": [61, 48, 61],
+     "de_monomials": [14300.0, 4532, 56932],
+     "de_nonzero_entries": [662.0, 412, 662],
+     "de_precision": [115.0, 101.0, 178.0],
+     "boundary_accuracy": [150.0, 150.0, 150.0],
+     "solution_accuracy": [118.0, 106.0, 120.0],
+     "bc_working_precision": [200, 200, 200],
+     "singularity_working_precision": [320.0, 320, 320],
+     "n_letters": [29.5, 22, 37],
+     "n_singular_points": [1.0, 0, 21],
+     "solve_calls": [48.0, 32, 144],
+     "eps_integrations": [48.0, 32, 144],
+     "restarts": [1.0, 0, 12]
+    }
+   },
+   "table_weighted": {
+    "mean_wall_s": 17.0,
+    "stage_shares": {
+     "eps_integration": 0.409,
+     "dlog_series": 0.14,
+     "bc_solve": 0.129,
+     "error_estimate": 0.0627,
+     "start_point_search": 0.0352,
+     "projection": 0.0341,
+     "de_on_contour": 0.0317,
+     "truncation_order_search": 0.0226,
+     "contour_checks": 0.0208,
+     "save_boundary": 0.0166,
+     "singularities": 0.0151,
+     "sqrt_cut_check": 0.0129,
+     "solution_assembly": 0.0128,
+     "bc_apply": 0.011,
+     "transport_finish": 0.0109,
+     "root_branch_series": 0.00752,
+     "read_boundary": 0.00587,
+     "de_checks": 0.00581,
+     "bc_equations": 0.0054,
+     "dlog_setup": 0.00463,
+     "output": 0.00172,
+     "contour_setup": 0.00143,
+     "read_masters": 0.00135,
+     "parse_inputs": 0.000993,
+     "consistency_checks": 0.000342,
+     "boundary_prepare": 0.000269,
+     "load_ff_expressions": 0.000166,
+     "segment_setup": 0.000147,
+     "segmentation": 0.000128,
+     "spurious_log_check": 9.2e-05,
+     "delete_temp_files": 8.44e-05,
+     "family_loop": 5.8e-05,
+     "load_de_matrices": 3.93e-05,
+     "load_grid_index": 2.17e-05
+    },
+    "group_shares": {
+     "integration order by order in eps": 0.422,
+     "expansion of the DE on each segment": 0.212,
+     "matching at the segment boundaries": 0.146,
+     "error estimate and consistency checks": 0.0869,
+     "start point and boundary file": 0.041,
+     "singularities and segments of the contour": 0.0375,
+     "masters, projection, output": 0.0374,
+     "writing the boundary values": 0.0166,
+     "inputs and per-family setup": 0.00111
+    }
+   },
+   "transports": {
+    "n": 288,
+    "wall_s_per_segment": {
+     "n": 288,
+     "median": 2.79,
+     "min": 0.792,
+     "max": 9.02
+    },
+    "by_family": {
+     "NP_EW1": {
+      "wall_s": {
+       "n": 144,
+       "median": 4.37,
+       "min": 1.49,
+       "max": 31.7
+      },
+      "segments": {
+       "n": 144,
+       "median": 1.0,
+       "min": 1,
+       "max": 5
+      },
+      "dimension": {
+       "n": 144,
+       "median": 61.0,
+       "min": 61,
+       "max": 61
+      },
+      "n_letters": {
+       "n": 144,
+       "median": 37.0,
+       "min": 37,
+       "max": 37
+      },
+      "share_of_transport_time": 0.684
+     },
+     "Planar_EW1": {
+      "wall_s": {
+       "n": 144,
+       "median": 1.86,
+       "min": 0.792,
+       "max": 17.4
+      },
+      "segments": {
+       "n": 144,
+       "median": 1.0,
+       "min": 1,
+       "max": 5
+      },
+      "dimension": {
+       "n": 144,
+       "median": 48.0,
+       "min": 48,
+       "max": 48
+      },
+      "n_letters": {
+       "n": 144,
+       "median": 22.0,
+       "min": 22,
+       "max": 22
+      },
+      "share_of_transport_time": 0.316
+     }
+    },
+    "by_crossing": {
+     "1": {
+      "wall_s": {
+       "n": 72,
+       "median": 2.85,
+       "min": 0.807,
+       "max": 28.3
+      },
+      "segments": {
+       "n": 72,
+       "median": 1.0,
+       "min": 1,
+       "max": 4
+      }
+     },
+     "2": {
+      "wall_s": {
+       "n": 72,
+       "median": 2.72,
+       "min": 0.811,
+       "max": 27.9
+      },
+      "segments": {
+       "n": 72,
+       "median": 1.0,
+       "min": 1,
+       "max": 4
+      }
+     },
+     "3": {
+      "wall_s": {
+       "n": 72,
+       "median": 3.67,
+       "min": 1.02,
+       "max": 31.7
+      },
+      "segments": {
+       "n": 72,
+       "median": 1.0,
+       "min": 1,
+       "max": 5
+      }
+     },
+     "4": {
+      "wall_s": {
+       "n": 72,
+       "median": 3.77,
+       "min": 0.792,
+       "max": 31.7
+      },
+      "segments": {
+       "n": 72,
+       "median": 1.0,
+       "min": 1,
+       "max": 5
+      }
+     }
+    }
+   }
+  },
+  "top": {
+   "by_stratum": {
+    "bulk": {
+     "n_evaluations": 3,
+     "own_wall_s": {
+      "n": 3,
+      "median": 52.3,
+      "min": 29.0,
+      "max": 52.6
+     },
+     "own_cpu_s": {
+      "n": 3,
+      "median": 51.3,
+      "min": 28.6,
+      "max": 51.9
+     },
+     "probe_s": {
+      "n": 3,
+      "median": 0.077,
+      "min": 0.0469,
+      "max": 0.0802
+     },
+     "stages": {
+      "bc_apply": [0.148, 0.00298],
+      "bc_solve": [0.569, 0.012],
+      "boundary_prepare": [0.00392, 7.83e-05],
+      "contour_checks": [0.0656, 0.00146],
+      "contour_setup": [0.00203, 4.62e-05],
+      "de_on_contour": [0.0465, 0.000923],
+      "de_series_assembly": [0.402, 0.00764],
+      "dlog_setup": [0.122, 0.0027],
+      "eps_integration": [4.78, 0.0961],
+      "error_estimate": [0.661, 0.014],
+      "family_loop": [0.000504, 1.13e-05],
+      "grid_index_read": [0.0961, 0.00219],
+      "load_de_matrices": [0.000977, 1.99e-05],
+      "load_ff_expressions": [6.1e-05, 1.38e-06],
+      "output": [0.000413, 1.33e-05],
+      "parse_inputs": [0.0191, 0.000459],
+      "projection": [0.0279, 0.000611],
+      "read_boundary": [0.0104, 0.000514],
+      "read_masters": [0.00289, 7.2e-05],
+      "root_branch_series": [0.62, 0.0122],
+      "save_boundary": [0.123, 0.00458],
+      "segment_setup": [0.00578, 0.000117],
+      "segmentation": [0.00454, 9.99e-05],
+      "singularities": [0.58, 0.0129],
+      "solution_assembly": [0.401, 0.00839],
+      "spurious_log_check": [0.000717, 1.5e-05],
+      "sqrt_cut_check": [0.383, 0.00596],
+      "start_point": [0.000341, 7.24e-06],
+      "transport_finish": [0.0372, 0.000779],
+      "truncation_order_search": [42.9, 0.813]
+     },
+     "groups": {
+      "start point and boundary file": [0.114, 0.00271],
+      "singularities and segments of the contour": [0.652, 0.0145],
+      "expansion of the DE on each segment": [44.1, 0.837],
+      "integration order by order in eps": [5.18, 0.104],
+      "matching at the segment boundaries": [0.721, 0.0151],
+      "error estimate and consistency checks": [1.1, 0.0208],
+      "writing the boundary values": [0.123, 0.00458],
+      "masters, projection, output": [0.0323, 0.000697],
+      "inputs and per-family setup": [0.0207, 0.00049]
+     },
+     "counts": {
+      "transports": [4, 4, 4],
+      "transports_on_grid": [0, 0, 0],
+      "segments": [23, 14, 24],
+      "segments_per_transport": [5.5, 1, 8],
+      "distance": [5.39, 0.0301, 6.59],
+      "passes_per_segment": [1, 1, 1],
+      "truncation_iterations_per_segment": [7, 2, 8],
+      "truncation_order": [71, 21, 81],
+      "series_digits": [271, 221, 281],
+      "root_series_order": [220, 220, 220],
+      "root_series_digits": [420, 420, 420],
+      "dimension": [9, 9, 9],
+      "de_monomials": [1063, 264, 1421],
+      "de_nonzero_entries": [20, 12, 20],
+      "de_precision": [271.0, 221.0, 281.0],
+      "boundary_precision": [271.0, 221.0, 281.0],
+      "solution_accuracy": [270.0, 221.0, 281.0],
+      "solution_precision": [271.0, 221.0, 281.0],
+      "singularity_working_precision": [520.0, 520, 520],
+      "n_letters": [23.0, 23, 23],
+      "n_singular_points": [27.5, 0, 32],
+      "grid_points": [318.0, 317, 320],
+      "grid_points_same_region": [111.0, 74, 149],
+      "series_products": [2959408, 2045961, 3061302],
+      "series_products_per_segment": [111520, 8998, 283195],
+      "solution_monomials": [246.0, 22, 1348],
+      "solve_calls": [92, 56, 96],
+      "eps_integrations": [92, 56, 96],
+      "restarts": [0, 0, 0]
+     },
+     "share_of_table": 0.874
+    },
+    "collinear": {
+     "n_evaluations": 3,
+     "own_wall_s": {
+      "n": 3,
+      "median": 66.4,
+      "min": 59.0,
+      "max": 75.7
+     },
+     "own_cpu_s": {
+      "n": 3,
+      "median": 65.7,
+      "min": 58.3,
+      "max": 71.8
+     },
+     "probe_s": {
+      "n": 3,
+      "median": 0.0905,
+      "min": 0.0846,
+      "max": 0.104
+     },
+     "stages": {
+      "bc_apply": [0.16, 0.00248],
+      "bc_solve": [0.624, 0.00932],
+      "boundary_prepare": [0.00441, 6.97e-05],
+      "contour_checks": [0.0655, 0.000977],
+      "contour_setup": [0.00211, 3e-05],
+      "de_on_contour": [0.0655, 0.00101],
+      "de_series_assembly": [0.49, 0.00741],
+      "dlog_setup": [0.142, 0.00219],
+      "eps_integration": [5.5, 0.0822],
+      "error_estimate": [0.727, 0.011],
+      "family_loop": [0.000465, 7.92e-06],
+      "grid_index_read": [0.0982, 0.00148],
+      "load_de_matrices": [0.000942, 1.55e-05],
+      "load_ff_expressions": [6.3e-05, 9.35e-07],
+      "output": [0.00248, 4.08e-05],
+      "parse_inputs": [0.0248, 0.000351],
+      "projection": [0.0273, 0.000411],
+      "read_boundary": [0.0107, 0.000159],
+      "read_masters": [0.0048, 6.75e-05],
+      "root_branch_series": [0.736, 0.0114],
+      "save_boundary": [0.102, 0.0165],
+      "segment_setup": [0.00689, 0.000107],
+      "segmentation": [0.00443, 6.56e-05],
+      "singularities": [0.591, 0.00869],
+      "solution_assembly": [0.441, 0.00666],
+      "spurious_log_check": [0.00764, 0.000138],
+      "sqrt_cut_check": [0.666, 0.0102],
+      "start_point": [0.000288, 4.28e-06],
+      "transport_finish": [0.0461, 0.000687],
+      "truncation_order_search": [55.9, 0.826]
+     },
+     "groups": {
+      "start point and boundary file": [0.109, 0.00164],
+      "singularities and segments of the contour": [0.664, 0.00976],
+      "expansion of the DE on each segment": [57.3, 0.848],
+      "integration order by order in eps": [5.94, 0.0888],
+      "matching at the segment boundaries": [0.788, 0.0119],
+      "error estimate and consistency checks": [1.49, 0.0221],
+      "writing the boundary values": [0.102, 0.0165],
+      "masters, projection, output": [0.0366, 0.00052],
+      "inputs and per-family setup": [0.0262, 0.000375]
+     },
+     "counts": {
+      "transports": [4, 4, 4],
+      "transports_on_grid": [0, 0, 0],
+      "segments": [28, 26, 32],
+      "segments_per_transport": [7.5, 4, 12],
+      "distance": [5.36, 0.0904, 6.73],
+      "passes_per_segment": [1.0, 1, 1],
+      "truncation_iterations_per_segment": [8.0, 1, 8],
+      "truncation_order": [81.0, 11, 81],
+      "series_digits": [281.0, 211, 281],
+      "root_series_order": [220.0, 220, 220],
+      "root_series_digits": [420.0, 420, 420],
+      "dimension": [9.0, 9, 9],
+      "de_monomials": [972.0, 234, 1418],
+      "de_nonzero_entries": [20.0, 12, 20],
+      "de_precision": [281.0, 211.0, 281.0],
+      "boundary_precision": [281.0, 211.0, 281.0],
+      "solution_accuracy": [280.0, 211.0, 281.0],
+      "solution_precision": [281.0, 211.0, 281.0],
+      "singularity_working_precision": [520.0, 520, 520],
+      "n_letters": [23.0, 23, 23],
+      "n_singular_points": [24.5, 14, 32],
+      "grid_points": [318.0, 317, 320],
+      "grid_points_same_region": [111.0, 74, 149],
+      "series_products": [3432466, 3081538, 3617779],
+      "series_products_per_segment": [103000.0, 6506, 283114],
+      "solution_monomials": [245.0, 22, 1347],
+      "solve_calls": [112, 104, 128],
+      "eps_integrations": [112, 104, 128],
+      "restarts": [0, 0, 0]
+     },
+     "share_of_table": 0.00637
+    },
+    "multi_tev": {
+     "n_evaluations": 3,
+     "own_wall_s": {
+      "n": 3,
+      "median": 14.3,
+      "min": 9.97,
+      "max": 19.7
+     },
+     "own_cpu_s": {
+      "n": 3,
+      "median": 14.2,
+      "min": 9.84,
+      "max": 19.5
+     },
+     "probe_s": {
+      "n": 3,
+      "median": 0.0305,
+      "min": 0.0213,
+      "max": 0.0438
+     },
+     "stages": {
+      "bc_apply": [0.0393, 0.0027],
+      "bc_solve": [0.11, 0.00734],
+      "boundary_prepare": [0.00143, 0.000102],
+      "contour_checks": [0.0655, 0.00443],
+      "contour_setup": [0.00216, 0.000144],
+      "de_on_contour": [0.0152, 0.00121],
+      "de_series_assembly": [0.114, 0.00831],
+      "dlog_setup": [0.246, 0.0158],
+      "eps_integration": [1.43, 0.102],
+      "error_estimate": [0.137, 0.00947],
+      "family_loop": [0.000396, 2.83e-05],
+      "grid_index_read": [0.0979, 0.00656],
+      "load_de_matrices": [0.000831, 5.76e-05],
+      "load_ff_expressions": [4.9e-05, 3.43e-06],
+      "output": [0.000448, 3.99e-05],
+      "parse_inputs": [0.022, 0.00145],
+      "projection": [0.0263, 0.00183],
+      "read_boundary": [0.01, 0.000721],
+      "read_masters": [0.00297, 0.000215],
+      "root_branch_series": [0.273, 0.0189],
+      "save_boundary": [0.0464, 0.00313],
+      "segment_setup": [0.00237, 0.00017],
+      "segmentation": [0.00449, 0.000305],
+      "singularities": [0.594, 0.0398],
+      "solution_assembly": [0.0865, 0.00582],
+      "spurious_log_check": [0.00366, 0.000281],
+      "sqrt_cut_check": [0.00353, 0.000243],
+      "start_point": [0.000293, 2.03e-05],
+      "transport_finish": [0.0221, 0.00161],
+      "truncation_order_search": [10.9, 0.767]
+     },
+     "groups": {
+      "start point and boundary file": [0.108, 0.0073],
+      "singularities and segments of the contour": [0.667, 0.0447],
+      "expansion of the DE on each segment": [11.6, 0.811],
+      "integration order by order in eps": [1.51, 0.108],
+      "matching at the segment boundaries": [0.151, 0.0101],
+      "error estimate and consistency checks": [0.164, 0.0116],
+      "writing the boundary values": [0.0464, 0.00313],
+      "masters, projection, output": [0.0312, 0.00209],
+      "inputs and per-family setup": [0.0231, 0.00154]
+     },
+     "counts": {
+      "transports": [4, 4, 4],
+      "transports_on_grid": [0, 0, 0],
+      "segments": [10, 6, 14],
+      "segments_per_transport": [3.0, 1, 4],
+      "distance": [134.0, 34.8, 363.0],
+      "passes_per_segment": [1.0, 1, 1],
+      "truncation_iterations_per_segment": [4.0, 2, 8],
+      "truncation_order": [41.0, 21, 81],
+      "series_digits": [241.0, 221, 281],
+      "root_series_order": [220.0, 220, 220],
+      "root_series_digits": [420.0, 420, 420],
+      "dimension": [9.0, 9, 9],
+      "de_monomials": [801.0, 438, 1442],
+      "de_nonzero_entries": [20.0, 12, 20],
+      "de_precision": [241.0, 221.0, 281.0],
+      "boundary_precision": [241.0, 221.0, 281.0],
+      "solution_accuracy": [239.0, 219.0, 279.0],
+      "solution_precision": [241.0, 221.0, 281.0],
+      "singularity_working_precision": [520.0, 520, 520],
+      "n_letters": [23.0, 23, 23],
+      "n_singular_points": [17.0, 0, 32],
+      "grid_points": [318.0, 317, 320],
+      "grid_points_same_region": [111.0, 74, 149],
+      "series_products": [1069628, 745546, 1372723],
+      "series_products_per_segment": [74000.0, 22330, 247621],
+      "solution_monomials": [256.0, 42, 608],
+      "solve_calls": [40, 24, 56],
+      "eps_integrations": [40, 24, 56],
+      "restarts": [0, 0, 0]
+     },
+     "share_of_table": 0.00223
+    },
+    "tev": {
+     "n_evaluations": 3,
+     "own_wall_s": {
+      "n": 3,
+      "median": 3.84,
+      "min": 3.71,
+      "max": 4.7
+     },
+     "own_cpu_s": {
+      "n": 3,
+      "median": 3.76,
+      "min": 3.66,
+      "max": 4.64
+     },
+     "probe_s": {
+      "n": 3,
+      "median": 0.0126,
+      "min": 0.0124,
+      "max": 0.0143
+     },
+     "stages": {
+      "bc_apply": [0.0122, 0.00303],
+      "bc_solve": [0.0162, 0.00401],
+      "boundary_prepare": [0.00057, 0.000142],
+      "contour_checks": [0.0633, 0.0158],
+      "contour_setup": [0.00196, 0.00046],
+      "de_on_contour": [0.0112, 0.00239],
+      "de_series_assembly": [0.026, 0.00663],
+      "dlog_setup": [0.25, 0.0655],
+      "eps_integration": [0.356, 0.088],
+      "error_estimate": [0.0403, 0.00931],
+      "family_loop": [0.00036, 9.48e-05],
+      "grid_index_read": [0.0926, 0.0228],
+      "load_de_matrices": [0.000622, 0.000166],
+      "load_ff_expressions": [4.8e-05, 1.84e-05],
+      "output": [0.000603, 0.000198],
+      "parse_inputs": [0.0204, 0.00494],
+      "projection": [0.0285, 0.00696],
+      "read_boundary": [0.0104, 0.00288],
+      "read_masters": [0.00335, 0.000753],
+      "root_branch_series": [0.0881, 0.0215],
+      "save_boundary": [0.0312, 0.00852],
+      "segment_setup": [0.000838, 0.00021],
+      "segmentation": [0.0036, 0.000907],
+      "singularities": [0.691, 0.17],
+      "solution_assembly": [0.0163, 0.00375],
+      "spurious_log_check": [0.00012, 2.95e-05],
+      "sqrt_cut_check": [0.00103, 0.000244],
+      "start_point": [0.000284, 7.15e-05],
+      "transport_finish": [0.0133, 0.00318],
+      "truncation_order_search": [2.12, 0.558]
+     },
+     "groups": {
+      "start point and boundary file": [0.107, 0.0257],
+      "singularities and segments of the contour": [0.764, 0.187],
+      "expansion of the DE on each segment": [2.43, 0.654],
+      "integration order by order in eps": [0.372, 0.0918],
+      "matching at the segment boundaries": [0.0289, 0.00718],
+      "error estimate and consistency checks": [0.0549, 0.0128],
+      "writing the boundary values": [0.0312, 0.00852],
+      "masters, projection, output": [0.0323, 0.00793],
+      "inputs and per-family setup": [0.0213, 0.00521]
+     },
+     "counts": {
+      "transports": [4, 4, 4],
+      "transports_on_grid": [0, 0, 0],
+      "segments": [4, 4, 4],
+      "segments_per_transport": [1.0, 1, 1],
+      "distance": [8.15, 2.95, 17.6],
+      "passes_per_segment": [1.0, 1, 1],
+      "truncation_iterations_per_segment": [3.5, 2, 6],
+      "truncation_order": [36.0, 21, 61],
+      "series_digits": [236.0, 221, 261],
+      "root_series_order": [220.0, 220, 220],
+      "root_series_digits": [420.0, 420, 420],
+      "dimension": [9.0, 9, 9],
+      "de_monomials": [659.0, 264, 1117],
+      "de_nonzero_entries": [20.0, 12, 20],
+      "de_precision": [236.0, 221.0, 261.0],
+      "boundary_precision": [236.0, 221.0, 261.0],
+      "solution_accuracy": [234.0, 220.0, 260.0],
+      "solution_precision": [236.0, 221.0, 261.0],
+      "singularity_working_precision": [520.0, 520, 520],
+      "n_letters": [23.0, 23, 23],
+      "n_singular_points": [2.0, 0, 15],
+      "grid_points": [318.0, 317, 320],
+      "grid_points_same_region": [111.0, 74, 149],
+      "series_products": [247902, 184175, 276466],
+      "series_products_per_segment": [53800.0, 8998, 143005],
+      "solution_monomials": [254.0, 22, 453],
+      "solve_calls": [16, 16, 16],
+      "eps_integrations": [16, 16, 16],
+      "restarts": [0, 0, 0]
+     },
+     "share_of_table": 0.00847
+    },
+    "threshold": {
+     "n_evaluations": 3,
+     "own_wall_s": {
+      "n": 3,
+      "median": 66.1,
+      "min": 60.4,
+      "max": 77.5
+     },
+     "own_cpu_s": {
+      "n": 3,
+      "median": 64.9,
+      "min": 59.6,
+      "max": 76.4
+     },
+     "probe_s": {
+      "n": 3,
+      "median": 0.11,
+      "min": 0.108,
+      "max": 0.134
+     },
+     "stages": {
+      "bc_apply": [0.181, 0.00283],
+      "bc_solve": [0.724, 0.0111],
+      "boundary_prepare": [0.00531, 8.43e-05],
+      "contour_checks": [0.0645, 0.000958],
+      "contour_setup": [0.00182, 2.66e-05],
+      "de_on_contour": [0.0661, 0.001],
+      "de_series_assembly": [0.568, 0.00901],
+      "dlog_setup": [0.223, 0.00313],
+      "eps_integration": [6.1, 0.0928],
+      "error_estimate": [0.813, 0.0124],
+      "family_loop": [0.0004, 6.02e-06],
+      "grid_index_read": [0.0996, 0.00145],
+      "load_de_matrices": [0.000607, 9.16e-06],
+      "load_ff_expressions": [5.6e-05, 7.94e-07],
+      "output": [0.000904, 1.16e-05],
+      "parse_inputs": [0.0214, 0.000315],
+      "projection": [0.0277, 0.000391],
+      "read_boundary": [0.0104, 0.000154],
+      "read_masters": [0.00413, 6.21e-05],
+      "root_branch_series": [0.954, 0.0152],
+      "save_boundary": [0.214, 0.00403],
+      "segment_setup": [0.00845, 0.000136],
+      "segmentation": [0.00556, 7.84e-05],
+      "singularities": [0.572, 0.00842],
+      "solution_assembly": [0.506, 0.00758],
+      "spurious_log_check": [0.0011, 1.71e-05],
+      "sqrt_cut_check": [0.076, 0.000827],
+      "start_point": [0.000277, 4.3e-06],
+      "transport_finish": [0.0449, 0.000704],
+      "truncation_order_search": [54.5, 0.827]
+     },
+     "groups": {
+      "start point and boundary file": [0.11, 0.0016],
+      "singularities and segments of the contour": [0.646, 0.00948],
+      "expansion of the DE on each segment": [56.3, 0.856],
+      "integration order by order in eps": [6.59, 0.1],
+      "matching at the segment boundaries": [0.91, 0.014],
+      "error estimate and consistency checks": [0.935, 0.014],
+      "writing the boundary values": [0.214, 0.00403],
+      "masters, projection, output": [0.0329, 0.000465],
+      "inputs and per-family setup": [0.0223, 0.00033]
+     },
+     "counts": {
+      "transports": [4, 4, 4],
+      "transports_on_grid": [0, 0, 0],
+      "segments": [36, 33, 42],
+      "segments_per_transport": [10.5, 1, 14],
+      "distance": [5.83, 0.00102, 6.81],
+      "passes_per_segment": [1, 1, 1],
+      "truncation_iterations_per_segment": [6, 1, 8],
+      "truncation_order": [61, 11, 81],
+      "series_digits": [261, 211, 281],
+      "root_series_order": [220, 220, 220],
+      "root_series_digits": [420, 420, 420],
+      "dimension": [9, 9, 9],
+      "de_monomials": [941, 143, 1419],
+      "de_nonzero_entries": [20, 12, 20],
+      "de_precision": [261.0, 211.0, 281.0],
+      "boundary_precision": [261.0, 211.0, 281.0],
+      "solution_accuracy": [260.0, 211.0, 281.0],
+      "solution_precision": [261.0, 211.0, 281.0],
+      "singularity_working_precision": [520.0, 520, 520],
+      "n_letters": [23.0, 23, 23],
+      "n_singular_points": [28.5, 0, 32],
+      "grid_points": [318.0, 317, 320],
+      "grid_points_same_region": [111.0, 74, 149],
+      "series_products": [4117854, 3949211, 4639169],
+      "series_products_per_segment": [103996, 2712, 283360],
+      "solution_monomials": [242.0, 12, 1347],
+      "solve_calls": [144, 132, 168],
+      "eps_integrations": [144, 132, 168],
+      "restarts": [0, 0, 0]
+     },
+     "share_of_table": 0.0947
+    },
+    "threshold_deep": {
+     "n_evaluations": 3,
+     "own_wall_s": {
+      "n": 3,
+      "median": 97.3,
+      "min": 79.0,
+      "max": 128.0
+     },
+     "own_cpu_s": {
+      "n": 3,
+      "median": 96.0,
+      "min": 78.0,
+      "max": 126.0
+     },
+     "probe_s": {
+      "n": 3,
+      "median": 0.157,
+      "min": 0.136,
+      "max": 0.204
+     },
+     "stages": {
+      "bc_apply": [0.253, 0.0025],
+      "bc_solve": [0.923, 0.00927],
+      "boundary_prepare": [0.00773, 8.16e-05],
+      "contour_checks": [0.0653, 0.000681],
+      "contour_setup": [0.00214, 2.1e-05],
+      "de_on_contour": [0.0751, 0.000914],
+      "de_series_assembly": [0.873, 0.00908],
+      "dlog_setup": [0.319, 0.0031],
+      "eps_integration": [8.03, 0.0805],
+      "error_estimate": [1.02, 0.0102],
+      "family_loop": [0.000436, 4.23e-06],
+      "grid_index_read": [0.0947, 0.000959],
+      "load_de_matrices": [0.000831, 7.11e-06],
+      "load_ff_expressions": [6e-05, 5.46e-07],
+      "output": [0.000709, 9.33e-06],
+      "parse_inputs": [0.0205, 0.000231],
+      "projection": [0.027, 0.000261],
+      "read_boundary": [0.0105, 0.000103],
+      "read_masters": [0.00347, 3.42e-05],
+      "root_branch_series": [1.45, 0.0149],
+      "save_boundary": [0.125, 0.00133],
+      "segment_setup": [0.0124, 0.00013],
+      "segmentation": [0.0065, 6.53e-05],
+      "singularities": [0.578, 0.00575],
+      "solution_assembly": [0.629, 0.00631],
+      "spurious_log_check": [0.00154, 4.9e-05],
+      "sqrt_cut_check": [0.272, 0.00272],
+      "start_point": [0.000322, 3.11e-06],
+      "transport_finish": [0.0625, 0.000682],
+      "truncation_order_search": [82.4, 0.85]
+     },
+     "groups": {
+      "start point and boundary file": [0.105, 0.00106],
+      "singularities and segments of the contour": [0.664, 0.00652],
+      "expansion of the DE on each segment": [85.1, 0.878],
+      "integration order by order in eps": [8.66, 0.0868],
+      "matching at the segment boundaries": [1.18, 0.0118],
+      "error estimate and consistency checks": [1.36, 0.0137],
+      "writing the boundary values": [0.125, 0.00133],
+      "masters, projection, output": [0.0312, 0.000305],
+      "inputs and per-family setup": [0.0218, 0.000243]
+     },
+     "counts": {
+      "transports": [4, 4, 4],
+      "transports_on_grid": [0, 0, 0],
+      "segments": [49, 43, 66],
+      "segments_per_transport": [15.0, 1, 22],
+      "distance": [5.84, 7.92e-05, 6.82],
+      "passes_per_segment": [1.0, 1, 1],
+      "truncation_iterations_per_segment": [6.0, 1, 8],
+      "truncation_order": [61.0, 11, 81],
+      "series_digits": [261.0, 211, 281],
+      "root_series_order": [220.0, 220, 220],
+      "root_series_digits": [420.0, 420, 420],
+      "dimension": [9.0, 9, 9],
+      "de_monomials": [879.0, 141, 1419],
+      "de_nonzero_entries": [20.0, 12, 20],
+      "de_precision": [261.0, 211.0, 281.0],
+      "boundary_precision": [261.0, 211.0, 281.0],
+      "solution_accuracy": [260.0, 211.0, 281.0],
+      "solution_precision": [261.0, 211.0, 281.0],
+      "singularity_working_precision": [520.0, 520, 520],
+      "n_letters": [23.0, 23, 23],
+      "n_singular_points": [28.5, 14, 32],
+      "grid_points": [318.0, 317, 320],
+      "grid_points_same_region": [111.0, 74, 149],
+      "series_products": [5410916, 4967448, 6156939],
+      "series_products_per_segment": [75800.0, 2640, 283360],
+      "solution_monomials": [239.0, 12, 1347],
+      "solve_calls": [196, 172, 264],
+      "eps_integrations": [196, 172, 264],
+      "restarts": [0, 0, 0]
+     },
+     "share_of_table": 0.0141
+    }
+   },
+   "all": {
+    "n_evaluations": 18,
+    "own_wall_s": {
+     "n": 18,
+     "median": 55.8,
+     "min": 3.71,
+     "max": 128.0
+    },
+    "own_cpu_s": {
+     "n": 18,
+     "median": 55.1,
+     "min": 3.66,
+     "max": 126.0
+    },
+    "probe_s": {
+     "n": 18,
+     "median": 0.0824,
+     "min": 0.0124,
+     "max": 0.204
+    },
+    "stages": {
+     "bc_apply": [0.156, 0.00266],
+     "bc_solve": [0.583, 0.00993],
+     "boundary_prepare": [0.00424, 8.09e-05],
+     "contour_checks": [0.0654, 0.00132],
+     "contour_setup": [0.00201, 4e-05],
+     "de_on_contour": [0.0534, 0.000991],
+     "de_series_assembly": [0.422, 0.00841],
+     "dlog_setup": [0.208, 0.00432],
+     "eps_integration": [5.05, 0.0872],
+     "error_estimate": [0.68, 0.0114],
+     "family_loop": [0.000451, 8.93e-06],
+     "grid_index_read": [0.0971, 0.00194],
+     "load_de_matrices": [0.000831, 1.6e-05],
+     "load_ff_expressions": [5.7e-05, 1.2e-06],
+     "output": [0.0007, 2.15e-05],
+     "parse_inputs": [0.0211, 0.000435],
+     "projection": [0.0275, 0.000544],
+     "read_boundary": [0.0104, 0.000256],
+     "read_masters": [0.00342, 7.22e-05],
+     "root_branch_series": [0.662, 0.0141],
+     "save_boundary": [0.0984, 0.00601],
+     "segment_setup": [0.00638, 0.000127],
+     "segmentation": [0.0046, 9.67e-05],
+     "singularities": [0.581, 0.012],
+     "solution_assembly": [0.421, 0.00693],
+     "spurious_log_check": [0.00135, 6.76e-05],
+     "sqrt_cut_check": [0.0461, 0.0043],
+     "start_point": [0.000291, 6.03e-06],
+     "transport_finish": [0.0401, 0.000782],
+     "truncation_order_search": [46.1, 0.826]
+    },
+    "groups": {
+     "start point and boundary file": [0.108, 0.0022],
+     "singularities and segments of the contour": [0.655, 0.0134],
+     "expansion of the DE on each segment": [47.4, 0.854],
+     "integration order by order in eps": [5.47, 0.0941],
+     "matching at the segment boundaries": [0.744, 0.0127],
+     "error estimate and consistency checks": [0.963, 0.0166],
+     "writing the boundary values": [0.0984, 0.00601],
+     "masters, projection, output": [0.0321, 0.000639],
+     "inputs and per-family setup": [0.0223, 0.00046]
+    },
+    "counts": {
+     "transports": [4.0, 4, 4],
+     "transports_on_grid": [0.0, 0, 0],
+     "segments": [25.0, 4, 66],
+     "segments_per_transport": [4.0, 1, 22],
+     "distance": [6.61, 7.92e-05, 363.0],
+     "passes_per_segment": [1.0, 1, 1],
+     "truncation_iterations_per_segment": [6.0, 1, 8],
+     "truncation_order": [61.0, 11, 81],
+     "series_digits": [261.0, 211, 281],
+     "root_series_order": [220.0, 220, 220],
+     "root_series_digits": [420.0, 420, 420],
+     "dimension": [9.0, 9, 9],
+     "de_monomials": [927.0, 141, 1442],
+     "de_nonzero_entries": [20.0, 12, 20],
+     "de_precision": [261.0, 211.0, 281.0],
+     "boundary_precision": [261.0, 211.0, 281.0],
+     "solution_accuracy": [260.0, 211.0, 281.0],
+     "solution_precision": [261.0, 211.0, 281.0],
+     "singularity_working_precision": [520.0, 520, 520],
+     "n_letters": [23.0, 23, 23],
+     "n_singular_points": [24.0, 0, 32],
+     "grid_points": [318.0, 317, 320],
+     "grid_points_same_region": [111.0, 74, 149],
+     "series_products": [3070000.0, 184175, 6156939],
+     "series_products_per_segment": [82700.0, 2640, 283360],
+     "solution_monomials": [242.0, 12, 1348],
+     "solve_calls": [100.0, 16, 264],
+     "eps_integrations": [100.0, 16, 264],
+     "restarts": [0.0, 0, 0]
+    }
+   },
+   "table_weighted": {
+    "mean_wall_s": 47.4,
+    "stage_shares": {
+     "truncation_order_search": 0.816,
+     "eps_integration": 0.0951,
+     "error_estimate": 0.0137,
+     "root_branch_series": 0.0127,
+     "singularities": 0.0122,
+     "bc_solve": 0.0118,
+     "solution_assembly": 0.00819,
+     "de_series_assembly": 0.00787,
+     "sqrt_cut_check": 0.00519,
+     "save_boundary": 0.00452,
+     "bc_apply": 0.00294,
+     "dlog_setup": 0.00282,
+     "grid_index_read": 0.00206,
+     "contour_checks": 0.00138,
+     "de_on_contour": 0.000936,
+     "transport_finish": 0.000767,
+     "projection": 0.000574,
+     "read_boundary": 0.000451,
+     "parse_inputs": 0.000435,
+     "segment_setup": 0.00012,
+     "segmentation": 9.64e-05,
+     "boundary_prepare": 7.92e-05,
+     "read_masters": 7e-05,
+     "contour_setup": 4.3e-05,
+     "load_de_matrices": 1.81e-05,
+     "spurious_log_check": 1.76e-05,
+     "output": 1.34e-05,
+     "family_loop": 1.04e-05,
+     "start_point": 6.75e-06,
+     "load_ff_expressions": 1.29e-06
+    },
+    "group_shares": {
+     "expansion of the DE on each segment": 0.84,
+     "integration order by order in eps": 0.103,
+     "error estimate and consistency checks": 0.0196,
+     "matching at the segment boundaries": 0.0148,
+     "singularities and segments of the contour": 0.0137,
+     "writing the boundary values": 0.00452,
+     "start point and boundary file": 0.00252,
+     "masters, projection, output": 0.000659,
+     "inputs and per-family setup": 0.000464
+    }
+   },
+   "transports": {
+    "n": 72,
+    "wall_s_per_segment": {
+     "n": 72,
+     "median": 1.7,
+     "min": 0.411,
+     "max": 2.98
+    },
+    "by_family": {
+     "HJ1L": {
+      "wall_s": {
+       "n": 72,
+       "median": 7.26,
+       "min": 0.411,
+       "max": 44.9
+      },
+      "segments": {
+       "n": 72,
+       "median": 4.0,
+       "min": 1,
+       "max": 22
+      },
+      "dimension": {
+       "n": 72,
+       "median": 9.0,
+       "min": 9,
+       "max": 9
+      },
+      "n_letters": {
+       "n": 72,
+       "median": 23.0,
+       "min": 23,
+       "max": 23
+      },
+      "share_of_transport_time": 1.0
+     }
+    },
+    "by_crossing": {
+     "1": {
+      "wall_s": {
+       "n": 18,
+       "median": 17.3,
+       "min": 0.868,
+       "max": 40.0
+      },
+      "segments": {
+       "n": 18,
+       "median": 7.0,
+       "min": 1,
+       "max": 20
+      }
+     },
+     "2": {
+      "wall_s": {
+       "n": 18,
+       "median": 2.03,
+       "min": 0.411,
+       "max": 7.56
+      },
+      "segments": {
+       "n": 18,
+       "median": 2.0,
+       "min": 1,
+       "max": 6
+      }
+     },
+     "3": {
+      "wall_s": {
+       "n": 18,
+       "median": 15.3,
+       "min": 0.592,
+       "max": 35.5
+      },
+      "segments": {
+       "n": 18,
+       "median": 6.0,
+       "min": 1,
+       "max": 18
+      }
+     },
+     "4": {
+      "wall_s": {
+       "n": 18,
+       "median": 17.9,
+       "min": 1.0,
+       "max": 44.9
+      },
+      "segments": {
+       "n": 18,
+       "median": 8.5,
+       "min": 1,
+       "max": 22
+      }
+     }
+    }
+   },
+   "grid": {
+    "crossings": 72,
+    "started_from_a_point_of_the_same_call": 15
+   }
+  }
+ },
+ "persistent_repeat": {
+  "W+Z": {
+   "all": {
+    "n_evaluations": 36,
+    "own_wall_s": {
+     "n": 36,
+     "median": 29.8,
+     "min": 12.3,
+     "max": 160.0
+    },
+    "own_cpu_s": {
+     "n": 36,
+     "median": 27.7,
+     "min": 12.0,
+     "max": 153.0
+    },
+    "probe_s": {
+     "n": 36,
+     "median": 0.575,
+     "min": 0.359,
+     "max": 1.98
+    },
+    "stages": {
+     "bc_apply": [0.339, 0.0106],
+     "bc_equations": [0.124, 0.00936],
+     "bc_solve": [3.19, 0.0723],
+     "boundary_prepare": [0.0061, 0.00013],
+     "consistency_checks": [0.00215, 0.000726],
+     "contour_checks": [0.367, 0.006],
+     "contour_setup": [0.0266, 0.000453],
+     "de_checks": [0.17, 0.00601],
+     "de_on_contour": [0.56, 0.0155],
+     "delete_temp_files": [0.00171, 4.79e-05],
+     "dlog_series": [4.06, 0.119],
+     "dlog_setup": [0.0831, 0.00366],
+     "eps_integration": [14.8, 0.557],
+     "error_estimate": [1.71, 0.0752],
+     "family_loop": [0.00115, 2.26e-05],
+     "load_de_matrices": [0.000831, 1.57e-05],
+     "load_ff_expressions": [0.00412, 0.000132],
+     "load_grid_index": [0.000409, 7.3e-06],
+     "output": [0.0321, 0.000564],
+     "parse_inputs": [0.0205, 0.000354],
+     "projection": [0.605, 0.00983],
+     "read_boundary": [0.115, 0.00251],
+     "read_masters": [0.0278, 0.000679],
+     "root_branch_series": [0.145, 0.00401],
+     "save_boundary": [0.28, 0.0231],
+     "segment_setup": [0.00266, 7.43e-05],
+     "segmentation": [0.0027, 5.2e-05],
+     "singularities": [0.268, 0.00438],
+     "solution_assembly": [0.385, 0.0201],
+     "spurious_log_check": [0.000349, 7.84e-05],
+     "sqrt_cut_check": [0.00156, 0.00505],
+     "start_point_search": [0.671, 0.011],
+     "transport_finish": [0.293, 0.0058],
+     "truncation_order_search": [0.668, 0.0358]
+    },
+    "groups": {
+     "start point and boundary file": [0.792, 0.0135],
+     "singularities and segments of the contour": [0.666, 0.0109],
+     "expansion of the DE on each segment": [5.45, 0.184],
+     "integration order by order in eps": [15.2, 0.577],
+     "matching at the segment boundaries": [3.7, 0.0924],
+     "error estimate and consistency checks": [2.09, 0.0868],
+     "writing the boundary values": [0.28, 0.0231],
+     "masters, projection, output": [0.678, 0.0112],
+     "inputs and per-family setup": [0.0229, 0.0004]
+    },
+    "counts": {
+     "transports": [8.0, 8, 8],
+     "transports_on_grid": [0.0, 0, 0],
+     "segments": [8.0, 8, 29],
+     "segments_per_transport": [1.0, 1, 5],
+     "distance": [0.0152, 0.000114, 516.0],
+     "passes_per_segment": [1.0, 1, 3],
+     "truncation_iterations_per_segment": [4.0, 1, 16],
+     "truncation_order": [25.0, 10, 85],
+     "series_digits": [125.0, 110, 185],
+     "root_series_order": [200.0, 200, 200],
+     "root_series_digits": [300.0, 300, 300],
+     "dimension": [61, 48, 61],
+     "de_monomials": [14300.0, 4532, 56932],
+     "de_nonzero_entries": [662.0, 412, 662],
+     "de_precision": [115.0, 101.0, 178.0],
+     "boundary_accuracy": [150.0, 150.0, 150.0],
+     "solution_accuracy": [118.0, 106.0, 120.0],
+     "bc_working_precision": [200, 200, 200],
+     "singularity_working_precision": [320.0, 320, 320],
+     "n_letters": [29.5, 22, 37],
+     "n_singular_points": [1.0, 0, 21],
+     "series_products": [8420000.0, 1812584, 79408228],
+     "series_products_per_segment": [988000.0, 102278, 12205646],
+     "solution_monomials": [1000.0, 125, 5571],
+     "solve_calls": [48.0, 32, 144],
+     "eps_integrations": [48.0, 32, 144],
+     "restarts": [1.0, 0, 12]
+    }
+   },
+   "table_weighted": {
+    "mean_wall_s": 18.0,
+    "stage_shares": {
+     "eps_integration": 0.401,
+     "dlog_series": 0.139,
+     "bc_solve": 0.128,
+     "error_estimate": 0.0607,
+     "start_point_search": 0.0365,
+     "projection": 0.0331,
+     "de_on_contour": 0.0314,
+     "save_boundary": 0.0274,
+     "truncation_order_search": 0.022,
+     "contour_checks": 0.0204,
+     "singularities": 0.015,
+     "sqrt_cut_check": 0.0129,
+     "solution_assembly": 0.0127,
+     "bc_apply": 0.0111,
+     "transport_finish": 0.011,
+     "root_branch_series": 0.00764,
+     "read_boundary": 0.00694,
+     "de_checks": 0.00591,
+     "bc_equations": 0.00527,
+     "dlog_setup": 0.00468,
+     "output": 0.00173,
+     "contour_setup": 0.0015,
+     "read_masters": 0.00141,
+     "parse_inputs": 0.00114,
+     "load_ff_expressions": 0.000428,
+     "consistency_checks": 0.000347,
+     "boundary_prepare": 0.000276,
+     "segment_setup": 0.000149,
+     "segmentation": 0.000134,
+     "spurious_log_check": 0.00012,
+     "delete_temp_files": 9.36e-05,
+     "family_loop": 6.5e-05,
+     "load_de_matrices": 4.45e-05,
+     "load_grid_index": 2.12e-05
+    },
+    "group_shares": {
+     "integration order by order in eps": 0.413,
+     "expansion of the DE on each segment": 0.211,
+     "matching at the segment boundaries": 0.145,
+     "error estimate and consistency checks": 0.085,
+     "start point and boundary file": 0.0434,
+     "singularities and segments of the contour": 0.0369,
+     "masters, projection, output": 0.0368,
+     "writing the boundary values": 0.0274,
+     "inputs and per-family setup": 0.00127
+    }
+   }
+  }
+ },
+ "per_call": {
+  "W+Z": {
+   "n_calls": 12,
+   "process_wall_s": {
+    "n": 12,
+    "median": 39.5,
+    "min": 19.3,
+    "max": 128.0
+   },
+   "kernel_start_s": {
+    "n": 12,
+    "median": 1.3,
+    "min": 1.19,
+    "max": 2.46
+   },
+   "loading_s": {
+    "n": 12,
+    "median": 1.43,
+    "min": 1.37,
+    "max": 1.61
+   },
+   "loading_stages_s": {
+    "script_head": {
+     "n": 12,
+     "median": 0.0307,
+     "min": 0.0279,
+     "max": 0.0394
+    },
+    "load_package": {
+     "n": 12,
+     "median": 0.682,
+     "min": 0.626,
+     "max": 0.85
+    },
+    "load_de_matrices": {
+     "n": 12,
+     "median": 0.27,
+     "min": 0.253,
+     "max": 0.286
+    },
+    "load_grid_index": {
+     "n": 12,
+     "median": 0.415,
+     "min": 0.408,
+     "max": 0.427
+    },
+    "load_ff_expressions": {
+     "n": 12,
+     "median": 0.0399,
+     "min": 0.0303,
+     "max": 0.0485
+    }
+   },
+   "parse_inputs_s": {
+    "n": 12,
+    "median": 2.99,
+    "min": 2.89,
+    "max": 3.2
+   },
+   "transports_s": {
+    "n": 12,
+    "median": 31.7,
+    "min": 10.9,
+    "max": 120.0
+   },
+   "process_exit_s": {
+    "n": 12,
+    "median": 0.336,
+    "min": 0.253,
+    "max": 0.575
+   },
+   "fraction_of_call": {
+    "kernel_start_s": {
+     "n": 12,
+     "median": 0.035,
+     "min": 0.00945,
+     "max": 0.117
+    },
+    "loading_s": {
+     "n": 12,
+     "median": 0.0387,
+     "min": 0.0109,
+     "max": 0.0765
+    },
+    "parse_inputs_s": {
+     "n": 12,
+     "median": 0.0838,
+     "min": 0.0228,
+     "max": 0.154
+    },
+    "process_exit_s": {
+     "n": 12,
+     "median": 0.00723,
+     "min": 0.00242,
+     "max": 0.0294
+    },
+    "transports_s": {
+     "n": 12,
+     "median": 0.799,
+     "min": 0.567,
+     "max": 0.936
+    }
+   },
+   "instrumented_over_reference_wall": {
+    "n": 12,
+    "median": 0.985,
+    "min": 0.891,
+    "max": 1.03
+   }
+  },
+  "top": {
+   "n_calls": 6,
+   "process_wall_s": {
+    "n": 6,
+    "median": 53.9,
+    "min": 10.2,
+    "max": 102.0
+   },
+   "kernel_start_s": {
+    "n": 6,
+    "median": 1.57,
+    "min": 1.29,
+    "max": 2.7
+   },
+   "loading_s": {
+    "n": 6,
+    "median": 0.695,
+    "min": 0.672,
+    "max": 0.719
+   },
+   "loading_stages_s": {
+    "script_head": {
+     "n": 6,
+     "median": 0.000116,
+     "min": 0.000101,
+     "max": 0.000122
+    },
+    "load_package": {
+     "n": 6,
+     "median": 0.683,
+     "min": 0.655,
+     "max": 0.701
+    },
+    "load_de_matrices": {
+     "n": 6,
+     "median": 0.00751,
+     "min": 0.00453,
+     "max": 0.0103
+    },
+    "load_grid_index": {
+     "n": 6,
+     "median": 0.0,
+     "min": 0.0,
+     "max": 0.0
+    },
+    "load_ff_expressions": {
+     "n": 6,
+     "median": 0.00732,
+     "min": 0.00668,
+     "max": 0.0124
+    }
+   },
+   "parse_inputs_s": {
+    "n": 6,
+    "median": 3.06,
+    "min": 2.92,
+    "max": 3.33
+   },
+   "transports_s": {
+    "n": 6,
+    "median": 47.4,
+    "min": 4.61,
+    "max": 95.7
+   },
+   "process_exit_s": {
+    "n": 6,
+    "median": 0.476,
+    "min": 0.264,
+    "max": 0.519
+   },
+   "fraction_of_call": {
+    "kernel_start_s": {
+     "n": 6,
+     "median": 0.0459,
+     "min": 0.0145,
+     "max": 0.126
+    },
+    "loading_s": {
+     "n": 6,
+     "median": 0.0141,
+     "min": 0.00706,
+     "max": 0.0687
+    },
+    "parse_inputs_s": {
+     "n": 6,
+     "median": 0.0624,
+     "min": 0.0322,
+     "max": 0.325
+    },
+    "process_exit_s": {
+     "n": 6,
+     "median": 0.01,
+     "min": 0.0051,
+     "max": 0.0258
+    },
+    "transports_s": {
+     "n": 6,
+     "median": 0.862,
+     "min": 0.449,
+     "max": 0.939
+    }
+   },
+   "instrumented_over_reference_wall": {
+    "n": 6,
+    "median": 0.965,
+    "min": 0.772,
+    "max": 1.01
+   }
+  }
+ },
+ "startup": {
+  "W+Z": {
+   "n_kernels": 4,
+   "session_time_at_ready_s": {
+    "n": 4,
+    "median": 3.6,
+    "min": 3.24,
+    "max": 4.34
+   },
+   "kernel_start_s": {
+    "n": 4,
+    "median": 1.86,
+    "min": 1.55,
+    "max": 2.63
+   },
+   "stages": {
+    "_init": {
+     "n": 4,
+     "median": 3.6e-05,
+     "min": 3.5e-05,
+     "max": 3.9e-05
+    },
+    "load_de_matrices": {
+     "n": 4,
+     "median": 0.245,
+     "min": 0.239,
+     "max": 0.274
+    },
+    "load_ff_expressions": {
+     "n": 4,
+     "median": 0.0305,
+     "min": 0.0279,
+     "max": 0.0389
+    },
+    "load_grid_index": {
+     "n": 4,
+     "median": 0.779,
+     "min": 0.768,
+     "max": 0.79
+    },
+    "load_package": {
+     "n": 4,
+     "median": 0.66,
+     "min": 0.637,
+     "max": 0.679
+    },
+    "preload_static_data": {
+     "n": 4,
+     "median": 0.00037,
+     "min": 0.000361,
+     "max": 0.000381
+    },
+    "script_definitions": {
+     "n": 4,
+     "median": 0.000137,
+     "min": 0.000127,
+     "max": 0.000167
+    }
+   },
+   "settings": {
+    "acc": 100,
+    "MaxExtraPrecision": 100,
+    "MinPrecision": 0,
+    "MaxPrecision": "Infinity",
+    "MachinePrecision": 15.9,
+    "precinput": 16
+   }
+  },
+  "top": {
+   "n_kernels": 4,
+   "session_time_at_ready_s": {
+    "n": 4,
+    "median": 2.86,
+    "min": 2.55,
+    "max": 3.22
+   },
+   "kernel_start_s": {
+    "n": 4,
+    "median": 2.17,
+    "min": 1.86,
+    "max": 2.5
+   },
+   "stages": {
+    "_init": {
+     "n": 4,
+     "median": 4.15e-05,
+     "min": 3.6e-05,
+     "max": 4.5e-05
+    },
+    "load_de_matrices": {
+     "n": 4,
+     "median": 0.00438,
+     "min": 0.00421,
+     "max": 0.0044
+    },
+    "load_ff_expressions": {
+     "n": 4,
+     "median": 0.00614,
+     "min": 0.00594,
+     "max": 0.00626
+    },
+    "load_package": {
+     "n": 4,
+     "median": 0.677,
+     "min": 0.667,
+     "max": 0.707
+    },
+    "preload_static_data": {
+     "n": 4,
+     "median": 0.000229,
+     "min": 0.000219,
+     "max": 0.000258
+    },
+    "script_definitions": {
+     "n": 4,
+     "median": 0.000253,
+     "min": 0.00021,
+     "max": 0.000757
+    }
+   },
+   "settings": {
+    "acc": 200,
+    "MaxExtraPrecision": 100,
+    "MinPrecision": 0,
+    "MaxPrecision": "Infinity",
+    "MachinePrecision": 15.9,
+    "precinput": 16
+   }
+  },
+  "W+Z repeat": {
+   "n_kernels": 8,
+   "session_time_at_ready_s": {
+    "n": 8,
+    "median": 3.86,
+    "min": 3.18,
+    "max": 4.64
+   },
+   "kernel_start_s": {
+    "n": 8,
+    "median": 2.1,
+    "min": 1.32,
+    "max": 2.84
+   },
+   "stages": {
+    "_init": {
+     "n": 8,
+     "median": 3.95e-05,
+     "min": 3.5e-05,
+     "max": 4.4e-05
+    },
+    "load_de_matrices": {
+     "n": 8,
+     "median": 0.257,
+     "min": 0.249,
+     "max": 0.28
+    },
+    "load_ff_expressions": {
+     "n": 8,
+     "median": 0.0316,
+     "min": 0.0273,
+     "max": 0.0478
+    },
+    "load_grid_index": {
+     "n": 8,
+     "median": 0.782,
+     "min": 0.767,
+     "max": 0.825
+    },
+    "load_package": {
+     "n": 8,
+     "median": 0.7,
+     "min": 0.676,
+     "max": 0.732
+    },
+    "preload_static_data": {
+     "n": 8,
+     "median": 0.000385,
+     "min": 0.000321,
+     "max": 0.000876
+    },
+    "script_definitions": {
+     "n": 8,
+     "median": 0.000148,
+     "min": 0.000132,
+     "max": 0.000179
+    }
+   },
+   "settings": {
+    "acc": 100,
+    "MaxExtraPrecision": 100,
+    "MinPrecision": 0,
+    "MaxPrecision": "Infinity",
+    "MachinePrecision": 15.9,
+    "precinput": 16
+   }
+  }
+ },
+ "fields": {
+  "stages, groups": "[median seconds per evaluation, share of the summed time]",
+  "counts": "[median, min, max] over the evaluations (per evaluation, per transport or per segment, as the name says)",
+  "statistics elsewhere": "n, median, min, max"
+ },
+ "note": "Reduced from old_profile_full.json (raw outputs, SCRATCHPAD/work/speedup/old): per-evaluation rows dropped, statistics shortened to n/median/min/max."
+}
