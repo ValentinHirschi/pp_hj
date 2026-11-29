@@ -19,3 +19,13 @@ transport was involved). The series in `eps` were taken exactly as the plugin's
   `[real, imaginary]` strings at 30 digits (Wolfram `*^` exponents).
 * `masters`: the processed canonical one-loop masters `MS[{"O", mass}, i, perm, k]` at the
   point, keyed `<mass>_<i>_<perm>_<k>`.
+
+`validation_point_one_loop.json` holds the old worker's one-loop form factors at the
+validation point of `pphj_validation_results.txt`, which is not a grid point (so the old code
+transported its one-loop masters there with DiffExp): the worker was driven through its FIFO
+protocol without MadGraph, in its top+bottom mode, at two sets of masses (`mt = 173.0547`,
+`mb = 4.2`, the masses of the printed numbers; and the grid's `mt = 125 sqrt(23/12)`,
+`mb = 21/5`), for every subprocess (the plugin's `t` converted to `(p1 - p4)^2`), the pieces
+`yt` and `yb`, `eps^0..eps^2` and `mu_R = 125/2, 125, 250`. Values are the returned form
+factors (Yukawa coupling `yt`/`yb` of the entry and fudge factor included) as `[re, im]`
+binary64 numbers.

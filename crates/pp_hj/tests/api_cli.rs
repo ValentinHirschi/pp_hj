@@ -532,7 +532,7 @@ fn listing_commands_and_error_exits() {
     let output = run(&["eval", bad.to_str().unwrap(), "--term", "heft2"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&output.stderr).contains("alpha_s"));
-    let unknown = run(&["eval", bad.to_str().unwrap(), "--term", "|bottom|^2"]);
+    let unknown = run(&["eval", bad.to_str().unwrap(), "--term", "|charm|^2"]);
     assert_eq!(unknown.status.code(), Some(1));
     std::fs::remove_dir_all(&directory).unwrap();
 }
@@ -869,4 +869,60 @@ fn readme_command_line_examples_run_as_written() {
         }
     }
     std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn qcd_check_subprocesses_and_form_factors() {
+    // The QCD plugin's validation numbers: one loop to rounding (at the top mass of the
+    // printed numbers, MT = ymt = 173.0547), two loop not yet available.
+    let text = stdout(&run(&["qcd-check"]));
+    assert!(text.contains("MT = 173.0547"), "{text}");
+    for label in ["P50 g g > h g", "P60 d d~ > h g", "P70 d g > h d", "P80 g d > h d"] {
+        let line = text.lines().find(|line| line.starts_with(label)).unwrap();
+        let relative: f64 = line.split_whitespace().last().unwrap().parse().unwrap();
+        assert!(relative.abs() < 1e-12, "{line}");
+    }
+    assert!(text.contains("not yet available"));
+    // eval with a quark subprocess (grid masses by default) and an output mode.
+    let directory = scratch("qcd");
+    let input = directory.join("points.json");
+    std::fs::write(&input, r#"{"s": [1.0e6, 2.0e5], "t": [-3.0e5, -5.0e4]}"#).unwrap();
+    let input = input.to_str().unwrap();
+    let values = |arguments: &[&str]| -> Vec<f64> {
+        let output: Value = serde_json::from_str(&stdout(&run(arguments))).unwrap();
+        output["terms"][0]["values"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect()
+    };
+    let qg = values(&["eval", input, "--process", "d g > h d", "--term", "qcd1l2"]);
+    let qbarg = values(&["eval", input, "--process", "d~ g > h d~", "--term", "|top+bottom|^2"]);
+    assert_eq!(qg.len(), 2);
+    for (a, b) in qg.iter().zip(&qbarg) {
+        assert!((a / b - 1.0).abs() < 1e-13, "{a} vs {b}");
+    }
+    let laurent = values(&["--qcd-output", "laurent:2", "eval", input, "--process", "u u~ > h g", "--term", "top2"]);
+    assert!(laurent.iter().all(|x| x.is_finite()));
+    fails_with(
+        &["eval", input, "--process", "d g > h d", "--term", "2Re(ytqcd top*)"],
+        "not yet available",
+    );
+    fails_with(&["eval", input, "--process", "d u~ > h g", "--term", "top2"], "flavours");
+    fails_with(&["--qcd-output", "orders:5,0", "eval", input, "--term", "top2"], "amplitude orders");
+    // Form factors in both normalisations.
+    let ff: Value = serde_json::from_str(&stdout(&run(&[
+        "qcd-form-factors", "--process", "g d > h d", "--s", "1e6", "--t", "-2.9575e5",
+        "--contribution", "bottom", "--eps-order", "2", "--plugin",
+    ])))
+    .unwrap();
+    assert_eq!(ff["channel"], "qqhg2");
+    assert_eq!(ff["MH"], 125.0);
+    assert_eq!(ff["form_factors"].as_array().unwrap().len(), 2);
+    fails_with(
+        &["qcd-form-factors", "--s", "1e6", "--t", "-3e5", "--eps-order", "1"],
+        "not yet available",
+    );
+    std::fs::remove_dir_all(&directory).ok();
 }

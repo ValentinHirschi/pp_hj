@@ -641,7 +641,8 @@ pub fn split_orders(process: Process, constraints: &[OrderConstraint]) -> Result
 pub struct ParamCard {
     /// The inputs: `aEWM1`, `Gf`, `aS` from `Block SMINPUTS` (1, 2, 3), `MT`, `MZ`, `MH`
     /// from `Block MASS` (6, 23, 25) and `ymt` from `Block YUKAWA` (6); inputs the card
-    /// lacks keep the values of the base inputs.
+    /// lacks keep the values of the base inputs. `MB` (`Block MASS` 5) and `ymb`
+    /// (`Block YUKAWA` 5) are read when present and never reported missing.
     pub inputs: SmInputs,
     /// `MU_R` of `Block LOOP` (1), if present.
     pub mu_r: Option<f64>,
@@ -702,6 +703,20 @@ pub fn parse_param_card(text: &str, base: &SmInputs) -> Result<ParamCard> {
     set("MASS", 23, "MZ", &mut inputs.mz)?;
     set("MASS", 25, "MH", &mut inputs.mh)?;
     set("YUKAWA", 6, "ymt", &mut inputs.ymt)?;
+    // The bottom mass and Yukawa mass of the QCD pieces are optional (old electroweak cards
+    // carry MB = 4.7, which the electroweak and top-loop amplitudes do not use).
+    for (block, code, name, slot) in [
+        ("MASS", 5, "MB", &mut inputs.mb),
+        ("YUKAWA", 5, "ymb", &mut inputs.ymb),
+    ] {
+        if let Some(value) = entries.get(&(block.to_string(), code)) {
+            *slot = decimal(value).map_err(|_| {
+                Error::InvalidInput(format!(
+                    "param_card: '{value}' ({name}, Block {block} {code}) is not a number"
+                ))
+            })?;
+        }
+    }
     let number = |block: &str, code: i64| -> Result<Option<f64>> {
         entries
             .get(&(block.to_string(), code))

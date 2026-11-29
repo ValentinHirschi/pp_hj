@@ -362,3 +362,54 @@ def test_bank_management(tmp_path):
     assert pp_hj.verify_bank(REPOSITORY / "data" / "cache" / "nonplanar.pphj")["live_records"] >= 1177
     path = tmp_path / "all_planar.pphj"
     assert calc.save_bank("planar", path)["records"] == stats[0]["records"] + planar
+
+
+# The QCD plugin's validation point (pphj_validation_results.txt) and card.
+QCD_MOMENTA = np.array(
+    [
+        [500.0, 0.0, 0.0, 500.0],
+        [500.0, 0.0, 0.0, -500.0],
+        [5.0781249999999989e2, 1.0919109249939791e2, 4.3788030840236956e2, -1.9643491540070883e2],
+        [4.9218750000000011e2, -1.0919109249939793e2, -4.3788030840236962e2, 1.9643491540070877e2],
+    ]
+)
+
+
+def test_qcd_one_loop_validation_numbers():
+    # The printed numbers were produced with MT = ymt = 173.0547 (not the card's
+    # 173.05466381079324, which moves them by -2.6e-7..-5.4e-7).
+    parameters = pp_hj.Parameters(
+        aewm1=OLD_AEWM1, mh="125", mt="173.0547", ymt="173.0547", mb="4.2", ymb="4.2"
+    )
+    calculator = pp_hj.Calculator(parameters, qcd=pp_hj.QcdOptions())
+    expected = {
+        "g g > h g": 1.1760899905579926e-3,
+        "d d~ > h g": 7.6556204223734661e-5,
+        "d g > h d": 2.9512722165391040e-4,
+        "g d > h d": 4.8478304668049021e-5,
+    }
+    for process, value in expected.items():
+        result = calculator.evaluate(QCD_MOMENTA[None], terms=["top2"], process=process)
+        assert relative(result["top2"][0], value) < 1e-12, process
+
+
+def test_qcd_options_grid_masses_and_unavailable_two_loop():
+    options = pp_hj.QcdOptions(nf=4, output="laurent:1")
+    assert options.nf == 4 and options.output == "laurent:1"
+    assert "QcdOptions(nf=4" in repr(options)
+    with pytest.raises(ValueError):
+        pp_hj.QcdOptions(output="orders:3,0")
+    calculator = pp_hj.Calculator(qcd=pp_hj.QcdOptions())
+    parameters = calculator.parameters()
+    assert parameters.mh == 125.0
+    assert abs(parameters.mt / (125.0 * (23.0 / 12.0) ** 0.5) - 1.0) < 1e-15
+    s, t = np.array([1.0e6]), np.array([-3.0e5])
+    values = calculator.evaluate(s=s, t=t, terms=["|qcd1l|^2", "2Re(top HEFT*)"], process="u~ g > h u~")
+    assert values["|qcd1l|^2"][0] > 0.0
+    with pytest.raises(pp_hj.UnsupportedError, match="not yet available"):
+        calculator.evaluate(s=s, t=t, terms=["2Re((ytqcd+ytmt) top*)"], process="d g > h d")
+    plugin = calculator.qcd_form_factors("bottom", s=s, t=t, process="d d~ > h g", eps_order=2, plugin=True)
+    assert plugin["values"].shape == (1, 2) and plugin["values"][0, 0] == plugin["values"][0, 1]
+    assert plugin["errors"][0, 0] < 1e-10 * abs(plugin["values"][0, 0])
+    gg = calculator.qcd_form_factors("top", s=s, t=t)
+    assert gg["values"].shape == (1, 4)

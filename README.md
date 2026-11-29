@@ -38,6 +38,7 @@ once per call (provisional numbers, see
 - [The Symbolica licence](#the-symbolica-licence)
 - [Installation](#installation)
 - [Quick start: Rust, Python, command line](#quick-start)
+- [QCD with exact top and bottom masses (in development)](#qcd-with-exact-top-and-bottom-masses-in-development)
 - [Quantities and the old coupling orders](#quantities-and-the-old-coupling-orders)
 - [Conventions](#conventions)
 - [Parameters and mass ratios](#parameters-and-mass-ratios)
@@ -354,6 +355,77 @@ Global options (before or after the command): `--param-card PATH` (a MadGraph
 `--work-budget UNITS` (see [Precision target](#precision-target-and-error-estimates)).
 `pp_hj terms` lists the named quantities, `pp_hj licence` the licence state, `pp_hj
 bank` the point bank; `pp_hj help <command>` documents the rest.
+
+## QCD with exact top and bottom masses (in development)
+
+> **Status: in development.** This part extends `pp_hj` with the pure-QCD one- and
+> two-loop amplitudes with exact top- and bottom-mass dependence of the MadGraph plugin
+> `linlo_pp_hj` ([arXiv:2206.10490](https://arxiv.org/abs/2206.10490)). Available today:
+> the subprocesses, the one-loop amplitudes and HEFT for every subprocess, the steering
+> and the interfaces. The two-loop pieces are not available yet: requesting them returns
+> an "unsupported: ... not yet available" error.
+
+**Subprocesses.** `g g > h g`, `q q~ > h g`, `q~ q > h g`, `q g > h q`, `g q > h q`,
+`q~ g > h q~` and `g q~ > h q~`, with `q` any massless quark (`d u s c b`; one amplitude
+serves every flavour). The points keep pp_hj's convention for every subprocess:
+MadGraph order `p1 p2 > H j`, `s = (p1+p2)^2`, `t = (p1-p4)^2`.
+
+**Pieces**, named after the plugin's switches (`yt`/`yb`: the quark the Higgs couples to;
+`mt`/`mb`: a further closed top or bottom loop; `qcd`: everything else):
+
+| name | loops | status |
+|---|---|---|
+| `top` (`yt`), `bottom` (`yb`) | 1 | `eps^0` for every subprocess; `eps^1`, `eps^2` for the quark channels (for `g g > h g` they need the transported one-loop masters: not yet available) |
+| `ytqcd`, `ytmt`, `ytmb`, `ybqcd`, `ybmb`, `ybmt` | 2 | not yet available |
+
+Groups: `qcd1l = top + bottom`, `qcd2l` (all six two-loop pieces), `qcd2lt`, `qcd2lb`. So
+`2Re((ytqcd+ytmt) top*)` is the plugin's validation card and `2Re(qcd2l qcd1l*)` its
+two-loop output with every switch on; the plugin's coupling orders (`GGHG1LQCD^2==2`,
+`QQHG1LQCD^2==1 QQHG2LQCD^2==1`, ...) are accepted too.
+
+**Steering** (`QcdOptions`): `nf` (default 5), `mu_r` (default `MH`), the mass and Yukawa
+schemes (`msbar` default, `on-shell`) and the output: `orders:a,b` (the plugin's
+`eps^a` of every one-loop and `eps^b` of every two-loop amplitude, renormalised and not
+IR-subtracted; default `orders:0,0`), `laurent:k` (`eps^k` of the squared terms, cross
+terms included) or `remainder` (the Catani-subtracted finite remainder). **Masses:** QCD
+evaluations default to the masses of the QCD boundary grid, `MH = 125`,
+`MT = ymt = 125 sqrt(23/12)`, `MB = ymb = 4.2`, so that they start on the grid; every
+mass and Yukawa mass can be changed (`--MH`, `--MT`, `--ymt`, `--MB`, `--ymb`).
+
+```sh
+pp_hj eval points.json --process "d g > h d" --term top2 --term "2Re(top HEFT*)"
+pp_hj --qcd-output laurent:1 eval points.json --process "u u~ > h g" --term qcd1l2
+pp_hj qcd-form-factors --process "g d > h d" --s 1e6 --t -2.9575e5 --contribution bottom --eps-order 2 --plugin
+pp_hj qcd-check        # the plugin's validation numbers next to pp_hj's
+```
+
+```python
+import pp_hj
+calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=5))        # grid masses
+calc.evaluate(momenta, terms=["top2", "|qcd1l|^2"], process="d g > h d")
+calc.qcd_form_factors("bottom", momenta, process="d d~ > h g", eps_order=2, plugin=True)
+```
+
+```rust
+use pp_hj::calculator::{Calculator, NamedTerm};
+use pp_hj::matrix_element::{AlphaS, HelicitySelection};
+use pp_hj::qcd::{QcdOptions, Subprocess};
+
+let calc = Calculator::builder().qcd_options(QcdOptions::default()).build()?;
+let points = calc.momenta(&rows)?;
+let values = calc.evaluate_subprocess(Subprocess::QgHq, &[NamedTerm::parse("top2")?],
+    &points, AlphaS::Reference, HelicitySelection::Summed)?;
+```
+
+**Validation so far.** The one-loop form factors reproduce the plugin's own (its final
+amplitude files with its processed master integrals at exact grid points) to `2.3e-13`
+for all channels, `eps^0..eps^2`, top and bottom loops and two scales. The plugin's four
+one-loop validation numbers (`pphj_validation_results.txt`, `pp_hj qcd-check`) are
+reproduced to `2e-15`; note that they were produced with `MT = ymt = 173.0547` GeV, not
+with the `173.05466381079324` of the `restrict_validation.dat` printed next to them (which
+moves them by `-2.6e-7`..`-5.4e-7`). Helicity-resolved values are available for every
+subprocess (the configuration `(l1, l2, l4)` gives the helicities of `p1`, `p2`, `p4`).
+Conventions: the module documentation of `pp_hj::qcd`.
 
 ## Quantities and the old coupling orders
 

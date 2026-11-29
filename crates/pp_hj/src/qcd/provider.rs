@@ -73,7 +73,7 @@ impl LaurentFormFactors {
 
 /// A source of the two-loop QCD form factors (implemented with the transported masters in
 /// a later version).
-pub trait QcdFormFactorProvider: Send + Sync {
+pub trait QcdFormFactorProvider: Send + Sync + std::fmt::Debug {
     /// The form factors of a two-loop piece (one of [`Contribution::QCD_TWO_LOOP`]) for
     /// `subprocess` at every point of `points` (invariants `s, t, u` of pp_hj's convention
     /// at the batch's `mh2`), renormalised and not IR-subtracted, as Laurent coefficients

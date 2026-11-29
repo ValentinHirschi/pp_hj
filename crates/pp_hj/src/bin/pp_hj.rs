@@ -7,7 +7,18 @@
 //! pp_hj --precision 1e-7 eval points.csv --term ew_heft  # another precision target
 //! pp_hj form-factors --s 1e6 --t -2.95745822106593405e5 --contribution w --old-layout
 //! pp_hj terms | pp_hj licence | pp_hj bank
+//! pp_hj eval points.json --process "d g > h d" --term top2 --term "2Re(top HEFT*)"   # QCD
+//! pp_hj --qcd-output laurent:1 eval points.json --process "d d~ > h g" --term qcd1l2
+//! pp_hj qcd-form-factors --process "g d > h d" --s 1e6 --t -2.9575e5 --contribution bottom --eps-order 2
+//! pp_hj qcd-check                                 # the QCD plugin's validation numbers
 //! ```
+//!
+//! The QCD pieces (`top`, `bottom` and the two-loop `ytqcd`, ... of [`pp_hj::qcd`], in
+//! development) take the global options `--MB`, `--ymb`, `--nf`, `--qcd-mu-r`,
+//! `--mass-scheme`, `--yukawa-scheme` and `--qcd-output`. Without a mass option or
+//! param_card, a QCD evaluation (a quark subprocess, or a QCD piece other than `top`) uses
+//! the masses of the QCD boundary grid (`MH = 125`, `MT = ymt = 125 sqrt(23/12)`,
+//! `MB = ymb = 4.2`; `--qcd-grid` forces them).
 //!
 //! Run `pp_hj help <command>` for the options. Errors go to standard error with exit
 //! status 1; a closed output pipe ends the program with status 0. Input is checked before
@@ -33,6 +44,7 @@ use pp_hj::calculator::{
 use pp_hj::ggh::{EpsOrder, EwLoops};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
 use pp_hj::params::{SmInputs, decimal};
+use pp_hj::qcd::{QcdOptions, QcdOutput, Scheme, Subprocess};
 use pp_hj::tensor::HelicityConfiguration;
 use pp_hj::{Contribution, Error};
 
@@ -116,6 +128,32 @@ struct Global {
         allow_hyphen_values = true
     )]
     alpha_s: Option<String>,
+    /// Bottom-quark mass MB of the QCD pieces in GeV (default 4.2)
+    #[arg(long = "MB", global = true, value_name = "DECIMAL", allow_hyphen_values = true)]
+    mb: Option<String>,
+    /// Bottom Yukawa mass ymb of the QCD pieces in GeV (default 4.2)
+    #[arg(long = "ymb", global = true, value_name = "DECIMAL", allow_hyphen_values = true)]
+    ymb: Option<String>,
+    /// Start from the masses of the QCD boundary grid: MH = 125, MT = ymt = 125 sqrt(23/12),
+    /// MB = ymb = 4.2 (the default of QCD evaluations without mass options)
+    #[arg(long, global = true)]
+    qcd_grid: bool,
+    /// QCD: number of light flavours (default 5)
+    #[arg(long, global = true, value_name = "N")]
+    nf: Option<u8>,
+    /// QCD: renormalisation scale in GeV (default MH)
+    #[arg(long, global = true, value_name = "GEV", allow_hyphen_values = true)]
+    qcd_mu_r: Option<f64>,
+    /// QCD: scheme of the heavy-quark masses, msbar (default) or on-shell
+    #[arg(long, global = true, value_name = "SCHEME")]
+    mass_scheme: Option<String>,
+    /// QCD: scheme of the Yukawa couplings, msbar (default) or on-shell
+    #[arg(long, global = true, value_name = "SCHEME")]
+    yukawa_scheme: Option<String>,
+    /// QCD output: orders[:a,b] (the plugin's eps orders of the one- and two-loop
+    /// amplitudes, default orders:0,0), laurent:k (eps^k of the squared terms) or remainder
+    #[arg(long, global = true, value_name = "MODE")]
+    qcd_output: Option<String>,
     /// Relative precision target on every quantity [default: 1e-5]
     #[arg(long, global = true, value_name = "TARGET", allow_hyphen_values = true)]
     precision: Option<f64>,
@@ -161,6 +199,34 @@ enum Command {
     Licence,
     /// Show the point bank: sources and record counts
     Bank,
+    /// Print the form factors of a QCD piece for a subprocess at one point
+    QcdFormFactors(QcdFormFactorArgs),
+    /// Print the QCD plugin's validation numbers next to pp_hj's (one loop; the two-loop
+    /// pieces are not yet available)
+    QcdCheck,
+}
+
+#[derive(Args)]
+struct QcdFormFactorArgs {
+    /// The subprocess, e.g. "d g > h d" (MadGraph order; t = (p1 - p4)^2)
+    #[arg(long, default_value = "g g > h g")]
+    process: String,
+    /// s = (p1 + p2)^2 in GeV^2
+    #[arg(long, allow_hyphen_values = true)]
+    s: f64,
+    /// t = (p1 - p4)^2 in GeV^2
+    #[arg(long, allow_hyphen_values = true)]
+    t: f64,
+    /// The QCD piece: top, bottom, ytqcd, ytmt, ytmb, ybqcd, ybmb, ybmt or heft
+    #[arg(long, default_value = "top")]
+    contribution: String,
+    /// The order in eps (0..2 at one loop, -2..0 at two loops)
+    #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
+    eps_order: i8,
+    /// Print the form factors as the old plugin returned them (its tensor basis, Yukawa
+    /// coupling and overall factor included) instead of pp_hj's normalisation
+    #[arg(long)]
+    plugin: bool,
 }
 
 #[derive(Args)]
@@ -224,6 +290,10 @@ struct EvalArgs {
     /// DIR/grown_planar.pphj and DIR/grown_nonplanar.pphj at the end
     #[arg(long, value_name = "DIR")]
     grow_bank: Option<PathBuf>,
+    /// The partonic subprocess, e.g. "d g > h d" or "g u~ > h u~" (MadGraph order; the
+    /// invariants are s = (p1 + p2)^2, t = (p1 - p4)^2 for every subprocess)
+    #[arg(long, default_value = "g g > h g")]
+    process: String,
 }
 
 #[derive(Clone, Copy, ValueEnum, PartialEq, Eq)]
@@ -293,8 +363,54 @@ fn emit(text: &str) -> Outcome<()> {
 }
 
 impl Global {
-    fn inputs(&self) -> Outcome<(SmInputs, Option<madgraph::ParamCard>)> {
-        let mut inputs = SmInputs::pp_hj_default();
+    /// Whether a mass, a coupling input or a param_card was given.
+    fn masses_given(&self) -> bool {
+        self.param_card.is_some()
+            || [&self.mh, &self.mt, &self.ymt, &self.mb, &self.ymb]
+                .iter()
+                .any(|value| value.is_some())
+    }
+
+    /// The QCD options of the global flags.
+    fn qcd_options(&self) -> Outcome<QcdOptions> {
+        let mut options = QcdOptions::default();
+        if let Some(nf) = self.nf {
+            options.nf = nf;
+        }
+        options.mu_r = self.qcd_mu_r;
+        if let Some(text) = &self.mass_scheme {
+            options.mass_scheme = Scheme::parse(text)?;
+        }
+        if let Some(text) = &self.yukawa_scheme {
+            options.yukawa_scheme = Scheme::parse(text)?;
+        }
+        if let Some(text) = &self.qcd_output {
+            options.output = QcdOutput::parse(text)?;
+        }
+        options.validate()?;
+        Ok(options)
+    }
+
+    /// The inputs, starting from the QCD grid's masses when `qcd_default` holds and no
+    /// mass was given (or with `--qcd-grid`).
+    fn inputs_for(&self, qcd_default: bool) -> Outcome<(SmInputs, Option<madgraph::ParamCard>)> {
+        let grid = self.qcd_grid || (qcd_default && !self.masses_given());
+        let (mut inputs, card) = self.inputs_from(if grid {
+            SmInputs::qcd_grid()
+        } else {
+            SmInputs::pp_hj_default()
+        })?;
+        if let Some(text) = &self.mb {
+            inputs.mb = decimal(text)?;
+        }
+        if let Some(text) = &self.ymb {
+            inputs.ymb = decimal(text)?;
+        }
+        Ok((inputs, card))
+    }
+
+    fn inputs_from(&self, base: SmInputs) -> Outcome<(SmInputs, Option<madgraph::ParamCard>)> {
+        let mut inputs = base;
         let mut card = None;
         if let Some(path) = &self.param_card {
             let text = std::fs::read_to_string(path)
@@ -328,9 +444,14 @@ impl Global {
     }
 
     fn builder(&self) -> Outcome<(CalculatorBuilder, Option<madgraph::ParamCard>)> {
-        let (inputs, card) = self.inputs()?;
+        self.builder_for(false)
+    }
+
+    fn builder_for(&self, qcd_default: bool) -> Outcome<(CalculatorBuilder, Option<madgraph::ParamCard>)> {
+        let (inputs, card) = self.inputs_for(qcd_default)?;
         let mut builder = Calculator::builder()
             .inputs(inputs)
+            .qcd_options(self.qcd_options()?)
             .threads(self.threads)
             .default_banks(!self.no_default_banks);
         if let Some(target) = self.precision {
@@ -791,7 +912,14 @@ fn eval(global: &Global, args: &EvalArgs) -> Outcome<()> {
         .iter()
         .map(|t| NamedTerm::parse(t))
         .collect::<pp_hj::Result<_>>()?;
-    let (mut builder, _) = global.builder()?;
+    let subprocess = Subprocess::parse(&args.process)?;
+    let qcd_default = subprocess.has_quarks()
+        || quantities.iter().any(|q| {
+            q.contributions()
+                .iter()
+                .any(|c| c.is_qcd() && *c != Contribution::TopLoop)
+        });
+    let (mut builder, _) = global.builder_for(qcd_default)?;
     if args.grow_bank.is_some() {
         builder = builder.grow_bank(true);
     }
@@ -826,7 +954,13 @@ fn eval(global: &Global, args: &EvalArgs) -> Outcome<()> {
         None => AlphaS::Reference,
     };
     let start = std::time::Instant::now();
-    let evaluation = calculator.evaluate_detailed(&quantities, &batch.points, alpha_s, helicity)?;
+    let evaluation = calculator.evaluate_subprocess_detailed(
+        subprocess,
+        &quantities,
+        &batch.points,
+        alpha_s,
+        helicity,
+    )?;
     let seconds = start.elapsed().as_secs_f64();
     if let Some(directory) = &args.grow_bank {
         std::fs::create_dir_all(directory)?;
@@ -1078,7 +1212,147 @@ fn run(cli: &Cli) -> Outcome<()> {
         Command::Terms => terms(),
         Command::Licence => licence(),
         Command::Bank => bank(&cli.global),
+        Command::QcdFormFactors(args) => qcd_form_factors(&cli.global, args),
+        Command::QcdCheck => qcd_check(&cli.global),
     }
+}
+
+/// A QCD piece or HEFT by name.
+fn qcd_contribution(name: &str) -> Outcome<Contribution> {
+    let lower = name.trim().to_ascii_lowercase();
+    if lower == "heft" {
+        return Ok(Contribution::Heft);
+    }
+    Contribution::QCD
+        .into_iter()
+        .find(|c| {
+            c.plugin_switch() == Some(lower.as_str())
+                || (lower == "top" && *c == Contribution::TopLoop)
+                || (lower == "bottom" && *c == Contribution::BottomLoop)
+        })
+        .ok_or_else(|| {
+            Failure(format!(
+                "unknown QCD piece '{name}': use top, bottom, ytqcd, ytmt, ytmb, ybqcd, ybmb, \
+                 ybmt or heft"
+            ))
+        })
+}
+
+fn qcd_form_factors(global: &Global, args: &QcdFormFactorArgs) -> Outcome<()> {
+    let subprocess = Subprocess::parse(&args.process)?;
+    let contribution = qcd_contribution(&args.contribution)?;
+    let qcd_default = subprocess.has_quarks() || contribution != Contribution::TopLoop;
+    let (builder, _) = global.builder_for(qcd_default)?;
+    let calculator = builder.build()?;
+    let points = calculator.invariants(vec![args.s], vec![args.t])?;
+    let evaluation =
+        calculator.qcd_form_factors(contribution, subprocess, &points, args.eps_order, args.plugin)?;
+    if let Some(failure) = &evaluation.failures[0] {
+        return fail(failure.clone());
+    }
+    let count = subprocess.channel().form_factor_count();
+    let values: Vec<Value> = evaluation.values[0][..count]
+        .iter()
+        .zip(&evaluation.errors[0][..count])
+        .map(|(value, error)| json!({"re": finite(value.re), "im": finite(value.im), "error": finite(*error)}))
+        .collect();
+    let parameters = calculator.parameters();
+    let output = json!({
+        "process": subprocess.label(),
+        "channel": subprocess.channel().plugin_set(),
+        "contribution": args.contribution.to_ascii_lowercase(),
+        "eps_order": args.eps_order,
+        "normalisation": if args.plugin { "plugin" } else { "pp_hj" },
+        "s": args.s,
+        "t": args.t,
+        "u": parameters.mh2() - args.s - args.t,
+        "MH": parameters.mh(),
+        "MT": parameters.mt(),
+        "MB": parameters.mb(),
+        "mu_r": calculator.qcd_options().mu_r_or(parameters.mh()),
+        "form_factors": values,
+    });
+    emit(&format!("{}\n", serde_json::to_string_pretty(&output).map_err(|e| Failure(e.to_string()))?))
+}
+
+/// The QCD plugin's validation point (`pphj_validation_results.txt`, MadGraph order).
+const QCD_VALIDATION_MOMENTA: [f64; 16] = [
+    0.50000000000000000E+03, 0.0, 0.0, 0.50000000000000000E+03,
+    0.50000000000000000E+03, 0.0, 0.0, -0.50000000000000000E+03,
+    0.50781249999999989E+03, 0.10919109249939791E+03, 0.43788030840236956E+03, -0.19643491540070883E+03,
+    0.49218750000000011E+03, -0.10919109249939793E+03, -0.43788030840236962E+03, 0.19643491540070877E+03,
+];
+
+/// The top mass (`MT = ymt`) with which the plugin's validation numbers were produced:
+/// `173.0547` GeV, not the `173.05466381079324` of the `restrict_validation.dat` printed
+/// next to them (at the card's value the one-loop numbers move by `-2.6e-7`..`-5.4e-7`).
+const QCD_VALIDATION_MT: &str = "173.0547";
+
+fn qcd_check(global: &Global) -> Outcome<()> {
+    // The inputs of the plugin's restrict_validation.dat, with the top mass of its
+    // printed numbers, unless masses are given.
+    let mut inputs = SmInputs::from_decimals([
+        "132.2319",
+        "1.16639e-5",
+        "91.1876",
+        "125",
+        QCD_VALIDATION_MT,
+        QCD_VALIDATION_MT,
+        "0.118",
+    ])?
+    .with_bottom("4.2", "4.2")?;
+    if global.masses_given() {
+        inputs = global.inputs_for(true)?.0;
+    }
+    let calculator = Calculator::builder()
+        .inputs(inputs)
+        .qcd_options(global.qcd_options()?)
+        .build()?;
+    let points = calculator.momenta(&QCD_VALIDATION_MOMENTA)?;
+    let parameters = calculator.parameters();
+    let mut text = format!(
+        "The QCD plugin's validation point and card (pphj_validation_results.txt), at \
+         MH = {}, MT = {}, ymt = {}, MB = {}, MU_R = {}, nf = {}\n(the printed numbers were \
+         produced with MT = ymt = {QCD_VALIDATION_MT}, not the card's 173.05466381079324):\n\n\
+         process         quantity                        pp_hj                     plugin                    relative\n",
+        parameters.mh(),
+        parameters.mt(),
+        parameters.values().ymt,
+        parameters.mb(),
+        calculator.qcd_options().mu_r_or(parameters.mh()),
+        calculator.qcd_options().nf,
+    );
+    let rows: [(&str, Subprocess, &str, f64); 8] = [
+        ("P50 g g > h g", Subprocess::GgHg, "|top|^2", 1.1760899905579926E-003),
+        ("P60 d d~ > h g", Subprocess::QQbarHg, "|top|^2", 7.6556204223734661E-005),
+        ("P70 d g > h d", Subprocess::QgHq, "|top|^2", 2.9512722165391040E-004),
+        ("P80 g d > h d", Subprocess::GqHq, "|top|^2", 4.8478304668049021E-005),
+        ("P10 g g > h g", Subprocess::GgHg, "2Re((ytqcd+ytmt) top*)", -6.5051125360046573E-005),
+        ("P20 d d~ > h g", Subprocess::QQbarHg, "2Re((ytqcd+ytmt) top*)", -3.8986824946822173E-005),
+        ("P30 d g > h d", Subprocess::QgHq, "2Re((ytqcd+ytmt) top*)", 6.9332482079887978E-005),
+        ("P40 g d > h d", Subprocess::GqHq, "2Re((ytqcd+ytmt) top*)", 1.6113997560826668E-005),
+    ];
+    for (label, subprocess, term, reference) in rows {
+        let quantity = NamedTerm::parse(term)?;
+        let line = match calculator.evaluate_subprocess(
+            subprocess,
+            std::slice::from_ref(&quantity),
+            &points,
+            AlphaS::Reference,
+            HelicitySelection::Summed,
+        ) {
+            Ok(values) => {
+                let value = values[0][0];
+                format!(
+                    "{label:<15} {term:<31} {value:<25.16e} {reference:<25.16e} {:+.3e}\n",
+                    value / reference - 1.0
+                )
+            }
+            Err(error) => format!("{label:<15} {term:<31} {:<25} {reference:<25.16e} ({error})\n", "-"),
+        };
+        text.push_str(&line);
+    }
+    emit(&text)
 }
 
 fn main() -> ExitCode {

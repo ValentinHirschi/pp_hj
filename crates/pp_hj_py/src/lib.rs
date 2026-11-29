@@ -23,6 +23,7 @@ use pp_hj::calculator::{
 use pp_hj::ggh::{EpsOrder, EwBosons, EwLoops};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
 use pp_hj::params::{Parameters, SmInputs, decimal, decimal_from_f64};
+use pp_hj::qcd::{QcdOptions, QcdOutput, Scheme, Subprocess};
 use pp_hj::symbolic_guard;
 use pp_hj::tensor::HelicityConfiguration;
 use pp_hj::{Contribution, Error};
@@ -157,7 +158,7 @@ struct PyParameters {
 #[pymethods]
 impl PyParameters {
     #[new]
-    #[pyo3(signature = (*, aewm1=None, gf=None, mz=None, mh=None, mt=None, ymt=None, alpha_s=None))]
+    #[pyo3(signature = (*, aewm1=None, gf=None, mz=None, mh=None, mt=None, ymt=None, alpha_s=None, mb=None, ymb=None, qcd_grid=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         aewm1: Option<Bound<'_, PyAny>>,
@@ -167,8 +168,17 @@ impl PyParameters {
         mt: Option<Bound<'_, PyAny>>,
         ymt: Option<Bound<'_, PyAny>>,
         alpha_s: Option<Bound<'_, PyAny>>,
+        mb: Option<Bound<'_, PyAny>>,
+        ymb: Option<Bound<'_, PyAny>>,
+        qcd_grid: bool,
     ) -> PyResult<Self> {
-        let mut inputs = SmInputs::pp_hj_default();
+        // qcd_grid=True starts from the masses of the QCD boundary grid (MH = 125,
+        // MT = ymt = 125 sqrt(23/12), MB = ymb = 4.2).
+        let mut inputs = if qcd_grid {
+            SmInputs::qcd_grid()
+        } else {
+            SmInputs::pp_hj_default()
+        };
         let fields = [
             (aewm1, &mut inputs.aewm1, "aewm1"),
             (gf, &mut inputs.gf, "gf"),
@@ -177,6 +187,8 @@ impl PyParameters {
             (mt, &mut inputs.mt, "mt"),
             (ymt, &mut inputs.ymt, "ymt"),
             (alpha_s, &mut inputs.alpha_s, "alpha_s"),
+            (mb, &mut inputs.mb, "mb"),
+            (ymb, &mut inputs.ymb, "ymb"),
         ];
         for (value, slot, name) in fields {
             if let Some(value) = value {
@@ -277,14 +289,82 @@ fn term_list(terms: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
 }
 
 fn contribution_of(name: &str) -> PyResult<Contribution> {
-    match name.to_ascii_lowercase().as_str() {
+    let lower = name.to_ascii_lowercase();
+    match lower.as_str() {
         "heft" => Ok(Contribution::Heft),
         "top" | "toploop" | "top_loop" | "top-loop" => Ok(Contribution::TopLoop),
         "w" | "eww" => Ok(Contribution::EwW),
         "z" | "ewz" => Ok(Contribution::EwZ),
-        other => Err(PyValueError::new_err(format!(
-            "unknown contribution '{other}' (heft, top, w, z)"
-        ))),
+        "bottom" | "bottomloop" | "bottom_loop" | "bottom-loop" => Ok(Contribution::BottomLoop),
+        other => Contribution::QCD_TWO_LOOP
+            .into_iter()
+            .find(|c| c.plugin_switch() == Some(other))
+            .ok_or_else(|| {
+                PyValueError::new_err(format!(
+                    "unknown contribution '{other}' (heft, top, w, z, bottom, ytqcd, ytmt, ytmb, \
+                     ybqcd, ybmb, ybmt)"
+                ))
+            }),
+    }
+}
+
+/// Options of the QCD pieces (pp_hj.qcd, in development).
+///
+/// ``nf``: light flavours (default 5); ``mu_r``: renormalisation scale in GeV (default
+/// MH); ``mass_scheme``, ``yukawa_scheme``: ``"msbar"`` (default) or ``"on-shell"``;
+/// ``output``: ``"orders"`` / ``"orders:a,b"`` (the plugin's eps orders of the one- and
+/// two-loop amplitudes, default ``"orders:0,0"``), ``"laurent:k"`` or ``"remainder"``.
+#[pyclass(frozen, name = "QcdOptions", module = "pp_hj")]
+struct PyQcdOptions {
+    inner: QcdOptions,
+}
+
+#[pymethods]
+impl PyQcdOptions {
+    #[new]
+    #[pyo3(signature = (*, nf=5, mu_r=None, mass_scheme="msbar", yukawa_scheme="msbar", output="orders"))]
+    fn new(
+        nf: u8,
+        mu_r: Option<f64>,
+        mass_scheme: &str,
+        yukawa_scheme: &str,
+        output: &str,
+    ) -> PyResult<Self> {
+        let inner = QcdOptions {
+            nf,
+            mu_r,
+            mass_scheme: Scheme::parse(mass_scheme).py_err()?,
+            yukawa_scheme: Scheme::parse(yukawa_scheme).py_err()?,
+            output: QcdOutput::parse(output).py_err()?,
+        };
+        inner.validate().py_err()?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn nf(&self) -> u8 {
+        self.inner.nf
+    }
+
+    #[getter]
+    fn mu_r(&self) -> Option<f64> {
+        self.inner.mu_r
+    }
+
+    #[getter]
+    fn output(&self) -> String {
+        self.inner.output.label()
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "QcdOptions(nf={}, mu_r={:?}, mass_scheme='{}', yukawa_scheme='{}', output='{}')",
+            self.inner.nf,
+            self.inner.mu_r,
+            self.inner.mass_scheme.name(),
+            self.inner.yukawa_scheme.name(),
+            self.inner.output.label()
+        )
     }
 }
 
@@ -558,7 +638,7 @@ impl PyCalculator {
 #[pymethods]
 impl PyCalculator {
     #[new]
-    #[pyo3(signature = (parameters=None, *, precision_target=1e-5, threads=1, banks=None, default_banks=true, grow_bank=false, momentum_tolerance=1e-6, work_budget=None))]
+    #[pyo3(signature = (parameters=None, *, precision_target=1e-5, threads=1, banks=None, default_banks=true, grow_bank=false, momentum_tolerance=1e-6, work_budget=None, qcd=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         parameters: Option<&PyParameters>,
@@ -569,10 +649,15 @@ impl PyCalculator {
         grow_bank: bool,
         momentum_tolerance: f64,
         work_budget: Option<u64>,
+        qcd: Option<&PyQcdOptions>,
     ) -> PyResult<Self> {
         let mut builder = Calculator::builder();
         if let Some(parameters) = parameters {
             builder = builder.parameters(parameters.inner.clone());
+        }
+        // With QCD options and no parameters, the calculator uses the QCD grid's masses.
+        if let Some(qcd) = qcd {
+            builder = builder.qcd_options(qcd.inner);
         }
         builder = builder
             .precision_target(precision_target)
@@ -608,7 +693,7 @@ impl PyCalculator {
     /// ``errors``, ``relative_errors`` and ``met`` (each ``{term: array}``),
     /// ``point_met``, ``failures``, ``names``, ``precision_target`` and
     /// ``rerequested_points``.
-    #[pyo3(signature = (momenta=None, *, s=None, t=None, u=None, terms, alpha_s=None, helicity=None, detailed=false))]
+    #[pyo3(signature = (momenta=None, *, s=None, t=None, u=None, terms, alpha_s=None, helicity=None, detailed=false, process="g g > h g"))]
     #[allow(clippy::too_many_arguments)]
     fn evaluate<'py>(
         &self,
@@ -621,7 +706,9 @@ impl PyCalculator {
         alpha_s: Option<Bound<'py, PyAny>>,
         helicity: Option<Bound<'py, PyAny>>,
         detailed: bool,
+        process: &str,
     ) -> PyResult<Bound<'py, PyDict>> {
+        let subprocess = Subprocess::parse(process).py_err()?;
         let keys = term_list(&terms)?;
         let quantities: Vec<NamedTerm> = keys
             .iter()
@@ -643,7 +730,15 @@ impl PyCalculator {
         let result = PyDict::new(py);
         if !detailed {
             let values = py
-                .detach(|| calculator.evaluate(&quantities, &points, coupling.get(), helicity))
+                .detach(|| {
+                    calculator.evaluate_subprocess(
+                        subprocess,
+                        &quantities,
+                        &points,
+                        coupling.get(),
+                        helicity,
+                    )
+                })
                 .py_err()?;
             for (key, values) in keys.iter().zip(values) {
                 result.set_item(key, array(py, values))?;
@@ -651,7 +746,15 @@ impl PyCalculator {
             return Ok(result);
         }
         let evaluation = py
-            .detach(|| calculator.evaluate_detailed(&quantities, &points, coupling.get(), helicity))
+            .detach(|| {
+                calculator.evaluate_subprocess_detailed(
+                    subprocess,
+                    &quantities,
+                    &points,
+                    coupling.get(),
+                    helicity,
+                )
+            })
             .py_err()?;
         let values = PyDict::new(py);
         let errors = PyDict::new(py);
@@ -716,6 +819,53 @@ impl PyCalculator {
         result.set_item("relative_errors", array(py, evaluation.relative_errors))?;
         result.set_item("failures", evaluation.failures)?;
         result.set_item("tolerance", evaluation.tolerance)?;
+        Ok(result)
+    }
+
+    /// The form factors of a QCD piece (``"top"``, ``"bottom"``, ``"ytqcd"``, ...,
+    /// ``"heft"``) for ``process`` at ``eps^eps_order``: pp_hj's normalisation, or the old
+    /// plugin's with ``plugin=True`` (its tensor basis, Yukawa coupling and overall factor
+    /// included). Returns ``values`` (complex, shape (n, 4) for ``g g > h g``, (n, 2) for a
+    /// quark subprocess), ``errors`` (absolute bounds, same shape) and ``failures``.
+    #[pyo3(signature = (contribution, momenta=None, *, s=None, t=None, u=None, process="g g > h g", eps_order=0, plugin=false))]
+    #[allow(clippy::too_many_arguments)]
+    fn qcd_form_factors<'py>(
+        &self,
+        py: Python<'py>,
+        contribution: &str,
+        momenta: Option<Bound<'py, PyAny>>,
+        s: Option<Bound<'py, PyAny>>,
+        t: Option<Bound<'py, PyAny>>,
+        u: Option<Bound<'py, PyAny>>,
+        process: &str,
+        eps_order: i8,
+        plugin: bool,
+    ) -> PyResult<Bound<'py, PyDict>> {
+        let contribution = contribution_of(contribution)?;
+        let subprocess = Subprocess::parse(process).py_err()?;
+        let calculator = self.read();
+        let points = points_of(
+            &calculator,
+            momenta.as_ref(),
+            s.as_ref(),
+            t.as_ref(),
+            u.as_ref(),
+        )?;
+        let evaluation = py
+            .detach(|| calculator.qcd_form_factors(contribution, subprocess, &points, eps_order, plugin))
+            .py_err()?;
+        let n = evaluation.values.len();
+        let k = subprocess.channel().form_factor_count();
+        let flat: Vec<Complex64> = evaluation
+            .values
+            .iter()
+            .flat_map(|row| row[..k].iter().map(|z| Complex64::new(z.re, z.im)))
+            .collect();
+        let errors: Vec<f64> = evaluation.errors.iter().flat_map(|row| row[..k].to_vec()).collect();
+        let result = PyDict::new(py);
+        result.set_item("values", PyArray1::from_vec(py, flat).reshape([n, k])?)?;
+        result.set_item("errors", PyArray1::from_vec(py, errors).reshape([n, k])?)?;
+        result.set_item("failures", evaluation.failures)?;
         Ok(result)
     }
 
@@ -1104,6 +1254,7 @@ fn _pp_hj(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
     m.add_class::<PyParameters>()?;
     m.add_class::<PyCalculator>()?;
+    m.add_class::<PyQcdOptions>()?;
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(licence_status_dict, m)?)?;
     m.add_function(wrap_pyfunction!(terms, m)?)?;

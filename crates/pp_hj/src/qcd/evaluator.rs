@@ -37,11 +37,13 @@ use symbolica::domains::float::Complex;
 use super::one_loop::{self, OneLoopInputs};
 use super::options::{QcdOptions, QcdOutput};
 use super::provider::{QcdFormFactorProvider, TwoLoopInputs, TwoLoopUnavailable};
-use super::quark_tensor::gram_diagonal;
+use super::quark_tensor::{configuration_weights, gram_diagonal};
 use super::subprocess::Subprocess;
 use crate::heft::HeftFormFactors;
 use crate::kinematics::{DEFAULT_TOLERANCE, KinematicsBatch, Mandelstam};
-use crate::matrix_element::{AlphaS, FormFactorProvider, MH2_TOLERANCE, Term, product};
+use crate::matrix_element::{
+    AlphaS, FormFactorProvider, HelicitySelection, MH2_TOLERANCE, Term, product,
+};
 use crate::params::{Parameters, alpha_s_power};
 use crate::tensor::gram_matrix;
 use crate::{Contribution, Error, Result};
@@ -371,7 +373,10 @@ impl QcdEvaluator {
     }
 
     /// Evaluate terms over a batch of invariants (pp_hj's convention for every subprocess,
-    /// module documentation of [`super::subprocess`]).
+    /// module documentation of [`super::subprocess`]), summed over the helicities or for
+    /// one configuration `(l1, l2, l4)` of the parton helicities of `p1`, `p2`, `p4`
+    /// (normalised so that the eight configurations add up to the sum; for a quark
+    /// subprocess [`super::quark_tensor::configuration_weights`]).
     ///
     /// # Errors
     /// Invalid points or options, an electroweak contribution, or a contribution or order
@@ -383,6 +388,7 @@ impl QcdEvaluator {
         terms: &[Term],
         points: &KinematicsBatch<f64>,
         alpha_s: AlphaS<'_>,
+        helicity: HelicitySelection,
     ) -> Result<QcdEvaluation> {
         if terms.is_empty() {
             return Err(Error::InvalidInput("no term requested".into()));
@@ -459,14 +465,19 @@ impl QcdEvaluator {
                     std::array::from_fn(|j| modulus * errors[j]),
                 )))
             };
+            let quark_weights = slots.as_ref().map(|slots| match helicity {
+                HelicitySelection::Summed => gram_diagonal(slots),
+                HelicitySelection::Configuration(configuration) => {
+                    configuration_weights(subprocess, configuration, slots)
+                }
+            });
             let bilinear = |a: &[C; 4], b: &[C; 4]| -> f64 {
-                match &slots {
-                    Some(slots) => {
-                        let g = gram_diagonal(slots);
+                match &quark_weights {
+                    Some(g) => {
                         colour * ((a[0].re * b[0].re + a[0].im * b[0].im) * g[0]
                             + (a[1].re * b[1].re + a[1].im * b[1].im) * g[1])
                     }
-                    None => product(a, b, &k, crate::matrix_element::HelicitySelection::Summed),
+                    None => product(a, b, &k, helicity),
                 }
             };
             let norm = |a: &[C; 4]| bilinear(a, a).max(0.0).sqrt();
