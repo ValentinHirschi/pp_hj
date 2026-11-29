@@ -408,7 +408,7 @@ MSbar) and the output:
 | output | what a term evaluates to |
 |---|---|
 | `orders:a,b` (default `orders:0,0`) | the plugin's output: `eps^a` of every one-loop and `eps^b` of every two-loop amplitude, renormalised and not IR-subtracted (`orders:0,0` reproduces `pphj_validation_results.txt`) |
-| `laurent:k` | `eps^k` of the squared terms, cross terms included: `[|A1|^2]_k` for `k = 0..2`, `[2Re(A2 A1*)]_k` for `k = -2..0`, `[|A2|^2]_k` for `k <= -2` (four-dimensional helicity sums) |
+| `laurent:k` | `eps^k` of the squared terms, cross terms included: `[|A1|^2]_k` for `k = 0..2`, `[2Re(A2 A1*)]_k` for `k = -2..0`, `[|A2|^2]_k` for `k <= -2` (four-dimensional helicity sums); orders below a term's leading power give exact zeros, orders above its known range are refused |
 | `remainder` | the Catani-subtracted finite remainder: each two-loop amplitude replaced by `F^(2) = [A2 - Ihat A1/(8 pi^2)]_(eps^0)` with the full one-loop amplitude of the same Yukawa coupling, so `2Re(A2 A1*)` gives `2Re(F^(2) A1^(0)*)`; one-loop squares as `orders:0,0`; not defined for `|A2|^2` |
 
 The remainder is that of the MSbar convention with `S_eps = (4 pi)^eps e^(-eps gammaE)` per

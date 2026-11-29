@@ -68,9 +68,11 @@
 //!
 //! (all but `s - 4` are two-loop factors). The one-loop bottom bank is a single cell, the
 //! one-loop top bank has 2 cells, the two-loop bottom bank 4 and the two-loop top bank 50
-//! (from 1 to 9,362 records each). A fine scan of the physical region finds cells without
-//! a record only outside the grid's range: below `sqrt(s) = 129 GeV`, and slivers at
-//! `z < 0.005` and `z > 0.995` just above the top threshold. Records on two sides of a
+//! (from 1 to 9,362 records each). Cells without a record exist below `sqrt(s) = 129 GeV`
+//! and in thin slivers just above the top threshold at the edge angles; two of these
+//! slivers reach into the grid's range (`sqrt(s)` from 346.11 to 346.90 GeV at
+//! `z < 0.00524` and `z > 0.99476`), where source selection returns an error naming the
+//! locus instead of a source. Records on two sides of a
 //! locus have different cells, and the straight segment between them is refused (the
 //! matrices have poles there, even though the masters are presumably regular on these
 //! physical loci); a transport engine takes its source on the target's side

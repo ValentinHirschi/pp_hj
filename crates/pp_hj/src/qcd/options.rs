@@ -87,7 +87,8 @@ pub enum QcdOutput {
     /// `[2Re(A2 conj A1)]_k = sum_j 2Re(A2^(k-j) conj A1^(j))`,
     /// `[|A1|^2]_k = sum_j A1^(j) conj A1^(k-j)`. Defined for `[|A1|^2]_k`, `k = 0..2`
     /// (the one-loop amplitude is known to `eps^2`), `[2Re(A2 conj A1)]_k`, `k = -2..0`, and
-    /// `[|A2|^2]_k`, `k <= -2`; other orders are refused. The bilinear form is the
+    /// `[|A2|^2]_k`, `k <= -2`. Orders below a term's leading power give exact zeros;
+    /// orders above its known range are refused. The bilinear form is the
     /// four-dimensional (tHV) one of the tensor structures: a `d`-dimensional (CDR) Gram
     /// matrix would change these coefficients, but not the finite remainder.
     Laurent {
