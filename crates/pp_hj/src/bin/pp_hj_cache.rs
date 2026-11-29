@@ -51,6 +51,12 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// The pure-QCD banks (schema version 2): conversion of the grid of the linlo_pp_hj
+    /// plugin, checks, subsets and release packaging.
+    Qcd {
+        #[command(subcommand)]
+        command: QcdCommand,
+    },
     /// Convert a boundary grid of the old Mathematica implementation into a bank file.
     ConvertGrid {
         /// Family of the grid: planar (Planar_EW1) or nonplanar (NP_EW1).
@@ -319,6 +325,302 @@ enum Command {
         #[arg(long, default_value_t = 4)]
         limit: usize,
     },
+}
+
+#[derive(Subcommand)]
+enum QcdCommand {
+    /// The plugin solver's error estimates in the skeleton files of a system, per mass.
+    Calibrate {
+        /// Directory holding 1LCombined/ and 2LCombined/ (only read).
+        #[arg(long)]
+        grid: PathBuf,
+        /// qcd-1l or qcd-2l.
+        #[arg(long)]
+        system: String,
+    },
+    /// Convert the DataPoints of one system and mass into bank files.
+    ImportGrid {
+        /// Directory holding 1LCombined/ and 2LCombined/ (only read).
+        #[arg(long)]
+        grid: PathBuf,
+        /// qcd-1l or qcd-2l.
+        #[arg(long)]
+        system: String,
+        /// top or bottom.
+        #[arg(long)]
+        mass: String,
+        /// Output directory; files are named <system>-<mass>[-<part>].pphj.
+        #[arg(long)]
+        output_dir: PathBuf,
+        /// Number of files (consecutive ranges of sqrt(s)).
+        #[arg(long, default_value_t = 1)]
+        parts: usize,
+        /// Factor between the skeleton's largest relative error and the assigned one.
+        #[arg(long, default_value_t = 10.0)]
+        safety: f64,
+        /// Binary digits kept below the error.
+        #[arg(long, default_value_t = 24)]
+        guard_bits: u32,
+        /// Upper limit of the verified digits of a record.
+        #[arg(long, default_value_t = 30)]
+        digits_cap: u32,
+        /// Convert only every n-th record (for tests and sizing).
+        #[arg(long, default_value_t = 1)]
+        stride: usize,
+        /// Worker threads.
+        #[arg(long, default_value_t = 16)]
+        threads: usize,
+        /// Write the conversion report as JSON here.
+        #[arg(long)]
+        report: Option<PathBuf>,
+    },
+    /// Layout, records and sizes of QCD bank files.
+    Info {
+        /// Bank files.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+    /// Read every frame and record of QCD bank files and check every accuracy claim.
+    Verify {
+        /// Bank files.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
+    /// Compare records of a bank with the grid files they were converted from.
+    CheckGrid {
+        /// The bank file.
+        bank: PathBuf,
+        /// Directory holding 1LCombined/ and 2LCombined/.
+        #[arg(long)]
+        grid: PathBuf,
+        /// Number of records to compare (spread evenly over the file).
+        #[arg(long, default_value_t = 20)]
+        samples: usize,
+        /// Guard bits used by the conversion.
+        #[arg(long, default_value_t = 24)]
+        guard_bits: u32,
+    },
+    /// Copy the records at given grid points into new bank files.
+    Subset {
+        /// Bank files to take records from.
+        #[arg(required = true)]
+        banks: Vec<PathBuf>,
+        /// Grid points as sqrt_s:m (sqrt(s) in GeV, angle index 0..21), comma separated.
+        #[arg(long)]
+        points: String,
+        /// Output directory; one file per input, same name.
+        #[arg(long)]
+        output_dir: PathBuf,
+    },
+    /// Write QCD_MANIFEST.json and SHA256SUMS for the bank files of a directory.
+    Package {
+        /// Directory of the assets.
+        #[arg(long)]
+        dir: PathBuf,
+        /// Release tag.
+        #[arg(long, default_value = "qcd-banks-v1")]
+        release: String,
+    },
+}
+
+fn run_qcd(command: QcdCommand) -> Result<()> {
+    use pp_hj::cache::v2::BankFile;
+    use pp_hj::masters::banks::{self, Mass};
+    use pp_hj::masters::{System, grid as qcd_grid, release};
+    match command {
+        QcdCommand::Calibrate { grid, system } => {
+            let calibrations = banks::calibrate(System::parse(&system)?, &grid)?;
+            print_json(&serde_json::to_value(&calibrations).expect("JSON"))?;
+        }
+        QcdCommand::ImportGrid {
+            grid,
+            system,
+            mass,
+            output_dir,
+            parts,
+            safety,
+            guard_bits,
+            digits_cap,
+            stride,
+            threads,
+            report,
+        } => {
+            let system = System::parse(&system)?;
+            let mass = Mass::parse(&mass)?;
+            let clock = Instant::now();
+            let calibration = banks::calibrate(system, &grid)?
+                .into_iter()
+                .find(|c| c.mass == mass)
+                .expect("one calibration per mass");
+            let model = banks::error_model(&calibration, safety, guard_bits, digits_cap);
+            let mut files = banks::list_data_points(system, mass, &grid, threads)?;
+            if stride > 1 {
+                files = files.into_iter().step_by(stride).collect();
+            }
+            eprintln!(
+                "{} {}: {} records, rho = {:.3e}, listed in {:.1} s",
+                system,
+                mass.name(),
+                files.len(),
+                model.relative,
+                clock.elapsed().as_secs_f64()
+            );
+            std::fs::create_dir_all(&output_dir)?;
+            let groups = release::split_by_energy(&files, parts);
+            let mut reports = Vec::new();
+            for (index, group) in groups.iter().enumerate() {
+                let name = if groups.len() == 1 {
+                    format!("{}-{}.pphj", system.name(), mass.name())
+                } else {
+                    format!("{}-{}-{}.pphj", system.name(), mass.name(), (b'a' + index as u8) as char)
+                };
+                let converted = banks::convert_files(system, mass, group, &model, &output_dir.join(name), threads)?;
+                eprintln!(
+                    "  {}: {} records, {} bytes, {:.1} s",
+                    converted.output.display(),
+                    converted.records,
+                    converted.bytes,
+                    converted.seconds
+                );
+                reports.push(converted);
+            }
+            let value = serde_json::json!({
+                "calibration": calibration,
+                "files": reports,
+                "seconds": clock.elapsed().as_secs_f64(),
+            });
+            if let Some(path) = report {
+                write_json(&path, &value)?;
+            }
+            print_json(&value)?;
+        }
+        QcdCommand::Info { files } => {
+            let mut out = Vec::new();
+            for path in &files {
+                let asset = release::describe(path)?;
+                let bank = BankFile::open(path)?;
+                out.push(serde_json::json!({
+                    "file": path.display().to_string(),
+                    "layout": {
+                        "code": bank.layout.code,
+                        "name": bank.layout.name,
+                        "coordinates": bank.layout.coordinates,
+                        "roots": bank.layout.roots,
+                        "masters": bank.layout.masters,
+                        "leading": bank.layout.leading,
+                        "orders": bank.layout.orders,
+                        "cell_polynomials": bank.layout.cell_polynomials,
+                        "fingerprint": bank.layout.fingerprint,
+                    },
+                    "asset": asset,
+                    "bytes_per_record": asset.bytes as f64 / asset.records.max(1) as f64,
+                }));
+            }
+            print_json(&serde_json::Value::Array(out))?;
+        }
+        QcdCommand::Verify { files } => {
+            for path in &files {
+                let clock = Instant::now();
+                let bank = BankFile::open(path)?;
+                let report = bank.verify()?;
+                say!(
+                    "{}: ok, {} records, {} provenance texts, verified digits {:?}, {:.1} s",
+                    path.display(),
+                    report.records,
+                    report.provenance_texts,
+                    report.verified_digits,
+                    clock.elapsed().as_secs_f64()
+                );
+            }
+        }
+        QcdCommand::CheckGrid {
+            bank,
+            grid,
+            samples,
+            guard_bits,
+        } => {
+            let file = BankFile::open(&bank)?;
+            let system = System::parse(&file.layout.name)?;
+            let pp4 = file
+                .index
+                .first()
+                .map(|e| e.head.point[0].clone())
+                .ok_or_else(|| Error::InvalidInput("empty bank".into()))?;
+            let mass = Mass::of_pp4(&pp4).ok_or_else(|| Error::InvalidInput("unknown mass".into()))?;
+            let sources = banks::list_data_points(system, mass, &grid, 16)?;
+            let by_point: BTreeMap<String, PathBuf> = sources
+                .into_iter()
+                .map(|f| (format!("{},{},{}", f.point[0], f.point[1], f.point[2]), f.path))
+                .collect();
+            let model = banks::ErrorModel {
+                relative: 0.0,
+                guard_bits,
+                digits_cap: 0,
+            };
+            let step = (file.len() / samples.max(1)).max(1);
+            let mut checks = Vec::new();
+            let mut all_ok = true;
+            for i in (0..file.len()).step_by(step).take(samples) {
+                let record = file.record(i)?;
+                let key = format!("{},{},{}", record.point[0], record.point[1], record.point[2]);
+                let path = by_point
+                    .get(&key)
+                    .ok_or_else(|| Error::InvalidInput(format!("no grid file for record {i}")))?;
+                let source = qcd_grid::parse_record(&std::fs::read(path)?)?;
+                let check = banks::check_lossless(
+                    &record,
+                    &source,
+                    &model,
+                    &path.file_name().unwrap().to_string_lossy(),
+                )?;
+                all_ok &= check.ok;
+                checks.push(check);
+            }
+            print_json(&serde_json::json!({
+                "bank": bank.display().to_string(),
+                "all_ok": all_ok,
+                "checks": checks,
+            }))?;
+            if !all_ok {
+                return Err(Error::Cache("a record differs from its source beyond the rounding".into()));
+            }
+        }
+        QcdCommand::Subset {
+            banks: inputs,
+            points,
+            output_dir,
+        } => {
+            std::fs::create_dir_all(&output_dir)?;
+            let pairs: Vec<(u32, u32)> = points
+                .split(',')
+                .map(|item| {
+                    let (a, b) = item
+                        .trim()
+                        .split_once(':')
+                        .ok_or_else(|| Error::InvalidInput(format!("point '{item}' is not sqrt_s:m")))?;
+                    Ok((
+                        a.parse().map_err(|_| Error::InvalidInput(format!("bad sqrt(s) in '{item}'")))?,
+                        b.parse().map_err(|_| Error::InvalidInput(format!("bad angle index in '{item}'")))?,
+                    ))
+                })
+                .collect::<Result<_>>()?;
+            for path in &inputs {
+                let bank = BankFile::open(path)?;
+                let wanted: Vec<_> = Mass::ALL
+                    .iter()
+                    .flat_map(|&mass| pairs.iter().map(move |&(e, m)| release::grid_point(mass, e, m)))
+                    .collect();
+                let output = output_dir.join(path.file_name().expect("file name"));
+                let count = release::write_subset(&bank, &wanted, &output)?;
+                say!("{}: {count} records", output.display());
+            }
+        }
+        QcdCommand::Package { dir, release: tag } => {
+            let manifest = release::write_manifest(&dir, &tag)?;
+            print_json(&serde_json::to_value(&manifest).expect("JSON"))?;
+        }
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -692,6 +994,7 @@ fn bench_queries(bank: &PointBank, family: Family, queries: usize, limit: usize)
 
 fn run(command: Command) -> Result<()> {
     match command {
+        Command::Qcd { command } => run_qcd(command),
         Command::ConvertGrid {
             family,
             grid,

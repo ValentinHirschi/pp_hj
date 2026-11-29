@@ -71,6 +71,7 @@ mod kdtree;
 mod lookup;
 pub mod manifest;
 pub mod thin;
+pub mod v2;
 
 pub use bank::{
     AppendReport, BankStats, CleanReport, CompactReport, InsertOutcome, LoadReport, MergeReport,
