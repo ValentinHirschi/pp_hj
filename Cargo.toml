@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/pp_hj", "crates/pp_hj_py"]
+members = ["crates/pp_hj", "crates/pp_hj_py", "crates/pp_hj_qcd_data"]
 default-members = ["crates/pp_hj"]
 
 [workspace.package]
