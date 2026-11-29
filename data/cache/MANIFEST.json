@@ -472,22 +472,22 @@
   "covering_radius": 0.807819736134509,
   "files": [
     {
-      "blake3": "9b4fda1ba1630f43b512d6df467b716faee72f40a055a3860e8bdbebce1cd290",
-      "bytes": 6375048,
+      "blake3": "a982c32c70eeff1e99f6e6ce2b8a39fc96fcc5237cfddfbee0b5d9a448e0c581",
+      "bytes": 6375132,
       "family": "planar",
       "file": "planar.pphj",
       "fingerprint": "b77f8d97fadc07001ebf3cd87e68ed5338b40a4b0d58fb06a8636956fbd87dc8",
       "records": 1177,
-      "sha256": "c8cdbc93facc338bd9725e2d383b41bf26480c4509502ded9a7528fc2154c4ba"
+      "sha256": "f84749b9fd90e28d9ae89da9ac5f78e2a997afb172508167893a50541db9fc77"
     },
     {
-      "blake3": "37c0c44b1e5fc340e72f27bd25386b82abc27b31cab6d98c9a82d309a0fc3679",
-      "bytes": 8512384,
+      "blake3": "dc7ce1b83f18a3dc421d6e0fbf5b9640b9ada05f08c8953a0d15452c2bb8a5e9",
+      "bytes": 8512468,
       "family": "nonplanar",
       "file": "nonplanar.pphj",
       "fingerprint": "ab5364501a91e2e7c0960f2f8b84fe14f039321153145e62e55c75ecc4521958",
       "records": 1177,
-      "sha256": "2f4e48b31f36359aa89e6a7cbdfe4f7ac52aa8a49a23fb4e8bc17ad24c2943aa"
+      "sha256": "e2c0c2ddfbf0cea330c116ed53af7d48b2f73d164ab28285379bdefc6f5897a7"
     }
   ],
   "format_version": 1,
@@ -525,9 +525,9 @@
     "planar": 32689
   },
   "sources": [
-    "legacy_planar.pphj",
-    "legacy_nonplanar.pphj"
+    "planar-full.pphj",
+    "nonplanar-full.pphj"
   ],
-  "total_bytes": 14887432,
+  "total_bytes": 14887600,
   "worst_factor": 2.243012293011496
 }

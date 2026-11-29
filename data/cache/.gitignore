@@ -1,6 +1,6 @@
-# Large banks placed here by users (the full legacy cache is hosted separately; see
+# Large banks placed here by users (the full grid is hosted separately; see
 # docs/cache-format.md, section 9) and leftovers of interrupted writes.
-legacy_*.pphj
+*-full.pphj
 *.pphj.gz
 *.tmp-*
 *.unpack-*
