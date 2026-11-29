@@ -101,7 +101,8 @@ fn per_point_cost_of_the_core() {
     // Parameters: model expressions are built once per process, later constructions only
     // evaluate them.
     let start = Instant::now();
-    let parameters = Parameters::default();
+    // The sample is at the electroweak reference masses (its MH = 125.09).
+    let parameters = Parameters::new(pp_hj::params::SmInputs::electroweak_reference()).unwrap();
     let first = start.elapsed();
     let start = Instant::now();
     black_box(old_code::parameters());

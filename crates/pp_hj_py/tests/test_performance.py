@@ -21,7 +21,7 @@ def cpu():
 
 n, threads, terms, sqrt_s, warm = {n}, {threads}, {terms}, {sqrt_s}, {warm}
 rng = np.random.default_rng(11)
-mh2 = 125.09**2
+mh2 = 125.0**2  # the default Higgs mass
 s = np.exp(rng.uniform(np.log(sqrt_s[0] ** 2), np.log(sqrt_s[1] ** 2), n))
 c = rng.uniform(-0.98, 0.98, n)
 t = -(s - mh2) * (1 - c) / 2

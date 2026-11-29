@@ -323,7 +323,7 @@ cat > points.json <<'EOF'
 {"s": [1.0e6, 4.0e5], "t": [-2.95745822106593405e5, -1.0e5], "alpha_s": [0.118, 0.13]}
 EOF
 pp_hj eval points.json --term "|HEFT|^2" --term top2 --term "GGGHEW^2==1 GGGHEFT^2==1" --output values.json
-printf 's,t,u\n1.0e6,-2.95745822106593405e5,-688606.6697934\n' > points.csv
+printf 's,t,u\n1.0e6,-2.95745822106593405e5,-688629.1778934\n' > points.csv
 pp_hj eval points.csv --term heft2 --term top2 --helicity +-+ --output values.csv
 ```
 

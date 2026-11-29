@@ -874,10 +874,20 @@ mod tests {
         let parsed = parse_param_card(card, &SmInputs::pp_hj_default()).unwrap();
         let old_card = SmInputs {
             aewm1: decimal("132.2319").unwrap(),
-            ..SmInputs::pp_hj_default()
+            ..SmInputs::electroweak_reference()
         };
         assert_eq!(parsed.inputs, old_card);
         assert_eq!(parsed.mu_r, Some(125.09));
+        assert_eq!(parsed.nf, None);
+        // MB = 0, ymb = 0 and the QCD plugin's PPHJ_nf (rounded).
+        let qcd = parse_param_card(
+            "Block MASS\n 5 0.0 # MB\nBlock YUKAWA\n 5 0 # ymb\nBlock PPHJ\n 10010 5.00000033e+00 # PPHJ_nf\n",
+            &SmInputs::pp_hj_default(),
+        )
+        .unwrap();
+        assert!(qcd.inputs.mb.is_zero() && qcd.inputs.ymb.is_zero());
+        assert_eq!(qcd.nf, Some(5));
+        assert!(parse_param_card("Block PPHJ\n 10010 9\n", &SmInputs::pp_hj_default()).is_err());
         assert_eq!(parsed.n_loops_ew, Some(99.0));
         assert!(parsed.missing.is_empty());
         let partial =

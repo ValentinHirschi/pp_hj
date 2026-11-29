@@ -344,7 +344,7 @@ impl QcdEvaluator {
                 let mut table: Vec<Vec<Result<Amplitude>>> =
                     orders.iter().map(|_| Vec::with_capacity(n)).collect();
                 // One kernel per batch: the quark loop's integrals at mH^2/m^2, or one
-                // top-loop evaluator (N5 of the review).
+                // top-loop evaluator.
                 let quark = subprocess.has_quarks().then(|| QuarkLoop::new(m, points.mh2));
                 let mut top_loop = if subprocess.has_quarks() {
                     None

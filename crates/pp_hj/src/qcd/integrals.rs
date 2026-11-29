@@ -31,9 +31,9 @@
 //!   `w+ - w = beta + (w- - w)` on `[0, w-]` and `beta/2 + (1/2 - w)` on `[w-, 1/2]`
 //!   (where `log f = log|f| - i pi`), every distance from the rule.
 //!
-//! Near the threshold, where `L_1 + 2 ~ sqrt(tau)` and the old form divided by `4 - z`,
-//! the integrals are thus accurate to the working precision; the caller's combinations
-//! need no division by `tau` either.
+//! Near the threshold, where `L_1 + 2 ~ sqrt(tau)`, the integrals are thus accurate to the
+//! working precision; the combinations of [`super::one_loop`] need no division by `tau`
+//! either.
 //!
 //! # Rules and error estimates
 //!

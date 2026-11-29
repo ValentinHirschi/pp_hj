@@ -522,6 +522,15 @@ impl QuarkLoop {
         if usable(&first) && relative(&first) <= tolerance {
             return Ok((first, Precision::Double));
         }
+        // The rounding of the input alone misses the tolerance: no arithmetic helps.
+        let input_relative = first
+            .iter()
+            .zip(&input)
+            .map(|((value, _), extra)| if *extra == 0.0 { 0.0 } else { extra / cabs(value) })
+            .fold(0.0, f64::max);
+        if usable(&first) && input_relative > tolerance {
+            return Ok((first, Precision::Double));
+        }
         let mut best = (relative(&first), first, Precision::Double);
         let mut consider = |list: Vec<(C, f64)>, precision: Precision| -> bool {
             let list = with_input(list);

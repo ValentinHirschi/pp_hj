@@ -276,9 +276,9 @@ const EDGE_REFERENCES: [(&str, f64, f64, f64, [(f64, f64); 3]); 8] = [
 ];
 
 /// Next to the soft limit (where binary64 loses three digits per decade), at the threshold
-/// `s12 = 4 m^2` (where the old form divided by `4 - z` and rounded `z` before forming the
-/// distance) and at large `|s12|/m^2` the binary64 bounds hold, and the escalation through
-/// double-double and MPFR reaches a tolerance of `1e-12`.
+/// `s12 = 4 m^2` (where a division by `4 - z` or a rounded `z` would lose digits) and at
+/// large `|s12|/m^2` the binary64 bounds hold, and the escalation through double-double and
+/// MPFR reaches a tolerance of `1e-12`.
 #[test]
 fn quark_bounds_hold_and_escalation_reaches_the_tolerance() {
     use pp_hj::qcd::one_loop::{Precision, QuarkLoop};

@@ -14,12 +14,13 @@ use pp_hj::tensor::HelicityConfiguration;
 use pp_hj::{Contribution, Result};
 
 fn main() -> Result<()> {
-    // The old plugin's parameter card truncates aEWM1 to 132.2319 (MW = 80.38499404477372);
-    // Calculator::new() uses the pp_hj defaults (MW = 80.385 exactly). The electroweak
-    // amplitudes are evaluated at these masses.
+    // The old plugin's parameter card: the masses of the old electroweak code (MH = 125.09,
+    // MT = ymt = 173) and aEWM1 truncated to 132.2319 (MW = 80.38499404477372);
+    // Calculator::new() uses the pp_hj defaults (MH = 125, MT = ymt = 125 sqrt(23/12),
+    // MW = 80.385 exactly). The electroweak amplitudes are evaluated at these masses.
     let old_card = SmInputs {
         aewm1: decimal("132.2319")?,
-        ..SmInputs::pp_hj_default()
+        ..SmInputs::electroweak_reference()
     };
     let calculator = Calculator::builder()
         .inputs(old_card)

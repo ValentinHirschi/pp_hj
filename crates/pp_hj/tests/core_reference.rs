@@ -480,13 +480,19 @@ fn gg_to_h_values_of_the_old_interface() {
             "{label}: {value} vs {reference}"
         );
     }
-    // With the pp_hj default inputs (aEWM1 not truncated) the electroweak values move by
-    // a few 1e-7, the HEFT ones not at all (the vev depends on Gf only).
-    let defaults = Parameters::default();
+    // With the default aEWM1 (not truncated) at the old code's masses the electroweak
+    // values move by a few 1e-7, the HEFT ones not at all (the vev depends on Gf only).
+    let defaults = Parameters::new(pp_hj::params::SmInputs::electroweak_reference()).unwrap();
     let lo = ggh::ew_heft_born(&defaults, defaults.mh(), EwBosons::Both, EwLoops::Both).unwrap();
     assert!(
         relative(lo, 5.1508192663885107E-004) > 1e-7
             && relative(lo, 5.1508192663885107E-004) < 1e-6
     );
     assert!(relative(ggh::heft_born(&defaults), 9.8921556514387915E-003) < 1e-14);
+    // The default MH = 125 is outside the mass point of the old electroweak constants.
+    let grid = Parameters::default();
+    assert!(matches!(
+        ggh::ew_heft_born(&grid, grid.mh(), EwBosons::Both, EwLoops::Both),
+        Err(pp_hj::Error::Unsupported(m)) if m.contains("125.09")
+    ));
 }

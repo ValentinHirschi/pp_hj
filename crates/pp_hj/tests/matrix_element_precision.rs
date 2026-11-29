@@ -808,7 +808,8 @@ fn settings_are_validated() {
 
 #[test]
 fn invariant_input_is_checked_for_closure_mass_and_finiteness() {
-    let parameters = Parameters::default();
+    // At MH = 125.09, whose square is typed below as a decimal.
+    let parameters = Parameters::new(pp_hj::params::SmInputs::electroweak_reference()).unwrap();
     let mh2 = parameters.mh2();
     let engine = MatrixElement::new(parameters.clone());
     let heft = [Term::heft_squared()];

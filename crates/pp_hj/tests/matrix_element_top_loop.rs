@@ -226,7 +226,7 @@ fn helicity_configurations_of_the_top_loop_add_up_and_interferences_are_consiste
 
 #[test]
 fn top_loop_form_factors_are_bose_symmetric_through_the_provider() {
-    let parameters = Parameters::default();
+    let parameters = Parameters::new(pp_hj::params::SmInputs::electroweak_reference()).unwrap();
     let provider = TopLoopProvider::new(&parameters);
     let mh2 = parameters.mh2();
     let mut state = 0x2545F4914F6CDD1D_u64;
@@ -278,7 +278,7 @@ fn top_loop_form_factors_are_bose_symmetric_through_the_provider() {
 
 #[test]
 fn precision_target_is_met_against_multi_precision_references() {
-    let parameters = Parameters::default();
+    let parameters = Parameters::new(pp_hj::params::SmInputs::electroweak_reference()).unwrap();
     let mh2 = parameters.mh2();
     let points = hard_points(mh2);
     let terms = top_and_heft_terms();
@@ -360,7 +360,7 @@ fn precision_target_is_met_against_multi_precision_references() {
 
 #[test]
 fn private_threads_give_the_serial_results() {
-    let parameters = Parameters::default();
+    let parameters = Parameters::new(pp_hj::params::SmInputs::electroweak_reference()).unwrap();
     let mh2 = parameters.mh2();
     let n = 400;
     let s: Vec<f64> = (0..n).map(|i| mh2 * (1.2 + 0.37 * i as f64)).collect();
@@ -509,7 +509,7 @@ fn input_off_closure_is_evaluated_at_one_consistent_point() {
     // of 1e-6), the top loop used s = mh2 - t - u while HEFT and the helicity weights used
     // the given s. In the class l1 = l2 = -l4 this was amplified like (s/mh2)^2: at 13 TeV
     // |top|^2 was off by 1.95e-3 while estimated at 2.1e-7 and flagged as met.
-    let parameters = Parameters::default();
+    let parameters = Parameters::new(pp_hj::params::SmInputs::electroweak_reference()).unwrap();
     let mh2 = parameters.mh2();
     let terms = top_and_heft_terms();
     let suppressed = HelicityConfiguration::new(1, 1, -1).unwrap();
@@ -586,7 +586,7 @@ fn tight_targets_do_not_run_mpfr_for_nothing() {
     // CORE2 verifier: at target 1e-15 the first tolerance (2.5e-16, below the top loop's
     // binary64 output floor of about 4e-16) sent both points to MPFR up to 1024 bits,
     // 125.8 ms for two points against 0.9 ms at 1e-14.
-    let parameters = Parameters::default();
+    let parameters = Parameters::new(pp_hj::params::SmInputs::electroweak_reference()).unwrap();
     let mh2 = parameters.mh2();
     let points =
         KinematicsBatch::from_s_t(vec![1.69e8, 1.0e6], vec![-1.69e8 * 1e-6, -3e5], mh2).unwrap();
