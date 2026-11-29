@@ -40,7 +40,7 @@ RUNTREE_DEFAULT = WS / "SCRATCHPAD/work/baseline/runtree"
 WORK_DEFAULT = WS / "SCRATCHPAD/work/baseline/runs"
 
 # Masses passed to the old code, printed as the old C++ bridge did (%.17e). MW is the value that follows
-# from the legacy param_card (aEWM1 = 132.2319, Gf, MZ); the old code snaps mH^2/mV^2 to a fixed rational.
+# from the old param_card (aEWM1 = 132.2319, Gf, MZ); the old code snaps mH^2/mV^2 to a fixed rational.
 MASSES = {"W": 80.38499404477372, "Z": 91.1876, "top": 173.0}
 LICENCE_MARKERS = ("license", "licence", "password", "mathlm", "activation")
 print_lock = threading.Lock()

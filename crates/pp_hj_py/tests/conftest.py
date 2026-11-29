@@ -18,7 +18,7 @@ import pp_hj
 
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 
-# The old code's numbers at MadGraph's check point (legacy param_card).
+# The old code's numbers at MadGraph's check point (the old plugin's param_card).
 S = 1.0e6
 T = -2.95745822106593405e5
 TOP2 = 1.1756452683972119e-3
@@ -26,11 +26,22 @@ EW2 = 5.8687340870758073e-8
 EW_HEFT = 2.1698252286841051e-5
 HEFT2 = 2.1754014903880943e-3
 
+# The aEWM1 of the old plugin's param_card (its other inputs are the defaults).
+OLD_AEWM1 = "132.2319"
+
+# Largest relative change of an electroweak quantity at the check point between the old
+# code's evaluation (at its grid's mass ratio, which moves u by 2.3e-3 GeV^2) and the
+# card's masses, which pp_hj uses (about 1.7e-7).
+GRID_RATIO_SHIFT = 1e-6
+
 
 @pytest.fixture(scope="session")
-def legacy():
-    """One legacy calculator at a tight target (the electroweak engine is built once)."""
-    return pp_hj.Calculator(legacy=True, precision_target=1e-12, threads=4)
+def old_card():
+    """One calculator with the old param_card at a tight target (the electroweak engine is
+    built once)."""
+    return pp_hj.Calculator(
+        pp_hj.Parameters(aewm1=OLD_AEWM1), precision_target=1e-12, threads=4
+    )
 
 
 @pytest.fixture(scope="session")

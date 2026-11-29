@@ -2,13 +2,13 @@
 //! pipe, family checks of `append`, the size check of `thin` before writing, concurrent
 //! appends from several processes with a final merge, appends killed in the middle, the
 //! embedded shipped bank in a program without its source tree, the lookup order of the
-//! default banks, and the hosting bundle of the full legacy cache.
+//! default banks, and the hosting bundle of the full grid.
 //!
 //! Two tests need files that are not in the repository and are ignored by default:
 //!
 //! ```text
-//! PPHJ_HOSTING_DIR=/directory/with/legacy_planar.pphj.gz/and/legacy_nonplanar.pphj.gz \
-//! PPHJ_LEGACY_BANKS=/directory/with/legacy_planar.pphj/and/legacy_nonplanar.pphj \
+//! PPHJ_HOSTING_DIR=/directory/with/planar-full.pphj.gz/and/nonplanar-full.pphj.gz \
+//! PPHJ_FULL_GRID=/directory/with/planar-full.pphj/and/nonplanar-full.pphj \
 //!     cargo test --release -p pp_hj --test cache_cli -- --ignored
 //! ```
 
@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use pp_hj::cache::legacy::{legacy_b_w, legacy_b_z, physical_root_sheets};
+use pp_hj::cache::grid::{grid_b_w, grid_b_z, physical_root_sheets};
 use pp_hj::cache::manifest::{self, DownloadKind};
 use pp_hj::cache::thin::CrossingGroup;
 use pp_hj::cache::{FAMILIES, PointBank, family_name, records_identical};
@@ -158,9 +158,9 @@ fn groups(seed: u64, count: usize) -> Vec<CrossingGroup> {
     (0..count)
         .map(|index| {
             let b = if index % 2 == 0 {
-                legacy_b_w()
+                grid_b_w()
             } else {
-                legacy_b_z()
+                grid_b_z()
             };
             physical_point(&mut rng, &b)
         })
@@ -798,7 +798,7 @@ fn hosting_bundle_round_trip() {
     let mut compressed = Vec::new();
     let mut conversions = Vec::new();
     for family in FAMILIES {
-        let name = format!("legacy_{}.pphj", family_name(family));
+        let name = format!("{}-full.pphj", family_name(family));
         let path = source.join(&name);
         bank.save(family, &path).unwrap();
         let gz = hosted.join(format!("{name}.gz"));
@@ -855,7 +855,7 @@ fn hosting_bundle_round_trip() {
         "unpack",
     );
     for (family, original) in FAMILIES.into_iter().zip(&banks) {
-        let name = format!("legacy_{}.pphj", family_name(family));
+        let name = format!("{}-full.pphj", family_name(family));
         let restored = unpacked.join(&name);
         assert_eq!(
             std::fs::read(&restored).unwrap(),
@@ -880,7 +880,7 @@ fn hosting_bundle_round_trip() {
     let mut bytes = std::fs::read(&compressed[0]).unwrap();
     let middle = bytes.len() / 2;
     bytes[middle] ^= 0x01;
-    let bad_gz = damaged.join("legacy_planar.pphj.gz");
+    let bad_gz = damaged.join("planar-full.pphj.gz");
     std::fs::write(&bad_gz, &bytes).unwrap();
     assert_failure(
         &run(&[&"verify", &"--manifest", &manifest_path, &bad_gz]),
@@ -894,7 +894,7 @@ fn hosting_bundle_round_trip() {
         "verify renamed",
         "lists no file",
     );
-    let truncated = damaged.join("legacy_nonplanar.pphj");
+    let truncated = damaged.join("nonplanar-full.pphj");
     let original = std::fs::read(&banks[1]).unwrap();
     std::fs::write(&truncated, &original[..original.len() - 1]).unwrap();
     assert_failure(
@@ -921,26 +921,19 @@ fn hosting_bundle_round_trip() {
     ));
 }
 
-/// The manifest of the full legacy cache in `data/cache` describes the two converted
-/// banks.
+/// The manifest of the full grid in `data/cache` describes the two converted banks.
 #[test]
-fn the_legacy_manifest_describes_the_converted_grid() {
-    let parsed = manifest::read_manifest(repository("data/cache/LEGACY_MANIFEST.json")).unwrap();
+fn the_grid_manifest_describes_the_full_grid() {
+    let parsed = manifest::read_manifest(repository("data/cache/GRID_MANIFEST.json")).unwrap();
     assert_eq!(parsed.compression, "gzip");
     let expected = [
+        ("planar-full.pphj", "planar", 32_689, 16_392, 169_015_847u64),
         (
-            "legacy_planar.pphj",
-            "planar",
-            32_689,
-            16_392,
-            169_015_735u64,
-        ),
-        (
-            "legacy_nonplanar.pphj",
+            "nonplanar-full.pphj",
             "nonplanar",
             32_687,
             16_390,
-            226_319_756,
+            226_319_868,
         ),
     ];
     assert_eq!(parsed.files.len(), 2);
@@ -955,18 +948,20 @@ fn the_legacy_manifest_describes_the_converted_grid() {
         assert_eq!(entry.records_by_boson["Z"], 16_296);
         assert_eq!(entry.records_by_verified_digits["24"], records);
         assert!(entry.compressed_bytes < entry.bytes);
-        assert_eq!(entry.conversion["tool"], "pp_hj_cache convert-legacy");
+        assert_eq!(entry.conversion["tool"], "pp_hj_cache convert-grid");
+        for text in entry.provenance.keys() {
+            assert!(text.starts_with("Boundary grid of the higgsew Mathematica implementation"));
+        }
     }
 }
 
 #[test]
-#[ignore = "needs the hosted files and the converted banks; set PPHJ_HOSTING_DIR and PPHJ_LEGACY_BANKS"]
-fn hosted_files_match_the_legacy_manifest() {
-    let parsed = manifest::read_manifest(repository("data/cache/LEGACY_MANIFEST.json")).unwrap();
+#[ignore = "needs the hosted files and the full grid; set PPHJ_HOSTING_DIR and PPHJ_FULL_GRID"]
+fn hosted_files_match_the_grid_manifest() {
+    let parsed = manifest::read_manifest(repository("data/cache/GRID_MANIFEST.json")).unwrap();
     let hosting =
         PathBuf::from(std::env::var_os("PPHJ_HOSTING_DIR").expect("set PPHJ_HOSTING_DIR"));
-    let banks =
-        PathBuf::from(std::env::var_os("PPHJ_LEGACY_BANKS").expect("set PPHJ_LEGACY_BANKS"));
+    let banks = PathBuf::from(std::env::var_os("PPHJ_FULL_GRID").expect("set PPHJ_FULL_GRID"));
     for entry in &parsed.files {
         let compressed =
             manifest::verify_download(&parsed, hosting.join(&entry.compressed_name), false)

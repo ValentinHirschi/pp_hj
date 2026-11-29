@@ -1,11 +1,11 @@
 //! Tests of the ranking of transport sources by mass ratio: records with the target's
 //! `b` come first, then the nearest `b`, so that a W query never gets a Z record first
 //! when a W record exists in the chamber. On a synthetic bank, the shipped bank and (with
-//! `PPHJ_LEGACY_BANKS`, ignored by default) the full converted grid of the old
-//! implementation:
+//! `PPHJ_FULL_GRID`, ignored by default) the full grid, the complete converted grid of the
+//! old implementation:
 //!
 //! ```text
-//! PPHJ_LEGACY_BANKS=/directory/with/legacy_planar.pphj/and/legacy_nonplanar.pphj \
+//! PPHJ_FULL_GRID=/directory/with/planar-full.pphj/and/nonplanar-full.pphj \
 //!     cargo test --release -p pp_hj --test cache_ranking -- --ignored
 //! ```
 //!
@@ -15,7 +15,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use pp_hj::cache::legacy::{legacy_b_w, legacy_b_z, physical_root_sheets};
+use pp_hj::cache::grid::{grid_b_w, grid_b_z, physical_root_sheets};
 use pp_hj::cache::thin::CrossingGroup;
 use pp_hj::cache::{Chamber, FAMILIES, PointBank, Ranking, SourceQuery, family_name};
 use pp_hj::ew::{BoundaryRecord, BoundarySource, Family};
@@ -116,7 +116,7 @@ fn check_ranking(bank: &PointBank, seed: u64, count: usize, low: f64, high: f64)
     for family in FAMILIES {
         let populated: BTreeSet<(Rational, Chamber)> =
             bank.stats(family).by_b_and_chamber.into_keys().collect();
-        for b in [legacy_b_w(), legacy_b_z()] {
+        for b in [grid_b_w(), grid_b_z()] {
             for _ in 0..count {
                 let group = physical_point(&mut rng, &b, low, high);
                 let target = group.crossings()[rng.below(4)].clone();
@@ -166,9 +166,9 @@ fn synthetic_bank() -> PointBank {
     let mut rng = Rng(42);
     for index in 0..400u64 {
         let b = if index % 2 == 0 {
-            legacy_b_w()
+            grid_b_w()
         } else {
-            legacy_b_z()
+            grid_b_z()
         };
         let group = physical_point(&mut rng, &b, -3.0, 3.0);
         for (crossing, point) in group.crossings().into_iter().enumerate() {
@@ -198,9 +198,9 @@ fn mass_ratio_first_on_a_synthetic_bank() {
 
     // A ratio between the two bosons: the nearer boson comes first.
     let mut rng = Rng(8);
-    let near_w = &legacy_b_w() - &Rational::from((1i64, 100i64));
-    let near_z = &legacy_b_z() + &Rational::from((1i64, 100i64));
-    for (b, expected) in [(near_w, legacy_b_w()), (near_z, legacy_b_z())] {
+    let near_w = &grid_b_w() - &Rational::from((1i64, 100i64));
+    let near_z = &grid_b_z() + &Rational::from((1i64, 100i64));
+    for (b, expected) in [(near_w, grid_b_w()), (near_z, grid_b_z())] {
         for _ in 0..200 {
             let group = physical_point(&mut rng, &b, -1.0, 2.0);
             let target = group.crossings()[1].clone();
@@ -232,7 +232,7 @@ fn mass_ratio_first_on_a_synthetic_bank() {
     }
 
     // The minimum of verified digits applies to both rankings.
-    let target = physical_point(&mut rng, &legacy_b_w(), 0.0, 1.0).crossings()[1].clone();
+    let target = physical_point(&mut rng, &grid_b_w(), 0.0, 1.0).crossings()[1].clone();
     for ranking in [Ranking::Euclidean, Ranking::MassRatioFirst] {
         let accurate = SourceQuery {
             limit: 5,
@@ -267,44 +267,44 @@ fn mass_ratio_first_on_the_shipped_bank() {
     assert!(tally.with_own_b >= 3900, "{tally:?}");
     assert!(tally.euclidean_other_first > 0, "{tally:?}");
 
-    // The check_sa point (W, legacy parameter card), planar crossing (s, t, b): the
+    // The check_sa point (W, the old parameter card), planar crossing (s, t, b): the
     // Euclidean ranking interleaves Z records, the ranking by mass ratio does not.
     let mw2 = 80.38499404477372f64.powi(2);
     let target = [
         exact(1.0e6 / mw2),
         exact(-2.95745822106593405e5 / mw2),
-        legacy_b_w(),
+        grid_b_w(),
     ];
     let euclidean = bank.nearest_ranked_info(Family::Planar, &target, &SourceQuery::euclidean(3));
     assert!(
         euclidean
             .iter()
-            .any(|(_, info)| info.point[2] == legacy_b_z())
+            .any(|(_, info)| info.point[2] == grid_b_z())
     );
     let through_trait = bank.nearest(Family::Planar, &target, 3).unwrap();
     assert!(
         through_trait
             .iter()
-            .all(|record| record.point[2] == legacy_b_w())
+            .all(|record| record.point[2] == grid_b_w())
     );
 }
 
 #[test]
-#[ignore = "needs the converted legacy banks; set PPHJ_LEGACY_BANKS"]
-fn mass_ratio_first_on_the_legacy_banks() {
-    let directory = std::env::var_os("PPHJ_LEGACY_BANKS")
+#[ignore = "needs the full grid; set PPHJ_FULL_GRID"]
+fn mass_ratio_first_on_the_full_grid() {
+    let directory = std::env::var_os("PPHJ_FULL_GRID")
         .map(PathBuf::from)
-        .expect("set PPHJ_LEGACY_BANKS");
+        .expect("set PPHJ_FULL_GRID");
     let bank = PointBank::new();
     for family in FAMILIES {
         bank.load_family(
-            directory.join(format!("legacy_{}.pphj", family_name(family))),
+            directory.join(format!("{}-full.pphj", family_name(family))),
             family,
         )
         .unwrap();
     }
     let tally = check_ranking(&bank, 10, 1000, -3.0, 4.0);
-    eprintln!("legacy banks: {tally:?}");
+    eprintln!("full grid: {tally:?}");
     assert!(tally.with_own_b >= 3900, "{tally:?}");
 }
 
@@ -321,8 +321,8 @@ fn chamber_key_matches_the_electroweak_chamber() {
     let mut compared = 0;
     for _ in 0..3000 {
         let b = match rng.below(3) {
-            0 => legacy_b_w(),
-            1 => legacy_b_z(),
+            0 => grid_b_w(),
+            1 => grid_b_z(),
             _ => exact(6.0 * rng.unit() - 1.0),
         };
         let group = physical_point(&mut rng, &b, -3.0, 3.0);

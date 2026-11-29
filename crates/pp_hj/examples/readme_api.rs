@@ -5,8 +5,8 @@ use pp_hj::calculator::{Calculator, NamedTerm};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
 
 fn main() -> pp_hj::Result<()> {
-    // legacy_param_card(): the old plugin's inputs; Calculator::new() uses MW = 80.385.
-    let calculator = Calculator::builder().legacy_param_card().build()?;
+    // The pp_hj defaults (MW = 80.385); see "Parameters and mass ratios" for other inputs.
+    let calculator = Calculator::new()?;
     let terms: Vec<NamedTerm> = ["GGGHEFT^2==2", "|top|^2", "ew2", "2Re(EW HEFT*)"]
         .iter()
         .map(|t| NamedTerm::parse(t))

@@ -35,6 +35,8 @@ use pp_hj::top_loop::{Point, TopLoop, TopLoopProvider};
 use pp_hj::{Contribution, FormFactors, heft};
 use rayon::prelude::*;
 
+mod old_code;
+
 /// Precision of the references.
 const BITS: u32 = 256;
 
@@ -475,8 +477,8 @@ fn per_helicity_flag_rates_on_the_stressed_set_and_the_table() {
         }
     }
 
-    // The Monte Carlo table, momenta entry (legacy card, per-row strong coupling).
-    let parameters = Parameters::legacy_param_card();
+    // The Monte Carlo table, momenta entry (the old parameter card, per-row strong coupling).
+    let parameters = old_code::parameters();
     let (momenta, alpha_s) = table();
     let points = momenta.mandelstam(&parameters.mh2(), &1e-6).unwrap();
     let mut closed = points.clone();

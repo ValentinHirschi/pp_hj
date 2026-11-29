@@ -53,15 +53,12 @@
 //! rounding of `s / mV^2` moves `u / mV^2` by up to `|s| / mV^2 1e-16`.
 //! [`EwPoint::from_invariants`] avoids the issue by keeping the given `u`.
 //!
-//! # Mass-ratio policy
+//! # Mass ratio
 //!
 //! The stored boundaries of the old grid and of the shipped seeds sit at
-//! `mH^2 / mW^2 = 13074/5399` and `mH^2 / mZ^2 = 14631/7775`. When the requested
-//! `mH^2 / mV^2` is within [`KinematicsPolicy::mass_ratio_tolerance`] of one of these, the
-//! exact rational is used for `b` (and therefore for `u = b - s - t`), while `s / mV^2`,
-//! `t / mV^2` and the overall `mV^-4` keep the requested mass. This is what the old code
-//! did with a tolerance of `1e-4`; the default here is `1e-6`. Any other mass ratio is
-//! transported in `b` as well, from the nearest stored point.
+//! `mH^2 / mW^2 = 13074/5399` and `mH^2 / mZ^2 = 14631/7775`. Every point is evaluated at
+//! the exact mass ratio `b = mH^2 / mV^2` of its input: when `b` differs from the stored
+//! ratios, the transport moves in `b` as well, from the nearest stored point.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -150,9 +147,6 @@ pub enum Rationalization {
 pub struct KinematicsPolicy {
     /// Treatment of `f64` input.
     pub rationalization: Rationalization,
-    /// A requested `mH^2 / mV^2` within this absolute distance of a [`MassRatio`] is
-    /// replaced by it. Zero disables snapping.
-    pub mass_ratio_tolerance: f64,
 }
 
 impl Default for KinematicsPolicy {
@@ -161,65 +155,28 @@ impl Default for KinematicsPolicy {
             rationalization: Rationalization::Simplest {
                 relative_tolerance: 1e-16,
             },
-            mass_ratio_tolerance: 1e-6,
         }
     }
 }
 
-/// Largest admissible mass-ratio tolerance: half the distance between the two stored
-/// ratios, so that at most one of them can match.
+/// Largest admissible [`crate::ew::engine::EngineOptions::mass_ratio_tolerance`]: half
+/// the distance between the two stored ratios, so that at most one of them counts as
+/// the target's.
 pub fn largest_mass_ratio_tolerance() -> f64 {
     ((MassRatio::W.value() - MassRatio::Z.value()).to_f64() / 2.0).abs()
-}
-
-/// The stored mass ratio nearest to `b` if it lies within `tolerance` (absolute), with
-/// the tolerance validated: it must be finite, non-negative and below
-/// [`largest_mass_ratio_tolerance`]. A zero tolerance disables snapping.
-///
-/// # Errors
-/// [`Error::InvalidInput`] for an invalid tolerance.
-pub fn snap_mass_ratio(b: &Rational, tolerance: f64) -> Result<Option<MassRatio>> {
-    if !(tolerance >= 0.0 && tolerance < largest_mass_ratio_tolerance()) {
-        return Err(Error::InvalidInput(format!(
-            "the mass-ratio tolerance must lie in [0, {:.4}) so that at most one stored ratio \
-             matches, got {tolerance}",
-            largest_mass_ratio_tolerance()
-        )));
-    }
-    if tolerance == 0.0 {
-        return Ok(None);
-    }
-    let tolerance = exact("mass-ratio tolerance", tolerance)?;
-    Ok(MassRatio::ALL
-        .into_iter()
-        .map(|ratio| ((b - &ratio.value()).abs(), ratio))
-        .filter(|(distance, _)| *distance <= tolerance)
-        .min_by(|a, b| a.0.cmp(&b.0))
-        .map(|(_, ratio)| ratio))
 }
 
 /// One exact evaluation point of the electroweak form factors.
 ///
 /// Built by [`EwPoint::from_f64`], [`EwPoint::from_rationals`] or
 /// [`EwPoint::from_invariants`], which check the physical region `s > mH^2`, `t < 0`,
-/// `u < 0`.
-///
-/// When the mass ratio is snapped to a stored one, the exact point keeps two of the
-/// three invariants and the third follows from `s + t + u = b mV^2` with the snapped
-/// `b`: [`EwPoint::from_rationals`] and [`EwPoint::from_f64`] keep `s` and `t` (the old
-/// code's convention, `u` then moves by `(b_snapped - b) mV^2`, about `1e-5` GeV^2 for the
-/// default W mass, which is a relative shift of `1e-5` at `|u| = 1` GeV^2);
-/// [`EwPoint::from_invariants`] keeps `t` and `u` and lets `s` absorb the shift (relative
-/// `1e-11`), which is what the provider uses. Mirror points of either convention are
-/// exact crossings of each other ([`EwPoint::mirrored`]).
+/// `u < 0`. The mass ratio `b = mH^2 / mV^2` is always the one of the input, exactly.
 #[derive(Clone, Debug, PartialEq)]
 pub struct EwPoint {
     point: [Rational; 3],
     mv2: Rational,
-    snapped: Option<MassRatio>,
-    /// The point the input describes, when it differs from `point`: the requested mass
-    /// ratio of a snapped point, or the input's `s` when an `s + t + u` inconsistency
-    /// beyond rounding was absorbed.
+    /// The point the input describes, when it differs from `point`: the input's `s` when
+    /// an `s + t + u` inconsistency beyond rounding was absorbed.
     described: Option<[Rational; 3]>,
 }
 
@@ -250,7 +207,6 @@ impl EwPoint {
             exact("t", t)?,
             exact("mH^2", mh2)?,
             exact("mV^2", mv2)?,
-            policy.mass_ratio_tolerance,
         )?;
         if let Rationalization::Simplest { relative_tolerance } = policy.rationalization {
             if !(relative_tolerance > 0.0 && relative_tolerance < 1.0) {
@@ -259,48 +215,25 @@ impl EwPoint {
                 ));
             }
             let tolerance = exact("tolerance", relative_tolerance)?;
-            let keep = if point.snapped.is_some() { 2 } else { 3 };
-            for coordinate in point.point.iter_mut().take(keep) {
+            for coordinate in point.point.iter_mut() {
                 *coordinate = coordinate.round(&tolerance);
-            }
-            if let Some(described) = &mut point.described {
-                described[0] = point.point[0].clone();
-                described[1] = point.point[1].clone();
             }
             point.check_physical()?;
         }
         Ok(point)
     }
 
-    /// Build the point from exact invariants in GeV^2, keeping `s` and `t`; only the
-    /// mass-ratio snapping applies (nearest stored ratio within `mass_ratio_tolerance`,
-    /// see [`snap_mass_ratio`]).
+    /// Build the point from exact invariants in GeV^2: `(s / mV^2, t / mV^2, mH^2 / mV^2)`
+    /// exactly.
     ///
     /// # Errors
     /// As [`EwPoint::from_f64`].
-    pub fn from_rationals(
-        s: Rational,
-        t: Rational,
-        mh2: Rational,
-        mv2: Rational,
-        mass_ratio_tolerance: f64,
-    ) -> Result<Self> {
+    pub fn from_rationals(s: Rational, t: Rational, mh2: Rational, mv2: Rational) -> Result<Self> {
         positive_masses(&mh2, &mv2)?;
-        let requested = &mh2 / &mv2;
-        let snapped = snap_mass_ratio(&requested, mass_ratio_tolerance)?;
-        let (s_over, t_over) = (&s / &mv2, &t / &mv2);
-        let (b, described) = match snapped {
-            Some(ratio) => (
-                ratio.value(),
-                Some([s_over.clone(), t_over.clone(), requested]),
-            ),
-            None => (requested, None),
-        };
         let point = Self {
-            point: [s_over, t_over, b],
+            point: [&s / &mv2, &t / &mv2, &mh2 / &mv2],
             mv2,
-            snapped,
-            described,
+            described: None,
         };
         point.check_physical()?;
         Ok(point)
@@ -308,8 +241,8 @@ impl EwPoint {
 
     /// Build the point from the three invariants `s`, `t`, `u` (GeV^2, as `f64`) of a
     /// phase-space point, keeping the exact binary values of `t / mV^2` and `u / mV^2`
-    /// and setting `s / mV^2 = b - t / mV^2 - u / mV^2` with the (possibly snapped) mass
-    /// ratio `b`. The small invariants of soft and collinear points are thus taken as
+    /// and setting `s / mV^2 = b - t / mV^2 - u / mV^2` with the exact mass ratio
+    /// `b = mH^2 / mV^2`. The small invariants of soft and collinear points are thus taken as
     /// given (the `u` of the batch, not `mH^2 - s - t`).
     ///
     /// The input `s` enters only through the consistency check. An inconsistency
@@ -323,14 +256,7 @@ impl EwPoint {
     /// # Errors
     /// As [`EwPoint::from_f64`], and [`Error::Kinematics`] when `s + t + u` differs from
     /// `mH^2` by more than `1e-6 s`.
-    pub fn from_invariants(
-        s: f64,
-        t: f64,
-        u: f64,
-        mh2: f64,
-        mv2: f64,
-        mass_ratio_tolerance: f64,
-    ) -> Result<Self> {
+    pub fn from_invariants(s: f64, t: f64, u: f64, mh2: f64, mv2: f64) -> Result<Self> {
         let (t_exact, u_exact) = (exact("t", t)?, exact("u", u)?);
         let (mh2_exact, mv2_exact) = (exact("mH^2", mh2)?, exact("mV^2", mv2)?);
         let s_exact = exact("s", s)?;
@@ -345,43 +271,28 @@ impl EwPoint {
             )));
         }
         let rounding = super::engine::CLOSURE_ROUNDING * (s.abs() + t.abs() + u.abs() + mh2);
-        let requested = &mh2_exact / &mv2_exact;
-        let snapped = snap_mass_ratio(&requested, mass_ratio_tolerance)?;
-        let b = snapped.map_or_else(|| requested.clone(), MassRatio::value);
+        let b = &mh2_exact / &mv2_exact;
         let t_over = &t_exact / &mv2_exact;
         let u_over = &u_exact / &mv2_exact;
-        let described = if inconsistency > rounding {
-            // The input's s and t, u following from the requested ratio.
-            Some([&s_exact / &mv2_exact, t_over.clone(), requested.clone()])
-        } else if snapped.is_some() {
-            Some([
-                &(&requested - &t_over) - &u_over,
-                t_over.clone(),
-                requested.clone(),
-            ])
-        } else {
-            None
-        };
+        // The input's s and t, u following from the mass ratio.
+        let described =
+            (inconsistency > rounding).then(|| [&s_exact / &mv2_exact, t_over.clone(), b.clone()]);
         let point = Self {
             point: [&(&b - &t_over) - &u_over, t_over, b],
             mv2: mv2_exact,
-            snapped,
             described,
         };
         point.check_physical()?;
         Ok(point)
     }
 
-    /// The point the input describes when it differs from the evaluated one: the
-    /// requested mass ratio of a snapped point (with the invariants its convention
-    /// keeps), or, for [`EwPoint::from_invariants`] input whose `s + t + u` misses `mH^2`
-    /// by more than rounding, the input's `s` and `t`. It may lie outside the physical
-    /// region.
+    /// The point the input describes when it differs from the evaluated one: for
+    /// [`EwPoint::from_invariants`] input whose `s + t + u` misses `mH^2` by more than
+    /// rounding, the input's `s` and `t`. It may lie outside the physical region.
     pub fn described(&self) -> Option<EwPoint> {
         self.described.as_ref().map(|point| EwPoint {
             point: point.clone(),
             mv2: self.mv2.clone(),
-            snapped: None,
             described: None,
         })
     }
@@ -422,11 +333,6 @@ impl EwPoint {
         &self.mv2
     }
 
-    /// The stored mass ratio `b` was snapped to, if any.
-    pub fn snapped(&self) -> Option<MassRatio> {
-        self.snapped
-    }
-
     /// The Bose-mirrored point `(s, u, b)`: the exact crossing that exchanges the two
     /// incoming gluons, at which `F1(s,t,u) = (u/t) F1(s,u,t)`, `F2(s,t,u) = -F3(s,u,t)`
     /// and `F4` is symmetric.
@@ -438,7 +344,6 @@ impl EwPoint {
         Self {
             point: mirror(&self.point),
             mv2: self.mv2.clone(),
-            snapped: self.snapped,
             described: self.described.as_ref().map(mirror),
         }
     }
@@ -448,7 +353,7 @@ impl EwPoint {
         crossings(&self.point)
     }
 
-    /// `mH^2 / mV^2` as used (after snapping).
+    /// `mH^2 / mV^2`.
     pub fn mass_ratio(&self) -> &Rational {
         &self.point[2]
     }
@@ -1775,8 +1680,6 @@ mod tests {
         let mw2 = 80.38499404477372f64.powi(2);
         let policy = KinematicsPolicy::default();
         let simplest = EwPoint::from_f64(s, t, mh2, mw2, &policy).unwrap();
-        assert_eq!(simplest.snapped, Some(MassRatio::W));
-        assert_eq!(simplest.point[2], r(13074, 5399));
         assert_eq!(simplest.mv2, Rational::try_from(mw2).unwrap());
         let dyadic = EwPoint::from_f64(
             s,
@@ -1785,15 +1688,15 @@ mod tests {
             mw2,
             &KinematicsPolicy {
                 rationalization: Rationalization::Dyadic,
-                ..policy
             },
         )
         .unwrap();
-        assert_eq!(
-            dyadic.point[0],
-            &Rational::try_from(s).unwrap() / &Rational::try_from(mw2).unwrap()
-        );
-        for index in 0..2 {
+        let exact = |x: f64| Rational::try_from(x).unwrap();
+        assert_eq!(dyadic.point[0], &exact(s) / &exact(mw2));
+        // The mass ratio is the input's, never one of the stored ratios.
+        assert_eq!(dyadic.point[2], &exact(mh2) / &exact(mw2));
+        assert_ne!(simplest.point[2], MassRatio::W.value());
+        for index in 0..3 {
             let (a, b) = (simplest.point[index].to_f64(), dyadic.point[index].to_f64());
             assert!(((a - b) / b).abs() < 3e-16, "{a} {b}");
             // The simplest rational is much smaller than the ratio of two 53-bit numbers.
@@ -1802,38 +1705,9 @@ mod tests {
             );
         }
         assert!((simplest.point[0].to_f64() - s / mw2).abs() < 1e-12);
-        // The Z mass of the legacy card snaps to the Z ratio, a 0.1% heavier boson does not.
         let z = EwPoint::from_f64(s, t, mh2, 91.1876f64.powi(2), &policy).unwrap();
-        assert_eq!(z.snapped, Some(MassRatio::Z));
-        let other = EwPoint::from_f64(s, t, mh2, 91.28f64.powi(2), &policy).unwrap();
-        assert_eq!(other.snapped, None);
-        assert!((other.mass_ratio().to_f64() - mh2 / 91.28f64.powi(2)).abs() < 1e-14);
-        // Snapping can be switched off, and the old tolerance of 1e-4 is wider.
-        let unsnapped = EwPoint::from_f64(
-            s,
-            t,
-            mh2,
-            mw2,
-            &KinematicsPolicy {
-                mass_ratio_tolerance: 0.0,
-                ..policy
-            },
-        )
-        .unwrap();
-        assert_eq!(unsnapped.snapped, None);
-        let loose = KinematicsPolicy {
-            mass_ratio_tolerance: 1e-4,
-            ..policy
-        };
-        let mv2 = mh2 / (13074.0 / 5399.0 + 5e-5);
-        assert_eq!(
-            EwPoint::from_f64(s, t, mh2, mv2, &policy).unwrap().snapped,
-            None
-        );
-        assert_eq!(
-            EwPoint::from_f64(s, t, mh2, mv2, &loose).unwrap().snapped,
-            Some(MassRatio::W)
-        );
+        assert!((z.mass_ratio().to_f64() - mh2 / 91.1876f64.powi(2)).abs() < 1e-14);
+        assert_ne!(z.mass_ratio(), &MassRatio::Z.value());
     }
 
     #[test]
@@ -1864,7 +1738,6 @@ mod tests {
             rationalization: Rationalization::Simplest {
                 relative_tolerance: 0.0,
             },
-            ..policy
         };
         assert!(matches!(
             EwPoint::from_f64(1.0e6, -1.0e5, mh2, mw2, &bad),
@@ -1872,90 +1745,47 @@ mod tests {
         ));
     }
 
-    /// `snap_mass_ratio` picks the nearest stored ratio within the tolerance, refuses
-    /// tolerances at which both ratios could match, and snaps nothing at zero.
+    /// Half the distance between the stored ratios bounds the engine's mass-ratio window.
     #[test]
-    fn snap_mass_ratio_picks_the_nearest_ratio_and_validates_its_tolerance() {
-        let (w, z) = (MassRatio::W.value(), MassRatio::Z.value());
-        let shifted = |ratio: &Rational, delta: f64| ratio + &Rational::try_from(delta).unwrap();
-        assert_eq!(
-            snap_mass_ratio(&shifted(&w, 4e-7), 1e-6).unwrap(),
-            Some(MassRatio::W)
-        );
-        assert_eq!(
-            snap_mass_ratio(&shifted(&z, -9e-7), 1e-6).unwrap(),
-            Some(MassRatio::Z)
-        );
-        assert_eq!(snap_mass_ratio(&shifted(&w, 2e-6), 1e-6).unwrap(), None);
-        assert_eq!(snap_mass_ratio(&w, 0.0).unwrap(), None);
-        // Half-way between the two ratios: with the largest admissible tolerance only
-        // the nearer one matches.
+    fn the_largest_mass_ratio_tolerance_is_half_the_distance_of_the_stored_ratios() {
         let half = largest_mass_ratio_tolerance();
         assert!(half > 0.26 && half < 0.27, "{half}");
-        let nearer_w = shifted(&w, -0.9 * half);
-        assert_eq!(
-            snap_mass_ratio(&nearer_w, 0.99 * half).unwrap(),
-            Some(MassRatio::W)
-        );
-        let nearer_z = shifted(&z, 0.9 * half);
-        assert_eq!(
-            snap_mass_ratio(&nearer_z, 0.99 * half).unwrap(),
-            Some(MassRatio::Z)
-        );
-        for tolerance in [0.3, half, f64::NAN, -1e-9, f64::INFINITY] {
-            assert!(
-                matches!(snap_mass_ratio(&w, tolerance), Err(Error::InvalidInput(_))),
-                "{tolerance}"
-            );
-        }
+        let distance = (MassRatio::W.value() - MassRatio::Z.value()).abs().to_f64();
+        assert_eq!(half, distance / 2.0);
     }
 
-    /// The described point: the unsnapped ratio of a snapped point in either convention,
-    /// the input's `s` for an inconsistent closure, nothing otherwise.
+    /// The described point: the input's `s` for an inconsistent closure, nothing
+    /// otherwise; the mass ratio is the input's either way.
     #[test]
     fn described_points_record_what_the_input_asked_for() {
         let (s, t, mh2) = (1.0e6, -2.0e5, 125.09f64 * 125.09);
         let mw2 = 80.38499404477372f64.powi(2);
         let u = mh2 - s - t;
-        // Exact: nothing to describe.
-        let exact = EwPoint::from_invariants(s, t, u, mh2, mw2, 0.0).unwrap();
+        // Consistent: nothing to describe.
+        let exact = EwPoint::from_invariants(s, t, u, mh2, mw2).unwrap();
         assert!(exact.described().is_none());
         assert_eq!(exact.mass_ratio(), &(&exact_f64(mh2) / &exact_f64(mw2)));
-        // KeepTU: t and u kept, the described point has the requested ratio.
-        let keep_tu = EwPoint::from_invariants(s, t, u, mh2, mw2, 1e-6).unwrap();
-        let described = keep_tu.described().unwrap();
-        assert_eq!(keep_tu.snapped(), Some(MassRatio::W));
-        assert_eq!(described.point(), exact.point());
-        assert_eq!(described.u(), keep_tu.u());
-        // KeepST (from_rationals): s and t kept.
-        let keep_st = EwPoint::from_rationals(
-            exact_f64(s),
-            exact_f64(t),
-            exact_f64(mh2),
-            exact_f64(mw2),
-            1e-6,
-        )
-        .unwrap();
-        let described = keep_st.described().unwrap();
-        assert_eq!(described.point()[0], keep_st.point()[0]);
-        assert_eq!(described.point()[1], keep_st.point()[1]);
-        assert_eq!(described.point()[2], exact.point()[2]);
-        assert_eq!(
-            keep_st.mirrored().described().unwrap(),
-            described.mirrored()
-        );
+        // From exact invariants: s, t and the mass ratio as given.
+        let rational =
+            EwPoint::from_rationals(exact_f64(s), exact_f64(t), exact_f64(mh2), exact_f64(mw2))
+                .unwrap();
+        assert!(rational.described().is_none());
+        assert_eq!(rational.point()[0], &exact_f64(s) / &exact_f64(mw2));
+        assert_eq!(rational.point()[2], exact.point()[2]);
         // A closure off by more than rounding is recorded, rounding is not.
-        let rounded = EwPoint::from_invariants(s, t, u * (1.0 + 1e-15), mh2, mw2, 0.0).unwrap();
+        let rounded = EwPoint::from_invariants(s, t, u * (1.0 + 1e-15), mh2, mw2).unwrap();
         assert!(rounded.described().is_none());
-        let off = EwPoint::from_invariants(s * (1.0 + 1e-9), t, u, mh2, mw2, 0.0).unwrap();
+        let off = EwPoint::from_invariants(s * (1.0 + 1e-9), t, u, mh2, mw2).unwrap();
         let described = off.described().unwrap();
         assert_eq!(
             described.point()[0],
             &exact_f64(s * (1.0 + 1e-9)) / &exact_f64(mw2)
         );
+        assert_eq!(described.point()[2], exact.point()[2]);
         assert_eq!(off.point(), exact.point());
+        assert_eq!(off.mirrored().described().unwrap(), described.mirrored());
         assert!(matches!(
-            EwPoint::from_invariants(s * (1.0 + 1e-5), t, u, mh2, mw2, 0.0),
+            EwPoint::from_invariants(s * (1.0 + 1e-5), t, u, mh2, mw2),
             Err(Error::Kinematics(_))
         ));
     }

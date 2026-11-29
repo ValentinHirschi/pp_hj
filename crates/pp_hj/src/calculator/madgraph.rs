@@ -768,10 +768,15 @@ mod tests {
                 assert!((a - b).abs() <= 5e-5, "{a} vs {b}");
             }
         }
-        // The old code passed (p1 + p2)^2 and (p1 - pg)^2 to its scripts as %.17e.
-        let legacy = point.legacy_invariants(&(125.09 * 125.09));
-        assert_eq!(format!("{:.17e}", legacy.s), "1.00000000000000000e6");
-        assert_eq!(format!("{:.17e}", legacy.t), "-2.95745822106593405e5");
+        // The old code passed (p1 + p2)^2 and (p1 - pg)^2, formed from all four
+        // components, to its scripts as %.17e.
+        let [p1, p2, _, pg] = point.momenta;
+        let sum: [f64; 4] = std::array::from_fn(|k| p1[k] + p2[k]);
+        let difference: [f64; 4] = std::array::from_fn(|k| p1[k] - pg[k]);
+        let s = minkowski_dot(&sum, &sum);
+        let t = minkowski_dot(&difference, &difference);
+        assert_eq!(format!("{s:.17e}"), "1.00000000000000000e6");
+        assert_eq!(format!("{t:.17e}"), "-2.95745822106593405e5");
         let table = momentum_table(&point.momenta);
         assert!(table.contains(
             " 3   0.5078238E+03  0.1091886E+03  0.4378703E+03 -0.1964304E+03  0.1250900E+03"
@@ -831,10 +836,14 @@ mod tests {
     }
 
     #[test]
-    fn the_old_param_card_is_the_legacy_card() {
+    fn the_old_param_card_truncates_aewm1() {
         let card = "Block SMINPUTS\n    1 1.322319e+02 # aEWM1\n    2 1.166390e-05 # Gf\n    3 1.180000e-01 # aS\nBlock MASS\n    6 1.730000e+02 # MT\n   23 9.118760e+01 # MZ\n   25 1.250900e+02 # MH\nBlock YUKAWA\n    6 1.730000e+02 # ymt\nBlock LOOP\n    1 1.250900e+02 # MU_R\nBlock GGHEW\n  22011 9.900000e+01 # n_loops_EW\nDECAY  25 6.382339e-03\n";
         let parsed = parse_param_card(card, &SmInputs::pp_hj_default()).unwrap();
-        assert_eq!(parsed.inputs, SmInputs::legacy_param_card());
+        let old_card = SmInputs {
+            aewm1: decimal("132.2319").unwrap(),
+            ..SmInputs::pp_hj_default()
+        };
+        assert_eq!(parsed.inputs, old_card);
         assert_eq!(parsed.mu_r, Some(125.09));
         assert_eq!(parsed.n_loops_ew, Some(99.0));
         assert!(parsed.missing.is_empty());

@@ -13,21 +13,22 @@
 //!   kernel's cost against the source-selection metric and the work it counts (one
 //!   line per transport, for a fit; kernel settings `digits` \[12\], `guard` \[6\],
 //!   `order` \[48\], `steps` \[400\]); `compare` evaluates every point at the exact mass
-//!   ratio, snapped (KeepTU) and at the simplest rational within `10^-simple` \[24\] of
-//!   the exact ratio, alternating point by point on one thread, and prints the CPU of
-//!   each; `scan` evaluates a grid of soft and collinear points with the region check
+//!   ratio, at the nearest stored ratio (the same `t` and `u`, `s` absorbing the shift,
+//!   so that no transport moves in `b`) and at the simplest rational within
+//!   `10^-simple` \[24\] of the exact ratio, alternating point by point on one thread,
+//!   and prints the CPU of each; `scan` evaluates a grid of soft and collinear points with the region check
 //!   off (`grid` \[`collinear`\] or `soft`, see `scan_grid`, or `points=FILE` with one
 //!   `s t` line per point) for W and Z, all points as one batch, and prints one
 //!   tab-separated line per point (outcome, estimate, CPU, work) for the documentation
 //!   of `SupportedRegion`; `point` evaluates one point (`s`, `t`, `boson`) and prints
 //!   every vector's report; `projection` times one projection per arithmetic.
-//! * `bank` \[`legacy`\] (directory `banks`, default `$PPHJ_LEGACY_BANKS` or
-//!   `SCRATCHPAD/work/cache` under the workspace) or `shipped`.
+//! * `bank` \[`full`\] (the full grid: directory `banks`, default `$PPHJ_FULL_GRID` or
+//!   `SCRATCHPAD/work/full-grid` under the workspace) or `shipped`.
 //! * `rows` \[`random:500:3`\]: `random:N:SEED`, `first:N`, `list:I,J,..`.
 //! * `threads` \[16\] (comma-separated list: one measurement per entry), `tolerance`
-//!   \[1e-6\], `convention` \[`exact`\], `tu` or `st` (see `SnapConvention`), `card`
-//!   \[`legacy`\] or `default` (the W mass of the legacy card, `80.38499404477372`, or of
-//!   the default one, `80.385`), `memo` \[1024\] (boundary memo capacity), `evaluators`
+//!   \[1e-6\], `card` \[`old`\] or `default` (the inputs of the old plugin's parameter
+//!   card, `aEWM1 = 132.2319` and `MW = 80.38499404477372`, or the defaults with
+//!   `MW = 80.385`), `memo` \[1024\] (boundary memo capacity), `evaluators`
 //!   \[6\] (largest number of projection evaluators of each arithmetic), `work`
 //!   (`EngineOptions::work_budget`, default the engine's) and `cap` (the wall-time cap
 //!   `EngineOptions::escalation_budget` in seconds, default the engine's).
@@ -45,10 +46,10 @@ use std::time::Instant;
 use pp_hj::cache::{PointBank, default_bank_dir};
 use pp_hj::ew::engine::{EngineOptions, EwEngine, EwEstimate, KernelSettings, Rung};
 use pp_hj::ew::timing::{StageTime, peak_resident_bytes, process_cpu_time};
-use pp_hj::ew::transport::EwPoint;
+use pp_hj::ew::transport::{EwPoint, MassRatio};
 use pp_hj::kinematics::MomentumBatch;
 use pp_hj::matrix_element::{AlphaS, AmplitudeBatch, HelicitySelection, Term};
-use pp_hj::params::Parameters;
+use pp_hj::params::{Parameters, SmInputs, decimal};
 use pp_hj::{Contribution, FormFactors};
 use symbolica::domains::rational::Rational;
 
@@ -71,11 +72,11 @@ fn table_path() -> PathBuf {
         .unwrap_or_else(|| workspace().join(OLD_TABLE))
 }
 
-/// `$PPHJ_LEGACY_BANKS`, or `SCRATCHPAD/work/cache` under the workspace.
-fn legacy_banks() -> PathBuf {
-    std::env::var_os("PPHJ_LEGACY_BANKS")
+/// `$PPHJ_FULL_GRID`, or `SCRATCHPAD/work/full-grid` under the workspace.
+fn full_grid() -> PathBuf {
+    std::env::var_os("PPHJ_FULL_GRID")
         .map(PathBuf::from)
-        .unwrap_or_else(|| workspace().join("SCRATCHPAD/work/cache"))
+        .unwrap_or_else(|| workspace().join("SCRATCHPAD/work/full-grid"))
 }
 
 /// Current resident memory in MB (`VmRSS`), Linux only.
@@ -156,13 +157,13 @@ fn load_rows(selection: &[usize]) -> Rows {
 fn bank(kind: &str, directory: &str) -> Arc<PointBank> {
     let bank = PointBank::new();
     match kind {
-        "legacy" => {
-            for file in ["legacy_planar.pphj", "legacy_nonplanar.pphj"] {
+        "full" => {
+            for file in ["planar-full.pphj", "nonplanar-full.pphj"] {
                 let path = Path::new(directory).join(file);
                 bank.load(&path).unwrap_or_else(|error| {
                     panic!(
-                        "{}: {error}; set banks=DIR or PPHJ_LEGACY_BANKS to the directory of \
-                         the legacy banks",
+                        "{}: {error}; set banks=DIR or PPHJ_FULL_GRID to the directory of \
+                         the full grid",
                         path.display()
                     )
                 });
@@ -223,8 +224,8 @@ fn main() {
         .collect();
     let text = |key: &str, default: &str| arguments.get(key).cloned().unwrap_or(default.into());
     let mode = text("mode", "table");
-    let bank_kind = text("bank", "legacy");
-    let directory = text("banks", &legacy_banks().to_string_lossy());
+    let bank_kind = text("bank", "full");
+    let directory = text("banks", &full_grid().to_string_lossy());
     let defaults = EngineOptions::default();
     let work_budget: u64 = arguments
         .get("work")
@@ -235,8 +236,12 @@ fn main() {
             std::time::Duration::from_secs_f64(v.parse().unwrap())
         });
     let tolerance: f64 = text("tolerance", "1e-6").parse().unwrap();
-    let parameters = match text("card", "legacy").as_str() {
-        "legacy" => Parameters::legacy_param_card(),
+    let parameters = match text("card", "old").as_str() {
+        "old" => Parameters::new(SmInputs {
+            aewm1: decimal("132.2319").unwrap(),
+            ..SmInputs::pp_hj_default()
+        })
+        .unwrap(),
         "default" => Parameters::default(),
         other => panic!("card={other}"),
     };
@@ -250,24 +255,15 @@ fn main() {
         .unwrap()
         .mandelstam(&parameters.mh2(), &1e-9)
         .unwrap();
-    let convention = text("convention", "exact");
     let mut points = Vec::new();
     for i in 0..kinematics.len() {
         let k = kinematics.get(i);
         for mv in [parameters.mw(), parameters.mz()] {
-            points.push(match convention.as_str() {
-                "st" => {
-                    let r = |x: f64| Rational::try_from(x).unwrap();
-                    EwPoint::from_rationals(r(k.s), r(k.t), r(k.mh2), r(mv * mv), 1e-6).unwrap()
-                }
-                "tu" => EwPoint::from_invariants(k.s, k.t, k.u, k.mh2, mv * mv, 1e-6).unwrap(),
-                "exact" => EwPoint::from_invariants(k.s, k.t, k.u, k.mh2, mv * mv, 0.0).unwrap(),
-                other => panic!("convention={other}"),
-            });
+            points.push(EwPoint::from_invariants(k.s, k.t, k.u, k.mh2, mv * mv).unwrap());
         }
     }
     println!(
-        "card W mass {}, convention {convention}, start-up resident memory {:.0} MB",
+        "card W mass {}, start-up resident memory {:.0} MB",
         parameters.mw(),
         current_rss_mb()
     );
@@ -498,7 +494,7 @@ fn main() {
                             "selection": stages[0].cpu_seconds() / n, "conversion": stages[1].cpu_seconds() / n,
                             "transport": stages[2].cpu_seconds() / n, "projection": stages[3].cpu_seconds() / n,
                             "assembly": assembly, "escalated": escalated,
-                            "convention": convention, "card_mw": parameters.mw(),
+                            "card_mw": parameters.mw(),
                             "discarded": discarded / n, "displaced": displaced,
                             "rss_engine_mb": rss_before, "rss_after_mb": rss_after,
                             "peak_mb": peak_resident_bytes().unwrap_or(0) as f64 / 1e6,
@@ -515,8 +511,9 @@ fn main() {
             }
         }
         "compare" => {
-            // The exact mass ratio against KeepTU snapping on the same points, alternating
-            // point by point on one thread so that the host's load affects both alike.
+            // The exact mass ratio against the nearest stored ratio on the same points,
+            // alternating point by point on one thread so that the host's load affects
+            // both alike.
             let engine = EwEngine::new(
                 bank(&bank_kind, &directory),
                 EngineOptions {
@@ -532,30 +529,39 @@ fn main() {
                 let k = kinematics.get(i);
                 for mv in [parameters.mw(), parameters.mz()] {
                     for slot in 0..3 {
+                        let r = |x: f64| Rational::try_from(x).unwrap();
+                        let mv2 = r(mv * mv);
+                        let b = &r(k.mh2) / &mv2;
+                        // The point at the mass ratio `ratio` with the same t and u.
+                        let at_ratio = |ratio: &Rational| {
+                            let t_over = &r(k.t) / &mv2;
+                            let u_over = &r(k.u) / &mv2;
+                            let s_over = &(ratio - &t_over) - &u_over;
+                            EwPoint::from_rationals(
+                                &s_over * &mv2,
+                                &t_over * &mv2,
+                                ratio * &mv2,
+                                mv2.clone(),
+                            )
+                        };
                         let point = match slot {
-                            0 => EwPoint::from_invariants(k.s, k.t, k.u, k.mh2, mv * mv, 0.0),
-                            1 => EwPoint::from_invariants(k.s, k.t, k.u, k.mh2, mv * mv, 1e-6),
+                            0 => EwPoint::from_invariants(k.s, k.t, k.u, k.mh2, mv * mv),
+                            1 => {
+                                let stored = MassRatio::ALL
+                                    .into_iter()
+                                    .map(MassRatio::value)
+                                    .min_by(|x, y| (&b - x).abs().cmp(&(&b - y).abs()))
+                                    .unwrap();
+                                at_ratio(&stored)
+                            }
                             _ => {
                                 // The exact ratio replaced by the simplest rational within
                                 // 10^-digits relative.
-                                let r = |x: f64| Rational::try_from(x).unwrap();
-                                let mv2 = r(mv * mv);
-                                let b = &r(k.mh2) / &mv2;
                                 let mut width = b.clone();
                                 for _ in 0..digits {
                                     width = &width / &Rational::from(10);
                                 }
-                                let simple = b.round(&width);
-                                let t_over = &r(k.t) / &mv2;
-                                let u_over = &r(k.u) / &mv2;
-                                let s_over = &(&simple - &t_over) - &u_over;
-                                EwPoint::from_rationals(
-                                    &s_over * &mv2,
-                                    &t_over * &mv2,
-                                    &simple * &mv2,
-                                    mv2,
-                                    0.0,
-                                )
+                                at_ratio(&b.round(&width))
                             }
                         }
                         .unwrap();
@@ -582,7 +588,7 @@ fn main() {
             }
             let n = kinematics.len() as f64;
             for (name, (cpu, steps, rejected, projection)) in
-                ["exact", "KeepTU", "simplest b"].iter().zip(totals)
+                ["exact", "stored b", "simplest b"].iter().zip(totals)
             {
                 println!(
                     "{name}: {:.4} CPU-s per W+Z point (projection {:.4}), {:.2} accepted and {:.2} rejected charts per point",
@@ -593,7 +599,7 @@ fn main() {
                 );
             }
             println!(
-                "exact / KeepTU CPU: {:.3}; simplest b (10^-{digits}) / KeepTU: {:.3}",
+                "exact / stored b CPU: {:.3}; simplest b (10^-{digits}) / stored b: {:.3}",
                 totals[0].0 / totals[1].0,
                 totals[2].0 / totals[1].0
             );
@@ -630,9 +636,7 @@ fn main() {
             let mut labels = Vec::new();
             for &(s, t) in &grid {
                 for (boson, mv) in [("W", parameters.mw()), ("Z", parameters.mz())] {
-                    points.push(
-                        EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mv * mv, 0.0).unwrap(),
-                    );
+                    points.push(EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mv * mv).unwrap());
                     labels.push((s, t, boson));
                 }
             }
@@ -702,7 +706,7 @@ fn main() {
                 },
             )
             .unwrap();
-            let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mv * mv, 0.0).unwrap();
+            let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mv * mv).unwrap();
             let outcome = engine
                 .evaluate_outcomes(std::slice::from_ref(&point), &[tolerance])
                 .unwrap()

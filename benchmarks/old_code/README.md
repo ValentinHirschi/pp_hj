@@ -248,7 +248,7 @@ runs never share a CPU. The idle fraction of each chosen CPU and the load averag
   old code thus evaluates at a point that differs from the requested one at the 1e-16 level.
 - **The mass ratio is snapped.** mH^2/mV^2 must be within 1e-4 of 13074/5399 (W) or 14631/7775 (Z) and is
   replaced by that rational; otherwise the call aborts ("no mass ratio"). The overall factor mV^-4 uses
-  the mass passed in. With MW = 80.38499404477372 (legacy card) the snapped ratio differs from the true one
+  the mass passed in. With MW = 80.38499404477372 (the old param_card) the snapped ratio differs from the true one
   by 1.5e-7 relative: a code that uses the physical ratio differs from the old numbers at that level, and
   the old code cannot be run for other masses.
 - **Accuracy of the printed digits, per channel.** The transport stops when its own error estimate on the
@@ -397,7 +397,7 @@ points only, not the run-to-run spread from the host load (see "Conditions").
   of the printed digits"): for the top loop about 1e-13 of the largest form factor; for the EW channel about
   1e-14 relative on the squared matrix element in general (at most 6e-13) but about 1e-9 at collinear and
   deep-threshold points; and in both cases at least the snapped mass ratio (1.5e-7 relative for the W boson
-  with the legacy card). Compare failure rates on the same points (`SUMMARY.md`, "Failures"), and state the
+  with the old param_card). Compare failure rates on the same points (`SUMMARY.md`, "Failures"), and state the
   time limit: under the old grid filler's 700 s per W + Z matrix element the old code fails on 2 of the 200
   mc200 points and 7 of the 100 scan points; under 700 s per boson on none.
 - **Conditions:** run both codes pinned to one CPU each, on cores without an active hyper-thread sibling,

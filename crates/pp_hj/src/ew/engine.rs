@@ -25,9 +25,10 @@
 //! 3. **Transport.** `RustFlow::transport_from` with the double-double kernel at digits
 //!    that follow the tolerance ([`EngineOptions::kernel`],
 //!    [`EngineOptions::kernel_margin`]), in all three coordinates `(s, t, b)` when the
-//!    source's mass ratio differs from the target's. On a rejected path or a missed
-//!    accuracy the next candidate is tried; after an exhausted step budget only nearer
-//!    candidates are.
+//!    source's mass ratio differs from the target's (every point is evaluated at the
+//!    exact mass ratio of its input; the stored ratios are those of
+//!    [`super::transport::MassRatio`]). On a rejected path or a missed accuracy the next
+//!    candidate is tried; after an exhausted step budget only nearer candidates are.
 //! 4. **Projection** in double-double with the compiled [`Projection`], which bounds the
 //!    amplitude's relative error in the helicity-summed Gram norm.
 //! 5. **Escalation** while that estimate exceeds the requested tolerance: an MPFR
@@ -53,18 +54,12 @@
 //! cancels them), so a point returns within the cap plus one chart. Only that cap depends
 //! on the host.
 //!
-//! A point whose evaluated invariants differ from those the input describes reports the
-//! difference in [`EwEstimate::displacement`]:
-//!
-//! * an `s + t + u` closure off by more than rounding is an input defect: its effect is
-//!   part of the estimate ([`EwEstimate::relative_error`]), as a bound
-//!   [`DISPLACEMENT_SENSITIVITY`] times the [`transport_cost`] between the two points when
-//!   that is below a tenth of the tolerance, otherwise as the evaluated difference;
-//! * a mass ratio snapped on purpose ([`SnapConvention::KeepTU`],
-//!   [`SnapConvention::KeepST`], or an [`EwPoint`] built with a non-zero mass-ratio
-//!   tolerance) makes the snapped point the target: the estimate and
-//!   [`EwEstimate::met`] refer to it, and the displacement to the requested masses is
-//!   reported for information only (the cost bound, [`Displacement::counted`] false).
+//! A point whose evaluated invariants differ from those the input describes (an
+//! `s + t + u` closure off by more than rounding, an input defect) reports the difference
+//! in [`EwEstimate::displacement`], and its effect is part of the estimate
+//! ([`EwEstimate::relative_error`]): as a bound [`DISPLACEMENT_SENSITIVITY`] times the
+//! [`transport_cost`] between the two points when that is below a tenth of the tolerance,
+//! otherwise as the evaluated difference.
 //!
 //! Optionally ([`EngineOptions::write_back`]) transported vectors are inserted into the
 //! bank, so that later points start nearer; see [`WriteBack`].
@@ -129,22 +124,23 @@ pub use super::cell::transport_cost;
 const DOUBLE_DOUBLE_DIGITS: u32 = 27;
 
 /// Decimal digits by which [`EngineOptions::trust_stored_errors`] may lift a stored
-/// record above its own claim. The converted legacy records claim 24 digits while their
-/// stored errors (the old code's estimates) support 25 to 28; the native seeds claim 40
+/// record above its own claim. The records converted from the old code's grid claim 24
+/// digits while their stored errors (the old code's estimates) support 25 to 28; the native seeds claim 40
 /// and their errors support about 50. The lift is capped at the claim plus this margin.
 pub const STORED_ERROR_LIFT_MARGIN: u32 = 4;
 
 /// Bound on the relative change of the amplitude per unit of [`transport_cost`] between
 /// the evaluated point and the point the input describes, used for small displacements
-/// (mass-ratio snapping, an `s + t + u` closure absorbed into `s`). On 2,400 snapped
-/// points of the old table (300 rows, W and Z, KeepTU and KeepST, legacy and default
-/// cards; about 1,200 of them independent, since the Z cases coincide between the cards
-/// and in the linear regime the W ratios do not depend on the size of the shift), each
-/// evaluated together with the point it describes at tolerance `1e-10`
-/// (`displacement_bound_calibration` in `tests/ew_calibration.rs`), the change of the
+/// (an `s + t + u` closure absorbed into `s`). It was calibrated on 2,400 pairs of points
+/// of the old table that differ by a small shift of the mass ratio to the stored one (300
+/// rows, W and Z, the shift absorbed by `s` or by `u`, at the masses of the old code's
+/// parameter card and of the default one; about 1,200 of them independent, since the Z
+/// cases coincide between the cards and in the linear regime the W ratios do not depend
+/// on the size of the shift), both points of a pair evaluated at tolerance `1e-10`
+/// (`displacement_bound_calibration` in `tests/ew_calibration.rs`): the change of the
 /// amplitude plus both error estimates, over the cost, has median 0.33, 99th percentile
-/// 1.02 and maximum 1.45; the factor keeps a margin of 4 above the maximum. Counted
-/// displacements whose bound exceeds a tenth of the tolerance are evaluated instead of
+/// 1.02 and maximum 1.45; the factor keeps a margin of 4 above the maximum.
+/// Displacements whose bound exceeds a tenth of the tolerance are evaluated instead of
 /// bounded.
 pub const DISPLACEMENT_SENSITIVITY: f64 = 6.0;
 
@@ -184,7 +180,7 @@ pub const CLOSURE_ROUNDING: f64 = 64.0 * f64::EPSILON / 2.0;
 pub type WorkUnits = u64;
 
 /// Default of [`EngineOptions::work_budget`]: 15,000 units, about 3 core-minutes. On
-/// the old Monte Carlo table (legacy banks, tolerance `1e-6`) a row needs a median of 30
+/// the old Monte Carlo table (full grid, tolerance `1e-6`) a row needs a median of 30
 /// units for W and Z together, 74 at the 99th percentile and at most 688 (a soft row,
 /// `(s - mH^2) / s = 1.4e-6`), and the dearest point of the region scan 1,401.
 ///
@@ -276,7 +272,7 @@ pub fn chart_work(bits: u32, order: usize) -> WorkUnits {
 /// `t` much further than small `u`.
 ///
 /// The defaults ([`DEFAULT_T_BOUND`], [`DEFAULT_U_BOUND`], `min_softness = 1e-6`) follow
-/// what the shipped and the legacy banks serve at the default
+/// what the shipped and the full grid serve at the default
 /// [`EngineOptions::work_budget`] and tolerance (`1e-6`). They were measured for W and Z,
 /// small `t` and small `u`, with both banks (`mode=scan` of `examples/ew_engine_bench.rs`,
 /// 1,406 evaluations): a soft grid (`x` from `3e-4` down to `5e-7`, `y` from `0.5` down
@@ -462,43 +458,6 @@ impl KernelSettings {
     }
 }
 
-/// How the provider turns the requested masses into the evaluated point.
-///
-/// The stored boundaries sit at two mass ratios `b = mH^2 / mV^2` (those of
-/// [`super::transport::MassRatio`]). By default the point is evaluated exactly at the
-/// requested ratio: the kernel transports in `b` as well, from sources at the nearest
-/// stored ratio (preferred, [`EngineOptions::prefer_same_mass_ratio`]; the default
-/// card's ratios lie `1e-9` from the stored ones). The charts are the same as at fixed
-/// `b`; the exact preparation of a segment that also moves in `b` costs about 1.4 ms per
-/// transport, measured as 1% more CPU per point than [`SnapConvention::KeepTU`] with the
-/// shipped bank and 10 to 13% more with the legacy banks, whose transports take one
-/// chart. Snapping `b` to the stored ratio changes the physics; the two snapping
-/// conventions exist to reproduce numbers computed that way (the old code's), so with
-/// them the snapped point is the target: [`EwEstimate::relative_error`] and
-/// [`EwEstimate::met`] refer to it, and the shift to the requested masses is reported
-/// for information in [`EwEstimate::displacement`] (a bound, not part of the estimate).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub enum SnapConvention {
-    /// No snapping: `b` is the requested ratio exactly, `t` and `u` are the batch's and
-    /// `s = mH^2 - t - u`.
-    #[default]
-    Exact,
-    /// Snap `b` to a stored ratio within [`EngineOptions::mass_ratio_tolerance`]; keep `t`
-    /// and `u`, `s` absorbs the shift `(b_snapped - b) mV^2`. The amplitude changes by
-    /// about the relative shift of `b`: `1.6e-7` with the legacy parameter card, `8e-10`
-    /// (W) and `2.7e-9` (Z) with the default card.
-    KeepTU,
-    /// Snap `b` within [`EngineOptions::mass_ratio_tolerance`] and keep `s` and `t`; `u`
-    /// absorbs the shift `(b_snapped - b) mV^2`: the old code's convention, for
-    /// reproducing its numbers. With the legacy card the shift is `2.3e-3` GeV^2, which
-    /// changes the amplitude by up to `1.4e-1` at `|u| ~ 1e-2` GeV^2: on 240 of the
-    /// 29,175 rows of the old Monte Carlo table (0.82%, all with `|u|` or `|t|` below
-    /// 100 GeV^2) `2 Re(EW HEFT^*)` at the requested masses differs from the snapped
-    /// value by more than `1e-5`, up to `4.6e-2`. With the default card the shift is
-    /// `1e-5` GeV^2.
-    KeepST,
-}
-
 /// Growth of the bank by the engine's own results.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WriteBack {
@@ -565,18 +524,22 @@ pub struct EngineOptions {
     pub candidates: usize,
     /// Largest [`transport_cost`] of a source that is tried at all.
     pub max_cost: f64,
-    /// Try records at the target's mass ratio before records at the other one.
+    /// Try records at the target's mass ratio before records at the other one. A
+    /// transport that also moves in `b` costs about 1.4 ms more for the exact preparation
+    /// of its segment (measured as 1% more CPU per point with the shipped bank and 10 to
+    /// 13% more with the full grid, whose transports take one chart), the charts being
+    /// the same as at fixed `b`.
     pub prefer_same_mass_ratio: bool,
     /// Converted boundaries kept in memory.
     pub memo_capacity: usize,
     /// Take the verified digits of a stored record as what its own per-coefficient error
     /// estimates support (`floor(-log10(largest error))`, capped by its precision and by
     /// its claim plus [`STORED_ERROR_LIFT_MARGIN`]) when that exceeds its claim. The
-    /// converted legacy records claim 24 digits (a cap of the conversion) while their
-    /// stored errors, the old code's estimates, support 25 to 28; the kernel otherwise
-    /// propagates a floor of `10^-24` from every source. Tolerances beyond about `1e-10`
-    /// in the soft corner (`(s - mH^2) / s < 1e-4`) depend on this trust in the old
-    /// code's error estimates.
+    /// records converted from the old code's grid claim 24 digits (a cap of the
+    /// conversion) while their stored errors, the old code's estimates, support 25 to 28;
+    /// the kernel otherwise propagates a floor of `10^-24` from every source. Tolerances
+    /// beyond about `1e-10` in the soft corner (`(s - mH^2) / s < 1e-4`) depend on this
+    /// trust in the old code's error estimates.
     pub trust_stored_errors: bool,
     /// MPFR bits of an escalated projection (doubled, up to four times this, while the
     /// projection's rounding still dominates).
@@ -622,13 +585,10 @@ pub struct EngineOptions {
     /// Insert transported vectors into the bank (off by default).
     pub write_back: Option<WriteBack>,
     /// Stored records whose mass ratio lies within this absolute distance of the target's
-    /// count as being at the target's ratio for [`EngineOptions::prefer_same_mass_ratio`];
-    /// with a snapping [`SnapConvention`] a requested ratio within this distance of a
-    /// stored one is also replaced by it (see [`super::transport::snap_mass_ratio`]).
+    /// count as being at the target's ratio for [`EngineOptions::prefer_same_mass_ratio`]
+    /// (the target keeps its own ratio). At most
+    /// [`super::transport::largest_mass_ratio_tolerance`].
     pub mass_ratio_tolerance: f64,
-    /// How the provider builds points from a batch: exactly at the requested mass ratio
-    /// (the default) or snapped to a stored one.
-    pub snap_convention: SnapConvention,
     /// [`crate::matrix_element::FormFactorProvider::form_factors`] fails when a point
     /// misses the tolerance (`true`) or returns the best value (`false`).
     pub strict: bool,
@@ -672,7 +632,6 @@ impl Default for EngineOptions {
             },
             write_back: None,
             mass_ratio_tolerance: 1e-6,
-            snap_convention: SnapConvention::Exact,
             strict: true,
             supported_region: Some(SupportedRegion::default()),
         }
@@ -765,8 +724,7 @@ impl KernelReport {
     }
 }
 
-/// The difference between the evaluated point and the point the input describes: a
-/// snapped mass ratio ([`SnapConvention::KeepTU`], [`SnapConvention::KeepST`]) or an
+/// The difference between the evaluated point and the point the input describes: an
 /// `s + t + u - mH^2` inconsistency beyond rounding that was absorbed into `s`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Displacement {
@@ -775,18 +733,13 @@ pub struct Displacement {
     pub cost: f64,
     /// Relative change of the amplitude in the helicity-summed Gram norm between the two
     /// points: [`DISPLACEMENT_SENSITIVITY`] times `cost` (1 when the two points lie in
-    /// different cells). For a counted displacement whose bound exceeds a tenth of the
-    /// tolerance, the evaluated difference plus the described point's own error estimate
-    /// instead (the described point is evaluated after the requested one, within what
-    /// remains of the point's budget; if it cannot be evaluated the bound is used).
+    /// different cells). For a displacement whose bound exceeds a tenth of the tolerance,
+    /// the evaluated difference plus the described point's own error estimate instead
+    /// (the described point is evaluated after the evaluated one, within what remains of
+    /// the point's budget; if it cannot be evaluated the bound is used).
     pub relative: f64,
     /// Whether `relative` was evaluated rather than bounded.
     pub evaluated: bool,
-    /// Whether [`EwEstimate::relative_error`] includes `relative`: true for an `s + t +
-    /// u` inconsistency of the input, false for a mass ratio snapped on purpose (the
-    /// snapped point is then the target, and `relative` bounds its shift from the
-    /// requested masses for information).
-    pub counted: bool,
 }
 
 /// The form factors of one boson at one point with their error estimate.
@@ -825,16 +778,10 @@ pub struct EwEstimate {
 
 impl EwEstimate {
     /// Estimated relative error of the amplitude in the helicity-summed Gram norm: that
-    /// of the evaluation ([`Projected::relative_error`]) plus that of a counted
-    /// displacement ([`Displacement::counted`]: an `s + t + u` inconsistency of the
-    /// input). A mass ratio snapped on purpose is not counted: the snapped point is the
-    /// target.
+    /// of the evaluation ([`Projected::relative_error`]) plus that of a displacement (an
+    /// `s + t + u` inconsistency of the input, [`EwEstimate::displacement`]).
     pub fn relative_error(&self) -> f64 {
-        if self.displacement.counted {
-            self.projection.relative_error + self.displacement.relative
-        } else {
-            self.projection.relative_error
-        }
+        self.projection.relative_error + self.displacement.relative
     }
 
     /// CPU seconds spent on this point, including failed and discarded attempts
@@ -851,22 +798,6 @@ impl EwEstimate {
             .plus(self.projection_time)
             .plus(self.discarded)
     }
-}
-
-/// Whether `point` differs from the point its input describes only by a mass ratio
-/// snapped on purpose: it is snapped, and the described point shares two of its three
-/// invariants `s`, `t`, `u` (one absorbs the shift of `b`): `s` and `t`
-/// ([`SnapConvention::KeepST`]), `t` and `u` ([`SnapConvention::KeepTU`]), or `s` and `u`
-/// (the Bose mirror of a KeepST point, [`EwPoint::mirrored`]). An `s + t + u`
-/// inconsistency of the input, alone or together with snapping (also mirrored), leaves at
-/// most one invariant shared, and is not.
-fn snapped_on_purpose(point: &EwPoint, described: &EwPoint) -> bool {
-    if point.snapped().is_none() {
-        return false;
-    }
-    let (p, d) = (point.point(), described.point());
-    let shared = [p[0] == d[0], p[1] == d[1], point.u() == described.u()];
-    shared.iter().filter(|&&same| same).count() >= 2
 }
 
 /// `||A_a - A_b|| / ||A_b||` in the helicity-summed Gram norm at `point = (s, t, b)`
@@ -1551,7 +1482,14 @@ impl EwEngine {
                     .into(),
             ));
         }
-        super::transport::snap_mass_ratio(&Rational::from(2), options.mass_ratio_tolerance)?;
+        let largest = super::transport::largest_mass_ratio_tolerance();
+        if !(options.mass_ratio_tolerance >= 0.0 && options.mass_ratio_tolerance < largest) {
+            return Err(Error::InvalidInput(format!(
+                "the mass-ratio tolerance must lie in [0, {largest:.4}) so that at most one \
+                 stored ratio matches, got {}",
+                options.mass_ratio_tolerance
+            )));
+        }
         options.kernel.flow_options().validate()?;
         options.escalation.flow_options().validate()?;
         crate::data::install();
@@ -2756,8 +2694,8 @@ impl EwEngine {
     /// escalation; for reference evaluations and calibration. The estimates' tolerance
     /// is infinite.
     ///
-    /// No time budget and no [`EngineOptions::supported_region`] apply, and snapped
-    /// points carry no [`EwEstimate::displacement`].
+    /// No time budget and no [`EngineOptions::supported_region`] apply, and points carry
+    /// no [`EwEstimate::displacement`].
     ///
     /// # Errors
     /// [`Error::InvalidInput`] for invalid settings, [`Error::Unsupported`] on the wrong
@@ -2830,24 +2768,10 @@ impl EwEngine {
         let Some(described) = point.described() else {
             return self.evaluate_at(point, tolerance, mode, &budget);
         };
-        // The point evaluated differs from the one the input describes (snapped mass
-        // ratio, or an s + t + u inconsistency absorbed into s).
+        // The point evaluated differs from the one the input describes (an s + t + u
+        // inconsistency absorbed into s).
         let cost = self.displacement_cost(point, &described);
         let bound = DISPLACEMENT_SENSITIVITY * cost;
-        if snapped_on_purpose(point, &described) {
-            // The snapped point is the target: the estimate refers to it, and the shift
-            // to the requested masses is reported as information (the bound only, so
-            // that snapping costs nothing extra).
-            let mut estimate = self.evaluate_at(point, tolerance, mode, &budget)?;
-            estimate.displacement = Displacement {
-                cost,
-                relative: if bound.is_finite() { bound } else { 1.0 },
-                evaluated: false,
-                counted: false,
-            };
-            estimate.met = estimate.relative_error() <= tolerance;
-            return Ok(estimate);
-        }
         if bound <= DISPLACEMENT_BOUND_SHARE * tolerance {
             let mut estimate = self.evaluate_at(point, tolerance - bound, mode, &budget)?;
             estimate.tolerance = tolerance;
@@ -2855,13 +2779,12 @@ impl EwEngine {
                 cost,
                 relative: bound,
                 evaluated: false,
-                counted: true,
             };
             estimate.met = estimate.relative_error() <= tolerance;
             return Ok(estimate);
         }
-        // The requested (snapped) point first, so that it is returned within the budget;
-        // the described point gets what remains of it.
+        // The evaluated point first, so that it is returned within the budget; the
+        // described point gets what remains of it.
         let mut estimate = self.evaluate_at(point, tolerance, mode, &budget)?;
         let reference = described
             .check_physical_region()
@@ -2877,7 +2800,6 @@ impl EwEngine {
                         described.point(),
                     ) + reference.relative_error(),
                     evaluated: true,
-                    counted: true,
                 }
             }
             Err(error) => {
@@ -2893,7 +2815,6 @@ impl EwEngine {
                     cost,
                     relative,
                     evaluated: false,
-                    counted: true,
                 }
             }
         };
@@ -2902,8 +2823,10 @@ impl EwEngine {
     }
 
     /// Largest [`transport_cost`] between the crossed targets of `point` and of
-    /// `described`; infinite when some target lies in another cell.
-    fn displacement_cost(&self, point: &EwPoint, described: &EwPoint) -> f64 {
+    /// `described` over the seven needed crossings ([`NEEDED`]); infinite when some
+    /// target lies in another cell. This is the [`Displacement::cost`] of a point whose
+    /// input describes `described`.
+    pub fn displacement_cost(&self, point: &EwPoint, described: &EwPoint) -> f64 {
         let (a, b) = (point.crossings(), described.crossings());
         let mut cost = 0.0f64;
         for (family, crossing) in NEEDED {
@@ -3344,8 +3267,7 @@ mod tests {
             (1.57e4, -10.0),
         ] {
             for mv in [80.385f64, 91.1876, 85.0] {
-                let point =
-                    EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mv * mv, 1e-6).unwrap();
+                let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mv * mv).unwrap();
                 for (family, crossing) in NEEDED {
                     let target = engine.target(family, &point.crossings()[crossing]).unwrap();
                     for digits in [12, 26] {

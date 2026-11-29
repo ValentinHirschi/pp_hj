@@ -3,18 +3,18 @@
 //!
 //! The tests marked `#[ignore]` read inputs that are not part of the repository:
 //!
-//! * `PPHJ_LEGACY_GRIDS`: the directory holding the unpacked grids `Planar_EW1/` and
+//! * `PPHJ_GRID_DIR`: the directory holding the unpacked grids `Planar_EW1/` and
 //!   `NP_EW1/` (each with `BClist/` and `Exists/`);
-//! * `PPHJ_LEGACY_INVENTORY`: the directory holding `legacy_hash_Planar_EW1.m` and
-//!   `legacy_hash_NP_EW1.m`, the lists `{s,t,b} -> "hash"` of the original files;
+//! * `PPHJ_GRID_INVENTORY`: the directory holding `hash_Planar_EW1.m` and
+//!   `hash_NP_EW1.m`, the lists `{s,t,b} -> "hash"` of the original files;
 //! * `PPHJ_RUSTFLOW_FIXTURE`: RustFlow's `fixtures/gg-hg/full-systems.json` (16 grid
 //!   records rendered as 100-digit decimals);
-//! * `PPHJ_LEGACY_BANKS`: the directory holding `legacy_planar.pphj` and
-//!   `legacy_nonplanar.pphj` written by `pp_hj_cache convert-legacy`.
+//! * `PPHJ_FULL_GRID`: the directory holding `planar-full.pphj` and
+//!   `nonplanar-full.pphj` written by `pp_hj_cache convert-grid` (the full grid).
 //!
 //! ```text
-//! PPHJ_LEGACY_GRIDS=... PPHJ_LEGACY_INVENTORY=... PPHJ_RUSTFLOW_FIXTURE=... PPHJ_LEGACY_BANKS=... \
-//!     cargo test --release -p pp_hj --test cache_legacy -- --ignored
+//! PPHJ_GRID_DIR=... PPHJ_GRID_INVENTORY=... PPHJ_RUSTFLOW_FIXTURE=... PPHJ_FULL_GRID=... \
+//!     cargo test --release -p pp_hj --test cache_grid -- --ignored
 //! ```
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -22,9 +22,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pp_hj::Error;
-use pp_hj::cache::legacy::{
-    LegacyOptions, LegacyReal, Listing, bclist_path, convert_grid, convert_grid_with_threads,
-    legacy_b_w, legacy_b_z, legacy_family_name, legacy_grid_bits, legacy_provenance, legacy_record,
+use pp_hj::cache::grid::{
+    GridOptions, GridReal, Listing, bclist_path, binary_grid_bits, convert_grid,
+    convert_grid_with_threads, grid_b_w, grid_b_z, grid_family_name, grid_provenance, grid_record,
     parse_bclist, parse_bclist_point, parse_hash_inventory, physical_root_sheets,
 };
 use pp_hj::cache::{
@@ -58,7 +58,7 @@ impl Scratch {
     fn new(name: &str) -> Scratch {
         static COUNTER: AtomicU64 = AtomicU64::new(0);
         let path = std::env::temp_dir().join(format!(
-            "pp_hj-legacy-test-{name}-{}-{}",
+            "pp_hj-grid-test-{name}-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
@@ -227,8 +227,8 @@ fn synthetic_file(
     (wrapped, rows)
 }
 
-fn error_of(delta: &Rational, options: &LegacyOptions) -> (i64, Float) {
-    let grid_bits = legacy_grid_bits(delta, options).unwrap();
+fn error_of(delta: &Rational, options: &GridOptions) -> (i64, Float) {
+    let grid_bits = binary_grid_bits(delta, options).unwrap();
     let step = Rational::new(Integer::one(), Integer::one() << grid_bits as u64);
     (
         grid_bits,
@@ -241,7 +241,7 @@ fn assert_record_matches(
     record: &BoundaryRecord,
     rows: &[Vec<(Rational, Rational, bool)>],
     delta: &Rational,
-    options: &LegacyOptions,
+    options: &GridOptions,
 ) {
     let (grid_bits, error) = error_of(delta, options);
     let half_step = Rational::new(Integer::one(), Integer::one() << (grid_bits + 1) as u64);
@@ -271,19 +271,19 @@ fn assert_record_matches(
 fn a_small_grid_directory_is_converted() {
     let scratch = Scratch::new("grid");
     let family = Family::Nonplanar;
-    let name = legacy_family_name(family);
+    let name = grid_family_name(family);
     let grid = scratch.0.join(name);
     std::fs::create_dir_all(grid.join("BClist/backup")).unwrap();
     std::fs::create_dir_all(grid.join("Exists")).unwrap();
     let point =
         |s: &str, t: &str, b: Rational| [parse_rational(s).unwrap(), parse_rational(t).unwrap(), b];
-    let listed_w = point("7971503245/51071474", "-2233407629/25953770", legacy_b_w());
-    let listed_z = point("-2760486785/41279998", "5130094459/42294614", legacy_b_z());
-    let glued_z = point("-13/7", "-5/11", legacy_b_z());
-    let unlisted = point("-822276128/10925551", "5180073684/30560539", legacy_b_w());
+    let listed_w = point("7971503245/51071474", "-2233407629/25953770", grid_b_w());
+    let listed_z = point("-2760486785/41279998", "5130094459/42294614", grid_b_z());
+    let glued_z = point("-13/7", "-5/11", grid_b_z());
+    let unlisted = point("-822276128/10925551", "5180073684/30560539", grid_b_w());
     let anchor = point("-1/10", "-1/5", Rational::from(-1i64));
-    let missing = point("3", "-1/3", legacy_b_w());
-    let stray = point("5", "-2/3", legacy_b_w());
+    let missing = point("3", "-1/3", grid_b_w());
+    let stray = point("5", "-2/3", grid_b_w());
     let delta = "1.6271224168565797*^-27";
     let delta_exact = decimal(delta).0;
     let files = [
@@ -343,7 +343,7 @@ fn a_small_grid_directory_is_converted() {
     )
     .unwrap();
 
-    let options = LegacyOptions::default();
+    let options = GridOptions::default();
     let bank = PointBank::new();
     let report = convert_grid(family, &grid, Some(&inventory_path), &options, &bank).unwrap();
     assert_eq!((report.files, report.converted), (6, 5));
@@ -395,19 +395,19 @@ fn a_small_grid_directory_is_converted() {
     };
     assert_eq!(
         listing_of(&listed_w),
-        legacy_provenance(family, Listing::ListedW, &options)
+        grid_provenance(family, Listing::ListedW, &options)
     );
     assert_eq!(
         listing_of(&glued_z),
-        legacy_provenance(family, Listing::ListedZ, &options)
+        grid_provenance(family, Listing::ListedZ, &options)
     );
     assert_eq!(
         listing_of(&unlisted),
-        legacy_provenance(family, Listing::Unlisted, &options)
+        grid_provenance(family, Listing::Unlisted, &options)
     );
     assert_eq!(
         listing_of(&anchor),
-        legacy_provenance(family, Listing::Anchor, &options)
+        grid_provenance(family, Listing::Anchor, &options)
     );
 
     // Without an inventory every grid file of the directory is read.
@@ -434,9 +434,9 @@ fn a_small_grid_directory_is_converted() {
     ));
     let (planar_text, _) = synthetic_file(Family::Planar, &listed_w, delta, 9);
     let boundary = parse_bclist(&planar_text).unwrap();
-    assert!(legacy_record(Family::Planar, &boundary, "test", &options).is_ok());
+    assert!(grid_record(Family::Planar, &boundary, "test", &options).is_ok());
     assert!(matches!(
-        legacy_record(family, &boundary, "test", &options),
+        grid_record(family, &boundary, "test", &options),
         Err(Error::InvalidInput(_))
     ));
 }
@@ -447,18 +447,18 @@ fn a_small_grid_directory_is_converted() {
 #[test]
 fn only_the_origin_file_may_be_skipped() {
     let family = Family::Planar;
-    let name = legacy_family_name(family);
+    let name = grid_family_name(family);
     let delta = "2.5*^-27";
     let origin_text = "{{vv[1] -> 0, vv[2] -> 0, vv[3] -> 0, vv[4] -> 0}, {{1, 0, -Log[-s]}, {Pi^2/6, Zeta[3], 0}}, 0}\n";
     let regular = [
         parse_rational("30").unwrap(),
         parse_rational("-10").unwrap(),
-        legacy_b_w(),
+        grid_b_w(),
     ];
     let other = [
         parse_rational("-7/3").unwrap(),
         parse_rational("-5/2").unwrap(),
-        legacy_b_z(),
+        grid_b_z(),
     ];
     let make_grid = |scratch: &Scratch, extra: Option<(&str, String)>| -> PathBuf {
         let grid = scratch.0.join(name);
@@ -476,7 +476,7 @@ fn only_the_origin_file_may_be_skipped() {
         }
         grid
     };
-    let options = LegacyOptions::default();
+    let options = GridOptions::default();
 
     // The origin alone is skipped, with or without an inventory.
     let scratch = Scratch::new("origin");
@@ -544,12 +544,12 @@ fn only_the_origin_file_may_be_skipped() {
 fn conversion_takes_an_explicit_thread_count() {
     let family = Family::Nonplanar;
     let scratch = Scratch::new("threads");
-    let grid = scratch.0.join(legacy_family_name(family));
+    let grid = scratch.0.join(grid_family_name(family));
     std::fs::create_dir_all(grid.join("BClist")).unwrap();
     for index in 0..6u64 {
         let s = Rational::from((30 + 7 * index as i64, 1i64));
         let t = Rational::from((-1 - 3 * index as i64, 2i64));
-        let point = [s, t, legacy_b_w()];
+        let point = [s, t, grid_b_w()];
         let (text, _) = synthetic_file(family, &point, "1.0*^-27", 40 + index);
         std::fs::write(
             bclist_path(family, &grid, &format!("{}", 500 + index)),
@@ -557,7 +557,7 @@ fn conversion_takes_an_explicit_thread_count() {
         )
         .unwrap();
     }
-    let options = LegacyOptions::default();
+    let options = GridOptions::default();
     assert!(matches!(
         convert_grid_with_threads(family, &grid, None, &options, &PointBank::new(), 0),
         Err(Error::InvalidInput(_))
@@ -577,33 +577,33 @@ fn guard_bits_set_the_stored_precision() {
     let point = [
         parse_rational("30").unwrap(),
         parse_rational("-10").unwrap(),
-        legacy_b_w(),
+        grid_b_w(),
     ];
     let delta = "8.2*^-27";
     let (text, rows) = synthetic_file(Family::Planar, &point, delta, 17);
     let boundary = parse_bclist(&text).unwrap();
-    assert!(matches!(boundary.delta, LegacyReal::Inexact(_)));
+    assert!(matches!(boundary.delta, GridReal::Inexact(_)));
     let delta = decimal(delta).0;
     for guard_bits in [8, 24, 60] {
-        let options = LegacyOptions {
+        let options = GridOptions {
             guard_bits,
             digits_cap: 24,
         };
         // 8.2e-27 lies between 2^-87 and 2^-86.
         assert_eq!(
-            legacy_grid_bits(&delta, &options).unwrap(),
+            binary_grid_bits(&delta, &options).unwrap(),
             i64::from(guard_bits) + 87
         );
-        let record = legacy_record(Family::Planar, &boundary, "test", &options).unwrap();
+        let record = grid_record(Family::Planar, &boundary, "test", &options).unwrap();
         assert_record_matches(&record, &rows, &delta, &options);
         pp_hj::cache::validate_record(&record).unwrap();
     }
     // A cap below the accuracy of the data limits the claim.
-    let capped = legacy_record(
+    let capped = grid_record(
         Family::Planar,
         &boundary,
         "test",
-        &LegacyOptions {
+        &GridOptions {
             guard_bits: 24,
             digits_cap: 10,
         },
@@ -619,22 +619,22 @@ fn environment(name: &str) -> PathBuf {
 }
 
 fn inventory(family: Family) -> Vec<([Rational; 3], String)> {
-    let path = environment("PPHJ_LEGACY_INVENTORY")
-        .join(format!("legacy_hash_{}.m", legacy_family_name(family)));
+    let path =
+        environment("PPHJ_GRID_INVENTORY").join(format!("hash_{}.m", grid_family_name(family)));
     parse_hash_inventory(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-fn legacy_family(name: &str) -> Family {
+fn family_of_grid(name: &str) -> Family {
     FAMILIES
         .into_iter()
-        .find(|&family| legacy_family_name(family) == name)
+        .find(|&family| grid_family_name(family) == name)
         .unwrap()
 }
 
 #[test]
 #[ignore = "needs the old grid and RustFlow's fixture; see the header of this file"]
 fn parser_reproduces_every_digit_of_the_rustflow_fixture() {
-    let grids = environment("PPHJ_LEGACY_GRIDS");
+    let grids = environment("PPHJ_GRID_DIR");
     let fixture: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(environment("PPHJ_RUSTFLOW_FIXTURE")).unwrap(),
     )
@@ -643,14 +643,14 @@ fn parser_reproduces_every_digit_of_the_rustflow_fixture() {
         .into_iter()
         .map(|family| (family, inventory(family).into_iter().collect()))
         .collect();
-    let options = LegacyOptions::default();
+    let options = GridOptions::default();
     let cases = fixture["cases"].as_array().unwrap();
     assert_eq!(cases.len(), 16);
     let mut compared = 0;
     let mut full_precision = 0;
     for case in cases {
         let label = case["label"].as_str().unwrap();
-        let family = legacy_family(case["family"].as_str().unwrap());
+        let family = family_of_grid(case["family"].as_str().unwrap());
         let start: Vec<Rational> = case["start"]
             .as_array()
             .unwrap()
@@ -661,7 +661,7 @@ fn parser_reproduces_every_digit_of_the_rustflow_fixture() {
         let hash = hashes[&family]
             .get(&start)
             .unwrap_or_else(|| panic!("{label}: point not in the inventory"));
-        let path = bclist_path(family, &grids.join(legacy_family_name(family)), hash);
+        let path = bclist_path(family, &grids.join(grid_family_name(family)), hash);
         let boundary = parse_bclist(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(boundary.point, start, "{label}");
         assert_eq!(
@@ -684,7 +684,7 @@ fn parser_reproduces_every_digit_of_the_rustflow_fixture() {
             germs,
             "{label}: root sheets"
         );
-        let record = legacy_record(family, &boundary, "fixture comparison", &options).unwrap();
+        let record = grid_record(family, &boundary, "fixture comparison", &options).unwrap();
         assert_eq!(
             u64::from(record.verified_digits),
             case["source_verified_digits_cap"].as_u64().unwrap()
@@ -754,12 +754,12 @@ fn parser_reproduces_every_digit_of_the_rustflow_fixture() {
     );
 }
 
-fn legacy_banks() -> PointBank {
-    let directory = environment("PPHJ_LEGACY_BANKS");
+fn full_grid() -> PointBank {
+    let directory = environment("PPHJ_FULL_GRID");
     let bank = PointBank::new();
     for family in FAMILIES {
         bank.load_family(
-            directory.join(format!("legacy_{}.pphj", family_name(family))),
+            directory.join(format!("{}-full.pphj", family_name(family))),
             family,
         )
         .unwrap();
@@ -768,9 +768,9 @@ fn legacy_banks() -> PointBank {
 }
 
 #[test]
-#[ignore = "needs the converted legacy banks and the inventories; see the header of this file"]
-fn converted_points_equal_the_legacy_inventory() {
-    let bank = legacy_banks();
+#[ignore = "needs the full grid and the inventories; see the header of this file"]
+fn converted_points_equal_the_grid_inventory() {
+    let bank = full_grid();
     let origin = [Rational::zero(), Rational::zero(), Rational::zero()];
     for (family, files, w, z) in [
         (Family::Planar, 32_690, 16_392, 16_296),
@@ -789,8 +789,8 @@ fn converted_points_equal_the_legacy_inventory() {
         assert_eq!(converted.len(), infos.len(), "one record per point");
         assert_eq!(converted, expected);
         let by_b = bank.stats(family).by_b();
-        assert_eq!(by_b[&legacy_b_w()], w);
-        assert_eq!(by_b[&legacy_b_z()], z);
+        assert_eq!(by_b[&grid_b_w()], w);
+        assert_eq!(by_b[&grid_b_z()], z);
         assert_eq!(by_b.len(), 3, "W, Z and the Euclidean base point");
         for info in &infos {
             assert_eq!(info.verified_digits, 24);
@@ -798,16 +798,16 @@ fn converted_points_equal_the_legacy_inventory() {
             assert_eq!(info.root_sheets, physical_root_sheets(family, &info.point));
             assert!(
                 info.provenance
-                    .starts_with("Legacy higgsew Mathematica boundary grid")
+                    .starts_with("Boundary grid of the higgsew Mathematica implementation")
             );
         }
     }
 }
 
 #[test]
-#[ignore = "needs the converted legacy banks; see the header of this file"]
-fn legacy_records_agree_with_the_native_seeds() {
-    let bank = legacy_banks();
+#[ignore = "needs the full grid; see the header of this file"]
+fn grid_records_agree_with_the_native_seeds() {
+    let bank = full_grid();
     let seeds = json::read_bundle_file(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/seeds/boundaries.json.gz"),
     )
@@ -819,7 +819,7 @@ fn legacy_records_agree_with_the_native_seeds() {
         let old = bank
             .get(seed.family, &seed.point, &seed.root_sheets)
             .unwrap()
-            .unwrap_or_else(|| panic!("no legacy record at the seed point {:?}", seed.point));
+            .unwrap_or_else(|| panic!("no grid record at the seed point {:?}", seed.point));
         for order in 0..5 {
             for master in 0..seed.family.dimension() {
                 let (a, b) = (
@@ -846,5 +846,5 @@ fn legacy_records_agree_with_the_native_seeds() {
     // The agreement is better than the stored error estimates (1e-27 to 2e-26) require:
     // the largest difference found when this test was written was 1.6e-28.
     assert!(largest < 1.0e-27, "largest difference {largest:e}");
-    println!("largest |legacy - native| over 4360 coefficients: {largest:e}");
+    println!("largest |grid - native| over 4360 coefficients: {largest:e}");
 }

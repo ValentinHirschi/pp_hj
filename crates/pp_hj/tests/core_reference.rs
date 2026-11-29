@@ -2,7 +2,7 @@
 //! `g g > H g` and the `g g > H` values printed by the old interface.
 //!
 //! All references were produced with the old plugin's `param_card.dat`, i.e. with
-//! `aEWM1 = 132.2319` ([`Parameters::legacy_param_card`]).
+//! `aEWM1 = 132.2319` (`old_code::card`).
 
 use std::sync::Arc;
 
@@ -19,6 +19,8 @@ use pp_hj::matrix_element::{
 use pp_hj::params::Parameters;
 use pp_hj::tensor::HelicityConfiguration;
 use pp_hj::{Contribution, Error, FormFactors, heft};
+
+mod old_code;
 
 /// Invariants of the check_sa point as the old code passed them to its form-factor
 /// scripts.
@@ -87,14 +89,14 @@ fn engine_with_old_form_factors() -> MatrixElement {
             Ok(vec![form_factors(values); points.len()])
         },
     ));
-    MatrixElement::new(Parameters::legacy_param_card())
+    MatrixElement::new(old_code::parameters())
         .with_provider(Contribution::EwW, provider.clone())
         .with_provider(Contribution::EwZ, provider)
 }
 
 #[test]
 fn check_sa_heft_squared() {
-    let parameters = Parameters::legacy_param_card();
+    let parameters = old_code::parameters();
     let engine = MatrixElement::new(parameters.clone());
     let k = check_sa();
     let value = engine
@@ -126,11 +128,11 @@ fn check_sa_heft_squared() {
     let closed = heft::squared_closed_form(&k, &parameters.alpha_s(), &parameters.vev());
     assert!(relative(closed, OLD_HEFT_SQUARED) < 1e-14);
     // The old literal formula for F4 gives the same number here.
-    let legacy = tensor_coefficients(
+    let literal = tensor_coefficients(
         &parameters.prefactor(Contribution::Heft),
-        &heft::form_factors_legacy(&k.invariants()),
+        &heft::form_factors_from_s_t(&k.invariants()),
     );
-    assert!(relative(product_from_gram(&legacy, &legacy, &k), OLD_HEFT_SQUARED) < 1e-14);
+    assert!(relative(product_from_gram(&literal, &literal, &k), OLD_HEFT_SQUARED) < 1e-14);
 }
 
 #[test]
@@ -401,7 +403,7 @@ fn check_sa_complex_helicity_amplitudes_from_momenta() {
 
 #[test]
 fn gg_to_h_values_of_the_old_interface() {
-    let parameters = Parameters::legacy_param_card();
+    let parameters = old_code::parameters();
     let mu_r = parameters.mh();
     let checks = [
         (

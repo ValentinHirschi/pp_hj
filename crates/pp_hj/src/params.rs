@@ -193,16 +193,6 @@ impl SmInputs {
         .expect("the built-in default inputs are valid decimals")
     }
 
-    /// The inputs of the old plugin's `param_card.dat`, in which `aEWM1` is truncated to
-    /// `132.2319` (giving `MW = 80.38499404477372`). The reference numbers of the old
-    /// code were produced with this card.
-    pub fn legacy_param_card() -> Self {
-        Self {
-            aewm1: decimal("132.2319").expect("valid decimal"),
-            ..Self::pp_hj_default()
-        }
-    }
-
     /// The inputs with their model names.
     fn named(&self) -> [(&'static str, &Rational); 7] {
         [
@@ -406,9 +396,8 @@ fn convert<T: Scalar>(value: &Float, representative: &T) -> T {
 ///
 /// # Threads and the Symbolica licence
 ///
-/// Construction ([`Parameters::new`], [`Parameters::default`],
-/// [`Parameters::legacy_param_card`]) and the higher-precision accessors
-/// ([`Parameters::values_at`], [`Parameters::stripped_prefactor_at`],
+/// Construction ([`Parameters::new`], [`Parameters::default`]) and the higher-precision
+/// accessors ([`Parameters::values_at`], [`Parameters::stripped_prefactor_at`],
 /// [`Parameters::prefactor_at`], [`Parameters::prefactor_expression`],
 /// [`Parameters::prefactor_from_expression`]) evaluate symbolic model expressions with
 /// Symbolica. Without a licence (`SYMBOLICA_LICENSE`) Symbolica allows one thread to do
@@ -464,16 +453,6 @@ impl Parameters {
             stripped,
             alpha_s,
         })
-    }
-
-    /// The parameters of the old plugin's `param_card.dat` ([`SmInputs::legacy_param_card`]).
-    ///
-    /// # Panics
-    /// Without a Symbolica licence on a thread other than the owner of the restricted
-    /// state ([`crate::symbolic_guard`]); use [`Parameters::new`] to get the error instead.
-    pub fn legacy_param_card() -> Self {
-        Self::new(SmInputs::legacy_param_card())
-            .unwrap_or_else(|error| panic!("Parameters::legacy_param_card: {error}"))
     }
 
     fn derive<T: Scalar>(inputs: &SmInputs, representative: &T) -> Result<DerivedParameters<T>> {
@@ -821,10 +800,15 @@ mod tests {
     }
 
     #[test]
-    fn legacy_card_reproduces_the_old_w_mass_and_prefactors() {
-        let parameters = Parameters::legacy_param_card();
+    fn the_old_param_card_gives_the_old_w_mass_and_prefactors() {
+        // The old plugin's param_card.dat truncates aEWM1 to 132.2319.
+        let parameters = Parameters::new(SmInputs {
+            aewm1: decimal("132.2319").unwrap(),
+            ..SmInputs::pp_hj_default()
+        })
+        .unwrap();
         let v = parameters.values();
-        // The W mass printed in the user's description of the old run.
+        // The W mass printed in the description of the old run.
         assert!(close(v.mw, 80.38499404477372, 2e-15), "MW = {}", v.mw);
         // Prefactors from the old UFO formulas, in binary64.
         let pi = std::f64::consts::PI;

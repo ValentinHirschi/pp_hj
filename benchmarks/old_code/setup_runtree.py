@@ -229,8 +229,8 @@ def build_ew(args, runtree, manifest):
             listed.extend(points)
         listed = list(dict.fromkeys(listed))
 
-        # Map each stored point to its legacy file by reading the head of every boundary file.
-        legacy, unreadable = {}, 0
+        # Map each stored point to its grid file by reading the head of every boundary file.
+        grid_files, unreadable = {}, 0
         with os.scandir(source / "BClist") as entries:
             for entry in entries:
                 if not (entry.is_file() and entry.name.startswith(f"BClist_{family}_p") and entry.name.endswith(".txt")):
@@ -239,11 +239,11 @@ def build_ew(args, runtree, manifest):
                 if point is None:
                     unreadable += 1
                     continue
-                if point in legacy:
+                if point in grid_files:
                     raise SystemExit(f"two boundary files store the point {point}")
-                legacy[point] = entry.name
-        missing = [point for point in listed if point not in legacy]
-        usable = [point for point in listed if point in legacy]
+                grid_files[point] = entry.name
+        missing = [point for point in listed if point not in grid_files]
+        usable = [point for point in listed if point in grid_files]
         version, hashes = kernel_hashes(args.kernel, usable, scratch, family)
 
         view = target / "BClist"
@@ -256,14 +256,14 @@ def build_ew(args, runtree, manifest):
             if name in names:
                 raise SystemExit(f"hash collision in the view of {family}: {name}")
             names.add(name)
-            os.symlink(source / "BClist" / legacy[point], view / name)
+            os.symlink(source / "BClist" / grid_files[point], view / name)
         manifest["ew"]["families"][family] = {
             "grid_source": str(source),
-            "boundary_files_in_grid": len(legacy),
+            "boundary_files_in_grid": len(grid_files),
             "boundary_files_unreadable": unreadable,
             "listed_points": len(listed),
             "listed_points_without_file": len(missing),
-            "unlisted_files_not_linked": len(set(legacy) - set(listed)),
+            "unlisted_files_not_linked": len(set(grid_files) - set(listed)),
             "links_created": len(names),
             "exists_lists": per_list,
             "glued_lines_repaired": glued_total,
@@ -271,7 +271,7 @@ def build_ew(args, runtree, manifest):
         }
         manifest["hash_version"] = version
         print(f"{family}: {len(names)} links, {glued_total} glued lines repaired, "
-              f"{len(set(legacy) - set(listed))} unlisted files left out, {len(missing)} listed points without file")
+              f"{len(set(grid_files) - set(listed))} unlisted files left out, {len(missing)} listed points without file")
 
 
 def build_hj1l(args, runtree, manifest):
@@ -291,12 +291,12 @@ def build_hj1l(args, runtree, manifest):
         raise SystemExit("checksum mismatch for the HJ1L Exists list")
     listed, glued = repair_exists(source / "HJ1L" / "Exists" / exists_name, hj / "HJ1L" / "Exists" / exists_name)
     listed = list(dict.fromkeys(listed))
-    legacy = {}
+    grid_files = {}
     for path in sorted((source / "HJ1L" / "BClist").glob("BClist_HJ1L_p*.txt")):
         point = stored_point(path)
         if point is not None:
-            legacy[point] = path
-    usable = [point for point in listed if point in legacy]
+            grid_files[point] = path
+    usable = [point for point in listed if point in grid_files]
     scratch = runtree / "setup_scratch"
     scratch.mkdir(exist_ok=True)
     version, hashes = kernel_hashes(args.kernel, usable, scratch, "HJ1L")
@@ -305,19 +305,19 @@ def build_hj1l(args, runtree, manifest):
         shutil.rmtree(view)
     view.mkdir(parents=True)
     for point, value in zip(usable, hashes):
-        shutil.copyfile(legacy[point], view / f"BClist_HJ1L_p{value}.txt")
+        shutil.copyfile(grid_files[point], view / f"BClist_HJ1L_p{value}.txt")
     manifest["hj1l"] = {
-        "boundary_files_in_grid": len(legacy),
+        "boundary_files_in_grid": len(grid_files),
         "listed_points": len(listed),
         "listed_points_without_file": len(listed) - len(usable),
-        "unlisted_files_not_copied": len(set(legacy) - set(listed)),
+        "unlisted_files_not_copied": len(set(grid_files) - set(listed)),
         "files_copied": len(usable),
         "glued_lines_repaired": glued,
     }
     if version != manifest.get("hash_version", version):
         raise SystemExit("the kernel version changed during the setup")
     manifest["hash_version"] = version
-    print(f"HJ1L: {len(usable)} boundary files re-keyed, {len(set(legacy) - set(listed))} unlisted files left out")
+    print(f"HJ1L: {len(usable)} boundary files re-keyed, {len(set(grid_files) - set(listed))} unlisted files left out")
 
 
 def main():

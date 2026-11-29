@@ -1,16 +1,16 @@
 //! Calibration of the engine's error estimates on rows of the old Monte Carlo table.
 //!
 //! For each selected row and boson the production result (at a given tolerance, at the
-//! exact point the provider evaluates by default: the legacy card's masses without
-//! snapping, the row's `t` and `u`) is compared with a much more precise reference of
-//! the same engine: every vector
+//! exact point the provider evaluates: the masses of the old code's parameter card, the
+//! row's `t` and `u`) is compared with a much more precise reference of the same engine:
+//! every vector
 //! transported by RustFlow's kernel at 24 digits with 14 guard digits in MPFR and
 //! projected at 320 bits (its own estimate is about `1e-23` and below). The true error
 //! of the production result is the relative difference in the helicity-summed Gram norm;
 //! the estimate must bound it.
 //!
-//! Environment: `PPHJ_LEGACY_BANKS` (directory of the legacy banks, default
-//! `SCRATCHPAD/work/cache` in the workspace), `PPHJ_TABLE` (default: the old plugin's
+//! Environment: `PPHJ_FULL_GRID` (directory of the full grid, default
+//! `SCRATCHPAD/work/full-grid` in the workspace), `PPHJ_TABLE` (default: the old plugin's
 //! table under `SCRATCHPAD/old_impl` in the workspace), `PP_HJ_WORKSPACE` (the directory
 //! that holds this checkout next to `SCRATCHPAD`; default: the checkout's parent),
 //! `PPHJ_CALIBRATION_ROWS` (default `random:200:11`, same syntax as `ew_table.rs`),
@@ -28,6 +28,8 @@ use pp_hj::ew::projection::Arithmetic;
 use pp_hj::ew::transport::EwPoint;
 use pp_hj::kinematics::MomentumBatch;
 use pp_hj::params::Parameters;
+
+mod old_code;
 
 /// The old Monte Carlo table relative to the workspace.
 const OLD_TABLE: &str = "SCRATCHPAD/old_impl/higgsew_zip/aschweitzer-higgsew-b117233073e7/\
@@ -56,18 +58,18 @@ fn table_text() -> String {
     })
 }
 
-/// The legacy banks from `$PPHJ_LEGACY_BANKS`, or from `SCRATCHPAD/work/cache` under the
+/// The full grid from `$PPHJ_FULL_GRID`, or from `SCRATCHPAD/work/full-grid` under the
 /// workspace.
-fn legacy_bank() -> PointBank {
-    let directory = std::env::var_os("PPHJ_LEGACY_BANKS")
+fn full_grid() -> PointBank {
+    let directory = std::env::var_os("PPHJ_FULL_GRID")
         .map(PathBuf::from)
-        .unwrap_or_else(|| workspace().join("SCRATCHPAD/work/cache"));
+        .unwrap_or_else(|| workspace().join("SCRATCHPAD/work/full-grid"));
     let bank = PointBank::new();
-    for file in ["legacy_planar.pphj", "legacy_nonplanar.pphj"] {
+    for file in ["planar-full.pphj", "nonplanar-full.pphj"] {
         let path = directory.join(file);
         bank.load(&path).unwrap_or_else(|error| {
             panic!(
-                "{}: {error}; set PPHJ_LEGACY_BANKS to the directory of the legacy banks (or \
+                "{}: {error}; set PPHJ_FULL_GRID to the directory of the full grid (or \
                  PP_HJ_WORKSPACE to the directory that holds SCRATCHPAD)",
                 path.display()
             )
@@ -131,7 +133,7 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
 }
 
 #[test]
-#[ignore = "about 15 CPU-s per row for the MPFR reference; needs the legacy banks"]
+#[ignore = "about 15 CPU-s per row for the MPFR reference; needs the full grid"]
 fn error_estimates_bound_the_true_error() {
     let text = table_text();
     let lines: Vec<&str> = text
@@ -143,7 +145,7 @@ fn error_estimates_bound_the_true_error() {
     let threads = std::env::var("PPHJ_EW_THREADS")
         .ok()
         .map_or(16, |v| v.parse().unwrap());
-    let bank = legacy_bank();
+    let bank = full_grid();
     let engine = EwEngine::new(
         Arc::new(bank),
         EngineOptions {
@@ -153,7 +155,7 @@ fn error_estimates_bound_the_true_error() {
         },
     )
     .unwrap();
-    let parameters = Parameters::legacy_param_card();
+    let parameters = old_code::parameters();
     let mut points = Vec::new();
     let mut labels = Vec::new();
     for &row in &selected {
@@ -168,7 +170,7 @@ fn error_estimates_bound_the_true_error() {
             .get(0);
         for (boson, mv) in [("W", parameters.mw()), ("Z", parameters.mz())] {
             // The production convention: the exact mass ratio, t and u as given.
-            points.push(EwPoint::from_invariants(k.s, k.t, k.u, k.mh2, mv * mv, 0.0).unwrap());
+            points.push(EwPoint::from_invariants(k.s, k.t, k.u, k.mh2, mv * mv).unwrap());
             labels.push((row, boson, k.s, k.t, k.u));
         }
     }
@@ -324,21 +326,21 @@ fn error_estimates_bound_the_true_error() {
 }
 
 /// Calibration of the displacement bound (`DISPLACEMENT_SENSITIVITY` times the
-/// transport cost between the evaluated and the described point) on table rows. With an
-/// explicit snapping convention the snapped point is the target and the engine reports
-/// only the bound (`FormFactorEvaluation::snapping_shifts`), so this test evaluates both
-/// points itself: for both bosons, both snapping conventions and both parameter cards,
-/// the snapped point and the point it describes (the requested masses) are evaluated in
-/// one batch at tolerance `1e-10`, and the change of the amplitude between them is
-/// compared with the cost. The change is taken as the Gram-norm difference of the two
-/// results plus both error estimates (an upper bound on the true change), and the test
-/// fails when no case could be evaluated.
+/// transport cost between the evaluated and the described point,
+/// `EwEngine::displacement_cost`) on table rows, with pairs of points that differ by a
+/// small shift of the mass ratio: for both bosons and both parameter cards (the old
+/// code's and the default), the point at the grid's mass ratio (with `t` and `u` kept, or
+/// with `s` and `t` kept as the old code did, [`old_code`]) and the point at the
+/// requested masses are evaluated in one batch at tolerance `1e-10`, and the change of
+/// the amplitude between them is compared with the cost. The change is taken as the
+/// Gram-norm difference of the two results plus both error estimates (an upper bound on
+/// the true change), and the test fails when no case could be evaluated.
 ///
 /// Environment as for `error_estimates_bound_the_true_error`, with
 /// `PPHJ_CALIBRATION_ROWS` (default `random:300:29`); `PPHJ_CALIBRATION_OUT` receives one
 /// line per case.
 #[test]
-#[ignore = "two production evaluations per case at tolerance 1e-10; needs the legacy banks"]
+#[ignore = "two production evaluations per case at tolerance 1e-10; needs the full grid"]
 fn displacement_bound_calibration() {
     use pp_hj::ew::engine::DISPLACEMENT_SENSITIVITY;
     use symbolica::domains::rational::Rational;
@@ -356,7 +358,7 @@ fn displacement_bound_calibration() {
     let threads = std::env::var("PPHJ_EW_THREADS")
         .ok()
         .map_or(16, |v| v.parse().unwrap());
-    let bank = legacy_bank();
+    let bank = full_grid();
     let engine = EwEngine::new(
         Arc::new(bank),
         EngineOptions {
@@ -373,17 +375,18 @@ fn displacement_bound_calibration() {
     if let Some(file) = &mut out {
         writeln!(
             file,
-            "row\tcard\tboson\tconvention\ts\tt\tu\tcost\tdifference\tsnapped_error\tdescribed_error\tchange_over_cost\tbound_over_cost"
+            "row\tcard\tboson\tkept\ts\tt\tu\tcost\tdifference\tshifted_error\trequested_error\tchange_over_cost\tbound_over_cost"
         )
         .unwrap();
     }
     let mut largest = (0.0f64, String::new());
     let mut all_ratios = Vec::new();
     for (card, parameters) in [
-        ("legacy", Parameters::legacy_param_card()),
+        ("old", old_code::parameters()),
         ("default", Parameters::default()),
     ] {
-        // Snapped points and the points they describe, in pairs.
+        // Points at the grid's mass ratio and the points at the requested masses, in
+        // pairs.
         let mut points = Vec::new();
         let mut labels = Vec::new();
         let mut outside = 0usize;
@@ -399,26 +402,26 @@ fn displacement_bound_calibration() {
                 .get(0);
             for (boson, mv) in [("W", parameters.mw()), ("Z", parameters.mz())] {
                 let r = |x: f64| Rational::try_from(x).unwrap();
-                let snapped = [
+                let pairs = [
                     (
-                        "KeepTU",
-                        EwPoint::from_invariants(k.s, k.t, k.u, k.mh2, mv * mv, 1e-6).unwrap(),
+                        "t,u",
+                        old_code::grid_point_keeping_t_u(k.t, k.u, k.mh2, mv * mv),
+                        EwPoint::from_invariants(k.s, k.t, k.u, k.mh2, mv * mv),
                     ),
                     (
-                        "KeepST",
-                        EwPoint::from_rationals(r(k.s), r(k.t), r(k.mh2), r(mv * mv), 1e-6)
-                            .unwrap(),
+                        "s,t",
+                        old_code::grid_point_f64(k.s, k.t, k.mh2, mv * mv),
+                        EwPoint::from_rationals(r(k.s), r(k.t), r(k.mh2), r(mv * mv)),
                     ),
                 ];
-                for (convention, point) in snapped {
-                    let described = point.described().expect("a snapped point");
-                    if described.check_physical_region().is_err() {
+                for (kept, shifted, requested) in pairs {
+                    let Ok(requested) = requested else {
                         outside += 1;
                         continue;
-                    }
-                    points.push(point);
-                    points.push(described);
-                    labels.push((row, boson, convention, k.s, k.t, k.u));
+                    };
+                    points.push(shifted);
+                    points.push(requested);
+                    labels.push((row, boson, kept, k.s, k.t, k.u));
                 }
             }
         }
@@ -427,48 +430,43 @@ fn displacement_bound_calibration() {
             .unwrap();
         let mut ratios = Vec::new();
         let mut failed = 0usize;
-        for (pair, (row, boson, convention, s, t, u)) in results.chunks(2).zip(&labels) {
-            let (Ok(snapped), Ok(described)) = (&pair[0], &pair[1]) else {
+        for (index, (pair, (row, boson, kept, s, t, u))) in
+            results.chunks(2).zip(&labels).enumerate()
+        {
+            let (Ok(shifted), Ok(requested)) = (&pair[0], &pair[1]) else {
                 failed += 1;
                 continue;
             };
-            let displacement = snapped.displacement;
-            assert!(!displacement.counted && !displacement.evaluated);
-            if !(displacement.cost > 0.0 && displacement.cost.is_finite()) {
+            let cost = engine.displacement_cost(&points[2 * index], &points[2 * index + 1]);
+            if !(cost > 0.0 && cost.is_finite()) {
                 // Another cell (cost infinite): the bound is the whole amplitude.
                 failed += 1;
                 continue;
             }
-            assert_eq!(
-                displacement.relative,
-                DISPLACEMENT_SENSITIVITY * displacement.cost,
-                "row {row}: the reported shift is the bound"
-            );
             let difference = gram_difference(
-                &snapped.projection.values,
-                &described.projection.values,
-                &described.point,
+                &shifted.projection.values,
+                &requested.projection.values,
+                &requested.point,
             );
-            let (snapped_error, described_error) =
-                (snapped.relative_error(), described.relative_error());
-            let change = difference / displacement.cost;
-            let ratio = (difference + snapped_error + described_error) / displacement.cost;
+            let (shifted_error, requested_error) =
+                (shifted.relative_error(), requested.relative_error());
+            let change = difference / cost;
+            let ratio = (difference + shifted_error + requested_error) / cost;
             if let Some(file) = &mut out {
                 writeln!(
                     file,
-                    "{row}\t{card}\t{boson}\t{convention}\t{s:.17e}\t{t:.17e}\t{u:.17e}\t{:.3e}\t{difference:.3e}\t{snapped_error:.3e}\t{described_error:.3e}\t{change:.3e}\t{ratio:.3e}",
-                    displacement.cost,
+                    "{row}\t{card}\t{boson}\t{kept}\t{s:.17e}\t{t:.17e}\t{u:.17e}\t{cost:.3e}\t{difference:.3e}\t{shifted_error:.3e}\t{requested_error:.3e}\t{change:.3e}\t{ratio:.3e}",
                 )
                 .unwrap();
             }
             if ratio > largest.0 {
-                largest = (ratio, format!("row {row} {card} {boson} {convention}"));
+                largest = (ratio, format!("row {row} {card} {boson} {kept} kept"));
             }
             ratios.push(ratio);
         }
         ratios.sort_by(f64::total_cmp);
         println!(
-            "{card} card: {} cases ({failed} failed, {outside} described points outside the \
+            "{card} card: {} cases ({failed} failed, {outside} requested points outside the \
              physical region); (change + estimates) / cost: median {:.2e}, 90% {:.2e}, 99% \
              {:.2e}, max {:.2e}",
             ratios.len(),

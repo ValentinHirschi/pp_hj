@@ -20,8 +20,9 @@ use std::time::{Duration, Instant};
 use pp_hj::Contribution;
 use pp_hj::kinematics::MomentumBatch;
 use pp_hj::matrix_element::{AlphaS, HelicitySelection, MatrixElement, Term};
-use pp_hj::params::Parameters;
 use pp_hj::top_loop::TopLoopProvider;
+
+mod old_code;
 
 fn table() -> (MomentumBatch<f64>, Vec<f64>) {
     let path = concat!(
@@ -89,7 +90,7 @@ fn median(mut values: Vec<f64>) -> f64 {
 fn assembly_with_precision_control_on_the_monte_carlo_table() {
     let (momenta, alpha_s) = table();
     let n = momenta.len();
-    let parameters = Parameters::legacy_param_card();
+    let parameters = old_code::parameters();
     let terms = [
         Term::top_loop_squared(),
         Term::pair(Contribution::TopLoop, Contribution::Heft),

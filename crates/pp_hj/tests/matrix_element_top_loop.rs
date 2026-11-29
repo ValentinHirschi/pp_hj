@@ -15,6 +15,8 @@ use pp_hj::tensor::{HelicityConfiguration, bose_image};
 use pp_hj::top_loop::{Point, TopLoop, TopLoopProvider, gram_contraction};
 use pp_hj::{Contribution, heft};
 
+mod old_code;
+
 const MH: f64 = 125.09;
 const MT: f64 = 173.0;
 
@@ -132,7 +134,7 @@ fn reference_values(
 
 #[test]
 fn check_sa_top_loop_squared_through_the_default_provider() {
-    let parameters = Parameters::legacy_param_card();
+    let parameters = old_code::parameters();
     let engine = MatrixElement::new(parameters.clone());
     assert!(engine.has_provider(Contribution::TopLoop));
     let points = check_sa(&parameters);
@@ -161,7 +163,7 @@ fn check_sa_top_loop_squared_through_the_default_provider() {
 
 #[test]
 fn helicity_configurations_of_the_top_loop_add_up_and_interferences_are_consistent() {
-    let parameters = Parameters::legacy_param_card();
+    let parameters = old_code::parameters();
     let engine = MatrixElement::new(parameters.clone());
     let mut points = check_sa(&parameters);
     let more = hard_points(parameters.mh2());
@@ -213,7 +215,7 @@ fn helicity_configurations_of_the_top_loop_add_up_and_interferences_are_consiste
         // Cauchy-Schwarz.
         assert!(interference.abs() <= 2.0 * (top2 * heft2).sqrt() * (1.0 + 1e-12));
     }
-    // At check_sa (legacy card): the old |top|^2 and |HEFT|^2.
+    // At check_sa (the old parameter card): the old |top|^2 and |HEFT|^2.
     assert!((summed[0][0] / 1.175_645_268_397_211_9e-3 - 1.0).abs() < 1e-12);
     assert!((summed[2][0] / 2.175_401_490_388_094_3e-3 - 1.0).abs() < 1e-13);
     println!(
@@ -437,7 +439,7 @@ fn momenta(rs: f64, cos_theta: f64, phi: f64) -> PhaseSpacePoint<f64> {
 
 #[test]
 fn complex_helicity_amplitudes_reproduce_the_per_helicity_values() {
-    let parameters = Parameters::legacy_param_card();
+    let parameters = old_code::parameters();
     let engine = MatrixElement::new(parameters.clone());
     let mut batch = MomentumBatch::new();
     batch.push(&PhaseSpacePoint::new(
@@ -553,7 +555,7 @@ fn input_off_closure_is_evaluated_at_one_consistent_point() {
     }
     // The same through momenta: the printed check_sa momenta have a closure defect of
     // 1e-8; the suppressed class of |top|^2 is evaluated at (mh2, t, u) of the momenta.
-    let parameters = Parameters::legacy_param_card();
+    let parameters = old_code::parameters();
     let engine = MatrixElement::new(parameters.clone());
     let mut momenta = MomentumBatch::new();
     momenta.push(&PhaseSpacePoint::new(

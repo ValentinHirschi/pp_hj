@@ -18,7 +18,7 @@
 //! * `digits` \[16\], `guard` \[20\], `order` \[32\], `attempts` \[3\], `steps` \[300\], `reach` \[2.5\], `strategy`
 //!   \[`halving`\] (or `bracketed`), `margin` \[3\], `candidates` \[3\], `threads` \[1\], `projection` \[60\].
 //! * `verification` \[`checked`\] (or `single`: one RustFlow pass, nominal errors).
-//! * `rationalization` \[`simplest`\] (or `dyadic`), `tolerance` \[1e-16\], `snap` \[1e-6\].
+//! * `rationalization` \[`simplest`\] (or `dyadic`), `tolerance` \[1e-16\].
 //! * `repeat` \[1\]: evaluate the point this many times (later passes are cache hits).
 //! * `n` \[8\], `seed` \[1\], `smin` \[900\], `smax` \[1100\] (GeV), `fmin` \[0.3\], `fmax` \[0.7\]
 //!   (`t = -(s - mH^2) f`): batch mode.
@@ -94,11 +94,10 @@ fn report(label: &str, result: &EwResult) -> serde_json::Value {
     let values = result.to_f64();
     let errors = result.relative_errors();
     println!(
-        "  {label}: point (s, t, b)/mV^2 = ({:.9}, {:.9}, {:.9}) snapped {:?}",
+        "  {label}: point (s, t, b)/mV^2 = ({:.9}, {:.9}, {:.9})",
         result.point.point()[0].to_f64(),
         result.point.point()[1].to_f64(),
         result.point.point()[2].to_f64(),
-        result.point.snapped()
     );
     for (index, value) in values.values.iter().enumerate() {
         println!(
@@ -246,7 +245,6 @@ fn main() {
                 "dyadic" => Rationalization::Dyadic,
                 other => panic!("unknown rationalization {other}"),
             },
-            mass_ratio_tolerance: number("snap", 1e-6),
         },
         insert_results: integer("insert", 1) != 0,
         insert_checkpoints: integer("checkpoints", 0) != 0,

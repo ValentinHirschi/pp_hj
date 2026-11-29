@@ -6,7 +6,7 @@ helicity-summed, to a requested relative precision. This is the Python interface
 the Rust crate pp_hj; it reproduces the old MadGraph plugin ``higgsew``.
 
 >>> import pp_hj
->>> calc = pp_hj.Calculator(legacy=True)
+>>> calc = pp_hj.Calculator()
 >>> out = calc.evaluate(s=[1e6], t=[-2.95745822106593405e5], terms=["|HEFT|^2", "|top|^2"])
 >>> out["|HEFT|^2"]          # doctest: +SKIP
 array([0.0021754])

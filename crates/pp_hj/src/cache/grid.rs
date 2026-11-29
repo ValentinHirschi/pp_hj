@@ -28,11 +28,11 @@
 //!
 //! # Conversion
 //!
-//! [`legacy_record`] turns one parsed file into a
+//! [`grid_record`] turns one parsed file into a
 //! [`BoundaryRecord`]:
 //!
 //! * values are rounded to the binary grid `2^-q` with
-//!   `q = guard_bits - floor(log2(delta))`, i.e. [`LegacyOptions::guard_bits`] (default
+//!   `q = guard_bits - floor(log2(delta))`, i.e. [`GridOptions::guard_bits`] (default
 //!   24) binary digits below the certified error. The mantissas of the grid carry 240 or
 //!   more decimal digits, but nothing beyond `delta` (about `1e-27`) is certified;
 //!   keeping seven decimal digits beyond it loses nothing and stores a coefficient in
@@ -41,7 +41,7 @@
 //!   the rounding of both parts; a coefficient written as an exact number that is
 //!   representable in binary has error zero;
 //! * `verified_digits` is the largest `d` with `error <= 10^-d`, capped at
-//!   [`LegacyOptions::digits_cap`] (default 24);
+//!   [`GridOptions::digits_cap`] (default 24);
 //! * root sheets follow the physical rule of the old solver ([`physical_root_sheets`]).
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -58,26 +58,26 @@ use super::{EPSILON_ORDERS, InsertOutcome, PointBank, sign};
 use crate::ew::{BoundaryRecord, Family};
 use crate::{Error, Result};
 
-/// `mH^2 / mW^2` of the legacy grid, as `(numerator, denominator)`.
-pub const LEGACY_B_W: (i64, i64) = (13074, 5399);
-/// `mH^2 / mZ^2` of the legacy grid, as `(numerator, denominator)`.
-pub const LEGACY_B_Z: (i64, i64) = (14631, 7775);
+/// `mH^2 / mW^2` of the grid, as `(numerator, denominator)`.
+pub const GRID_B_W: (i64, i64) = (13074, 5399);
+/// `mH^2 / mZ^2` of the grid, as `(numerator, denominator)`.
+pub const GRID_B_Z: (i64, i64) = (14631, 7775);
 
-/// `mH^2 / mW^2 = 13074/5399` of the legacy grid.
-pub fn legacy_b_w() -> Rational {
-    Rational::from(LEGACY_B_W)
+/// `mH^2 / mW^2 = 13074/5399` of the grid.
+pub fn grid_b_w() -> Rational {
+    Rational::from(GRID_B_W)
 }
 
-/// `mH^2 / mZ^2 = 14631/7775` of the legacy grid.
-pub fn legacy_b_z() -> Rational {
-    Rational::from(LEGACY_B_Z)
+/// `mH^2 / mZ^2 = 14631/7775` of the grid.
+pub fn grid_b_z() -> Rational {
+    Rational::from(GRID_B_Z)
 }
 
-/// The name of the vector boson whose legacy mass ratio equals `b`, if any.
+/// The name of the vector boson whose mass ratio in the grid equals `b`, if any.
 pub fn boson_of(b: &Rational) -> Option<&'static str> {
-    if *b == legacy_b_w() {
+    if *b == grid_b_w() {
         Some("W")
-    } else if *b == legacy_b_z() {
+    } else if *b == grid_b_z() {
         Some("Z")
     } else {
         None
@@ -85,7 +85,7 @@ pub fn boson_of(b: &Rational) -> Option<&'static str> {
 }
 
 /// Name of a family in the old implementation: `Planar_EW1` or `NP_EW1`.
-pub fn legacy_family_name(family: Family) -> &'static str {
+pub fn grid_family_name(family: Family) -> &'static str {
     match family {
         Family::Planar => "Planar_EW1",
         Family::Nonplanar => "NP_EW1",
@@ -186,26 +186,26 @@ impl Decimal {
     }
 }
 
-/// A real number of a legacy file: an exact integer or rational, or an inexact decimal.
+/// A real number of a grid file: an exact integer or rational, or an inexact decimal.
 #[derive(Clone, Debug, PartialEq)]
-pub enum LegacyReal {
+pub enum GridReal {
     /// Written without decimal point, mark or exponent.
     Exact(Rational),
     /// Written with a decimal point, a significance mark or a power of ten.
     Inexact(Decimal),
 }
 
-impl LegacyReal {
+impl GridReal {
     /// Whether the number was written as an exact integer or rational.
     pub fn is_exact(&self) -> bool {
-        matches!(self, LegacyReal::Exact(_))
+        matches!(self, GridReal::Exact(_))
     }
 
     /// The exact value of the literal.
     pub fn to_rational(&self) -> Rational {
         match self {
-            LegacyReal::Exact(value) => value.clone(),
-            LegacyReal::Inexact(decimal) => decimal.to_rational(),
+            GridReal::Exact(value) => value.clone(),
+            GridReal::Inexact(decimal) => decimal.to_rational(),
         }
     }
 
@@ -218,8 +218,8 @@ impl LegacyReal {
     /// whether the literal is an exact number that lies on the grid.
     fn on_grid(&self, grid_bits: i64) -> (Integer, bool) {
         match self {
-            LegacyReal::Inexact(decimal) => (decimal.round_to_grid(grid_bits), false),
-            LegacyReal::Exact(value) => {
+            GridReal::Inexact(decimal) => (decimal.round_to_grid(grid_bits), false),
+            GridReal::Exact(value) => {
                 let mut numerator = value.numerator();
                 let mut denominator = value.denominator();
                 if grid_bits >= 0 {
@@ -235,26 +235,26 @@ impl LegacyReal {
     }
 }
 
-/// A complex coefficient of a legacy file.
+/// A complex coefficient of a grid file.
 #[derive(Clone, Debug, PartialEq)]
-pub struct LegacyValue {
+pub struct GridValue {
     /// Real part.
-    pub re: LegacyReal,
+    pub re: GridReal,
     /// Imaginary part.
-    pub im: LegacyReal,
+    pub im: GridReal,
 }
 
 /// The content of one `BClist` file.
 #[derive(Clone, Debug)]
-pub struct LegacyBoundary {
+pub struct GridBoundary {
     /// `(s, t, b)` in units of `mV^2`.
     pub point: [Rational; 3],
     /// The stored `vv[4]`, which the parser checks to equal `b - s - t`.
     pub u: Rational,
     /// `rows[n][i]`: coefficient of `epsilon^n` of master `i + 1`.
-    pub rows: Vec<Vec<LegacyValue>>,
+    pub rows: Vec<Vec<GridValue>>,
     /// Error estimate of the old solver for this point.
-    pub delta: LegacyReal,
+    pub delta: GridReal,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -307,7 +307,7 @@ impl<'a> Lexer<'a> {
         }
         let near: Vec<&str> = self.text[start..end].split_whitespace().collect();
         format!(
-            "legacy file: {} at byte {start}, near '{}'",
+            "grid file: {} at byte {start}, near '{}'",
             message.as_ref(),
             near.join(" ")
         )
@@ -521,7 +521,7 @@ impl<'a> Parser<'a> {
 
     /// An unsigned real literal: an exact integer, an exact ratio of integers, or an
     /// inexact decimal.
-    fn unsigned_real(&mut self) -> Result<LegacyReal> {
+    fn unsigned_real(&mut self) -> Result<GridReal> {
         match self.current.clone() {
             Token::Number {
                 integer,
@@ -538,9 +538,9 @@ impl<'a> Parser<'a> {
                         if denominator.is_zero() {
                             return Err(self.lexer.error("zero denominator"));
                         }
-                        return Ok(LegacyReal::Exact(Rational::new(numerator, denominator)));
+                        return Ok(GridReal::Exact(Rational::new(numerator, denominator)));
                     }
-                    return Ok(LegacyReal::Exact(Rational::from(numerator)));
+                    return Ok(GridReal::Exact(Rational::from(numerator)));
                 }
                 let mut digits = String::with_capacity(integer.len() + fraction.len());
                 digits.push_str(integer);
@@ -551,7 +551,7 @@ impl<'a> Parser<'a> {
                     .filter(|e| e.abs() <= 100_000)
                     .ok_or_else(|| self.lexer.error("power of ten out of range"))?;
                 self.advance()?;
-                Ok(LegacyReal::Inexact(Decimal {
+                Ok(GridReal::Inexact(Decimal {
                     mantissa,
                     exponent,
                     mark,
@@ -561,10 +561,10 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn negate(value: LegacyReal) -> LegacyReal {
+    fn negate(value: GridReal) -> GridReal {
         match value {
-            LegacyReal::Exact(r) => LegacyReal::Exact(-r),
-            LegacyReal::Inexact(d) => LegacyReal::Inexact(Decimal {
+            GridReal::Exact(r) => GridReal::Exact(-r),
+            GridReal::Inexact(d) => GridReal::Inexact(Decimal {
                 mantissa: -d.mantissa,
                 ..d
             }),
@@ -572,7 +572,7 @@ impl<'a> Parser<'a> {
     }
 
     /// A signed real literal.
-    fn signed_real(&mut self) -> Result<LegacyReal> {
+    fn signed_real(&mut self) -> Result<GridReal> {
         let negative = match self.current {
             Token::Minus => {
                 self.advance()?;
@@ -589,9 +589,9 @@ impl<'a> Parser<'a> {
     }
 
     /// A complex number in Mathematica input form: `a`, `b*I`, `a + b*I`, `a - b*I`, `I`.
-    fn complex(&mut self) -> Result<LegacyValue> {
-        let mut re: Option<LegacyReal> = None;
-        let mut im: Option<LegacyReal> = None;
+    fn complex(&mut self) -> Result<GridValue> {
+        let mut re: Option<GridReal> = None;
+        let mut im: Option<GridReal> = None;
         let mut first = true;
         loop {
             let negative = match self.current {
@@ -610,7 +610,7 @@ impl<'a> Parser<'a> {
             let (value, imaginary) = match self.current {
                 Token::ImaginaryUnit => {
                     self.advance()?;
-                    (LegacyReal::Exact(Rational::one()), true)
+                    (GridReal::Exact(Rational::one()), true)
                 }
                 Token::Number { .. } => {
                     let value = self.unsigned_real()?;
@@ -644,8 +644,8 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        let zero = || LegacyReal::Exact(Rational::zero());
-        Ok(LegacyValue {
+        let zero = || GridReal::Exact(Rational::zero());
+        Ok(GridValue {
             re: re.unwrap_or_else(zero),
             im: im.unwrap_or_else(zero),
         })
@@ -657,8 +657,8 @@ impl<'a> Parser<'a> {
         let mut values = Vec::with_capacity(3);
         loop {
             match self.signed_real()? {
-                LegacyReal::Exact(value) => values.push(value),
-                LegacyReal::Inexact(_) => {
+                GridReal::Exact(value) => values.push(value),
+                GridReal::Inexact(_) => {
                     return Err(self.lexer.error("coordinates must be exact rationals"));
                 }
             }
@@ -692,7 +692,7 @@ fn coordinate_rules(parser: &mut Parser<'_>) -> Result<(Rational, Rational, Rati
             .ok_or_else(|| parser.lexer.error("variable index must be 1..4"))?;
         parser.expect(Token::RightBracket, "']'")?;
         parser.expect(Token::Arrow, "'->'")?;
-        let LegacyReal::Exact(value) = parser.signed_real()? else {
+        let GridReal::Exact(value) = parser.signed_real()? else {
             return Err(parser.lexer.error("coordinates must be exact rationals"));
         };
         if coordinates[index as usize - 1].replace(value).is_some() {
@@ -732,7 +732,7 @@ pub fn parse_bclist_point(text: &str) -> Result<[Rational; 3]> {
 /// origin, which contains logarithms and multiple polylogarithms) gives
 /// [`Error::Unsupported`]; any other deviation from the format gives
 /// [`Error::InvalidInput`].
-pub fn parse_bclist(text: &str) -> Result<LegacyBoundary> {
+pub fn parse_bclist(text: &str) -> Result<GridBoundary> {
     let joined = join_continuations(text);
     let mut parser = Parser::new(&joined)?;
     parser.expect(Token::Open, "'{'")?;
@@ -767,7 +767,7 @@ pub fn parse_bclist(text: &str) -> Result<LegacyBoundary> {
     if parser.current != Token::End {
         return Err(parser.lexer.error("unexpected text after the expression"));
     }
-    Ok(LegacyBoundary {
+    Ok(GridBoundary {
         point: [s, t, b],
         u,
         rows,
@@ -956,19 +956,19 @@ pub fn physical_root_sheets(family: Family, point: &[Rational; 3]) -> Vec<bool> 
         .collect()
 }
 
-/// Parameters of the conversion of legacy files into records.
+/// Parameters of the conversion of grid files into records.
 #[derive(Clone, Debug)]
-pub struct LegacyOptions {
+pub struct GridOptions {
     /// Binary digits kept below the stored error estimate `delta` (see the
     /// [module documentation](self)).
     pub guard_bits: u32,
-    /// Upper limit of the verified digits claimed for a legacy record.
+    /// Upper limit of the verified digits claimed for a converted record.
     pub digits_cap: u32,
 }
 
-impl Default for LegacyOptions {
+impl Default for GridOptions {
     fn default() -> Self {
-        LegacyOptions {
+        GridOptions {
             guard_bits: 24,
             digits_cap: 24,
         }
@@ -991,34 +991,34 @@ pub(super) fn floor_log2(value: &Rational) -> i64 {
 
 /// The binary grid exponent `q` used for a record with error estimate `delta`: values
 /// are stored as integer multiples of `2^-q`.
-pub fn legacy_grid_bits(delta: &Rational, options: &LegacyOptions) -> Result<i64> {
+pub fn binary_grid_bits(delta: &Rational, options: &GridOptions) -> Result<i64> {
     if delta.is_zero() || delta.is_negative() {
         return Err(Error::Unsupported(
-            "legacy record without a positive error estimate".into(),
+            "grid record without a positive error estimate".into(),
         ));
     }
     Ok(i64::from(options.guard_bits) - floor_log2(delta))
 }
 
-/// Convert one parsed legacy file into a record of `family` (see the
+/// Convert one parsed grid file into a record of `family` (see the
 /// [module documentation](self) for the rules).
-pub fn legacy_record(
+pub fn grid_record(
     family: Family,
-    boundary: &LegacyBoundary,
+    boundary: &GridBoundary,
     provenance: &str,
-    options: &LegacyOptions,
+    options: &GridOptions,
 ) -> Result<BoundaryRecord> {
     let dimension = family.dimension();
     if boundary.rows.len() != EPSILON_ORDERS || boundary.rows.iter().any(|r| r.len() != dimension) {
         return Err(Error::InvalidInput(format!(
-            "legacy file has {} rows of {:?} entries, expected {EPSILON_ORDERS} rows of {dimension} for {}",
+            "grid file has {} rows of {:?} entries, expected {EPSILON_ORDERS} rows of {dimension} for {}",
             boundary.rows.len(),
             boundary.rows.iter().map(Vec::len).collect::<Vec<_>>(),
-            legacy_family_name(family)
+            grid_family_name(family)
         )));
     }
     let delta = boundary.delta.to_rational();
-    let grid_bits = legacy_grid_bits(&delta, options)?;
+    let grid_bits = binary_grid_bits(&delta, options)?;
     let grid = if grid_bits >= 0 {
         Rational::new(Integer::one(), Integer::one() << grid_bits as u64)
     } else {
@@ -1046,7 +1046,7 @@ pub fn legacy_record(
         ));
     }
     let bits = u32::try_from(widest.div_ceil(64).max(1) * 64)
-        .map_err(|_| Error::InvalidInput("legacy value too large".into()))?;
+        .map_err(|_| Error::InvalidInput("grid value too large".into()))?;
 
     // Rounding each part by at most half a grid step moves the complex value by less
     // than one grid step.
@@ -1127,11 +1127,11 @@ impl Listing {
     }
 }
 
-/// The provenance text given to records converted from the legacy grid of `family`.
-pub fn legacy_provenance(family: Family, listing: Listing, options: &LegacyOptions) -> String {
+/// The provenance text given to records converted from the grid of `family`.
+pub fn grid_provenance(family: Family, listing: Listing, options: &GridOptions) -> String {
     format!(
-        "Legacy higgsew Mathematica boundary grid {} (BClist files, {}); values rounded to a binary grid {} bits below the stored error estimate delta, error = delta + grid step, verified digits capped at {}; root sheets from the physical threshold rule; converted by pp_hj_cache convert-legacy",
-        legacy_family_name(family),
+        "Boundary grid of the higgsew Mathematica implementation, {} (BClist files, {}); values rounded to a binary grid {} bits below the stored error estimate delta, error = delta + grid step, verified digits capped at {}; root sheets from the physical threshold rule; converted by pp_hj_cache convert-grid",
+        grid_family_name(family),
         listing.describe(),
         options.guard_bits,
         options.digits_cap
@@ -1140,7 +1140,7 @@ pub fn legacy_provenance(family: Family, listing: Listing, options: &LegacyOptio
 
 /// Outcome of [`convert_grid`].
 #[derive(Clone, Debug)]
-pub struct LegacyReport {
+pub struct GridReport {
     /// The family of the grid.
     pub family: Family,
     /// `BClist` files considered (inventory entries, or directory entries without one).
@@ -1193,15 +1193,15 @@ pub fn convert_grid_with_threads(
     family: Family,
     grid_dir: &Path,
     inventory: Option<&Path>,
-    options: &LegacyOptions,
+    options: &GridOptions,
     bank: &PointBank,
     threads: usize,
-) -> Result<LegacyReport> {
+) -> Result<GridReport> {
     super::worker_pool(threads)?
         .install(|| convert_grid(family, grid_dir, inventory, options, bank))
 }
 
-/// Convert a legacy grid directory into records and insert them into `bank`.
+/// Convert a grid directory into records and insert them into `bank`.
 ///
 /// `grid_dir` is the directory of one family, containing `BClist/` and `Exists/`.
 /// With an `inventory` (see [`parse_hash_inventory`]) exactly the listed files are read,
@@ -1222,10 +1222,10 @@ pub fn convert_grid(
     family: Family,
     grid_dir: &Path,
     inventory: Option<&Path>,
-    options: &LegacyOptions,
+    options: &GridOptions,
     bank: &PointBank,
-) -> Result<LegacyReport> {
-    let name = legacy_family_name(family);
+) -> Result<GridReport> {
+    let name = grid_family_name(family);
     let directory = grid_dir.join("BClist");
     let prefix = format!("BClist_{name}_p");
 
@@ -1337,10 +1337,10 @@ pub fn convert_grid(
                 .get(&boundary.point)
                 .copied()
                 .unwrap_or(Listing::Unlisted);
-            let record = legacy_record(
+            let record = grid_record(
                 family,
                 &boundary,
-                &legacy_provenance(family, listing, options),
+                &grid_provenance(family, listing, options),
                 options,
             )
             .map_err(context)?;
@@ -1379,7 +1379,7 @@ pub fn convert_grid(
         .cloned()
         .collect();
     listed_without_file.sort();
-    Ok(LegacyReport {
+    Ok(GridReport {
         family,
         files: jobs.len(),
         converted: tally.converted,
@@ -1407,7 +1407,7 @@ pub fn invariant_signs(point: &[Rational; 3]) -> [i8; 3] {
 pub fn bclist_path(family: Family, grid_dir: &Path, hash: &str) -> PathBuf {
     grid_dir
         .join("BClist")
-        .join(format!("BClist_{}_p{hash}.txt", legacy_family_name(family)))
+        .join(format!("BClist_{}_p{hash}.txt", grid_family_name(family)))
 }
 
 #[cfg(test)]
@@ -1452,7 +1452,7 @@ mod tests {
         assert_eq!(row[3].re.to_rational(), rational("1/400"));
         assert_eq!(row[3].im.to_rational(), rational("-125"));
         assert!(row[4].re.is_exact() && row[4].re.to_rational().is_zero());
-        let LegacyReal::Inexact(tiny) = &row[4].im else {
+        let GridReal::Inexact(tiny) = &row[4].im else {
             panic!("inexact expected")
         };
         let digits = "499468586389721493035113781331743219640918475198689036227275776010437307\
@@ -1460,7 +1460,7 @@ mod tests {
         assert_eq!(tiny.mantissa, digits.parse::<Integer>().unwrap());
         assert_eq!(tiny.exponent, -103 - (digits.len() as i64 - 1));
         assert_eq!(tiny.mark, Some(Mark::Precision(137.84902317670708)));
-        let LegacyReal::Inexact(zero) = &row[5].im else {
+        let GridReal::Inexact(zero) = &row[5].im else {
             panic!("inexact expected")
         };
         assert!(zero.is_zero());
@@ -1577,7 +1577,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .find(|system| system["family"] == legacy_family_name(family))
+                .find(|system| system["family"] == grid_family_name(family))
                 .unwrap();
             let spelled: Vec<&str> = system["roots"]
                 .as_array()

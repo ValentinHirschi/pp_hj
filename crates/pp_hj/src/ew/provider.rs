@@ -22,13 +22,9 @@
 //! built with; the Higgs mass is the batch's `mh2` (which [`MatrixElement`] takes from the
 //! same parameters). For each point of a [`KinematicsBatch`] it builds the exact point
 //! with [`EwPoint::from_invariants`]: the batch's `t` and `u` are kept, so soft and
-//! collinear points are not degraded by `u = mH^2 - s - t`, and by default
-//! ([`SnapConvention::Exact`]) the mass ratio is the requested one exactly, the kernel
-//! transporting in `b` from sources at the nearest stored ratio. The snapping conventions
-//! [`SnapConvention::KeepTU`] and [`SnapConvention::KeepST`] (the old code's, through
-//! [`EwPoint::from_rationals`]) reproduce numbers computed at the stored ratio: the
-//! snapped point is then the target of the estimate, and the shift to the requested
-//! masses is reported for information ([`EwEstimate::displacement`]).
+//! collinear points are not degraded by `u = mH^2 - s - t`, and the mass ratio is the
+//! requested one exactly, the kernel transporting in `b` from sources at the nearest
+//! stored ratio.
 //!
 //! # Threads
 //!
@@ -47,9 +43,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread::ThreadId;
 
-use symbolica::domains::rational::Rational;
-
-use super::engine::{EngineOptions, EwEngine, EwEstimate, SnapConvention};
+use super::engine::{EngineOptions, EwEngine, EwEstimate};
 use super::transport::EwPoint;
 use crate::cache::{LoadReport, PointBank, default_banks};
 use crate::kinematics::KinematicsBatch;
@@ -206,31 +200,8 @@ impl EwProvider {
                 "the s, t and u columns of the batch differ in length".into(),
             ));
         }
-        let tolerance = self.engine.options().mass_ratio_tolerance;
-        let convention = self.engine.options().snap_convention;
         Ok((0..batch.len())
-            .map(|i| match convention {
-                SnapConvention::Exact => EwPoint::from_invariants(
-                    batch.s[i], batch.t[i], batch.u[i], batch.mh2, mv2, 0.0,
-                ),
-                SnapConvention::KeepTU => EwPoint::from_invariants(
-                    batch.s[i], batch.t[i], batch.u[i], batch.mh2, mv2, tolerance,
-                ),
-                SnapConvention::KeepST => {
-                    let exact = |name: &str, value: f64| {
-                        Rational::try_from(value).map_err(|_| {
-                            Error::InvalidInput(format!("{name} = {value} is not finite"))
-                        })
-                    };
-                    EwPoint::from_rationals(
-                        exact("s", batch.s[i])?,
-                        exact("t", batch.t[i])?,
-                        exact("mH^2", batch.mh2)?,
-                        exact("mV^2", mv2)?,
-                        tolerance,
-                    )
-                }
-            })
+            .map(|i| EwPoint::from_invariants(batch.s[i], batch.t[i], batch.u[i], batch.mh2, mv2))
             .collect())
     }
 

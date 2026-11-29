@@ -28,7 +28,7 @@ use symbolica::domains::float::{Complex, Float};
 use symbolica::domains::integer::Integer;
 use symbolica::domains::rational::Rational;
 
-use super::legacy::{boson_of, legacy_family_name};
+use super::grid::{boson_of, grid_family_name};
 use super::{
     EPSILON_ORDERS, FAMILIES, NONPLANAR_FINGERPRINT, PLANAR_FINGERPRINT, family_name,
     format_rational, parse_rational,
@@ -252,7 +252,7 @@ fn record_to_bundle(record: &BoundaryRecord, index: usize) -> Result<BundleRecor
         |mass| (*mass).to_owned(),
     );
     let label = fields.get("label").map_or_else(
-        || format!("{mass}-{}-p{index}", legacy_family_name(record.family)),
+        || format!("{mass}-{}-p{index}", grid_family_name(record.family)),
         |label| (*label).to_owned(),
     );
     let coefficients = record

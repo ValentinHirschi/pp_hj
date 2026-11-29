@@ -29,7 +29,7 @@ measurements). `pp_hj` reproduces the plugin's numbers (same tensor structures,
 normalisations and coupling orders) and evaluates the masters with RustFlow's canonical
 series kernel in Rust, with about 130 to 270 times fewer core-seconds per phase-space
 point: 130 with the shipped point bank only, against the old code with a persistent
-Mathematica kernel, up to 270 with the full legacy bank, against the old code started
+Mathematica kernel, up to 270 with the full grid, against the old code started
 once per call (provisional numbers, see
 [Performance and validation](#performance-and-validation)).
 
@@ -40,7 +40,7 @@ once per call (provisional numbers, see
 - [Quick start: Rust, Python, command line](#quick-start)
 - [Quantities and the old coupling orders](#quantities-and-the-old-coupling-orders)
 - [Conventions](#conventions)
-- [Parameters, mass-ratio snapping and the legacy mode](#parameters-mass-ratio-snapping-and-the-legacy-mode)
+- [Parameters and mass ratios](#parameters-and-mass-ratios)
 - [Precision target and error estimates](#precision-target-and-error-estimates)
 - [Threads](#threads)
 - [Caches: point banks and the compiled projection](#caches-point-banks-and-the-compiled-projection)
@@ -205,8 +205,8 @@ use pp_hj::calculator::{Calculator, NamedTerm};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
 
 fn main() -> pp_hj::Result<()> {
-    // legacy_param_card(): the old plugin's inputs; Calculator::new() uses MW = 80.385.
-    let calculator = Calculator::builder().legacy_param_card().build()?;
+    // The pp_hj defaults (MW = 80.385); see "Parameters and mass ratios" for other inputs.
+    let calculator = Calculator::new()?;
     let terms: Vec<NamedTerm> = ["GGGHEFT^2==2", "|top|^2", "ew2", "2Re(EW HEFT*)"]
         .iter()
         .map(|t| NamedTerm::parse(t))
@@ -233,7 +233,7 @@ This is `crates/pp_hj/examples/readme_api.rs`;
 `cargo run --release -p pp_hj --example quickstart`) also shows momenta, a strong
 coupling per point, one helicity configuration and the complex amplitudes. The facade is
 `pp_hj::calculator::Calculator` (builder: parameters, precision target, threads, banks,
-snapping convention, electroweak engine options); the lower layers
+electroweak engine options); the lower layers
 (`matrix_element::MatrixElement`, the providers in `heft`, `top_loop`, `ew`, and `ggh`
 for `g g > H`) are public as well. `cargo doc -p pp_hj --no-deps` documents every item
 (`target/doc/pp_hj/index.html`).
@@ -244,7 +244,7 @@ for `g g > H`) are public as well. `cargo doc -p pp_hj --no-deps` documents ever
 import numpy as np
 import pp_hj
 
-calc = pp_hj.Calculator(legacy=True)              # pp_hj.Calculator() for MW = 80.385
+calc = pp_hj.Calculator()                         # MW = 80.385; inputs: pp_hj.Parameters
 momenta = pp_hj.check_momenta()[None]               # shape (1, 4, 4): MadGraph's check point
 out = calc.evaluate(momenta, terms=["|HEFT|^2", "GGGHQCD^2==2", "ew2", "ew_heft"], detailed=True)
 print(out["values"]["ew_heft"], out["relative_errors"]["ew_heft"], out["point_met"])
@@ -271,13 +271,14 @@ Symbolica is not licensed and another thread or process holds its allowance, or
 ### Command line
 
 `pp_hj check` prints the evaluation at MadGraph's standalone check point in the layout of
-the old `check` program; `--legacy-card` reproduces the old numbers:
+the old `check` program; `--aEWM1 132.2319` sets the input of the old plugin's
+`param_card.dat` that differs from the defaults:
 
 ```sh
-pp_hj check --legacy-card
-pp_hj check --legacy-card --process "g g > H g GGGHQCD^2==2"
-pp_hj check --legacy-card --process "g g > H GGHEFT^2==1 GGHEW^2==1 QCD^2==6"
-pp_hj check --legacy-card --process "GGGHQCD^2==2" --helicity all
+pp_hj check --aEWM1 132.2319
+pp_hj check --aEWM1 132.2319 --process "g g > H g GGGHQCD^2==2"
+pp_hj check --aEWM1 132.2319 --process "g g > H GGHEFT^2==1 GGHEW^2==1 QCD^2==6"
+pp_hj check --aEWM1 132.2319 --process "GGGHQCD^2==2" --helicity all
 ```
 
 The first command prints
@@ -293,21 +294,23 @@ The first command prints
  3   0.5078238E+03  0.1091886E+03  0.4378703E+03 -0.1964304E+03  0.1250900E+03
  4   0.4921762E+03 -0.1091886E+03 -0.4378703E+03  0.1964304E+03  0.1078959E-04
  -----------------------------
- 1) Matrix element for (QCD=6 GGGHEW=2 GGGHEFT=0) =    5.8687340870758013E-008
- 2) Matrix element for (QCD=6 GGGHEW=1 GGGHEFT=1) =    2.1698252286841040E-005
- 3) Matrix element for (QCD=6 GGGHEW=0 GGGHEFT=2) =    2.1754014903880943E-003
+ 1) Matrix element for (QCD=6 GGGHEW=2 GGGHEFT=0) =    5.8687347248142010E-008
+ 2) Matrix element for (QCD=6 GGGHEW=1 GGGHEFT=1) =    2.1698253411734960E-005
+ 3) Matrix element for (QCD=6 GGGHEW=0 GGGHEFT=2) =    2.1754014903880938E-003
  Selected squared coupling orders combination for the sum below:
 
- Total Matrix element =    2.1698252286841040E-005  GeV^           0
+ Total Matrix element =    2.1698253411734960E-005  GeV^           0
  -----------------------------
 ```
 
 where the old program printed `5.8687340870758073E-008`, `2.1698252286841051E-005`,
 `2.1754014903880943E-003` and the same momenta: the momenta agree digit for digit (the
-RAMBO generator and RANMAR seeds of `check_sa.f` are reproduced exactly), the matrix
-elements to 1e-15. The old program's parameter printout and its calls of the
-Mathematica scripts are not reproduced. `--point` takes another point (16
-comma-separated numbers, MadGraph order), which is validated in both modes.
+RAMBO generator and RANMAR seeds of `check_sa.f` are reproduced exactly), `|HEFT|^2` to
+1e-15, and the two electroweak entries to 1.1e-7 and 5.2e-8, the effect of the mass
+ratios at which the old code evaluated the electroweak amplitudes (see
+[Parameters and mass ratios](#parameters-and-mass-ratios)). The old program's parameter
+printout and its calls of the Mathematica scripts are not reproduced. `--point` takes
+another point (16 comma-separated numbers, MadGraph order), which is validated first.
 
 Batches go through `pp_hj eval`, with JSON or CSV input and output (format from the file
 extensions, or `--input-format` and `--format`):
@@ -340,19 +343,17 @@ Form factors, optionally in the layout of the old Mathematica scripts (`expew.wl
 `exphj1l.wls`: four real parts, then four imaginary parts):
 
 ```sh
-pp_hj form-factors --legacy-card --s 1.00000000000000000e+06 --t -2.95745822106593405e+05 --contribution w --old-layout
+pp_hj form-factors --aEWM1 132.2319 --s 1.00000000000000000e+06 --t -2.95745822106593405e+05 --contribution w --old-layout
 pp_hj form-factors --s 4e5 --t -1e5 --contribution top --json
 ```
 
 Global options (before or after the command): `--param-card PATH` (a MadGraph
-`param_card.dat`: `Block SMINPUTS` 1-3, `MASS` 6, 23, 25, `YUKAWA` 6),
-`--legacy-card`, single inputs `--aEWM1 --Gf --MZ --MH --MT --ymt --alpha-s`,
-`--precision TARGET`, `--snap-convention exact|keep-st|keep-tu`, `--threads N`,
+`param_card.dat`: `Block SMINPUTS` 1-3, `MASS` 6, 23, 25, `YUKAWA` 6), single inputs
+`--aEWM1 --Gf --MZ --MH --MT --ymt --alpha-s`, `--precision TARGET`, `--threads N`,
 `--bank PATH` (repeatable), `--no-default-banks`, `--momentum-tolerance`,
 `--work-budget UNITS` (see [Precision target](#precision-target-and-error-estimates)).
-`pp_hj form-factors --json` reports the snapping shift of an electroweak contribution
-next to its error. `pp_hj terms` lists the named quantities, `pp_hj licence` the licence
-state, `pp_hj bank` the point bank; `pp_hj help <command>` documents the rest.
+`pp_hj terms` lists the named quantities, `pp_hj licence` the licence state, `pp_hj
+bank` the point bank; `pp_hj help <command>` documents the rest.
 
 ## Quantities and the old coupling orders
 
@@ -417,65 +418,45 @@ elsewhere they return an `Unsupported` error.
 - **Strong coupling**: every amplitude is proportional to `aS^(3/2)`; give `aS` per point
   (`AlphaS::PerPoint`, the `alpha_s` argument or column) or use the reference value.
 
-## Parameters, mass-ratio snapping and the legacy mode
+## Parameters and mass ratios
 
 **Parameters.** The inputs are those of the `(aEWM1, Gf, MZ)` scheme of the Standard
 Model UFO with `MH`, `MT`, `ymt` and `aS`; every derived quantity (`MW`, `sw2`, `vev`,
 couplings) is taken symbolically from FeynKIT's model. The pp_hj defaults are
 `aEWM1 = 132.2319487142026`, chosen so that **`MW = 80.385`** (to better than 1e-15),
 `Gf = 1.16639e-5`, `MZ = 91.1876`, `MH = 125.09`, `MT = ymt = 173` and `aS = 0.118`
-(`Calculator::new()`, `pp_hj.Calculator()`, the command line without `--legacy-card`).
+(`Calculator::new()`, `pp_hj.Calculator()`, the command line without input options).
+Other inputs are set explicitly:
 
-**Exact mass ratios (default).** The electroweak master integrals depend on `s`, `t`,
-`u` and the ratio `b = mH^2/mV^2` (`V = W, Z`). The point bank stores boundary values at
-a few fixed ratios (those of the old code's grid). By default
-(`SnapConvention::Exact`) the electroweak engine evaluates at the exact ratio of your
-parameters: when the nearest stored ratio differs, the transport also moves in `b`.
-This costs about 10% more CPU per point with the full legacy bank and nothing
-measurable (within 1%) with the shipped bank, and the error estimate refers to the point
-you asked for.
-
-**Snapping (explicit choice).** The old code instead *snapped* `b` to the stored ratio
-and kept `s` and `t` (`u` absorbs the shift). `pp_hj` offers this, and the variant that
-keeps `t` and `u`, as explicit conventions:
-
-| convention | Rust (`CalculatorBuilder::snap_convention`) | command line | Python (`Calculator(snap_convention=...)`) |
+| | Rust | Python | command line |
 |---|---|---|---|
-| exact ratio (default) | `SnapConvention::Exact` | `--snap-convention exact` | `"exact"` |
-| snap, keep `s` and `t` (old code) | `SnapConvention::KeepST` | `--snap-convention keep-st` | `"keep_st"` |
-| snap, keep `t` and `u` | `SnapConvention::KeepTU` | `--snap-convention keep-tu` | `"keep_tu"` |
+| single inputs | `CalculatorBuilder::inputs(SmInputs { aewm1: decimal("132.2319")?, ..SmInputs::pp_hj_default() })` | `pp_hj.Calculator(pp_hj.Parameters(aewm1="132.2319"))` | `--aEWM1 132.2319` (and `--Gf`, `--MZ`, `--MH`, `--MT`, `--ymt`, `--alpha-s`) |
+| a MadGraph `param_card.dat` | `calculator::madgraph::parse_param_card` | `pp_hj.Parameters.from_param_card(path)` | `--param-card PATH` |
 
-Choosing `KeepST` or `KeepTU` means that **the snapped point is the point you want
-evaluated**: the error estimates and the target flags refer to it. The change from the
-snapped point to the point your parameters describe (the *snapping shift*) is reported
-for information, not added to the error: `FormFactorEvaluation::snapping_shifts` (Rust,
-`Calculator::form_factors`), `form_factors(...)["snapping_shifts"]` (Python) and
-`"snapping_shift"` in `pp_hj form-factors --json`. It is a **bound** on the relative
-change of the amplitude (6 times the transport cost between the two points,
-`ew::engine::DISPLACEMENT_SENSITIVITY`), computed without evaluating the second point,
-not the evaluated distance: at the check point with the legacy card it is 1.5e-6 for W,
-where the actual change is 8.6e-8. With the legacy card, `KeepST` moves `u` by
-`2.3e-3 GeV^2`, which changes `2Re(EW HEFT*)` by more than 1e-5 at 240 of the 29,175
-points of the old Monte Carlo table (all with `|t|` or `|u|` below 100 GeV^2, up to
-4.6e-2); at 60 of them we compared with unsnapped 22-digit references, and there the old
-code's numbers are the ones that are off (Section 3.4 of
-[docs/benchmark.pdf](docs/benchmark.pdf) has the details). With the default card the
-stored ratios differ from yours by about 1e-9: `KeepTU` then changes values by about
-1e-9, but `KeepST` moves `u` by 1.1e-5 (W) and 5.1e-5 (Z) GeV^2, which changes values by
-the order of that shift over `|u|`: up to 1.0e-3 (W) and 4.5e-3 (Z), at row 1820 of the
-table (`|u| = 4.6e-3 GeV^2`). That change is not in the error estimate. Use `Exact` (the
-default) for physics at your masses.
+The old plugin's `param_card.dat` truncates `aEWM1` to `132.2319` (`MW =
+80.38499404477372`); its other inputs are the defaults. The electroweak values move by
+about 3e-7 between the two values of `aEWM1`; HEFT and top do not move.
 
-**Legacy mode.** `--legacy-card` (command line), `legacy_param_card()` (Rust) and
-`Calculator(legacy=True)` (Python) select the old plugin's `param_card.dat`, which
-truncates `aEWM1` to `132.2319` (`MW = 80.38499404477372`), together with the old code's
-convention `KeepST`. **This reproduces the old numbers**: at the check point to about
-1e-15 (largest deviation 1.2e-15; the tests assert 1e-12), and on every point of the old
-Monte Carlo table to better than 1e-5. Since the snapped point is the target, the legacy
-mode meets tight precision targets (`pp_hj check --legacy-card` uses `1e-12`, with
-estimates below 1e-14). The electroweak values move by about 3e-7 between the two
-cards; HEFT and top do not move. An explicit `snap_convention` overrides the legacy
-mode's `KeepST`.
+**Mass ratios.** The electroweak master integrals depend on `s`, `t`, `u` and the ratio
+`b = mH^2/mV^2` (`V = W, Z`). The point bank stores boundary values at two fixed ratios
+(those of the old code's grid, `13074/5399` and `14631/7775`). The electroweak engine
+evaluates every point at the exact ratio of your parameters: when it differs from the
+stored one, the transport also moves in `b`. This costs about 10% more CPU per point
+with the full grid and nothing measurable (within 1%) with the shipped bank, and the
+error estimate refers to the point you asked for.
+
+**Comparison with the old numbers.** With the old plugin's `param_card.dat`, HEFT and
+the top loop agree with the old numbers to about 1e-15. The electroweak ones differ by
+about 1e-7 at the check point: the old code evaluated the electroweak amplitudes at the
+mass ratios of its grid instead of its masses, keeping `s` and `t`, which moved `u` by
+`2.3e-3 GeV^2` with its card. On the old Monte Carlo table this changes
+`2Re(EW HEFT*)` by more than 1e-5 at 240 of the 29,175 points (all with `|t|` or `|u|`
+below 100 GeV^2, up to 4.6e-2); at 60 of them we compared with 22-digit references at
+the requested masses, and there the old code's numbers are the ones that are off
+(Section 3.4 of [docs/benchmark.pdf](docs/benchmark.pdf) has the details). The tests
+that compare with the old code rebuild its inputs (its card, and its points at the
+grid's mass ratios) and reproduce its numbers to about 1e-15 at the check point and to
+better than 1e-5 on the whole table.
 
 ## Precision target and error estimates
 
@@ -586,34 +567,37 @@ download or write) is read up to its last complete record. Check a file with
 `pp_hj_cache verify FILE`, then delete or replace a damaged one, or salvage the complete
 records of a truncated one with `pp_hj_cache recover --output NEW.pphj FILE`.
 
-**The full legacy banks.** The shipped bank serves the whole physical region; the full
-legacy banks (the complete boundary grid of the old implementation, 65,376 records)
-make transports shorter, in particular near the soft and collinear limits, and about
-halve the cost per point. They are hosted as gzip files with a checksum list. Download
-them into `$PP_HJ_CACHE_DIR`:
+**The full grid.** The shipped bank serves the whole physical region; the full grid
+(the complete boundary grid of the old implementation converted to point banks,
+`planar-full.pphj` and `nonplanar-full.pphj`, 65,376 records) makes transports
+shorter, in particular near the soft and collinear limits, and about halves the cost
+per point. It is hosted as gzip files with a checksum list. Download it into
+`$PP_HJ_CACHE_DIR`:
 
 ```sh
-# Full legacy cache: the complete boundary grid of the old implementation,
+# The full grid: the complete boundary grid of the old implementation,
 # 296 MB download, 395 MB on disk. Any directory works; pp_hj finds the banks
 # through PP_HJ_CACHE_DIR.
 export PP_HJ_CACHE_DIR="$HOME/.cache/pp_hj"      # or "$PWD/data/cache" in a checkout
 mkdir -p "$PP_HJ_CACHE_DIR" && cd "$PP_HJ_CACHE_DIR"
-for f in legacy_planar.pphj.gz legacy_nonplanar.pphj.gz SHA256SUMS; do
-    curl -fL --retry 3 -O "https://github.com/ValentinHirschi/pp_hj/releases/download/legacy-banks-v1/$f"
+for f in planar-full.pphj.gz nonplanar-full.pphj.gz SHA256SUMS; do
+    curl -fL --retry 3 -O "https://github.com/ValentinHirschi/pp_hj/releases/download/grid-v1/$f"
 done
 sha256sum -c --ignore-missing SHA256SUMS         # the downloads (macOS: shasum -a 256 -c ...)
-gunzip legacy_planar.pphj.gz legacy_nonplanar.pphj.gz
+gunzip planar-full.pphj.gz nonplanar-full.pphj.gz
 sha256sum -c --ignore-missing SHA256SUMS         # the decompressed banks
 # Optional, with pp_hj built: decode every record and compare with the manifest.
-pp_hj_cache verify --manifest <pp_hj checkout>/data/cache/LEGACY_MANIFEST.json \
-    legacy_planar.pphj legacy_nonplanar.pphj
+pp_hj_cache verify --manifest <pp_hj checkout>/data/cache/GRID_MANIFEST.json \
+    planar-full.pphj nonplanar-full.pphj
 ```
 
-The files are assets of the release [`legacy-banks-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/legacy-banks-v1). Instead of `gunzip`,
-`pp_hj_cache unpack --manifest <pp_hj checkout>/data/cache/LEGACY_MANIFEST.json
---output-dir "$PP_HJ_CACHE_DIR" legacy_planar.pphj.gz legacy_nonplanar.pphj.gz` checks
+The files are assets of the release [`grid-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/grid-v1). Instead of `gunzip`,
+`pp_hj_cache unpack --manifest <pp_hj checkout>/data/cache/GRID_MANIFEST.json
+--output-dir "$PP_HJ_CACHE_DIR" planar-full.pphj.gz nonplanar-full.pphj.gz` checks
 each download, decompresses it and checks the result before putting it in place. With
 the variable set, `pp_hj bank` lists the two banks next to the embedded one.
+`pp_hj_cache convert-grid` produces the same two files from the grid directories of the
+old implementation ([docs/cache-format.md](docs/cache-format.md), section 5).
 
 **Extending banks in Monte Carlo jobs.** With `grow_bank` (`Calculator(grow_bank=True)`,
 `CalculatorBuilder::grow_bank(true)`, `pp_hj eval --grow-bank DIR`) the engine inserts
@@ -671,23 +655,23 @@ code: table-weighted mean of 200 stratified points, with its standard error).
 
 | quantity | old plugin (Mathematica) | pp_hj | ratio |
 |---|---|---|---|
-| EW two-loop W + Z, core-s per point, full legacy bank | 44.0 +- 3.2 (persistent kernel); 53.0 +- 2.9 (new process per call) | 0.199 (all 29,175 points, 12 threads) | 222 (persistent); 267 (new process) |
+| EW two-loop W + Z, core-s per point, full grid | 44.0 +- 3.2 (persistent kernel); 53.0 +- 2.9 (new process per call) | 0.199 (all 29,175 points, 12 threads) | 222 (persistent); 267 (new process) |
 | same, shipped bank only | as above | 0.340 (6,000 random points, 14 threads) | 130; 156 |
 | top loop, core-s per point | 49.1 +- 1.6 (persistent); 56.1 +- 1.7 (new process) | 2.3e-5 (HEFT + top together, 1 thread) | 2.1e6 |
 | HEFT, core-s per point | not measured | 1.9e-7 | |
 | EW wall clock per point on one core | 44.9 +- 3.2 s | about 0.21 s (estimate) | |
 | peak memory, EW | 340 MB per process (median); 3.4 GB per persistent kernel after 50 points | 311 MiB (1 thread, 400 points) to 2.0 GiB (12 threads, full table) | |
 
-The EW numbers were measured before the exact mass ratio became the default, with
-snapping (the full table with the old code's `KeepST`); the exact default cost about
-10% more with the legacy bank (0.22-0.23 core-s per point in full-table runs) and
-nothing measurable with the shipped bank. With RustFlow's reviewed kernel (the current
-pin) the full table takes 0.17 core-s per point with the legacy banks (12 threads), as
-its soft points no longer fall back to MPFR, while transports that need no fallback cost
-about 8% more: a 400-point batch takes 0.15 (legacy banks) and 0.30 (shipped bank)
-core-s per point on 1 or 16 threads. The memory has since been reduced:
-a 400-point batch at 16 threads peaks at about 0.54 GB (shipped bank) to 0.66 GB (legacy
-banks), and the full table at 12 threads at about 1.6 GB when it is evaluated as one
+The EW numbers of the table were measured at the old code's electroweak points (its
+grid's mass ratios); at the exact masses the cost was about 10% more with the full grid
+(0.22-0.23 core-s per point in full-table runs) and nothing measurable with the shipped
+bank. With RustFlow's reviewed kernel (the current pin) the full table takes 0.17
+core-s per point with the full grid (12 threads), as its soft points no longer fall back
+to MPFR, while transports that need no fallback cost about 8% more: a 400-point batch
+takes 0.15 (full grid) and 0.30 (shipped bank) core-s per point on 1 or 16 threads. The
+memory has since been reduced: a 400-point batch at 16 threads peaks at about 0.54 GB
+(shipped bank) to 0.66 GB (full grid), and the full table at 12 threads at about 1.6 GB
+when it is evaluated as one
 batch of 29,175 rows and at about 1.1 GB in batches of 2,000 rows (`tests/ew_table.rs`,
 resident memory sampled every 5 s).
 The difference is the batch's results: the engine returns the estimates of a batch
@@ -699,13 +683,17 @@ takes 0.26-0.31 core-s per point.
 
 Validation against the old code (all tests are in the repository):
 
+The tests evaluate at the old code's inputs, rebuilt in the tests: its parameter card
+and, for the electroweak amplitudes, its points at the grid's mass ratios (see
+[Parameters and mass ratios](#parameters-and-mass-ratios)).
+
 - Check point: `|HEFT|^2`, `|top|^2`, `|EW|^2`, `2Re(EW HEFT*)` and the `g g > H` pieces
   agree with the old printed numbers to 2.2e-15 or better; the W, Z and top form factors
   to 2e-16 of the largest one.
-- The full Monte Carlo sample of the old code (29,175 points, `2Re(EW HEFT*)`, legacy
-  mode, full legacy bank, amplitude tolerance 1e-6): every point within 1e-5 of the old
-  value, median deviation 1.7e-15. The largest deviation, 5.6e-6, is at a point 0.046
-  GeV^2 above threshold whose error estimate reports that the tolerance was not reached.
+- The full Monte Carlo sample of the old code (29,175 points, `2Re(EW HEFT*)`, full
+  grid, amplitude tolerance 1e-6): every point within 1e-5 of the old value, median
+  deviation 1.8e-15, largest 1.8e-8; one point (0.046 GeV^2 above threshold) lies
+  outside the electroweak engine's supported region and is refused.
   `|HEFT|^2` on the same sample: largest deviation 8.3e-9, the old code's rounding.
 - Top-loop form factors against the old script at 44 points (soft, collinear,
   thresholds, high energy): Gram-norm distance at most 1.1e-12; error estimates honest

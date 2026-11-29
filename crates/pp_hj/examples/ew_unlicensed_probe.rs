@@ -52,7 +52,7 @@ fn main() {
     let mh2 = 125.09f64 * 125.09;
     let mw2 = 80.385f64 * 80.385;
     let warm =
-        EwPoint::from_invariants(1.0e6, -3.0e5, mh2 - 1.0e6 + 3.0e5, mh2, mw2, 0.0).expect("point");
+        EwPoint::from_invariants(1.0e6, -3.0e5, mh2 - 1.0e6 + 3.0e5, mh2, mw2).expect("point");
     let first = engine.evaluate(&[warm], &[1e-6]).expect("main thread");
     eprintln!(
         "main thread: {:?}",
@@ -64,7 +64,7 @@ fn main() {
         .spawn(move || {
             let engine = worker_engine;
             let (s, t) = (8.0e5, -2.0e5);
-            let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mw2, 0.0).expect("point");
+            let point = EwPoint::from_invariants(s, t, mh2 - s - t, mh2, mw2).expect("point");
             let crossed = point.crossings();
             let (family, crossing) = NEEDED[4];
             let target: [Rational; 3] = crossed[crossing].clone();

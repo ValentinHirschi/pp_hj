@@ -1,0 +1,153 @@
+{
+  "schema": "pp_hj-bank-download-manifest-v1",
+  "format_version": 1,
+  "description": "The full grid: the complete boundary grid of the old Mathematica implementation (higgsew), converted to pp_hj point banks: every grid point except the symbolic origin file, 24 verified digits, both bosons (mH^2/mW^2 = 13074/5399, mH^2/mZ^2 = 14631/7775). Hosted gzip-compressed (gzip -9 -n); place the decompressed .pphj files in $PP_HJ_CACHE_DIR.",
+  "compression": "gzip",
+  "files": [
+    {
+      "name": "planar-full.pphj",
+      "bytes": 169015847,
+      "sha256": "b8e0369d71c1c25b61e3e83971ce86d22203c9ad61aaee2605be9475d832585b",
+      "compressed_name": "planar-full.pphj.gz",
+      "compressed_bytes": 120865976,
+      "compressed_sha256": "3e65151aaf6c621bdb583e18d3fe37dbe3b5d15d00679acd2397dda8c9378bf3",
+      "family": "planar",
+      "fingerprint": "b77f8d97fadc07001ebf3cd87e68ed5338b40a4b0d58fb06a8636956fbd87dc8",
+      "schema_version": 1,
+      "records": 32689,
+      "record_frames": 32689,
+      "records_by_boson": {
+        "W": 16392,
+        "Z": 16296,
+        "b=-1/50": 1
+      },
+      "records_by_verified_digits": {
+        "24": 32689
+      },
+      "provenance": {
+        "Boundary grid of the higgsew Mathematica implementation, Planar_EW1 (BClist files, Euclidean base point of the Exists plist); values rounded to a binary grid 24 bits below the stored error estimate delta, error = delta + grid step, verified digits capped at 24; root sheets from the physical threshold rule; converted by pp_hj_cache convert-grid": 1,
+        "Boundary grid of the higgsew Mathematica implementation, Planar_EW1 (BClist files, listed in the Exists pW list); values rounded to a binary grid 24 bits below the stored error estimate delta, error = delta + grid step, verified digits capped at 24; root sheets from the physical threshold rule; converted by pp_hj_cache convert-grid": 16300,
+        "Boundary grid of the higgsew Mathematica implementation, Planar_EW1 (BClist files, listed in the Exists pZ list); values rounded to a binary grid 24 bits below the stored error estimate delta, error = delta + grid step, verified digits capped at 24; root sheets from the physical threshold rule; converted by pp_hj_cache convert-grid": 16296,
+        "Boundary grid of the higgsew Mathematica implementation, Planar_EW1 (BClist files, not listed in any Exists list); values rounded to a binary grid 24 bits below the stored error estimate delta, error = delta + grid step, verified digits capped at 24; root sheets from the physical threshold rule; converted by pp_hj_cache convert-grid": 92
+      },
+      "conversion": {
+        "command": "pp_hj_cache convert-grid --family planar --grid <grids>/Planar_EW1 --inventory hash_Planar_EW1.m --output planar-full.pphj",
+        "converted": 32689,
+        "converter_commit": "ed2e4173cac496db3f2635ccdf7a8787dcd86b88",
+        "delta_max": 1.9747388118091754e-26,
+        "delta_min": 1.4997541942697175e-53,
+        "digits_cap": 24,
+        "documentation": "docs/cache-format.md, sections 4 and 5",
+        "exists_points": {
+          "W": 16300,
+          "Z": 16296,
+          "plain": 1
+        },
+        "files_not_in_inventory": 0,
+        "glued_exists_lines": {
+          "W": 0,
+          "Z": 1,
+          "plain": 0
+        },
+        "grid_files": 32690,
+        "guard_bits": 24,
+        "inventory": "hash_Planar_EW1.m",
+        "largest_part": 10650.903818793407,
+        "listed_without_file": 0,
+        "records_by_bits": {
+          "128": 32584,
+          "192": 104,
+          "256": 1
+        },
+        "records_by_listing": {
+          "Anchor": 1,
+          "ListedW": 16300,
+          "ListedZ": 16296,
+          "Unlisted": 92
+        },
+        "reproducibility": "repeating the conversion gives a byte-identical file; the conversion by the converter of converter_commit is identical, record for record and in every field except the provenance text, to the earlier conversion of the same grid (commit f183841649a271b54f786f2a6e2119f10ad3dd19)",
+        "rule": "each value rounded to the binary grid 2^-q with q = guard_bits - floor(log2(delta)); error = delta + 2^-q rounded upward to 53 bits (zero for exact binary entries); verified digits = largest d with error <= 10^-d, capped at digits_cap; root sheets from the physical threshold rule of the old solver",
+        "skipped": [
+          [
+            "BClist_Planar_EW1_p713435753044295829.txt",
+            "symbolic boundary condition at the origin (0,0,0)"
+          ]
+        ],
+        "source": "boundary grid of the old Mathematica implementation (higgsew plugin), directory Planar_EW1: BClist_Planar_EW1_p<hash>.txt files and the Exists lists",
+        "tool": "pp_hj_cache convert-grid"
+      }
+    },
+    {
+      "name": "nonplanar-full.pphj",
+      "bytes": 226319868,
+      "sha256": "c5af870a9a139ad647bad164f3f6a57349f035e9778137e3ba4ee4c9e0218994",
+      "compressed_name": "nonplanar-full.pphj.gz",
+      "compressed_bytes": 174696651,
+      "compressed_sha256": "4ec7ceb0ef8f33fc6eb7bdd78fc1eef7f70cb9439711330bf4ae35cd841a7b5e",
+      "family": "nonplanar",
+      "fingerprint": "ab5364501a91e2e7c0960f2f8b84fe14f039321153145e62e55c75ecc4521958",
+      "schema_version": 1,
+      "records": 32687,
+      "record_frames": 32687,
+      "records_by_boson": {
+        "W": 16390,
+        "Z": 16296,
+        "b=-1": 1
+      },
+      "records_by_verified_digits": {
+        "24": 32687
+      },
+      "provenance": {
+        "Boundary grid of the higgsew Mathematica implementation, NP_EW1 (BClist files, Euclidean base point of the Exists plist); values rounded to a binary grid 24 bits below the stored error estimate delta, error = delta + grid step, verified digits capped at 24; root sheets from the physical threshold rule; converted by pp_hj_cache convert-grid": 1,
+        "Boundary grid of the higgsew Mathematica implementation, NP_EW1 (BClist files, listed in the Exists pW list); values rounded to a binary grid 24 bits below the stored error estimate delta, error = delta + grid step, verified digits capped at 24; root sheets from the physical threshold rule; converted by pp_hj_cache convert-grid": 16300,
+        "Boundary grid of the higgsew Mathematica implementation, NP_EW1 (BClist files, listed in the Exists pZ list); values rounded to a binary grid 24 bits below the stored error estimate delta, error = delta + grid step, verified digits capped at 24; root sheets from the physical threshold rule; converted by pp_hj_cache convert-grid": 16296,
+        "Boundary grid of the higgsew Mathematica implementation, NP_EW1 (BClist files, not listed in any Exists list); values rounded to a binary grid 24 bits below the stored error estimate delta, error = delta + grid step, verified digits capped at 24; root sheets from the physical threshold rule; converted by pp_hj_cache convert-grid": 90
+      },
+      "conversion": {
+        "command": "pp_hj_cache convert-grid --family nonplanar --grid <grids>/NP_EW1 --inventory hash_NP_EW1.m --output nonplanar-full.pphj",
+        "converted": 32687,
+        "converter_commit": "ed2e4173cac496db3f2635ccdf7a8787dcd86b88",
+        "delta_max": 2.1829931858742502e-26,
+        "delta_min": 2.6148280692226092e-36,
+        "digits_cap": 24,
+        "documentation": "docs/cache-format.md, sections 4 and 5",
+        "exists_points": {
+          "W": 16300,
+          "Z": 16296,
+          "plain": 1
+        },
+        "files_not_in_inventory": 0,
+        "glued_exists_lines": {
+          "W": 2,
+          "Z": 1,
+          "plain": 0
+        },
+        "grid_files": 32688,
+        "guard_bits": 24,
+        "inventory": "hash_NP_EW1.m",
+        "largest_part": 12294.15818726061,
+        "listed_without_file": 0,
+        "records_by_bits": {
+          "128": 32677,
+          "192": 10
+        },
+        "records_by_listing": {
+          "Anchor": 1,
+          "ListedW": 16300,
+          "ListedZ": 16296,
+          "Unlisted": 90
+        },
+        "reproducibility": "repeating the conversion gives a byte-identical file; the conversion by the converter of converter_commit is identical, record for record and in every field except the provenance text, to the earlier conversion of the same grid (commit f183841649a271b54f786f2a6e2119f10ad3dd19)",
+        "rule": "each value rounded to the binary grid 2^-q with q = guard_bits - floor(log2(delta)); error = delta + 2^-q rounded upward to 53 bits (zero for exact binary entries); verified digits = largest d with error <= 10^-d, capped at digits_cap; root sheets from the physical threshold rule of the old solver",
+        "skipped": [
+          [
+            "BClist_NP_EW1_p713435753044295829.txt",
+            "symbolic boundary condition at the origin (0,0,0)"
+          ]
+        ],
+        "source": "boundary grid of the old Mathematica implementation (higgsew plugin), directory NP_EW1: BClist_NP_EW1_p<hash>.txt files and the Exists lists",
+        "tool": "pp_hj_cache convert-grid"
+      }
+    }
+  ]
+}

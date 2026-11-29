@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use pp_hj::Error;
-use pp_hj::cache::legacy::{legacy_b_w, legacy_b_z, physical_root_sheets};
+use pp_hj::cache::grid::{grid_b_w, grid_b_z, physical_root_sheets};
 use pp_hj::cache::manifest::{self, DownloadManifest};
 use pp_hj::cache::thin::CrossingGroup;
 use pp_hj::cache::{PointBank, records_identical};
@@ -204,9 +204,9 @@ fn groups(seed: u64, count: usize) -> Vec<CrossingGroup> {
     (0..count)
         .map(|index| {
             let b = if index % 2 == 0 {
-                legacy_b_w()
+                grid_b_w()
             } else {
-                legacy_b_z()
+                grid_b_z()
             };
             physical_point(&mut rng, &b)
         })

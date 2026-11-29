@@ -5,7 +5,7 @@
 //! use pp_hj::calculator::{Calculator, NamedTerm};
 //! use pp_hj::matrix_element::{AlphaS, HelicitySelection};
 //!
-//! let calculator = Calculator::builder().legacy_param_card().build()?;
+//! let calculator = Calculator::new()?;
 //! let points = calculator.invariants(vec![1.0e6], vec![-2.95745822106593405e5])?;
 //! let terms = [NamedTerm::parse("|HEFT|^2")?, NamedTerm::parse("GGGHQCD^2==2")?];
 //! let values = calculator.evaluate(&terms, &points, AlphaS::Reference, HelicitySelection::Summed)?;
@@ -15,9 +15,9 @@
 //!
 //! # What it owns
 //!
-//! * [`Parameters`]: the pp_hj defaults (`MW = 80.385`), the old plugin's
-//!   `param_card.dat` ([`CalculatorBuilder::legacy_param_card`], see *Legacy mode*) or
-//!   any [`SmInputs`].
+//! * [`Parameters`]: the pp_hj defaults (`MW = 80.385`) or any [`SmInputs`]
+//!   ([`CalculatorBuilder::inputs`]; a MadGraph `param_card.dat` is read by
+//!   [`madgraph::parse_param_card`]).
 //! * A [`MatrixElement`] with the HEFT and top-loop providers, and, created on the first
 //!   evaluation that needs an electroweak amplitude, the electroweak provider
 //!   ([`EwProvider`]) with its engine (whose compiled projection takes about 7 s to build
@@ -36,31 +36,12 @@
 //! `GGGHEW^2==1 GGGHEFT^2==1`), every other square or interference of HEFT, top, W and
 //! Z, or a sum of them; see [`terms`].
 //!
-//! # Legacy mode and snapping
+//! # Mass ratios
 //!
 //! The electroweak point bank stores boundary values at two mass ratios
-//! `b = mH^2 / mV^2`. By default ([`SnapConvention::Exact`]) every point is evaluated at
-//! the requested masses exactly. [`CalculatorBuilder::legacy_param_card`] selects the
-//! old plugin's `param_card.dat` together with the old code's convention
-//! [`SnapConvention::KeepST`]: the mass ratio is snapped to the stored one, keeping `s`
-//! and `t` (`u` absorbs the shift), exactly as the old code evaluated. An explicit
-//! snapping convention ([`CalculatorBuilder::snap_convention`] with
-//! [`SnapConvention::KeepST`] or [`SnapConvention::KeepTU`]) is a deliberate choice to
-//! evaluate at the snapped point: that point **is** the target, so the error estimates,
-//! [`Evaluation::term_met`] and tight precision targets refer to it, and legacy mode
-//! reproduces the old numbers to about `1e-15` at MadGraph's check point (largest
-//! deviation measured `1.2e-15`; the tests assert `1e-12`), with estimates below `1e-14`
-//! that meet a target of `1e-12`. The shift between the snapped point and the requested masses
-//! is not an error of the evaluation; it is reported for information as
-//! [`FormFactorEvaluation::snapping_shifts`]: a bound on the relative change of the
-//! amplitude, [`crate::ew::engine::DISPLACEMENT_SENSITIVITY`] times the transport cost
-//! between the two points ([`crate::ew::engine::Displacement`]), so that snapping costs
-//! no extra evaluation. At MadGraph's check point with the legacy card the bound is
-//! `1.5e-6` for W and `4.2e-8` for Z (the actual changes are `8.6e-8` and `1.3e-9`); on
-//! the old Monte Carlo table the actual change of `2 Re(EW HEFT*)` exceeds `1e-5` at 240
-//! of 29,175 points (all with `|u|` or `|t|` below 100 GeV^2) and reaches `4.6e-2`. For
-//! physics at the requested masses use the default [`SnapConvention::Exact`]; to know the
-//! actual change at a point, evaluate it both ways.
+//! `b = mH^2 / mV^2` (those of the old code's grid). Every point is evaluated at the
+//! masses of the parameters exactly: when their ratio differs from the stored ones, the
+//! transport moves in `b` as well, and the error estimates refer to the point asked for.
 //!
 //! # Threads and the Symbolica licence
 //!
@@ -98,7 +79,7 @@ use crate::cache::{
     default_banks, family_name,
 };
 use crate::ew::Family;
-use crate::ew::engine::{EngineOptions, SnapConvention, WriteBack};
+use crate::ew::engine::{EngineOptions, WriteBack};
 use crate::ew::provider::EwProvider;
 use crate::ggh::{self, EpsOrder, EwBosons, EwLoops};
 use crate::kinematics::{DEFAULT_TOLERANCE, KinematicsBatch, MomentumBatch};
@@ -177,9 +158,7 @@ impl Points {
 }
 
 /// The result of [`Calculator::evaluate_detailed`]: values, error estimates and flags of
-/// every quantity at every point. With a snapping convention (legacy mode) the estimates
-/// and flags refer to the snapped electroweak point (module documentation, *Legacy mode
-/// and snapping*).
+/// every quantity at every point.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Evaluation {
     /// The readable names of the quantities, in request order.
@@ -237,12 +216,6 @@ pub struct FormFactorEvaluation {
     pub relative_errors: Vec<f64>,
     /// The tolerance that was requested.
     pub tolerance: f64,
-    /// For an electroweak contribution evaluated with a snapping convention (legacy mode,
-    /// or [`CalculatorBuilder::snap_convention`]): a bound on the relative change of the
-    /// amplitude between the snapped point that was evaluated (the target, to which
-    /// `relative_errors` refer) and the requested masses, for information (module
-    /// documentation, *Legacy mode and snapping*). 0 without snapping, NaN at failures.
-    pub snapping_shifts: Vec<f64>,
     /// The failure at every point, if any.
     pub failures: Vec<Option<String>>,
 }
@@ -308,13 +281,11 @@ pub struct GrownFile {
 pub struct CalculatorBuilder {
     inputs: SmInputs,
     parameters: Option<Parameters>,
-    legacy: bool,
     precision_target: f64,
     threads: usize,
     bank_paths: Vec<PathBuf>,
     default_banks: bool,
     engine_options: EngineOptions,
-    snap_convention: Option<SnapConvention>,
     momentum_tolerance: f64,
 }
 
@@ -323,13 +294,11 @@ impl Default for CalculatorBuilder {
         Self {
             inputs: SmInputs::pp_hj_default(),
             parameters: None,
-            legacy: false,
             precision_target: DEFAULT_PRECISION_TARGET,
             threads: 1,
             bank_paths: Vec::new(),
             default_banks: true,
             engine_options: EngineOptions::default(),
-            snap_convention: None,
             momentum_tolerance: DEFAULT_TOLERANCE,
         }
     }
@@ -354,18 +323,6 @@ impl CalculatorBuilder {
     pub fn parameters(mut self, parameters: Parameters) -> Self {
         self.inputs = parameters.inputs().clone();
         self.parameters = Some(parameters);
-        self
-    }
-
-    /// The old plugin's `param_card.dat` ([`SmInputs::legacy_param_card`],
-    /// `aEWM1 = 132.2319`) and the old code's convention for snapping the electroweak
-    /// mass ratios ([`SnapConvention::KeepST`]): reproduces the old numbers, with error
-    /// estimates that refer to the snapped point (module documentation, *Legacy mode and
-    /// snapping*).
-    pub fn legacy_param_card(mut self) -> Self {
-        self.inputs = SmInputs::legacy_param_card();
-        self.parameters = None;
-        self.legacy = true;
         self
     }
 
@@ -410,21 +367,11 @@ impl CalculatorBuilder {
         self
     }
 
-    /// Options of the electroweak engine (its thread count and, in legacy mode, its
-    /// snapping convention are set by the calculator). They replace what
-    /// [`CalculatorBuilder::work_budget`] and [`CalculatorBuilder::grow_bank`] set before.
+    /// Options of the electroweak engine (its thread count is set by the calculator).
+    /// They replace what [`CalculatorBuilder::work_budget`] and
+    /// [`CalculatorBuilder::grow_bank`] set before.
     pub fn engine_options(mut self, options: EngineOptions) -> Self {
         self.engine_options = options;
-        self
-    }
-
-    /// How electroweak points treat the mass ratio (default [`SnapConvention::Exact`]: the
-    /// requested masses; legacy mode [`SnapConvention::KeepST`]). [`SnapConvention::KeepST`]
-    /// and [`SnapConvention::KeepTU`] snap it to a stored ratio on purpose: the snapped
-    /// point is then the target of the precision control (module documentation, *Legacy
-    /// mode and snapping*).
-    pub fn snap_convention(mut self, convention: SnapConvention) -> Self {
-        self.snap_convention = Some(convention);
         self
     }
 
@@ -526,18 +473,12 @@ impl CalculatorBuilder {
         }
         let mut engine_options = self.engine_options;
         engine_options.threads = if licensed { self.threads } else { 1 };
-        if let Some(convention) = self.snap_convention {
-            engine_options.snap_convention = convention;
-        } else if self.legacy {
-            engine_options.snap_convention = SnapConvention::KeepST;
-        }
         Ok(Calculator {
             parameters,
             base,
             pool,
             threads: self.threads,
             licensed,
-            legacy: self.legacy,
             momentum_tolerance: self.momentum_tolerance,
             bank_paths: self.bank_paths,
             default_banks: self.default_banks,
@@ -581,7 +522,6 @@ pub struct Calculator {
     pool: Option<Arc<rayon::ThreadPool>>,
     threads: usize,
     licensed: bool,
-    legacy: bool,
     momentum_tolerance: f64,
     bank_paths: Vec<PathBuf>,
     default_banks: bool,
@@ -598,7 +538,6 @@ impl std::fmt::Debug for Calculator {
             .field("precision_target", &self.precision_target())
             .field("threads", &self.threads)
             .field("licensed", &self.licensed)
-            .field("legacy", &self.legacy)
             .field("ew_ready", &self.ew_ready())
             .finish()
     }
@@ -676,12 +615,6 @@ impl Calculator {
         &self.parameters
     }
 
-    /// Whether the calculator was built with the old parameter card
-    /// ([`CalculatorBuilder::legacy_param_card`]).
-    pub fn is_legacy(&self) -> bool {
-        self.legacy
-    }
-
     /// The precision target.
     pub fn precision_target(&self) -> f64 {
         self.base.precision_target()
@@ -731,7 +664,7 @@ impl Calculator {
         self.momentum_tolerance
     }
 
-    /// The electroweak engine options in use (threads and snapping convention resolved).
+    /// The electroweak engine options in use (with the thread count resolved).
     pub fn engine_options(&self) -> &EngineOptions {
         &self.engine_options
     }
@@ -969,10 +902,7 @@ impl Calculator {
     /// The form factors of one contribution with error estimates, requested at relative
     /// tolerance `tolerance` on the amplitude (default: the share of the precision
     /// target the evaluator's first request uses, `0.25 * target`). Failures at single
-    /// points are reported per point. For an electroweak contribution with a snapping
-    /// convention the estimates refer to the snapped point and
-    /// [`FormFactorEvaluation::snapping_shifts`] bounds its shift from the requested
-    /// masses.
+    /// points are reported per point.
     ///
     /// # Errors
     /// Invalid input (a point that fails validation is named), an electroweak engine
@@ -995,8 +925,8 @@ impl Calculator {
         batch.check_physical()?;
         let ew = matches!(contribution, Contribution::EwW | Contribution::EwZ);
         let tolerances = vec![tolerance; batch.len()];
-        // (form factors, relative error, snapping shift) per point.
-        let results: Vec<Result<(FormFactors<f64>, f64, f64)>> = if ew {
+        // (form factors, relative error) per point.
+        let results: Vec<Result<(FormFactors<f64>, f64)>> = if ew {
             let provider = self.ew_provider()?;
             let call = || provider.evaluate(contribution, &batch, &tolerances);
             let estimates = match &self.pool {
@@ -1007,14 +937,8 @@ impl Calculator {
                 .into_iter()
                 .map(|result| {
                     result.map(|estimate| {
-                        let displacement = estimate.displacement;
-                        let shift = if displacement.counted {
-                            0.0
-                        } else {
-                            displacement.relative
-                        };
                         let relative_error = estimate.relative_error();
-                        (estimate.form_factors, relative_error, shift)
+                        (estimate.form_factors, relative_error)
                     })
                 })
                 .collect()
@@ -1035,7 +959,7 @@ impl Calculator {
             estimates
                 .into_iter()
                 .map(|result| {
-                    result.map(|estimated| (estimated.form_factors, estimated.relative_error, 0.0))
+                    result.map(|estimated| (estimated.form_factors, estimated.relative_error))
                 })
                 .collect()
         };
@@ -1045,21 +969,18 @@ impl Calculator {
             values: Vec::with_capacity(batch.len()),
             relative_errors: Vec::with_capacity(batch.len()),
             tolerance,
-            snapping_shifts: Vec::with_capacity(batch.len()),
             failures: Vec::with_capacity(batch.len()),
         };
         for (index, result) in results.into_iter().enumerate() {
             match result {
-                Ok((FormFactors { values }, relative_error, shift)) => {
+                Ok((FormFactors { values }, relative_error)) => {
                     evaluation.values.push(values);
                     evaluation.relative_errors.push(relative_error);
-                    evaluation.snapping_shifts.push(shift);
                     evaluation.failures.push(None);
                 }
                 Err(error) => {
                     evaluation.values.push([nan; 4]);
                     evaluation.relative_errors.push(f64::INFINITY);
-                    evaluation.snapping_shifts.push(f64::NAN);
                     evaluation
                         .failures
                         .push(Some(format!("{contribution:?} at point {index}: {error}")));

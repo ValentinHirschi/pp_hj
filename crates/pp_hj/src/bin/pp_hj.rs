@@ -1,7 +1,7 @@
 //! `pp_hj`: command-line interface of the pp_hj matrix elements.
 //!
 //! ```text
-//! pp_hj check --legacy-card                       # the old MadGraph standalone check output
+//! pp_hj check                                     # the old MadGraph standalone check output
 //! pp_hj check --process "g g > H g GGGHQCD^2==2"  # another coupling-order selection
 //! pp_hj eval points.json --term heft2 --term top2 --output values.csv
 //! pp_hj --precision 1e-7 eval points.csv --term ew_heft  # another precision target
@@ -11,7 +11,7 @@
 //!
 //! Run `pp_hj help <command>` for the options. Errors go to standard error with exit
 //! status 1; a closed output pipe ends the program with status 0. Input is checked before
-//! anything is evaluated: momenta (also with `--legacy-card`), the lengths of the
+//! anything is evaluated: momenta, the lengths of the
 //! `alpha_s` and `mu_r` columns, the CSV header and an input without points are errors.
 
 use std::collections::BTreeMap;
@@ -30,7 +30,6 @@ use pp_hj::calculator::terms::Pair;
 use pp_hj::calculator::{
     Calculator, CalculatorBuilder, GgHOptions, NamedTerm, Points, licence_status,
 };
-use pp_hj::ew::engine::SnapConvention;
 use pp_hj::ggh::{EpsOrder, EwLoops};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
 use pp_hj::params::{SmInputs, decimal};
@@ -39,9 +38,6 @@ use pp_hj::{Contribution, Error};
 
 /// The default selection of `pp_hj check`: example f) of the old instructions.
 const DEFAULT_PROCESS: &str = "g g > H g GGGHEFT^2==1 GGGHEW^2==1 QCD^2==6";
-
-/// The precision target of `pp_hj check --legacy-card` unless `--precision` is given.
-const LEGACY_CHECK_PRECISION: f64 = 1e-12;
 
 #[derive(Parser)]
 #[command(
@@ -64,10 +60,6 @@ struct Global {
     /// (inputs it lacks keep their defaults)
     #[arg(long, global = true, value_name = "PATH")]
     param_card: Option<PathBuf>,
-    /// The old plugin's param_card (aEWM1 = 132.2319) and the old convention for the
-    /// electroweak mass ratios: reproduces the old numbers
-    #[arg(long, global = true)]
-    legacy_card: bool,
     /// Inverse electromagnetic coupling
     #[arg(
         long = "aEWM1",
@@ -124,8 +116,7 @@ struct Global {
         allow_hyphen_values = true
     )]
     alpha_s: Option<String>,
-    /// Relative precision target on every quantity [default: 1e-5; 1e-12 for check
-    /// --legacy-card]
+    /// Relative precision target on every quantity [default: 1e-5]
     #[arg(long, global = true, value_name = "TARGET", allow_hyphen_values = true)]
     precision: Option<f64>,
     /// Number of threads
@@ -146,12 +137,6 @@ struct Global {
         allow_hyphen_values = true
     )]
     momentum_tolerance: Option<f64>,
-    /// How the electroweak engine treats the ratios mH^2/mV^2 [default: exact; keep-st
-    /// with --legacy-card]: exact (no snapping), keep-st (the old code's: snap to the
-    /// stored ratio keeping s and t) or keep-tu (snap keeping t and u). With keep-st or
-    /// keep-tu the snapped point is the point evaluated
-    #[arg(long, global = true, value_enum, value_name = "CONVENTION")]
-    snap_convention: Option<SnapArg>,
     /// Deterministic work budget of every electroweak point, in kernel-chart units
     /// (about 10 ms of one core each) [default: 15000]: counted from what the transports
     /// do, so results do not depend on the machine's load; a point that uses it up
@@ -159,23 +144,6 @@ struct Global {
     /// stored in the bank are served (a transport needs one chart at the MPFR price)
     #[arg(long, global = true, value_name = "UNITS")]
     work_budget: Option<u64>,
-}
-
-#[derive(Clone, Copy, ValueEnum, PartialEq, Eq)]
-enum SnapArg {
-    Exact,
-    KeepSt,
-    KeepTu,
-}
-
-impl From<SnapArg> for SnapConvention {
-    fn from(value: SnapArg) -> Self {
-        match value {
-            SnapArg::Exact => SnapConvention::Exact,
-            SnapArg::KeepSt => SnapConvention::KeepST,
-            SnapArg::KeepTu => SnapConvention::KeepTU,
-        }
-    }
 }
 
 #[derive(Subcommand)]
@@ -326,11 +294,7 @@ fn emit(text: &str) -> Outcome<()> {
 
 impl Global {
     fn inputs(&self) -> Outcome<(SmInputs, Option<madgraph::ParamCard>)> {
-        let mut inputs = if self.legacy_card {
-            SmInputs::legacy_param_card()
-        } else {
-            SmInputs::pp_hj_default()
-        };
+        let mut inputs = SmInputs::pp_hj_default();
         let mut card = None;
         if let Some(path) = &self.param_card {
             let text = std::fs::read_to_string(path)
@@ -363,20 +327,13 @@ impl Global {
         Ok((inputs, card))
     }
 
-    fn builder(
-        &self,
-        precision: Option<f64>,
-    ) -> Outcome<(CalculatorBuilder, Option<madgraph::ParamCard>)> {
+    fn builder(&self) -> Outcome<(CalculatorBuilder, Option<madgraph::ParamCard>)> {
         let (inputs, card) = self.inputs()?;
-        let mut builder = Calculator::builder();
-        if self.legacy_card {
-            builder = builder.legacy_param_card();
-        }
-        builder = builder
+        let mut builder = Calculator::builder()
             .inputs(inputs)
             .threads(self.threads)
             .default_banks(!self.no_default_banks);
-        if let Some(target) = self.precision.or(precision) {
+        if let Some(target) = self.precision {
             builder = builder.precision_target(target);
         }
         for path in &self.banks {
@@ -384,9 +341,6 @@ impl Global {
         }
         if let Some(tolerance) = self.momentum_tolerance {
             builder = builder.momentum_tolerance(tolerance);
-        }
-        if let Some(convention) = self.snap_convention {
-            builder = builder.snap_convention(convention.into());
         }
         if let Some(units) = self.work_budget {
             builder = builder.work_budget(units);
@@ -441,8 +395,7 @@ fn ew_loops(value: u32) -> Outcome<EwLoops> {
 fn check(global: &Global, args: &CheckArgs) -> Outcome<()> {
     let (process, constraints) = parse_process(&args.process)?;
     let listing = split_orders(process, &constraints)?;
-    let legacy_precision = global.legacy_card.then_some(LEGACY_CHECK_PRECISION);
-    let (builder, card) = global.builder(legacy_precision)?;
+    let (builder, card) = global.builder()?;
     let calculator = builder.build()?;
     let mh = calculator.parameters().mh();
     match process {
@@ -496,21 +449,14 @@ fn check(global: &Global, args: &CheckArgs) -> Outcome<()> {
                 }
                 None => try_check_point(mh)?,
             };
-            // Validate the point in both modes (on-shell gluons, pH^2 = mH^2, momentum
-            // conservation, physical invariants) before anything is evaluated.
+            // Validate the point (on-shell gluons, pH^2 = mH^2, momentum conservation,
+            // physical invariants) before anything is evaluated.
             let mh2 = calculator.parameters().mh2();
             point
                 .checked_mandelstam(&mh2, &calculator.momentum_tolerance())
                 .map_err(|error| Failure(format!("--point: {error}")))?;
-            // The old code passed (p1 + p2)^2 and (p1 - pg)^2 to its form-factor scripts;
-            // the legacy mode uses exactly these, otherwise the momenta are converted with
-            // stable products.
-            let points = if global.legacy_card {
-                let legacy = point.legacy_invariants(&mh2);
-                calculator.invariants(vec![legacy.s], vec![legacy.t])?
-            } else {
-                calculator.momenta(&point.momenta.concat())?
-            };
+            // The momenta are converted with cancellation-free products.
+            let points = calculator.momenta(&point.momenta.concat())?;
             let quantities: Vec<NamedTerm> = listing
                 .entries
                 .iter()
@@ -845,7 +791,7 @@ fn eval(global: &Global, args: &EvalArgs) -> Outcome<()> {
         .iter()
         .map(|t| NamedTerm::parse(t))
         .collect::<pp_hj::Result<_>>()?;
-    let (mut builder, _) = global.builder(None)?;
+    let (mut builder, _) = global.builder()?;
     if args.grow_bank.is_some() {
         builder = builder.grow_bank(true);
     }
@@ -1001,7 +947,7 @@ fn eval(global: &Global, args: &EvalArgs) -> Outcome<()> {
 }
 
 fn form_factors(global: &Global, args: &FormFactorArgs) -> Outcome<()> {
-    let (builder, _) = global.builder(None)?;
+    let (builder, _) = global.builder()?;
     let calculator = builder.build()?;
     let points = match args.u {
         Some(u) => calculator.invariants_with_u(vec![args.s], vec![args.t], vec![u])?,
@@ -1034,9 +980,6 @@ fn form_factors(global: &Global, args: &FormFactorArgs) -> Outcome<()> {
                 "im": values.iter().map(|v| v.im).collect::<Vec<_>>(),
                 "relative_error": evaluation.relative_errors[0],
                 "tolerance": evaluation.tolerance,
-                // With a snapping convention: a bound on the change from the snapped
-                // point (the target) to the requested masses, for information.
-                "snapping_shift": evaluation.snapping_shifts[0],
             }));
         } else if args.old_layout {
             if contributions.len() > 1 {
@@ -1055,13 +998,6 @@ fn form_factors(global: &Global, args: &FormFactorArgs) -> Outcome<()> {
                 "{contribution:?}: relative error {:.2e} (tolerance {:.2e})",
                 evaluation.relative_errors[0], evaluation.tolerance
             ));
-            let shift = evaluation.snapping_shifts[0];
-            if shift > 0.0 {
-                text.push_str(&format!(
-                    "; snapped mass ratio: the requested masses differ by at most {shift:.2e} \
-                     (not in the error)"
-                ));
-            }
             text.push('\n');
             for (i, value) in values.iter().enumerate() {
                 text.push_str(&format!(
@@ -1111,7 +1047,7 @@ fn licence() -> Outcome<()> {
 }
 
 fn bank(global: &Global) -> Outcome<()> {
-    let (builder, _) = global.builder(None)?;
+    let (builder, _) = global.builder()?;
     let calculator = builder.build()?;
     let mut text = String::from("sources:\n");
     for source in calculator.bank_sources()? {

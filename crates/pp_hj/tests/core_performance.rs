@@ -16,6 +16,8 @@ use pp_hj::params::Parameters;
 use pp_hj::tensor::{HelicityConfiguration, helicity_amplitudes};
 use pp_hj::{Contribution, FormFactors};
 
+mod old_code;
+
 const MH: f64 = 125.09;
 
 /// Deterministic points in frames boosted along the beam axis.
@@ -102,7 +104,7 @@ fn per_point_cost_of_the_core() {
     let parameters = Parameters::default();
     let first = start.elapsed();
     let start = Instant::now();
-    black_box(Parameters::legacy_param_card());
+    black_box(old_code::parameters());
     println!(
         "Parameters: first construction {first:?}, later ones {:?}",
         start.elapsed()

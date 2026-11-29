@@ -460,8 +460,8 @@ def main():
         "points_sha256": hashlib.sha256(points_text).hexdigest(),
         "old_code": {
             "plugin": "higgsew (aschweitzer-higgsew-b117233073e7), scripts expew.wls / expew_fifo.wls / exphj1l.wls",
-            "masses_passed": {"W": "%.17e" % ew["MW"], "Z": "%.17e" % old_me.LEGACY["MZ"], "top": "%.17e" % old_me.LEGACY["MT"]},
-            "parameters_for_matrix_elements": dict(old_me.LEGACY, MW=ew["MW"]),
+            "masses_passed": {"W": "%.17e" % ew["MW"], "Z": "%.17e" % old_me.OLD_CARD["MZ"], "top": "%.17e" % old_me.OLD_CARD["MT"]},
+            "parameters_for_matrix_elements": dict(old_me.OLD_CARD, MW=ew["MW"]),
         },
         "conventions": {
             "values": "eight strings exactly as the old code printed them: Re F1..F4, then Im F1..F4, in the old "
