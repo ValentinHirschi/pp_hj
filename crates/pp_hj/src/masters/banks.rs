@@ -35,7 +35,7 @@
 //!
 //! Transports between neighbouring grid points (`pp_hj_qcd_systems transport`) measure
 //! the local consistency of the grid, which is much better than this bound away from the
-//! corner `sqrt(s) = 129 GeV`: 32-60 digits (one loop), 31-36 (two loops, top) and 86-87
+//! corner `sqrt(s) = 129 GeV`: 32-60 digits (one loop), 31-57 (two loops, top) and 86-87
 //! (two loops, bottom) at 0.6-3 TeV, about 31-33 (one loop) and 61 (two loops, bottom) at
 //! the corner, from single neighbour pairs. They cannot see errors that the plugin's
 //! filling propagated consistently, so the solver's estimates stay the basis of the claim.
