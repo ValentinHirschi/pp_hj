@@ -349,7 +349,7 @@ enum QcdCommand {
         /// top or bottom.
         #[arg(long)]
         mass: String,
-        /// Output directory; files are named <system>-<mass>[-<part>].pphj.
+        /// Output directory; files are named `<system>-<mass>[-<part>].pphj`.
         #[arg(long)]
         output_dir: PathBuf,
         /// Number of files (consecutive ranges of sqrt(s)).

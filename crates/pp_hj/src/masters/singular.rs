@@ -19,7 +19,7 @@
 //! radicands: they miss 21 of the denominator factors, among them loci inside the
 //! physical region, so they cannot serve as cells.
 //!
-//! The set is derived from the system with Symbolica ([`derive`]) and shipped as exact
+//! The set is derived from the system with Symbolica ([`derive`](fn@derive)) and shipped as exact
 //! data (`data/qcd/systems/{1l,2l}-singular.json`, embedded in the library), so cells,
 //! segment tests and source selection need no symbolic work and no licence. A test checks
 //! that the shipped set equals the one derived from the shipped system.
