@@ -5,9 +5,9 @@
 
 | page | numbers | source |
 | --- | --- | --- |
-| speed-up, running time | pp_hj, every amplitude and subprocess | `benchmarks/profile/results/amplitudes.json` (`measure_amplitudes.py`) |
-| | old code: `top` (g g > H g), `w`, `z` | `benchmarks/reference/{mc200,scan}.json` (one persistent Mathematica kernel; `benchmarks/old_code`) |
-| | old code: `top`, `bottom` in the other rows, two-loop QCD; pp_hj between the nodes and at the collinear edge | `data/qcd_provisional.json`, see below |
+| speed-up, running time | pp_hj, every amplitude and subprocess but the one-loop ones (not compared: pp_hj has closed forms there, the old code transports numerically) | `benchmarks/profile/results/amplitudes.json` (`measure_amplitudes.py`) |
+| | old code: `w`, `z` | `benchmarks/reference/{mc200,scan}.json` (one persistent Mathematica kernel; `benchmarks/old_code`) |
+| | old code: two-loop QCD; pp_hj between the nodes and at the collinear edge | `data/qcd_provisional.json`, see below |
 | peak memory | pp_hj | `results/amplitudes.json` (fresh processes, one point; 16 threads, one batch) |
 | | old code | `benchmarks/reference` (system-call mode, one process per point); kernel kept for 50 points: `benchmarks/old_code/SUMMARY.md` (run `mc200_per`, W and Z); two-loop QCD: the ranges of `validation.json` (`qcd_memory`) |
 | stable digits, true over reported error (old code) | `heft`, `top`, `w`, `z` | `results/stability.json` (`stability.py`), see below |

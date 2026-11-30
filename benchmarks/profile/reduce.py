@@ -115,9 +115,8 @@ def factors(results, amplitudes, profile):
     g, n = ref["qcd_transport_old_s"], ref["qcd_kernel_s"]
     add("kernel_qcd", g["min"] / n["max"], g["max"] / n["min"])
     add("precision", ref["mpfr_over_dd"]["min"], ref["mpfr_over_dd"]["max"])
-    for key, group, names in (("closed_forms", "one", ("top", "bottom")), ("products", "two", ("mix2",))):
-        ratios = [c["ratio"] for r in amplitudes["rows"] if r["group"] == group and r["amplitude"] in names for c in r["cells"].values() if c["ratio"]]
-        add(key, min(ratios), max(ratios))
+    ratios = [c["ratio"] for r in amplitudes["rows"] if r["group"] == "two" and r["amplitude"] == "mix2" for c in r["cells"].values() if c["ratio"]]
+    add("products", min(ratios), max(ratios))
     if "ew_full" in results and "ew_shipped" in results:
         full, full_many = median_times(results["ew_full"])
         shipped, _ = median_times(results["ew_shipped"])
@@ -150,7 +149,7 @@ def main():
         "amplitudes": amplitudes,
         "catalog": json.load(open(Path(__file__).resolve().parent / "amplitudes.json")),
         "digits": digits(results["stability"]),
-        "old_profile": {"ew": old_stage_split(profile, "W+Z"), "top": old_stage_split(profile, "top")},
+        "old_profile": {"ew": old_stage_split(profile, "W+Z")},
         "ew_stage_split": stage_split(results["ew_stage_split"]),
         "factors": factors(results, amplitudes, profile),
         "qcd_provisional": provisional,

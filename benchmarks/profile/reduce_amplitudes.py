@@ -1,5 +1,6 @@
 """Per-amplitude numbers of the report (used by reduce.py): results/amplitudes.json, the old code's references and the
-provisional two-loop QCD numbers, as rows amplitude x subprocess x point class.
+provisional two-loop QCD numbers, as rows amplitude x subprocess x point class. The one-loop amplitudes have a memory row only:
+pp_hj evaluates closed forms there and the old code transports numerically, so their times are not compared.
 
 A cell holds the distributions of both codes' time per point (seconds, one core) and their ratio of medians. The subprocess
 "quarks" of the two-loop QCD groups pools the points of q qbar > H g and q g > H q.
@@ -52,7 +53,7 @@ def peak(entry, key):
 
 
 def old_references():
-    """The old code's per-point times (one persistent kernel) and memory (one process) of W, Z and the top loop."""
+    """The old code's per-point times (one persistent kernel) of W and Z, and memory (one process) of W, Z and the top loop."""
     out = {name: {"times": {r: [] for r in REGIONS}, "memory": []} for name in ("w", "z", "top")}
     for name in ("mc200", "scan"):
         document = json.load(open(common.REFERENCE / f"{name}.json"))
@@ -60,7 +61,7 @@ def old_references():
             where = region({"stratum": r.get("stratum"), "s": r["s"], "t": r["t"]})
             for key, channel in (("w", "W"), ("z", "Z"), ("top", "top")):
                 block = r.get(channel) or {}
-                if (block.get("persistent") or {}).get("status") == "ok":
+                if key != "top" and (block.get("persistent") or {}).get("status") == "ok":
                     out[key]["times"][where].append(block["persistent"]["wall_s"])
                 if (block.get("syscall") or {}).get("status") == "ok":
                     out[key]["memory"].append(block["syscall"]["max_rss_kb"] * 1024)
@@ -104,7 +105,6 @@ def reduce_amplitudes(results, provisional, campaign=None):
     entries = results["amplitudes"]["entries"]
     old = old_references()
     two = provisional["two_loop"]
-    one_old = provisional["one_loop_old"]
     rows = []
 
     def add(group, amplitude, sub, cells, key):
@@ -117,12 +117,8 @@ def reduce_amplitudes(results, provisional, campaign=None):
         add("eff", "heft", sub, {"all": cell(list(per_point(entries[f"heft/{sub}"]).values()), [])}, f"heft/{sub}")
     for name in ("top", "bottom"):
         for sub in SUBS:
-            key = f"{name}/{sub}"
-            if name == "top" and sub == "gg":
-                reference = [t for r in REGIONS for t in old["top"]["times"][r]]
-            else:
-                reference = one_old[name][sub]
-            add("one", name, sub, {"all": cell(list(per_point(entries[key]).values()), reference)}, key)
+            entry = entries[f"{name}/{sub}"]
+            rows.append({"group": "one", "amplitude": name, "sub": sub, "memory": {"one_point": peak(entry, "rss_one_point"), "batch": peak(entry, "rss_batch")}})
     def two_loop_times(group, sub, cls):
         key = f"{group}/{sub}"
         sixteen = two[group][sub].get(cls, {"new": [], "old": []})

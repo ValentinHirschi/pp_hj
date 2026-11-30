@@ -42,22 +42,22 @@
 
 // ============================================================ 1 SPEED-UP ==
 #let r-lo = 1.0
-#let r-hi = 1e7
+#let r-hi = 2e4
 #let cell-w = 40mm
-#let cell-h = 18mm
+#let cell-h = 22mm
 #let ratio-text(q) = if q >= 1e4 { let e = int(calc.floor(calc.log(q, base: 10))); [#fixed(q / calc.pow(10.0, e), 1)·10#super(typographic: false, size: 0.62em, baseline: -0.45em)[#e]] } else { [#sig2(q)] }
 #let big-x(q, size: 17pt) = text(size, weight: "bold", fill: navy)[×#ratio-text(q)]
-#let speed-cell(c, w: cell-w, size: 19pt) = if c == none { none } else {
+#let speed-cell(c, w: cell-w, size: 23pt) = if c == none { none } else {
   box(width: w, height: cell-h, if c.ratio != none {
-    place(top + left, dy: 3.6mm, big-x(c.ratio, size: size))
-    place(top + right, dy: 3.8mm, text(6.4pt, fill: navy, align(right)[#t-disp(c.new.median)\ #text(fill: old-col)[#t-disp(c.old.median)]]))
-    place(top + left, dy: 11.4mm, box(width: w, height: 3.6mm, {
-      for t in decades(r-lo, r-hi) { place(top + left, dx: lx(t, r-lo, r-hi) * w, line(angle: 90deg, length: 3.6mm, stroke: hair)) }
-      place(top + left, rect(width: calc.max(lx(calc.clamp(c.ratio, r-lo, r-hi), r-lo, r-hi) * w, 0.8pt), height: 3.4mm, fill: navy, stroke: none, radius: 0.6pt))
+    place(top + left, dy: 4.2mm, big-x(c.ratio, size: size))
+    place(top + right, dy: 4.6mm, text(7pt, fill: navy, align(right)[#t-disp(c.new.median)\ #text(fill: old-col)[#t-disp(c.old.median)]]))
+    place(top + left, dy: 13.8mm, box(width: w, height: 4.6mm, {
+      for t in decades(r-lo, r-hi) { place(top + left, dx: lx(t, r-lo, r-hi) * w, line(angle: 90deg, length: 4.6mm, stroke: hair)) }
+      place(top + left, rect(width: calc.max(lx(calc.clamp(c.ratio, r-lo, r-hi), r-lo, r-hi) * w, 0.8pt), height: 4.4mm, fill: navy, stroke: none, radius: 0.6pt))
     }))
   })
 }
-#let ratio-ticks = ((1.0, [1]), (1e2, [10#pow(2)]), (1e4, [10#pow(4)]), (1e6, [10#pow(6)]))
+#let ratio-ticks = ((1.0, [1]), (1e1, [10]), (1e2, [10#pow(2)]), (1e3, [10#pow(3)]), (1e4, [10#pow(4)]))
 #let speed-head(w, n) = align(left + bottom, { text(tiny, fill: ink2, n); v(-3.5pt); axis-ticks(ratio-ticks, r-lo, r-hi, w); v(-2pt) })
 #let label-head(n) = align(left + bottom, pad(bottom: 1.5pt, text(tiny, fill: ink2, n)))
 #let mem-head(n) = align(right + bottom, pad(bottom: 1.5pt, text(tiny, fill: ink2, n)))
@@ -73,13 +73,6 @@
   title-block([*pp_hj* #text(weight: "light")[speed-up over the old code]], ([old code: Mathematica], [#M.host.cpu_short · #M.date]))
   v(0.5pt)
   lg([×N: time of the old code / time of pp_hj per phase-space point, one core each (16 threads: up to a further ×6, page 3)], [#text(fill: navy)[pp_hj] above, #text(fill: old-col)[old code] below; memory: peak, one process])
-  // ---- one loop
-  block-title([One loop, exact masses (bottom and quark old times provisional)])
-  speed-table((label-w, cell-w, cell-w, cell-w, mem-w), (label-head[amplitude], ..("gg", "qqbar", "qg").map(s => speed-head(cell-w, sub-name.at(s))), mem-head[memory]),
-    ..for a in ("top", "bottom") {
-      let rs = rows-of("one", a)
-      (row-label(mono(a, size: 8pt)),) + rs.map(r => speed-cell(r.cells.all)) + (mem-pair(rs.first().memory.one_point, if a == "top" { mem-disp(D.amplitudes.old_memory.top.median) } else { none }), table.hline(stroke: hair))
-    })
   // ---- two-loop QCD
   let mem = V.qcd_memory
   block-title([Two loops, strong interaction QCD (provisional)], extra: [memory off the nodes: #text(fill: navy)[pp_hj ≤ #sig2(gib(mem.off_new_bytes))#thin#text(0.82em)[GiB]], #text(fill: old-col)[old code #gib-range(..mem.off_old_bytes)]])
@@ -90,7 +83,7 @@
       let out = ()
       for r in rows-of("two", g) {
         out.push(row-label(mono(group-label.at(g).at(0), size: 7.4pt), below: sub-name.at(r.sub)))
-        for c in qc { out.push(speed-cell(r.cells.at(c, default: none), w: qw, size: if qc.len() > 3 { 14pt } else { 19pt })) }
+        for c in qc { out.push(speed-cell(r.cells.at(c, default: none), w: qw, size: if qc.len() > 3 { 15pt } else { 23pt })) }
         out.push(mem-pair(r.memory.one_point, gib-range(..mem.node_old_bytes)))
         out.push(table.hline(stroke: hair))
       }
@@ -103,10 +96,10 @@
   speed-table((label-w, ..regions.map(_ => ew-w), mem-w), (label-head[amplitude], ..regions.map(c => speed-head(ew-w, region-name.at(c))), mem-head[memory]),
     ..for a in ("w", "z") {
       let r = rows-of("ew", a).first()
-      (row-label(mono(a, size: 8pt)),) + regions.map(c => speed-cell(r.cells.at(c), w: ew-w, size: if c == "all" { 20pt } else { 14pt })) + (mem-pair(r.memory.one_point, mem-disp(D.amplitudes.old_memory.at(a).median)), table.hline(stroke: hair))
+      (row-label(mono(a, size: 8pt)),) + regions.map(c => speed-cell(r.cells.at(c), w: ew-w, size: if c == "all" { 22pt } else { 15pt })) + (mem-pair(r.memory.one_point, mem-disp(D.amplitudes.old_memory.at(a).median)), table.hline(stroke: hair))
     })
   v(4pt)
-  note[Grid node: stored boundary point. Between the nodes, collinear edge (|t| or |u| small): transported from the nearest node. Soft: √s close to m#sub[H]. Provisional: 16 points, pp_hj's prototype transport and the first old-code runs.]
+  note[Grid node: stored boundary point. Between the nodes, collinear edge (|t| or |u| small): transported from the nearest node. Soft: √s close to m#sub[H]. One loop is not compared: closed forms in pp_hj, numerical transport in the old code. Provisional: 16 points, pp_hj's prototype transport and the first old-code runs.]
 }
 #page-speed
 
@@ -172,7 +165,7 @@
 // ========================================================== 3 RUNNING TIME ==
 #let time-w = 85mm
 #let strip-h = 5.5mm
-#let fast = (lo: 1e-7, hi: 3e2, ticks: ((1e-7, [0.1 µs]), (1e-6, [1 µs]), (1e-5, [10 µs]), (1e-4, [100 µs]), (1e-3, [1 ms]), (1e-2, [10 ms]), (1e-1, [100 ms]), (1.0, [1 s]), (1e1, [10 s]), (1e2, [100 s])))
+#let fast = (lo: 1e-7, hi: 1.6e-5, ticks: ((1e-7, [0.1 µs]), (1e-6, [1 µs]), (1e-5, [10 µs])))
 #let slow = (lo: 1e-3, hi: 4e3, ticks: ((1e-3, [1 ms]), (1e-2, [10 ms]), (1e-1, [100 ms]), (1.0, [1 s]), (1e1, [10 s]), (1e2, [100 s]), (1e3, [1000 s])))
 #let strip-cell(ax, o, n, t16) = box(width: time-w, height: strip-h, {
   place(top + left, box(width: time-w, height: strip-h, axis-lines(ax.ticks, ax.lo, ax.hi, time-w, strip-h)))
@@ -194,10 +187,8 @@
 #let sub-rows(name, items) = items.enumerate().map(((i, x)) => (name: if i == 0 { name } else { [] }, label: x.at(0), o: x.at(1), n: x.at(2), t: x.at(3), last: i == items.len() - 1))
 #let fast-rows = {
   let out = ()
-  for (title, group, names) in (([effective theory], "eff", ("heft",)), ([one loop (bottom and quark old times provisional)], "one", ("top", "bottom"))) {
-    out.push((title: title))
-    for a in names { out += sub-rows(mono(a, size: 6.8pt), rows-of(group, a).map(r => (sub-name.at(r.sub), r.cells.all.old, r.cells.all.new, r.t16))) }
-  }
+  out.push((title: [effective theory]))
+  out += sub-rows(mono([heft], size: 6.8pt), rows-of("eff").map(r => (sub-name.at(r.sub), r.cells.all.old, r.cells.all.new, r.t16)))
   out.push((title: [g g → H]))
   for r in rows-of("ggh") { out += sub-rows(mono(r.amplitude, size: 6.4pt), (([], none, r.cells.all.new, none),)) }
   out
@@ -227,7 +218,7 @@
   v(5pt)
   time-table(slow, slow-rows)
   v(2pt)
-  note[16 threads: no gain for #mono(size: 6pt)[heft] (below 1 µs per point) and the one-loop quark channels; two-loop QCD timed at the nodes only.]
+  note[16 threads: no gain for #mono(size: 6pt)[heft] (below 1 µs per point)\; two-loop QCD timed at the nodes only.]
 }
 #pagebreak()
 #page-time
@@ -341,7 +332,7 @@
 #page-honesty
 
 // ===================================== 5 SPEED-UP CAUSES, REPRODUCIBILITY ==
-#let sc = (segments: rgb("#34466b"), expansion: rgb("#3f7cac"), integration: rgb("#17777f"), transport: rgb("#17777f"), matching: rgb("#c9a94f"), projection: rgb("#a8327a"), other: rgb("#b8c0c8"), closed: rgb("#5aa02c"))
+#let sc = (segments: rgb("#34466b"), expansion: rgb("#3f7cac"), integration: rgb("#17777f"), transport: rgb("#17777f"), matching: rgb("#c9a94f"), projection: rgb("#a8327a"), other: rgb("#b8c0c8"))
 #let old-parts(d) = (("segments", d.groups.segments), ("expansion", d.groups.expansion), ("integration", d.groups.integration), ("matching", d.groups.matching), ("projection", d.groups.projection), ("other", d.groups.setup))
 #let ew-parts = {
   let e = D.ew_stage_split.stages
@@ -355,19 +346,14 @@
   box(height: 6.2mm, align(left + horizon, stage-bar(parts.filter(p => p.at(1) > 0).map(p => (sc.at(p.at(0)), p.at(1))), 82mm, h: 13.5pt))),
 )
 #let stage-figure = {
-  let names = (segments: [path, source selection], expansion: [expanding the equations], integration: [integrating, transporting], matching: [matching, checks], projection: [form factors], closed: [closed forms], other: [other])
+  let names = (segments: [path, source selection], expansion: [expanding the equations], integration: [integrating, transporting], matching: [matching, checks], projection: [form factors], other: [other])
   let pair(a, b) = [#t-disp(a), #t-disp(b)]
-  lg(..("segments", "expansion", "integration", "matching", "projection", "closed", "other").map(k => [#sw(sc.at(k))#h(2pt)#names.at(k)]))
+  lg(..("segments", "expansion", "integration", "matching", "projection", "other").map(k => [#sw(sc.at(k))#h(2pt)#names.at(k)]))
   v(2pt)
-  let top-old = rows-of("one", "top").filter(r => r.sub == "gg").first().cells.all.old.median
-  let top-new = rows-of("one", "top").filter(r => r.sub == "gg").first().cells.all.new.median
   let two = rows-of("two", "top2").filter(r => r.sub == "gg").first().cells.bulk
   table(columns: (60mm, 12mm, 27mm, 1fr), column-gutter: 2mm, row-gutter: 2.4mm, align: left + horizon,
     ..stage-row([#mono(size: 7pt)[w], #mono(size: 7pt)[z], g g → H g], [old], old-col, pair(rows-of("ew", "w").first().cells.all.old.median, rows-of("ew", "z").first().cells.all.old.median), old-parts(D.old_profile.ew)),
     ..stage-row([#mono(size: 7pt)[w], #mono(size: 7pt)[z], g g → H g], [pp_hj], new-col, pair(rows-of("ew", "w").first().cells.all.new.median, rows-of("ew", "z").first().cells.all.new.median), ew-parts),
-    table.hline(stroke: hair),
-    ..stage-row([#mono(size: 7pt)[top], g g → H g], [old], old-col, t-disp(top-old), old-parts(D.old_profile.top)),
-    ..stage-row([#mono(size: 7pt)[top], g g → H g], [pp_hj], new-col, t-disp(top-new), (("closed", 1.0),)),
     table.hline(stroke: hair),
     ..stage-row([#mono(size: 7pt)[ytqcd + ytmt], g g → H g, between the nodes], [old], old-col, t-disp(two.old.median), share("old_parts")),
     ..stage-row([#mono(size: 7pt)[ytqcd + ytmt], g g → H g, between the nodes], [pp_hj], new-col, t-disp(two.new.median), share("new_parts")),
@@ -376,7 +362,6 @@
   note[Times: medians of page 3 (first #mono(size: 6pt)[w], then #mono(size: 6pt)[z]). Shares: profiling runs of a subset of the points.]
 }
 #let factor-text = (
-  closed_forms: [one loop: closed-form integrals instead of transported expansions],
   products: [top–bottom graphs: products of one-loop integrals, no transports of their own],
   kernel_qcd: [two-loop QCD: one compiled transport pass instead of Mathematica series],
   kernel_ew: [#mono(size: 7pt)[w], #mono(size: 7pt)[z]: one compiled transport pass instead of Mathematica series],
@@ -387,7 +372,7 @@
 )
 #let gain-num(q) = if q >= 1e4 { let e = int(calc.floor(calc.log(q, base: 10))); [#fixed(q / calc.pow(10.0, e), 1)·10#pow(e)] } else { sig2(q) }
 #let factor-row(f) = {
-  let w = 58mm; let lo = 1.0; let hi = 1e7
+  let w = 58mm; let lo = 1.0; let hi = r-hi
   let one = calc.abs(f.high - f.low) / f.high < 0.02
   (box(height: 6.4mm, align(left + horizon, text(small, factor-text.at(f.key)))), text(8pt, weight: "bold", fill: navy, if one [×#sig2(f.low)] else [×#gain-num(f.low)–#gain-num(f.high)]),
    box(width: w, height: 6.4mm, {
@@ -400,12 +385,12 @@
   let w = 58mm
   let by-key = D.factors.map(f => (f.key, f)).to-dict()
   let ranked(keys) = keys.filter(k => k in by-key).map(k => by-key.at(k)).sorted(key: f => -calc.sqrt(f.low * f.high))
-  let drives = ranked(("closed_forms", "products", "kernel_qcd", "kernel_ew", "grid"))
+  let drives = ranked(("products", "kernel_qcd", "kernel_ew", "grid"))
   // the sub-factor of the compiled pass follows the row it belongs to
   let pos = drives.position(f => f.key == "kernel_ew")
   drives = drives.slice(0, pos + 1) + (by-key.precision,) + drives.slice(pos + 1)
   table(columns: (1fr, 27mm, w), column-gutter: 2mm, align: (left + horizon, right + horizon, left + horizon),
-    table.header(hd(a: left)[what changed], hd[faster by], align(left + bottom, pad(bottom: 1pt, axis-ticks(ratio-ticks, 1.0, 1e7, w))), table.hline(stroke: rule-line)),
+    table.header(hd(a: left)[what changed], hd[faster by], align(left + bottom, pad(bottom: 1pt, axis-ticks(ratio-ticks, 1.0, r-hi, w))), table.hline(stroke: rule-line)),
     ..heading-row([behind page 1 #h(3pt) #text(tiny, weight: "regular", fill: ink2)[dark: low end, light: high end of the range]], 3),
     ..for f in drives { factor-row(f) },
     ..heading-row([beyond page 1], 3),
