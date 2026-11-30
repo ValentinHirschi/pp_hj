@@ -638,8 +638,10 @@ fn threads() -> Option<usize> {
 }
 
 /// A two-loop transport from the record at (999, 6) to its neighbour (1002, 6), against the
-/// stored neighbour, within the error estimates of both; at least `min_digits` digits.
-fn two_loop_neighbour(kind: QcdTransport, transport: Arc<dyn MasterTransport>, min_digits: f64) {
+/// stored neighbour, within the error estimates of both; at least `min_digits(mass)` digits
+/// (the two-loop bottom bank's values are good to about 21 digits, rounded 24 bits below
+/// its claim).
+fn two_loop_neighbour(kind: QcdTransport, transport: Arc<dyn MasterTransport>, min_digits: fn(Mass) -> f64) {
     for mass in Mass::ALL {
         let file = reduced_bank(System::TwoLoop, mass, &[(999, 6)], &format!("two_loop_{}_{}", kind.name(), mass.name()));
         let engine = MasterEngine::new(
@@ -683,20 +685,25 @@ fn two_loop_neighbour(kind: QcdTransport, transport: Arc<dyn MasterTransport>, m
             transported.seconds.total(),
             transported.origin
         );
-        assert!(digits > min_digits, "{digits}");
+        assert!(digits > min_digits(mass), "{} {digits}", mass.name());
         std::fs::remove_dir_all(file.parent().unwrap()).ok();
     }
 }
 
 #[test]
 fn two_loop_kernel_transports_reproduce_a_stored_neighbour_within_their_estimates() {
-    symbolic(|| two_loop_neighbour(QcdTransport::Kernel, Arc::new(KernelTransport::default()), 16.0));
+    symbolic(|| two_loop_neighbour(QcdTransport::Kernel, Arc::new(KernelTransport::default()), |_| 16.0));
 }
 
 #[test]
 #[ignore = "two-loop transports at both masses: about 10-15 minutes on RustFlow's general route"]
 fn two_loop_general_route_transports_reproduce_a_stored_neighbour_within_their_estimates() {
-    symbolic(|| two_loop_neighbour(QcdTransport::GeneralRoute, Arc::new(GeneralRouteTransport::new()), 25.0));
+    symbolic(|| {
+        two_loop_neighbour(QcdTransport::GeneralRoute, Arc::new(GeneralRouteTransport::new()), |mass| match mass {
+            Mass::Top => 25.0,
+            Mass::Bottom => 20.0,
+        })
+    });
 }
 
 #[test]
