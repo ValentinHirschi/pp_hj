@@ -211,5 +211,28 @@ class PersistentFailureReason(unittest.TestCase):
         self.assertTrue(self.persistent_record("incomplete", "top")["failure_reason"])
 
 
+class WolframDrivers(unittest.TestCase):
+    """The repository is Mathematica-free: the Wolfram drivers live outside it (PP_HJ_OLD_CODE_DRIVERS)."""
+
+    def test_no_wolfram_language_file_in_the_repository_tree(self):
+        repository = HERE.parents[1]
+        found = [p for pattern in ("*.wl", "*.wls", "*.m", "*.nb", "*.mx") for p in repository.rglob(pattern)
+                 if "target" not in p.parts and ".git" not in p.parts]
+        self.assertEqual(found, [])
+
+    def test_a_missing_driver_names_the_variable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = run_benchmark.DRIVERS
+            run_benchmark.DRIVERS = pathlib.Path(tmp)
+            try:
+                with self.assertRaises(SystemExit) as raised:
+                    run_benchmark.driver("run_syscall.wl")
+                self.assertIn("PP_HJ_OLD_CODE_DRIVERS", str(raised.exception))
+                (pathlib.Path(tmp) / "run_syscall.wl").write_text("(* a driver *)")
+                self.assertEqual(run_benchmark.driver("run_syscall.wl"), pathlib.Path(tmp) / "run_syscall.wl")
+            finally:
+                run_benchmark.DRIVERS = saved
+
+
 if __name__ == "__main__":
     unittest.main()

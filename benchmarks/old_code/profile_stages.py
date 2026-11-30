@@ -17,6 +17,8 @@ Subcommands:
           (old_profile.json, and a Markdown rendering).
 
 Only the Python standard library is used. Source SCRATCHPAD/ops/env.sh first (WOLFRAM_KERNEL, WOLFRAMINIT).
+The stage timers profile_stages.wl are kept with the other Wolfram drivers outside this Mathematica-free
+repository: PP_HJ_OLD_CODE_DRIVERS names their directory (see README.md).
 """
 
 import argparse
@@ -39,6 +41,19 @@ BASE_TREE = WS / "SCRATCHPAD/work/baseline/runtree"
 BASE_LOCKS = WS / "SCRATCHPAD/work/baseline/runs/cpu_locks"
 OUT_DEFAULT = WS / "SCRATCHPAD/work/speedup/old"
 PAUSE = WS / "SCRATCHPAD/ops/PAUSE"
+# The Wolfram-language drivers that run the old code (run_syscall.wl, run_persistent.wl, persist_common.wl,
+# profile_stages.wl) are kept outside this Mathematica-free repository. Set PP_HJ_OLD_CODE_DRIVERS to their
+# directory; the default is SCRATCHPAD/oracle_tools/old_code in the workspace.
+DRIVERS = pathlib.Path(os.environ.get("PP_HJ_OLD_CODE_DRIVERS", WS / "SCRATCHPAD/oracle_tools/old_code"))
+
+
+def driver(name):
+    """The path of the Wolfram driver `name` (kept outside the repository, see DRIVERS)."""
+    path = DRIVERS / name
+    if not path.is_file():
+        raise SystemExit(f"the Wolfram driver {name} is not in {DRIVERS}: the drivers that run the old code are kept "
+                         "outside this repository; set PP_HJ_OLD_CODE_DRIVERS to their directory")
+    return path
 PROFILE_WL = "@PROFILE_WL@"
 
 # ----------------------------------------------------------------------------------------------- insertions
@@ -361,7 +376,7 @@ def cmd_setup(args):
     tree.mkdir(parents=True, exist_ok=True)
     manifest = json.loads((base / "manifest.json").read_text())
     profile_wl = tree / "profile_stages.wl"
-    shutil.copyfile(HERE / "profile_stages.wl", profile_wl)
+    shutil.copyfile(driver("profile_stages.wl"), profile_wl)
     record = {"baseline_runtree": str(base), "hash_version": manifest["hash_version"], "created": time.strftime(
         "%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "profile_stages_wl_sha256": sha256(profile_wl), "files": {}}
 

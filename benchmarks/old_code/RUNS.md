@@ -4,7 +4,9 @@ All runs were made on 2026-11-27/28 (UTC) on host itphlies (2 x AMD EPYC 9754, 3
 1-minute load average between 160 and 300 at the starts of the runs; each run's value is stored in the
 reference files) with Mathematica 15.0.1, after
 `source SCRATCHPAD/ops/env.sh`, from the directory `benchmarks`, with the run tree built by
-`python3 old_code/setup_runtree.py`. `R` stands for `python3 old_code/run_benchmark.py`; every run used the
+`python3 old_code/setup_runtree.py`, and the Wolfram drivers (`run_syscall.wl`, `run_persistent.wl`,
+`persist_common.wl`; kept outside this Mathematica-free repository, in the directory `$PP_HJ_OLD_CODE_DRIVERS`,
+see `README.md`) as they were in this directory at the time. `R` stands for `python3 old_code/run_benchmark.py`; every run used the
 default time limit of 700 s per evaluation and at most 8 kernels, each pinned to its own CPU. The raw
 output (`results.jsonl` per run, kernel logs) is under
 `$PP_HJ_WORKSPACE/SCRATCHPAD/work/baseline/runs/<name>` and is not part of the repository.

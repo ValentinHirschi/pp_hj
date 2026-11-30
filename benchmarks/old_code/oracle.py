@@ -18,7 +18,8 @@ not take these locks: do not ask for a point of a benchmark set while that set i
 A W or Z call takes 20 s to several minutes depending on the kinematics (median about 30 s, up to 10 min
 near the collinear limit at multi-TeV energies); a top call starts from the shipped grid every time and
 takes 8 s to 2.5 min (median about 1 min; see SUMMARY.md).
-Only the Python standard library is used.
+The Wolfram driver run_syscall.wl is kept outside this Mathematica-free repository: PP_HJ_OLD_CODE_DRIVERS
+names its directory (see README.md). Only the Python standard library is used.
 """
 
 import argparse
@@ -79,7 +80,7 @@ def main():
         env = run_benchmark.kernel_env({
             "PPHJ_OLD_SCRIPT": str(script), "PPHJ_OLD_ARGS": json.dumps(call_args), "PPHJ_OLD_META": str(meta_file),
             "PPHJ_OLD_HASH_VERSION": manifest["hash_version"]})
-        command = ["taskset", "-c", str(cpu), args.kernel, "-noinit", "-noprompt", "-script", str(HERE / "run_syscall.wl")]
+        command = ["taskset", "-c", str(cpu), args.kernel, "-noinit", "-noprompt", "-script", str(run_benchmark.driver("run_syscall.wl"))]
         measured = run_benchmark.run_process(command, env, log_file, args.timeout)
         stdout = run_benchmark.read_text(log_file)
         source = stdout if args.channel == "top" else run_benchmark.read_text(out_file)

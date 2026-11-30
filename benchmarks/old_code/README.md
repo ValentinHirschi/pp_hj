@@ -8,7 +8,12 @@ that it can serve as
 - the **oracle** for validating pp_hj (reference numbers with all printed digits), and
 - the **baseline** of the timing and memory comparison in `docs/benchmark.pdf`.
 
-Nothing of this is part of the pp_hj crate. Mathematica is used here only to run the old code.
+Nothing of this is part of the pp_hj crate. Mathematica is used here only to run the old code, and the
+repository itself is Mathematica-free: the Wolfram-language drivers that run the old code (`run_syscall.wl`,
+`run_persistent.wl`, `persist_common.wl`, and the stage timers `profile_stages.wl` of `PROFILE.md`) are kept
+outside it, next to the old code, in a directory that the environment variable `PP_HJ_OLD_CODE_DRIVERS`
+names (default `$PP_HJ_WORKSPACE/SCRATCHPAD/oracle_tools/old_code`, see below). The Python tools in this
+directory read them from there.
 
 Results and measurements are in `benchmarks/reference`; the tables made from them are in `SUMMARY.md`
 and the schemas of the point sets and of the reference documents in `REFERENCE.md` (both in this directory).
@@ -19,8 +24,8 @@ and the schemas of the point sets and of the reference documents in `REFERENCE.m
 | --- | --- |
 | `setup_runtree.py` | builds the private "run tree": verified copies of the original scripts, the derived persistent scripts, and a view of the boundary grid keyed for the installed Mathematica |
 | `old_code_edits.py` | the complete list of edits that derive the persistent scripts from the originals, each with its reason |
-| `run_syscall.wl` | loader for system-call mode: runs one ORIGINAL script unchanged for one point |
-| `run_persistent.wl`, `persist_common.wl` | loader and measurement probes for persistent mode |
+| `run_syscall.wl` (outside the repository, `$PP_HJ_OLD_CODE_DRIVERS`) | loader for system-call mode: runs one ORIGINAL script unchanged for one point |
+| `run_persistent.wl`, `persist_common.wl` (outside the repository, `$PP_HJ_OLD_CODE_DRIVERS`) | loader and measurement probes for persistent mode |
 | `run_benchmark.py` | runs a point set in either mode on pinned kernels and records results and measurements |
 | `collect_reference.py`, `summarize.py` | merge runs into `benchmarks/reference/<set>.json`; write `SUMMARY.md` and `benchmarks/reference/summary.json` |
 | `collect_extra.py` | paired comparisons between runs (preloading, cache clearing, growing one-loop grid, system-call overhead): `benchmarks/reference/extra_measurements.json` |
@@ -37,6 +42,9 @@ All Python is standard library only (Python 3.9 or later).
 `$PP_HJ_WORKSPACE` below is the directory that holds this repository checkout next to the `SCRATCHPAD` work area
 (unpacked old plugin, boundary grids, run trees, and an `ops/env.sh` that sets `WOLFRAM_KERNEL` and `WOLFRAMINIT`).
 The scripts read the same environment variable and default to the parent directory of the checkout.
+`$PP_HJ_OLD_CODE_DRIVERS` is the directory of the Wolfram drivers (default
+`$PP_HJ_WORKSPACE/SCRATCHPAD/oracle_tools/old_code`); a tool that needs a driver it cannot find there stops
+and names the variable.
 
 ## Quick start
 
@@ -55,7 +63,7 @@ One point by hand, exactly the recipe of the email (system-call mode, W boson at
 R=$PP_HJ_WORKSPACE/SCRATCHPAD/work/baseline/runtree
 PPHJ_OLD_SCRIPT=$R/ew/expew.wls \
 PPHJ_OLD_ARGS='["1.00000000000000000e+06","-2.95745822106593405e+05","1.25090000000000003e+02","8.03849940447737197e+01","/absolute/path/out.tmp"]' \
-OMP_THREAD_LIMIT=1 KMP_BLOCKTIME=0 taskset -c <cpu> "$WOLFRAM_KERNEL" -noinit -noprompt -script old_code/run_syscall.wl
+OMP_THREAD_LIMIT=1 KMP_BLOCKTIME=0 taskset -c <cpu> "$WOLFRAM_KERNEL" -noinit -noprompt -script "$PP_HJ_OLD_CODE_DRIVERS/run_syscall.wl"
 ```
 
 `out.tmp` then holds `START_OUTPUT_STREAM`, four real parts, four imaginary parts, `END_OUTPUT_STREAM`.

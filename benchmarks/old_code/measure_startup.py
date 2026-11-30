@@ -17,7 +17,8 @@ call of a script can take effect. The configurations (all by default; choose wit
                           (the fresh_userbase_* configurations are not in the default list)
 
 For each, an empty script is run --repeat times and, with --call, the check_sa W point is evaluated once
-through run_syscall.wl (in a fresh configuration with a new, empty user base directory of its own).
+through run_syscall.wl (in a fresh configuration with a new, empty user base directory of its own; the
+Wolfram drivers are kept outside this repository, PP_HJ_OLD_CODE_DRIVERS names their directory).
 --call-only skips the empty script and only evaluates the point. Wall time, user and system CPU time, peak
 resident memory and the number of threads are written to a JSON document (--merge adds the measured
 configurations to an existing document; with --call-only it adds the call to the configuration's existing
@@ -182,7 +183,7 @@ def main():
                     } | userbase_env("call")
                     time.sleep(1)
                     started_call = run_benchmark.utc_now()
-                    record = measure(prefix + base + [str(HERE / "run_syscall.wl")], environment(quiet, extra),
+                    record = measure(prefix + base + [str(run_benchmark.driver("run_syscall.wl"))], environment(quiet, extra),
                                      scratch / f"{name}_call.log")
                     status, values = run_benchmark.classify(run_benchmark.parse_stream(run_benchmark.read_text(out_file)))
                     record.update(status=status, values=values, reproduces_email=(values == EMAIL_W),

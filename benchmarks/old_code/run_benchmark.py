@@ -17,6 +17,8 @@ average are recorded. The output is a JSON-lines file: a header record ("type": 
 evaluation ("type": "eval") and, in persistent mode, one per kernel ("type": "kernel").
 
 Only the Python standard library is used. Source SCRATCHPAD/ops/env.sh first (WOLFRAM_KERNEL, WOLFRAMINIT).
+The Wolfram drivers run_syscall.wl, run_persistent.wl and persist_common.wl are kept outside this
+Mathematica-free repository: PP_HJ_OLD_CODE_DRIVERS names their directory (see DRIVERS below and README.md).
 """
 
 import argparse
@@ -38,6 +40,19 @@ HERE = pathlib.Path(__file__).resolve().parent
 WS = pathlib.Path(os.environ.get("PP_HJ_WORKSPACE", pathlib.Path(__file__).resolve().parents[3]))
 RUNTREE_DEFAULT = WS / "SCRATCHPAD/work/baseline/runtree"
 WORK_DEFAULT = WS / "SCRATCHPAD/work/baseline/runs"
+# The Wolfram-language drivers that run the old code (run_syscall.wl, run_persistent.wl, persist_common.wl,
+# profile_stages.wl) are kept outside this Mathematica-free repository. Set PP_HJ_OLD_CODE_DRIVERS to their
+# directory; the default is SCRATCHPAD/oracle_tools/old_code in the workspace.
+DRIVERS = pathlib.Path(os.environ.get("PP_HJ_OLD_CODE_DRIVERS", WS / "SCRATCHPAD/oracle_tools/old_code"))
+
+
+def driver(name):
+    """The path of the Wolfram driver `name` (kept outside the repository, see DRIVERS)."""
+    path = DRIVERS / name
+    if not path.is_file():
+        raise SystemExit(f"the Wolfram driver {name} is not in {DRIVERS}: the drivers that run the old code are kept "
+                         "outside this repository; set PP_HJ_OLD_CODE_DRIVERS to their directory")
+    return path
 
 # Masses passed to the old code, printed as the old C++ bridge did (%.17e). MW is the value that follows
 # from the old param_card (aEWM1 = 132.2319, Gf, MZ); the old code snaps mH^2/mV^2 to a fixed rational.
@@ -400,7 +415,7 @@ class Runner:
             script_args = job.args + [out_file]
         env = kernel_env(dict(self.base_env(), PPHJ_OLD_SCRIPT=str(script), PPHJ_OLD_ARGS=json.dumps(script_args),
                               PPHJ_OLD_META=meta_file))
-        command = ["taskset", "-c", str(cpu), self.kernel, "-noinit", "-noprompt", "-script", str(HERE / "run_syscall.wl")]
+        command = ["taskset", "-c", str(cpu), self.kernel, "-noinit", "-noprompt", "-script", str(driver("run_syscall.wl"))]
         load_start, started = list(os.getloadavg()), utc_now()
         measured = run_process(command, env, log_file, self.args.timeout)
         stdout = read_text(log_file)
@@ -486,7 +501,7 @@ class Runner:
             bosons = "".join(channel for channel in ("W", "Z") if channel in self.channels)
             extra.update(PPHJ_OLD_SCRIPT=str(self.runtree / "ew" / "expew_persistent.wls"),
                          PPHJ_OLD_PRELOAD="none" if self.args.preload == "none" else bosons)
-        command = ["taskset", "-c", str(cpu), self.kernel, "-noinit", "-noprompt", "-script", str(HERE / "run_persistent.wl")]
+        command = ["taskset", "-c", str(cpu), self.kernel, "-noinit", "-noprompt", "-script", str(driver("run_persistent.wl"))]
         load_start, started_utc = list(os.getloadavg()), utc_now()
         sink = open(log_file, "wb")
         started = time.monotonic()

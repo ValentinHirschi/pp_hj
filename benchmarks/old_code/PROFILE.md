@@ -5,7 +5,8 @@ This profile answers, for the old code only, the question behind the speed-up fi
 factors (`expew.wls`, one evaluation per boson W or Z) and the one-loop top amplitude (`exphj1l.wls`).
 The pp_hj side (its own stage timers and ablations) is measured separately on the final code.
 
-Files: `profile_stages.wl` (the stage timers), `profile_stages.py` (instrumented run tree, sample, runs,
+Files: `profile_stages.wl` (the stage timers; a Wolfram driver, kept outside this Mathematica-free repository
+in `$PP_HJ_OLD_CODE_DRIVERS`, see `README.md`), `profile_stages.py` (instrumented run tree, sample, runs,
 reduction), the reduced result `benchmarks/reference/old_profile.json`. Raw outputs (stage records of every
 request, `old_profile_full.json`, rendered tables `old_profile_tables.md`) are under
 `$PP_HJ_WORKSPACE/SCRATCHPAD/work/speedup/old`.
