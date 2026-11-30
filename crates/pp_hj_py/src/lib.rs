@@ -4,7 +4,7 @@
 //!
 //! # Progress and interruption
 //!
-//! Every evaluation runs under a [`pp_hj::progress::Monitor`] ([`monitored`]). With a
+//! Every evaluation runs under a [`pp_hj::progress::Monitor`] (`monitored`). With a
 //! Symbolica licence the work runs on a worker thread while the calling thread polls ten
 //! times a second: it runs Python's signal handlers ([`Python::check_signals`]: Ctrl-C,
 //! marimo's and Jupyter's interrupt buttons raise `KeyboardInterrupt` there) and feeds the
