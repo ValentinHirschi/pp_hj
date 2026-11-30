@@ -531,3 +531,83 @@ fn failures_at_points_keep_their_kind_body() {
         .unwrap();
     assert!(detailed.failures[1].is_some() && detailed.failures[0].is_none() && !detailed.met[1]);
 }
+
+/// A two-loop source with given values and error estimates at every point.
+#[derive(Debug)]
+struct GivenProvider {
+    value: f64,
+    error: f64,
+}
+
+impl QcdFormFactorProvider for GivenProvider {
+    fn two_loop(
+        &self,
+        _contribution: Contribution,
+        _subprocess: Subprocess,
+        points: &KinematicsBatch<f64>,
+        _inputs: &TwoLoopInputs,
+    ) -> pp_hj::Result<Vec<pp_hj::Result<LaurentFormFactors>>> {
+        let value = symbolica::domains::float::Complex::new(self.value, 0.0);
+        Ok((0..points.len())
+            .map(|_| {
+                Ok(LaurentFormFactors {
+                    leading_order: -2,
+                    coefficients: vec![[[value; 4]; 3]; 3],
+                    errors: vec![[[self.error; 4]; 3]; 3],
+                })
+            })
+            .collect())
+    }
+}
+
+fn given(value: f64, error: f64, terms: &[&str]) -> pp_hj::calculator::Evaluation {
+    let c = Calculator::builder()
+        .qcd_two_loop(Arc::new(GivenProvider { value, error }))
+        .default_banks(false)
+        .build()
+        .unwrap();
+    let p = c.invariants(vec![1.0e6], vec![-3.0e5]).unwrap();
+    let terms: Vec<NamedTerm> = terms.iter().map(|t| NamedTerm::parse(t).unwrap()).collect();
+    c.evaluate_subprocess_detailed(
+        Subprocess::QgHq,
+        &terms,
+        &p,
+        AlphaS::Reference,
+        RenormalisationScale::Reference,
+        HelicitySelection::Summed,
+    )
+    .unwrap()
+}
+
+/// The verifier's reproducer: finite two-loop values with infinite error estimates (no
+/// estimate) are kept and miss the target; they are not an overflow, and the other terms
+/// of the point keep their values.
+#[test]
+fn an_infinite_error_estimate_keeps_the_values() {
+    symbolic(|| {
+        for first in ["2Re(ytqcd top*)", "|top|^2"] {
+            let r = given(1.0, f64::INFINITY, &[first, "top2"]);
+            assert!(r.failures[0].is_none(), "{first}: {:?}", r.failures);
+            assert!(r.values[0][0].is_finite() && r.values[1][0].is_finite(), "{first}: {:?}", r.values);
+            assert!((r.values[1][0] / 2.8703e-4 - 1.0).abs() < 1e-4, "{first}: top2 = {}", r.values[1][0]);
+            assert!(r.term_met[1][0], "top2 meets the target");
+            if first.starts_with("2Re") {
+                assert!(!r.errors[0][0].is_finite() && !r.term_met[0][0] && !r.met[0], "{first}: {:?}", r.errors);
+            }
+        }
+    });
+}
+
+/// One term whose product leaves binary64 fails the point with that reason; the other
+/// terms of the point keep their values.
+#[test]
+fn an_overflowing_term_does_not_take_the_others_with_it() {
+    symbolic(|| {
+        let r = given(1.0e300, 0.0, &["|ytqcd|^2", "top2"]);
+        let failure = r.failures[0].as_deref().expect("the point fails");
+        assert!(failure.contains("overflows binary64"), "{failure}");
+        assert!(r.values[0][0].is_nan() && !r.term_met[0][0]);
+        assert!((r.values[1][0] / 2.8703e-4 - 1.0).abs() < 1e-4 && r.term_met[1][0], "{:?}", r.values);
+        assert!(!r.met[0]);
+    });
+}

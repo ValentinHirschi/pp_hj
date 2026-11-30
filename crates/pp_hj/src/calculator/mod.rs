@@ -1113,7 +1113,6 @@ impl Calculator {
             .with_tolerance(0.25 * self.precision_target())
     }
 
-    /// Record a warning once (and print it to standard error the first time).
     /// [`QcdOptions::bottom_counted_twice`], unless the bottom quark is massless (`MB = 0`:
     /// no bottom loop, nothing counted twice).
     fn flavour_warning(&self, contributions: impl IntoIterator<Item = Contribution>) -> Option<String> {
@@ -1131,6 +1130,7 @@ impl Calculator {
         }
     }
 
+    /// Record a warning once (and print it to standard error the first time).
     fn warn_once(&self, warning: Option<String>) {
         if let Some(warning) = warning {
             let mut warnings = self.warnings.lock().expect("warnings");
@@ -1250,12 +1250,14 @@ impl Calculator {
                 let error: f64 = parts.iter().map(|&p| result.errors[p][i]).sum();
                 let scale: f64 = parts.iter().map(|&p| result.scales[p][i]).sum();
                 let rel = if error == 0.0 { 0.0 } else { error / scale };
-                let ok = result.failures[i].is_none() && rel <= target;
+                // a term that failed at the point is NaN and misses the target; the
+                // point's flag also covers its failure
+                let ok = value.is_finite() && rel <= target;
                 values.push(value);
                 errors.push(error);
                 relative.push(rel);
                 met.push(ok);
-                evaluation.met[i] &= ok;
+                evaluation.met[i] &= ok && result.failures[i].is_none();
             }
             evaluation.values.push(values);
             evaluation.errors.push(errors);

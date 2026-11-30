@@ -240,12 +240,13 @@ impl TransportBudget {
     /// How to raise the budget, for messages.
     pub fn how_to_raise(&self) -> String {
         format!(
-            "raise the transport budget (now {} Taylor charts per two-loop transport, {ONE_LOOP_CHART_FACTOR} \
+            "raise the transport budget (now {} Taylor chart{} per two-loop transport, {ONE_LOOP_CHART_FACTOR} \
              times as many at one loop, and {} s; defaults {DEFAULT_TRANSPORT_CHARTS} and \
              {DEFAULT_TRANSPORT_SECONDS:.0} s) with `--qcd-transport-charts N` and \
              `--qcd-transport-seconds S` (Python `qcd_transport_charts=`, `qcd_transport_seconds=`; \
              Rust `CalculatorBuilder::qcd_transport_budget`)",
             self.charts_text(),
+            if self.charts == 1 { "" } else { "s" },
             self.seconds_text()
         )
     }

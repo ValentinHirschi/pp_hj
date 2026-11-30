@@ -77,9 +77,11 @@ type C = Complex<f64>;
 /// The values and error bounds of terms over a batch.
 #[derive(Clone, Debug, PartialEq)]
 pub struct QcdEvaluation {
-    /// `values[term][point]` (NaN where the point failed).
+    /// `values[term][point]` (NaN where the term failed at the point; the other terms of
+    /// the point keep their values).
     pub values: Vec<Vec<f64>>,
-    /// Bounds on the absolute errors (infinite where the point failed).
+    /// Bounds on the absolute errors (infinite where the term failed, or where no
+    /// estimate could be formed).
     pub errors: Vec<Vec<f64>>,
     /// The scale of each value for relative errors: `|value|` for a square, the larger of
     /// `|value|` and `1e-2 * 2 ||A_L|| ||A_R||` for an interference.
@@ -829,9 +831,11 @@ impl QcdEvaluator {
             };
             let norm = |a: &[C; 4]| bilinear(a, a).max(0.0).sqrt();
             let delta_norm = |e: &[f64; 4]| colour.sqrt() * (0..4).map(|j| e[j] * norms[j]).sum::<f64>();
-            let result: Result<Vec<(f64, f64, f64)>> = terms
-                .iter()
-                .map(|term| {
+            // Each term on its own: a term that fails leaves its value NaN and makes the
+            // point fail (with the first failure's reason), the other terms keep theirs.
+            let mut first_failure: Option<Error> = None;
+            for (slot, term) in terms.iter().enumerate() {
+                let result = (|| -> Result<(f64, f64, f64)> {
                     let mut value = 0.0;
                     let mut error = 0.0;
                     let mut bound = 0.0;
@@ -855,8 +859,9 @@ impl QcdEvaluator {
                     };
                     // finite amplitudes whose products leave the range of binary64 (points
                     // extremely close to a collinear or soft limit): a failure with its
-                    // reason, not a value without one
-                    if !(value.is_finite() && error.is_finite() && bound.is_finite()) {
+                    // reason, not a value without one. A non-finite error estimate is no
+                    // estimate (the value is kept and misses the target), not an overflow.
+                    if !(value.is_finite() && bound.is_finite()) {
                         return Err(Error::Accuracy(format!(
                             "the product of the amplitudes {:?} and {:?} overflows binary64 at (s, t, u) = \
                              ({:e}, {:e}, {:e}) GeV^2 (the amplitudes are finite, their product exceeds 1.8e308: \
@@ -869,20 +874,21 @@ impl QcdEvaluator {
                         )));
                     }
                     Ok((value, error + rounding, scale))
-                })
-                .collect();
-            match result {
-                Ok(list) => {
-                    for (t, (value, error, scale)) in list.into_iter().enumerate() {
-                        evaluation.values[t][i] = value;
-                        evaluation.errors[t][i] = error;
-                        evaluation.scales[t][i] = scale;
+                })();
+                match result {
+                    Ok((value, error, scale)) => {
+                        evaluation.values[slot][i] = value;
+                        evaluation.errors[slot][i] = if error.is_nan() { f64::INFINITY } else { error };
+                        evaluation.scales[slot][i] = scale;
+                    }
+                    Err(error) => {
+                        first_failure.get_or_insert(error);
                     }
                 }
-                Err(error) => {
-                    evaluation.failures[i] = Some(format!("point {i}: {error}"));
-                    evaluation.failure_kinds[i] = Some(error.kind());
-                }
+            }
+            if let Some(error) = first_failure {
+                evaluation.failures[i] = Some(format!("point {i}: {error}"));
+                evaluation.failure_kinds[i] = Some(error.kind());
             }
         }
         Ok(evaluation)
