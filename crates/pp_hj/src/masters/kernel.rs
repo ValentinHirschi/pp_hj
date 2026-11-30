@@ -45,9 +45,9 @@
 //! charts of all segments and attempts and cancels the run before the first one beyond
 //! [`super::engine::TransportBudget::charts_for`] the system, with [`Error::Budget`]. The
 //! wall-clock cap cancels the run as well (the kernel checks the cancellation before every
-//! chart). A two-loop transport builds 1 chart next to a node, 1-9 between the nodes and
-//! up to 16 in the 129 GeV corners and outside the grid; a two-loop chart costs about
-//! 0.3 s in double-double arithmetic.
+//! chart). A two-loop transport builds 1 chart next to a node, 1-9 between the nodes, up
+//! to 12 in the 129 GeV corners and up to 21 outside the grid (2 TeV, `z = 0.997`, in our
+//! measurements); a two-loop chart costs about 0.3-0.7 s in double-double arithmetic.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};

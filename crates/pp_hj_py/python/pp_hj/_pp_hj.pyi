@@ -273,7 +273,7 @@ class Calculator:
         of the masters (None: the transport's default; for the kernel 64 Taylor charts per
         two-loop transport, ten times as many at one loop, deterministic, and a wall-clock
         cap of 600 s, for the general route 20 charts and 3600 s; a two-loop kernel
-        transport builds 1-16 charts): a transport that uses it up raises ``BudgetError``
+        transport builds 1-21 charts): a transport that uses it up raises ``BudgetError``
         for its point (``detailed=True`` reports it per point). ``threads`` also bounds the
         transports (1: one after the other). The errors of transported masters are those of
         their source record carried along the path, coefficient by coefficient, plus the

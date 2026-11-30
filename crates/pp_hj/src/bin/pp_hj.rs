@@ -210,7 +210,7 @@ struct Global {
     qcd_transport: Option<String>,
     /// QCD: the most Taylor charts one two-loop master transport may build (deterministic;
     /// one-loop transports may build ten times as many; a two-loop kernel transport builds
-    /// 1-16, about 0.3 s each, a general-route one 1-13 in the bulk of the grid, about a
+    /// 1-21, about 0.3-0.7 s each, a general-route one 1-13 in the bulk of the grid, about a
     /// minute of one core each) [default: 64 with the kernel, 20 on the general route]; a
     /// transport that uses it up fails for its point with a budget error
     #[arg(long, global = true, value_name = "CHARTS")]

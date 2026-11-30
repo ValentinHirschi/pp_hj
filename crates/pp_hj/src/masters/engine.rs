@@ -87,14 +87,15 @@
 //! thread cancels the RustFlow run, which checks the cancellation before every chart).
 //! The defaults are those of the kernel ([`DEFAULT_TRANSPORT_CHARTS`] two-loop charts,
 //! [`ONE_LOOP_CHART_FACTOR`] times as many one-loop ones, [`DEFAULT_TRANSPORT_SECONDS`]):
-//! a two-loop kernel transport builds one chart next to a node, 1-9 between the nodes and
-//! at most 16 in the 129 GeV corners and outside the grid (with a repetition at more
-//! digits, up to about twice that), each in about 0.3 s in double-double arithmetic,
-//! about 1.5 s in multiprecision arithmetic. The general route needs far more: a two-loop
-//! chart costs about a minute of one core, the exact preparation of a segment four to
-//! six minutes, which cannot be interrupted (the cap can be overrun by one), and next to
-//! the grid's collinear edges (`z` near 0.005 or 0.995) and far outside its range it needs
-//! 60 charts and more; its defaults are [`GENERAL_ROUTE_TRANSPORT_CHARTS`] charts and
+//! a two-loop kernel transport builds one chart next to a node, 1-9 between the nodes, up
+//! to 12 in the 129 GeV corners and up to 21 outside the grid in our measurements (with a
+//! repetition at more digits, up to about twice that), each in about 0.3-0.7 s in
+//! double-double arithmetic, about 1.5 s in multiprecision arithmetic. The general route
+//! needs far more: a two-loop chart costs about a minute of one core, the exact preparation
+//! of a segment four to six minutes, which cannot be interrupted (the cap can be overrun by
+//! one), and next to the grid's collinear edges (`z` near 0.005 or 0.995) and far outside
+//! its range it needs 60 charts and more; its defaults are
+//! [`GENERAL_ROUTE_TRANSPORT_CHARTS`] charts and
 //! [`GENERAL_ROUTE_TRANSPORT_SECONDS`] s ([`QcdTransport::default_budget`]). A transport
 //! that uses up its budget fails with [`Error::Budget`]. The failure is per point and
 //! remembered (a repeated request fails at once), the other points of a batch are served;
