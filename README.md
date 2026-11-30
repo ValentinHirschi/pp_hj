@@ -453,7 +453,7 @@ pp_hj --threads 8 eval points.json --process "d g > h d" --term "2Re((ytqcd+ytmt
 pp_hj --qcd-output remainder --nf 4 eval nodes.json --term "2Re(qcd2l qcd1l*)"
 pp_hj qcd-form-factors --s 998001 --t -6.5328004e5 --contribution ytqcd --remainder
 pp_hj --qcd-region nodes eval nodes.json --term "2Re(qcd2l qcd1l*)"   # grid nodes only, no transport
-pp_hj --qcd-transport-charts 200 eval edge.json --term "2Re(ytqcd top*)"   # a larger transport budget
+pp_hj --qcd-transport-charts 200 --qcd-transport-seconds 21600 eval edge.json --term "2Re(ytqcd top*)"   # a larger budget: raise both limits
 pp_hj qcd-form-factors --process "g d > h d" --s 1e6 --t -2.9575e5 --contribution bottom --eps-order 2 --plugin
 pp_hj qcd-check        # the plugin's validation numbers next to pp_hj's (two-loop rows: minutes)
 ```
@@ -533,7 +533,8 @@ banks:
   `qcd_transport_charts=`, `qcd_transport_seconds=`; Rust
   `CalculatorBuilder::qcd_transport_budget`): a two-loop transport may build at most 20
   Taylor charts (one-loop transports 200), counted over all its segments, and run at most
-  3600 s. The chart count is deterministic (independent of the machine, its load and the
+  3600 s (to serve an edge point, raise both limits: a collinear-edge two-loop top transport
+  can need about 60 charts and more than an hour). The chart count is deterministic (independent of the machine, its load and the
   threads) and is the limit that binds; the wall-clock cap is a safety net (checked before
   every chart and between the stages of a segment). Every transport measured in the bulk
   of the grid stays below it (at most 13 charts), while a pathological one stops after 20
