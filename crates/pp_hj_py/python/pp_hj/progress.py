@@ -105,7 +105,7 @@ def _summary(state: dict) -> str:
     if state.get("transports_planned"):
         counts.append(f"{state.get('transports_done', 0)} transports ({state.get('charts', 0)} charts)")
     if state.get("points_total"):
-        counts.append(f"{state.get('points_done', 0)} points")
+        counts.append(f"{state.get('points_done', 0)} point evaluations")
     tail = (" · " + ", ".join(counts)) if counts else ""
     if status == "done":
         return f"✓ {state.get('title', 'pp_hj')} · {elapsed}{tail}"
