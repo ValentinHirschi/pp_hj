@@ -69,17 +69,21 @@
 //! # Budget
 //!
 //! Every transport runs within a [`TransportBudget`] ([`EngineOptions::budget`]): a
-//! deterministic number of Taylor charts over all its segments (RustFlow's predicate
-//! evaluations, [`FlowOptions::max_steps`] of each segment set to what the earlier ones
-//! left), and a wall-clock cap as a safety net (a deadline thread cancels the RustFlow
-//! run; RustFlow checks the cancellation between charts and in the exact preparation, the
-//! transport between the stages of a segment). The defaults
-//! ([`DEFAULT_TRANSPORT_STEPS`], [`DEFAULT_TRANSPORT_SECONDS`]) are far above what the
-//! transports in the bulk of the grid need (two-loop: 25-110 charts and 6-19 minutes; one
-//! loop: below 60 charts and about a second), while a two-loop top transport next to the
-//! grid's collinear edges (`z` near 0.005 or 0.995) or far outside its range, which on the
-//! general route needs thousands of charts and hours, fails after about three times the
-//! cost of a typical bulk transport with [`Error::Budget`]. The failure is per point and
+//! deterministic number of Taylor charts built over all its segments (RustFlow announces
+//! each chart before building it; the transport cancels the run when the count would
+//! exceed the budget), and a wall-clock cap as a safety net (a deadline thread cancels the
+//! RustFlow run; RustFlow checks the cancellation before every chart and in the exact
+//! preparation, the transport between the stages of a segment). Building a two-loop chart
+//! costs about a minute of one core, a one-loop chart a fraction of a second, and the
+//! exact preparation of a segment about six minutes. The defaults
+//! ([`DEFAULT_TRANSPORT_CHARTS`] two-loop charts, [`ONE_LOOP_CHART_FACTOR`] times as many
+//! one-loop ones, [`DEFAULT_TRANSPORT_SECONDS`]) are above what every transport we measured
+//! in the bulk of the grid needs (two loops: 1 chart next to a node, 2-13 between the
+//! nodes, 6-18 minutes in all; one loop: 1 chart in the bulk and at most 23 outside the
+//! grid), while a two-loop top transport next to the grid's collinear edges (`z` near
+//! 0.005 or 0.995) or far outside its range, which on the general route needs about a
+//! hundred charts and hours, fails after the budget's 20 charts, about three times the
+//! cost of a typical bulk transport, with [`Error::Budget`]. The failure is per point and
 //! remembered (a repeated request fails at once), the other points of a batch are served;
 //! its message names the point, the system, the plan and how to raise the budget. Every
 //! other failure of a transport is an [`Error::Transport`] with the same description. The
@@ -146,30 +150,34 @@ pub const SEGMENT_SAFETY: f64 = 4.0;
 /// The default number of vectors kept by an engine (two-loop vectors take about 0.3 MB).
 pub const DEFAULT_CACHE_CAPACITY: usize = 64;
 
-/// The default chart budget of one transport ([`TransportBudget::steps`]).
-pub const DEFAULT_TRANSPORT_STEPS: usize = 400;
+/// The default chart budget of a two-loop transport ([`TransportBudget::charts`]).
+pub const DEFAULT_TRANSPORT_CHARTS: usize = 20;
+
+/// One-loop transports may build this many times [`TransportBudget::charts`] (their charts
+/// cost about 1/200 of a two-loop chart).
+pub const ONE_LOOP_CHART_FACTOR: usize = 10;
 
 /// The default wall-clock cap of one transport in seconds ([`TransportBudget::seconds`]).
 pub const DEFAULT_TRANSPORT_SECONDS: f64 = 3600.0;
 
 /// The budget of one transport of the masters (module documentation, "Budget").
 ///
-/// The deterministic limit is the number of Taylor charts ([`TransportBudget::steps`]),
-/// counted over every segment of the transport, so that whether a point is served does not
-/// depend on the machine, its load or the number of threads; the wall-clock cap
-/// ([`TransportBudget::seconds`]) is a safety net for stages that do not count charts. A
-/// transport that uses either up fails with [`Error::Budget`] (per point; the other points
-/// of a batch are not affected), naming the point, the system, the plan and how to raise
-/// the budget.
+/// The deterministic limit is the number of Taylor charts the transport builds
+/// ([`TransportBudget::charts`], counted over all its segments), so that whether a point
+/// is served does not depend on the machine, its load or the number of threads; the
+/// wall-clock cap ([`TransportBudget::seconds`]) is a safety net. A transport that uses
+/// either up fails with [`Error::Budget`] (per point; the other points of a batch are
+/// not affected), naming the point, the system, the plan and how to raise the budget.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct TransportBudget {
-    /// The most Taylor charts a transport may evaluate over all its segments (RustFlow's
-    /// predicate evaluations: every proposed step checked, accepted or rejected;
-    /// [`DEFAULT_TRANSPORT_STEPS`]). At least 1.
-    pub steps: usize,
+    /// The most Taylor charts a two-loop transport may build over all its segments (the
+    /// accepted steps; building a chart is the expensive part of the series, about a
+    /// minute of one core; [`DEFAULT_TRANSPORT_CHARTS`]). One-loop transports may build
+    /// [`ONE_LOOP_CHART_FACTOR`] times as many. At least 1.
+    pub charts: usize,
     /// The wall-clock cap of a transport in seconds, counted from its first segment
     /// (building the route, once per process, is not included) and checked between the
-    /// stages of a segment and between its charts ([`DEFAULT_TRANSPORT_SECONDS`]; `inf`:
+    /// stages of a segment and before every chart ([`DEFAULT_TRANSPORT_SECONDS`]; `inf`:
     /// no cap). Positive.
     pub seconds: f64,
 }
@@ -177,7 +185,7 @@ pub struct TransportBudget {
 impl Default for TransportBudget {
     fn default() -> Self {
         TransportBudget {
-            steps: DEFAULT_TRANSPORT_STEPS,
+            charts: DEFAULT_TRANSPORT_CHARTS,
             seconds: DEFAULT_TRANSPORT_SECONDS,
         }
     }
@@ -187,17 +195,25 @@ impl TransportBudget {
     /// No limit (reference transports and measurements).
     pub fn unlimited() -> TransportBudget {
         TransportBudget {
-            steps: usize::MAX,
+            charts: usize::MAX,
             seconds: f64::INFINITY,
+        }
+    }
+
+    /// The charts a transport of `system` may build.
+    pub fn charts_for(&self, system: System) -> usize {
+        match system {
+            System::TwoLoop => self.charts,
+            System::OneLoop => self.charts.saturating_mul(ONE_LOOP_CHART_FACTOR),
         }
     }
 
     /// Check the budget.
     ///
     /// # Errors
-    /// [`Error::InvalidInput`] for zero steps or seconds that are not positive.
+    /// [`Error::InvalidInput`] for zero charts or seconds that are not positive.
     pub fn validate(&self) -> Result<()> {
-        if self.steps == 0 {
+        if self.charts == 0 {
             return Err(Error::InvalidInput("the QCD transport budget needs at least one Taylor chart".into()));
         }
         if !(self.seconds > 0.0) {
@@ -212,17 +228,18 @@ impl TransportBudget {
     /// How to raise the budget, for messages.
     pub fn how_to_raise(&self) -> String {
         format!(
-            "raise the transport budget (now {} Taylor charts and {} s; defaults {DEFAULT_TRANSPORT_STEPS} \
-             and {DEFAULT_TRANSPORT_SECONDS:.0} s) with `--qcd-transport-steps N` and \
-             `--qcd-transport-seconds S` (Python `qcd_transport_steps=`, `qcd_transport_seconds=`; \
+            "raise the transport budget (now {} Taylor charts per two-loop transport, {ONE_LOOP_CHART_FACTOR} \
+             times as many at one loop, and {} s; defaults {DEFAULT_TRANSPORT_CHARTS} and \
+             {DEFAULT_TRANSPORT_SECONDS:.0} s) with `--qcd-transport-charts N` and \
+             `--qcd-transport-seconds S` (Python `qcd_transport_charts=`, `qcd_transport_seconds=`; \
              Rust `CalculatorBuilder::qcd_transport_budget`)",
-            self.steps_text(),
+            self.charts_text(),
             self.seconds_text()
         )
     }
 
-    fn steps_text(&self) -> String {
-        if self.steps == usize::MAX { "unlimited".into() } else { self.steps.to_string() }
+    fn charts_text(&self) -> String {
+        if self.charts == usize::MAX { "unlimited".into() } else { self.charts.to_string() }
     }
 
     fn seconds_text(&self) -> String {
@@ -498,8 +515,8 @@ pub struct TransportJob<'a> {
     /// The points after the start: waypoints, then the destination.
     pub path: &'a [[Rational; 3]],
     /// The budget of the transport: an implementation stops with [`Error::Budget`] when it
-    /// would evaluate more charts (or its own deterministic unit) than `budget.steps` or
-    /// run beyond `budget.seconds`.
+    /// would build more charts (or its own deterministic unit of work) than
+    /// [`TransportBudget::charts_for`] the system, or run beyond `budget.seconds`.
     pub budget: TransportBudget,
 }
 
@@ -517,7 +534,8 @@ pub struct TransportOutcome {
     pub route_seconds: f64,
     /// Working precision in bits.
     pub bits: u32,
-    /// The Taylor charts evaluated (the deterministic measure of the work).
+    /// The Taylor charts built and the steps proposed (the deterministic measure of the
+    /// work).
     pub charts: ChartCounts,
     /// Notes (retries).
     pub notes: Vec<String>,
@@ -678,36 +696,53 @@ impl MasterTransport for GeneralRouteTransport {
         let (route, route_seconds) = self.route(job.system, fixed.then(|| job.start[0].clone()))?;
         let mut settings = self.settings(job.system, job.mass);
         let mut notes = Vec::new();
-        // accepted steps reported by RustFlow (a lower bound of the charts of a failed
-        // attempt, charged to the budget before a retry)
-        let steps = Arc::new(AtomicUsize::new(0));
-        let counter = steps.clone();
-        let context = RunContext {
-            progress: Some(Arc::new(move |event| {
-                if let Progress::Step { .. } = event {
-                    counter.fetch_add(1, Ordering::Relaxed);
-                }
-            })),
-            ..RunContext::default()
+        let limit = job.budget.charts_for(job.system);
+        // RustFlow announces every chart it is about to build (a progress event, then a
+        // cancellation check before the chart): the count over every segment and attempt,
+        // and a cancellation once it would exceed the limit
+        let built = Arc::new(AtomicUsize::new(0));
+        let over = Arc::new(AtomicBool::new(false));
+        let context = RunContext::default();
+        let context = {
+            let (built, over, flag) = (built.clone(), over.clone(), context.cancellation.flag());
+            RunContext {
+                progress: Some(Arc::new(move |event| {
+                    if let Progress::Step { .. } = event
+                        && built.fetch_add(1, Ordering::Relaxed) >= limit
+                    {
+                        over.store(true, Ordering::Relaxed);
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                })),
+                ..context
+            }
         };
         let clock = Instant::now();
         let deadline = Deadline::arm(&context, job.budget.seconds)?;
-        let mut spent = 0usize;
-        for attempt in 0..3 {
-            let left = job.budget.steps.saturating_sub(spent);
-            if left == 0 {
-                return Err(Error::Budget(format!(
-                    "the transport used its {} Taylor charts in {:.0} s (with a retry at more guard digits)",
-                    job.budget.steps,
-                    clock.elapsed().as_secs_f64()
-                )));
+        let exhausted = |error: Option<&Error>| -> Option<Error> {
+            let charts = built.load(Ordering::Relaxed).min(limit);
+            let elapsed = clock.elapsed().as_secs_f64();
+            if over.load(Ordering::Relaxed) || error.is_some_and(step_budget_exhausted) {
+                Some(Error::Budget(format!(
+                    "the transport built its {limit} Taylor charts in {elapsed:.0} s without reaching the end of \
+                     the path"
+                )))
+            } else if Deadline::fired(&deadline) {
+                Some(Error::Budget(format!(
+                    "the transport reached its wall-clock cap of {} s after {charts} Taylor charts",
+                    job.budget.seconds_text()
+                )))
+            } else {
+                None
             }
-            steps.store(0, Ordering::Relaxed);
+        };
+        for attempt in 0..3 {
             let flow = FlowOptions {
                 digits: settings.digits,
                 guard_digits: settings.guard_digits,
                 series_order: settings.series_order,
-                max_steps: left,
+                // at most 32 proposals per chart: the chart limit binds first
+                max_steps: limit.saturating_mul(32),
                 ..Default::default()
             };
             match route.transport_path(job.start, job.values, job.path, &flow, &context) {
@@ -718,38 +753,24 @@ impl MasterTransport for GeneralRouteTransport {
                         seconds: done.seconds,
                         route_seconds,
                         bits: done.bits,
-                        charts: ChartCounts {
-                            evaluated: done.charts.evaluated + spent,
-                            ..done.charts
-                        },
+                        charts: done.charts,
                         notes,
                     });
                 }
-                Err(_) if Deadline::fired(&deadline) => {
-                    return Err(Error::Budget(format!(
-                        "the transport reached its wall-clock cap of {} s ({} accepted Taylor steps in the \
-                         last attempt)",
-                        job.budget.seconds_text(),
-                        steps.load(Ordering::Relaxed)
-                    )));
+                Err(error) => {
+                    if let Some(budget) = exhausted(Some(&error)) {
+                        return Err(budget);
+                    }
+                    if attempt < 2 && retry_with_more_digits(&error) {
+                        notes.push(format!(
+                            "retried with {} guard digits after: {error}",
+                            settings.guard_digits + 30
+                        ));
+                        settings.guard_digits += 30;
+                    } else {
+                        return Err(error);
+                    }
                 }
-                Err(error) if step_budget_exhausted(&error) => {
-                    return Err(Error::Budget(format!(
-                        "the transport used its {} Taylor charts in {:.0} s without reaching the end of the \
-                         path ({error})",
-                        job.budget.steps,
-                        clock.elapsed().as_secs_f64()
-                    )));
-                }
-                Err(error) if attempt < 2 && retry_with_more_digits(&error) => {
-                    notes.push(format!(
-                        "retried with {} guard digits after: {error}",
-                        settings.guard_digits + 30
-                    ));
-                    settings.guard_digits += 30;
-                    spent += steps.load(Ordering::Relaxed);
-                }
-                Err(error) => return Err(error),
             }
         }
         unreachable!("the loop returns")

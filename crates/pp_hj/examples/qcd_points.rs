@@ -8,7 +8,7 @@
 //! cargo run --release -p pp_hj --example qcd_points -- \
 //!     --points points.json [--mt 173.0547|grid] [--mb 4.2|grid|0] [--process "g g > h g"]... \
 //!     [--piece ytqcd]... [--mu 125]... [--nf 5] [--qcd-bank DIR]... [--region anywhere] \
-//!     [--threads 8] [--steps 400|unlimited] [--seconds 3600|inf] [--output out.jsonl]
+//!     [--threads 8] [--charts 20|unlimited] [--seconds 3600|inf] [--output out.jsonl]
 //! ```
 //!
 //! `points.json` is a list of `{"id": ..., "s": "...", "t": "..."}` (exact rationals or
@@ -81,9 +81,9 @@ fn main() {
             "--qcd-bank" => banks.push(PathBuf::from(value())),
             "--region" => region = RegionPolicy::parse(&value()).unwrap(),
             "--threads" => threads = Some(value().parse::<usize>().unwrap()),
-            "--steps" => {
+            "--charts" => {
                 let text = value();
-                budget.steps = if text == "unlimited" { usize::MAX } else { text.parse().unwrap() };
+                budget.charts = if text == "unlimited" { usize::MAX } else { text.parse().unwrap() };
             }
             "--seconds" => budget.seconds = value().parse::<f64>().unwrap(),
             "--output" => output = Some(value()),

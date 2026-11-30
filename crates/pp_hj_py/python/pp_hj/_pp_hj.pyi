@@ -37,7 +37,7 @@ class TransportError(CacheError):
 class BudgetError(TransportError):
     """A transport used up its budget (Taylor charts or wall-clock seconds) before it
     reached the point; the message names the point, the plan and how to raise the budget
-    (``qcd_transport_steps=``, ``qcd_transport_seconds=``)."""
+    (``qcd_transport_charts=``, ``qcd_transport_seconds=``)."""
 
 class AccuracyError(PpHjError):
     """The requested accuracy could not be reached."""
@@ -252,7 +252,7 @@ class Calculator:
         qcd: QcdOptions | None = None,
         qcd_banks: Sequence[_Path] | None = None,
         qcd_region: str | None = None,
-        qcd_transport_steps: int | None = None,
+        qcd_transport_charts: int | None = None,
         qcd_transport_seconds: float | None = None,
     ) -> None:
         """``parameters``: None gives ``Parameters()``, the one default set; ``qcd``:
@@ -264,12 +264,13 @@ class Calculator:
         transport of the masters elsewhere (minutes per two-loop point); ``qcd_region``:
         ``"anywhere"`` (default: transport from the nearest admissible record), ``"grid"``
         (refuse points outside the grid's range, sqrt(s) = 129..30099 GeV, z = 0.005..0.995)
-        or ``"nodes"`` (bank nodes only, no transport); ``qcd_transport_steps``,
-        ``qcd_transport_seconds``: the budget of every transport of the masters (None: 400
-        Taylor charts, deterministic, and a wall-clock cap of 3600 s; a two-loop transport
-        in the bulk of the grid needs 25-110 charts): a transport that uses it up raises
-        ``BudgetError`` for its point (``detailed=True`` reports it per point). ``threads``
-        also bounds the transports (1: one after the other)."""
+        or ``"nodes"`` (bank nodes only, no transport); ``qcd_transport_charts``,
+        ``qcd_transport_seconds``: the budget of every transport of the masters (None: 20
+        Taylor charts per two-loop transport, ten times as many at one loop, deterministic,
+        and a wall-clock cap of 3600 s; a two-loop transport in the bulk of the grid builds
+        1-13 charts): a transport that uses it up raises ``BudgetError`` for its point
+        (``detailed=True`` reports it per point). ``threads`` also bounds the transports
+        (1: one after the other)."""
     def evaluate(
         self,
         momenta: _ArrayLike | None = None,

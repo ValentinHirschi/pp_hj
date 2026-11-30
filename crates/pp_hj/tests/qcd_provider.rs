@@ -32,8 +32,8 @@ use pp_hj::kinematics::KinematicsBatch;
 use pp_hj::masters::System;
 use pp_hj::masters::banks::Mass;
 use pp_hj::masters::engine::{
-    DEFAULT_TRANSPORT_STEPS, EngineOptions, GeneralRouteTransport, MasterEngine, RegionPolicy, TransportBudget, VectorOrigin,
-    VectorRequest,
+    DEFAULT_TRANSPORT_CHARTS, EngineOptions, GeneralRouteTransport, MasterEngine, ONE_LOOP_CHART_FACTOR, RegionPolicy,
+    TransportBudget, VectorOrigin, VectorRequest,
 };
 use pp_hj::masters::release::{grid_point, write_subset};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
@@ -976,34 +976,40 @@ fn transports_stay_within_their_budget() {
             panic!("{:?}", vector.origin)
         };
         println!("1L top (999, 6) -> (2001, 6): {charts:?}");
-        assert!(charts.evaluated >= charts.accepted && charts.evaluated >= 2, "{charts:?}");
-        assert!(charts.evaluated < DEFAULT_TRANSPORT_STEPS, "{charts:?}");
+        assert!(charts.proposals >= charts.charts && charts.charts > ONE_LOOP_CHART_FACTOR, "{charts:?}");
+        assert!(charts.charts <= DEFAULT_TRANSPORT_CHARTS * ONE_LOOP_CHART_FACTOR, "{charts:?}");
         std::fs::remove_dir_all(file.parent().unwrap()).ok();
-        // fewer charts than the transport needs: Error::Budget, naming the point, the
-        // system, the plan and how to raise the budget
+        // fewer charts than the transport needs (one-loop transports may build ten times
+        // the budget): Error::Budget, naming the point, the system, the plan and how to
+        // raise the budget
         let tight = TransportBudget {
-            steps: charts.evaluated - 1,
+            charts: 1,
             ..TransportBudget::default()
         };
-        let (engine, file) = one_record_engine(tight, "budget_steps");
+        let (engine, file) = one_record_engine(tight, "budget_charts");
         let error = engine.vector(&request).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Budget, "{error}");
         let text = error.to_string();
-        for needle in ["qcd-1l masters of the top loop", "Taylor charts", "plan: 1 straight segment", "record 0", "--qcd-transport-steps", "qcd_transport_steps"] {
+        let built = format!("built its {ONE_LOOP_CHART_FACTOR} Taylor charts");
+        for needle in ["qcd-1l masters of the top loop", &built, "plan: 1 straight segment", "record 0", "--qcd-transport-charts", "qcd_transport_charts"] {
             assert!(text.contains(needle), "{needle}: {text}");
         }
         // remembered: the same request fails at once
         let clock = std::time::Instant::now();
         assert_eq!(engine.vector(&request).unwrap_err().kind(), ErrorKind::Budget);
         assert!(clock.elapsed().as_secs_f64() < 0.1);
-        // exactly the charts it needs: served, with the same values
+        // enough charts: served, with the same values (the counts are deterministic)
         let exact = TransportBudget {
-            steps: charts.evaluated,
+            charts: charts.charts.div_ceil(ONE_LOOP_CHART_FACTOR),
             ..TransportBudget::default()
         };
         let (engine, exact_file) = one_record_engine(exact, "budget_exact");
         let again = engine.vector(&request).unwrap();
         assert_eq!(again.vector.values, vector.vector.values);
+        let VectorOrigin::Transported { charts: again_charts, .. } = &again.origin else {
+            panic!("{:?}", again.origin)
+        };
+        assert_eq!(again_charts, charts);
         std::fs::remove_dir_all(file.parent().unwrap()).ok();
         std::fs::remove_dir_all(exact_file.parent().unwrap()).ok();
         // the wall-clock cap: a millisecond stops the transport between its stages
@@ -1017,7 +1023,7 @@ fn transports_stay_within_their_budget() {
         assert!(error.to_string().contains("wall-clock cap"), "{error}");
         std::fs::remove_dir_all(file.parent().unwrap()).ok();
         // an invalid budget
-        assert!(TransportBudget { steps: 0, ..TransportBudget::default() }.validate().is_err());
+        assert!(TransportBudget { charts: 0, ..TransportBudget::default() }.validate().is_err());
         assert!(TransportBudget { seconds: 0.0, ..TransportBudget::default() }.validate().is_err());
         assert!(TransportBudget::unlimited().validate().is_ok());
     });
@@ -1087,7 +1093,7 @@ fn the_calculator_passes_its_threads_and_budget_to_the_grid_provider() {
         assert_eq!(grid.threads(), 1, "threads(1) bounds the transports too");
         assert_eq!(grid.engine().options().budget, TransportBudget::default());
         let budget = TransportBudget {
-            steps: 50,
+            charts: 50,
             seconds: 120.0,
         };
         let three = Calculator::builder().qcd_bank(shipped()).threads(3).qcd_transport_budget(budget).build().unwrap();
@@ -1095,7 +1101,7 @@ fn the_calculator_passes_its_threads_and_budget_to_the_grid_provider() {
         assert_eq!(grid.threads(), 3);
         assert_eq!(grid.engine().options().budget, budget);
         let error = Calculator::builder()
-            .qcd_transport_budget(TransportBudget { steps: 0, seconds: 1.0 })
+            .qcd_transport_budget(TransportBudget { charts: 0, seconds: 1.0 })
             .build()
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidInput, "{error}");
@@ -1127,5 +1133,44 @@ fn the_generic_entry_points_follow_the_qcd_output_mode() {
             assert!(error.to_string().contains("eps^"), "{error}");
             println!("{output:?}: {error}");
         }
+    });
+}
+
+#[test]
+#[ignore = "a two-loop top transport at the grid's collinear edge, stopped by the default budget: about 25-35 minutes"]
+fn a_collinear_edge_two_loop_transport_stops_at_the_default_budget() {
+    symbolic(|| {
+        // the grid's two-loop top record at (450 GeV, z = 0.005) (tests/qcd_data/provider_edge)
+        // and the campaign point C4 (450.1 GeV, z = 0.0052): one straight segment of
+        // log-distance 0.0013, for which RustFlow's general route needs far more Taylor
+        // charts than a transport in the bulk (69 minutes without a budget); the default
+        // budget stops it
+        let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/qcd_data/provider_edge/qcd-2l-top.pphj");
+        let engine = MasterEngine::new(
+            EngineOptions {
+                directories: Vec::new(),
+                files: vec![file],
+                ..EngineOptions::default()
+            },
+            Arc::new(GeneralRouteTransport::new()),
+        );
+        let m2 = Mass::Top.mass_squared();
+        let s = &Rational::from((20259001, 100)) / &m2;
+        let t = &Rational::from((-243054513, 250000)) / &m2;
+        let request = VectorRequest {
+            system: System::TwoLoop,
+            mass: Mass::Top,
+            point: [Mass::Top.pp4(), s, t],
+        };
+        let plan = engine.plan(&request).unwrap();
+        assert_eq!((plan.path.len(), plan.crossed), (1, false), "{plan:?}");
+        assert!(plan.distance < 0.002, "{plan:?}");
+        let clock = std::time::Instant::now();
+        let error = engine.vector(&request).unwrap_err();
+        let seconds = clock.elapsed().as_secs_f64();
+        println!("C4, two-loop top, default budget: {:.1} minutes: {error}", seconds / 60.0);
+        assert_eq!(error.kind(), ErrorKind::Budget, "{error}");
+        assert!(error.to_string().contains(&format!("built its {DEFAULT_TRANSPORT_CHARTS} Taylor charts")), "{error}");
+        assert!(error.to_string().contains("(sqrt(s)/mH, z) = (3.600800, 0.005200)"), "{error}");
     });
 }

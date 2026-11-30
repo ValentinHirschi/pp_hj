@@ -45,3 +45,11 @@ included) as `[re, im]` binary64 numbers. The `q~ g > H q~` lines carry the two-
 of `ytqcd`, `ybqcd` from `qqhg2` with `FF1 <-> FF2` (the plugin's own `qqhg3` files hold one
 wrong coefficient); the quark channels' `ytmb`, `ybmt` are the old worker's (He masters
 normalised by the Higgs-coupled loop mass, see `data/qcd/README.md`).
+
+`provider_nodes/` (`tests/qcd_provider.rs`, the ignored C5 test) holds the release banks'
+records of the grid node `sqrt(s) = 801` GeV, `m = 19` (one- and two-loop, top and bottom),
+copied unchanged with `pp_hj_cache qcd subset`; `provider_oracle_C5.json.gz` the old worker's
+form factors at the campaign point C5. `provider_edge/qcd-2l-top.pphj` holds the release
+bank's two-loop top record at `sqrt(s) = 450` GeV, `m = 0` (`z = 0.005`), the source of the
+campaign point C4 (450.1 GeV, `z = 0.0052`) next to the grid's collinear edge (the ignored
+test of the transport budget).

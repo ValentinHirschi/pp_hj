@@ -453,7 +453,7 @@ impl CalculatorBuilder {
 
     /// The budget of every master transport of the default two-loop source
     /// ([`TransportBudget`]: Taylor charts, deterministic, and a wall-clock cap; default
-    /// [`crate::masters::engine::DEFAULT_TRANSPORT_STEPS`] charts and
+    /// [`crate::masters::engine::DEFAULT_TRANSPORT_CHARTS`] charts per two-loop transport and
     /// [`crate::masters::engine::DEFAULT_TRANSPORT_SECONDS`] s). A transport that uses it
     /// up fails for its point with [`Error::Budget`]; the other points are served.
     pub fn qcd_transport_budget(mut self, budget: TransportBudget) -> Self {

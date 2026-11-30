@@ -72,15 +72,18 @@ impl StageSeconds {
 }
 
 /// The Taylor charts of a transport (RustFlow's [`FlowDiagnostics`], summed over the
-/// segments of a path): the deterministic measure of its work.
+/// segments of a path): the deterministic measure of its work. Building a chart (the
+/// Taylor coefficients of every master at a new centre) is the expensive part, about a
+/// minute of one core for the two-loop systems and a fraction of a second at one loop;
+/// checking a proposed step in a chart is cheap.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ChartCounts {
-    /// Charts evaluated (RustFlow's predicate evaluations: every proposed step checked,
-    /// accepted or rejected). [`FlowOptions::max_steps`] bounds this number.
-    pub evaluated: usize,
-    /// Accepted steps.
-    pub accepted: usize,
-    /// Rejected proposals (the step halved and tried again).
+    /// Charts built: the accepted steps (each step builds the chart at its start).
+    pub charts: usize,
+    /// Proposed steps checked, accepted or rejected (RustFlow's predicate evaluations,
+    /// which [`FlowOptions::max_steps`] bounds).
+    pub proposals: usize,
+    /// Rejected proposals (the step halved and tried again in the same chart).
     pub rejected: usize,
 }
 
@@ -88,8 +91,8 @@ impl ChartCounts {
     /// The counts of one continuation.
     pub fn of(diagnostics: &FlowDiagnostics) -> ChartCounts {
         ChartCounts {
-            evaluated: diagnostics.predicate_evaluations,
-            accepted: diagnostics.steps,
+            charts: diagnostics.steps,
+            proposals: diagnostics.predicate_evaluations,
             rejected: diagnostics.rejected_steps,
         }
     }
@@ -97,8 +100,8 @@ impl ChartCounts {
     /// The sum of two counts.
     pub fn plus(self, other: ChartCounts) -> ChartCounts {
         ChartCounts {
-            evaluated: self.evaluated + other.evaluated,
-            accepted: self.accepted + other.accepted,
+            charts: self.charts + other.charts,
+            proposals: self.proposals + other.proposals,
             rejected: self.rejected + other.rejected,
         }
     }
@@ -325,9 +328,10 @@ impl GeneralRoute {
     /// (waypoints, then the destination), one [`GeneralRoute::transport`] per segment. The
     /// whole path is checked before the first segment is prepared. The stage timings and
     /// the chart counts are summed; the diagnostics are those of the last segment.
-    /// `flow.max_steps` is the chart budget of the whole path: each segment gets what the
+    /// `flow.max_steps` bounds the proposals of the whole path: each segment gets what the
     /// earlier ones left, and a path that uses it up fails with RustFlow's
-    /// [`symbolica_amflow::Error::Limit`] "Taylor continuation step budget exhausted".
+    /// [`symbolica_amflow::Error::Limit`] "Taylor continuation step budget exhausted". (The
+    /// engine's budget counts the charts built, through `context`'s progress events.)
     pub fn transport_path(
         &self,
         source: &[Rational; 3],
@@ -350,11 +354,11 @@ impl GeneralRoute {
         let mut result = None;
         let mut segment_flow = flow.clone();
         for pair in points.windows(2) {
-            let left = flow.max_steps.saturating_sub(charts.evaluated);
+            let left = flow.max_steps.saturating_sub(charts.proposals);
             if left == 0 {
                 return Err(Error::RustFlow(symbolica_amflow::Error::Limit(format!(
-                    "Taylor continuation step budget exhausted ({} charts over the earlier segments)",
-                    charts.evaluated
+                    "Taylor continuation step budget exhausted ({} proposals over the earlier segments)",
+                    charts.proposals
                 ))));
             }
             segment_flow.max_steps = left;

@@ -33,7 +33,7 @@
 //! boundary grid: bank nodes, or transports from the nearest record (minutes per two-loop
 //! point on RustFlow's general route); `pp_hj_cache qcd fetch` installs the full grid,
 //! `--qcd-bank` adds banks (searched first), `--qcd-region` decides about points
-//! outside the grid's range (`nodes`: bank nodes only), and `--qcd-transport-steps`,
+//! outside the grid's range (`nodes`: bank nodes only), and `--qcd-transport-charts`,
 //! `--qcd-transport-seconds` set the budget of every transport (a point whose transport
 //! uses it up fails with a budget error; the default lets every transport in the bulk of
 //! the grid through and stops the pathological ones next to the collinear edges and far
@@ -202,13 +202,14 @@ struct Global {
     /// grid (refuse them) or nodes (bank nodes only, no transport)
     #[arg(long, global = true, value_name = "POLICY")]
     qcd_region: Option<String>,
-    /// QCD: the most Taylor charts one master transport may evaluate (deterministic; a
-    /// two-loop transport in the bulk of the grid needs 25-110) [default: 400]; a
-    /// transport that uses it up fails for its point with a budget error
+    /// QCD: the most Taylor charts one two-loop master transport may build (deterministic;
+    /// one-loop transports may build ten times as many; a two-loop transport in the bulk of
+    /// the grid builds 1-13, about a minute of one core each) [default: 20]; a transport
+    /// that uses it up fails for its point with a budget error
     #[arg(long, global = true, value_name = "CHARTS")]
-    qcd_transport_steps: Option<usize>,
+    qcd_transport_charts: Option<usize>,
     /// QCD: wall-clock cap of one master transport in seconds (a safety net behind
-    /// --qcd-transport-steps; `inf`: none) [default: 3600]
+    /// --qcd-transport-charts; `inf`: none) [default: 3600]
     #[arg(long, global = true, value_name = "SECONDS")]
     qcd_transport_seconds: Option<f64>,
     /// Relative precision target on every quantity [default: 1e-5]
@@ -531,10 +532,10 @@ impl Global {
         if let Some(text) = &self.qcd_region {
             builder = builder.qcd_region(pp_hj::masters::engine::RegionPolicy::parse(text)?);
         }
-        if self.qcd_transport_steps.is_some() || self.qcd_transport_seconds.is_some() {
+        if self.qcd_transport_charts.is_some() || self.qcd_transport_seconds.is_some() {
             let mut budget = pp_hj::masters::engine::TransportBudget::default();
-            if let Some(steps) = self.qcd_transport_steps {
-                budget.steps = steps;
+            if let Some(charts) = self.qcd_transport_charts {
+                budget.charts = charts;
             }
             if let Some(seconds) = self.qcd_transport_seconds {
                 budget.seconds = seconds;
