@@ -19,11 +19,17 @@ mod mma;
 use std::io::Write;
 use std::path::PathBuf;
 
+/// Write `value` as JSON, gzip-compressed for a `.gz` path. The gzip stream is
+/// deterministic (no file name, modification time 0, operating system "unknown",
+/// compression level 9), so regenerating a data file reproduces the committed bytes.
 fn write_json<T: serde::Serialize>(value: &T, out: &PathBuf) -> Result<(), String> {
     let text = serde_json::to_string(value).map_err(|e| e.to_string())?;
     if out.extension().is_some_and(|e| e == "gz") {
         let file = std::fs::File::create(out).map_err(|e| e.to_string())?;
-        let mut gz = flate2::write::GzEncoder::new(file, flate2::Compression::best());
+        let mut gz = flate2::GzBuilder::new()
+            .mtime(0)
+            .operating_system(255)
+            .write(file, flate2::Compression::best());
         gz.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
         gz.finish().map_err(|e| e.to_string())?;
     } else {

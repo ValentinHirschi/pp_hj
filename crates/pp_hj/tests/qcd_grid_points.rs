@@ -49,7 +49,9 @@ fn non_finite<T: pp_hj::qcd_amplitude::numeric::QcdReal>(r: &PieceFormFactors<T>
 }
 
 /// The ladder result against the reference: (largest |difference| / scale, largest
-/// |difference| / rounding estimate (floor: binary64 rounding of the scale)).
+/// |difference| / rounding estimate). The estimates include the binary64 rounding of the
+/// returned values, so they are checked far below binary64 resolution: the floor is
+/// `1e-32` of the scale (only to avoid dividing by zero where both vanish).
 fn compare(f: &QcdFormFactors, reference: &PieceFormFactors<Float>) -> (f64, f64) {
     let (mut worst_rel, mut worst_ratio) = (0.0f64, 0.0f64);
     for (i, series) in reference.values.iter().enumerate() {
@@ -70,7 +72,7 @@ fn compare(f: &QcdFormFactors, reference: &PieceFormFactors<Float>) -> (f64, f64
                     worst_rel = worst_rel.max(d / scale);
                 }
                 if d > 0.0 {
-                    worst_ratio = worst_ratio.max(d / rounding.max(2e-16 * scale).max(1e-300));
+                    worst_ratio = worst_ratio.max(d / rounding.max(1e-32 * scale).max(1e-300));
                 }
             }
         }

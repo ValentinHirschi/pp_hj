@@ -1,4 +1,4 @@
-# Data of the QCD form factors (`pp_hj::qcd_amplitude`, in development)
+# Data of the QCD form factors (`pp_hj::qcd_amplitude`)
 
 Generated, compact data of the one- and two-loop QCD amplitudes of `g g > H g`, `q q~ > H g`
 and `q g > H q` with exact top- and bottom-mass dependence (the linlo_pp_hj MadGraph plugin,
@@ -53,7 +53,9 @@ done; done
 ```
 
 (`<export>/amplitudes` is the plain-text export of the amplitude files: `<set>-{top,topbottom}/ff{1,2}l_<j>.sym`
-and `radicands.json`.) The two-loop `gghg` file takes about 90 s and 0.7 GB.
+and `radicands.json`.) The two-loop `gghg` file takes about 90 s and 0.7 GB. The generator
+writes deterministic gzip streams (no file name, modification time 0, level 9), and the
+committed files are its own output: a regeneration reproduces them byte for byte.
 
 ## Conventions of the form factors
 

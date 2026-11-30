@@ -9,9 +9,11 @@
 //! piece and the architecture. The file holds the compact program
 //! ([`super::numeric::Program`], exported from the compiled evaluator) rather than the
 //! evaluator, so that loading needs no export (Symbolica's takes about 10 s for the
-//! two-loop `g g > H g` program). A loaded program is accepted only if the file's digest
-//! matches, it is well formed and it reproduces, bit for bit, the binary64 values of all
-//! outputs at a fixed parameter point recorded when it was built; otherwise it is rebuilt.
+//! two-loop `g g > H g` program). A program built here must reproduce Symbolica's own
+//! evaluator, bit for bit in binary64, at a fixed parameter point, else the build fails;
+//! the values at that point are stored with it. A loaded program is accepted only if the
+//! file's digest matches, it is well formed and it reproduces the stored values bit for
+//! bit; otherwise it is rebuilt.
 
 use std::path::{Path, PathBuf};
 
@@ -53,6 +55,42 @@ fn check_parameters(n: usize) -> Vec<Complex<f64>> {
             if k % 3 == 0 { Complex::new(0.3, x) } else { Complex::new(x, -0.1) }
         })
         .collect()
+}
+
+/// Check that `program` reproduces Symbolica's evaluator `template`, bit for bit in
+/// binary64, at the check parameters (the interpreter of [`Program`] follows the
+/// evaluator's instructions; this makes the identity a fact of every build, not only of
+/// the unit tests).
+fn check_against_symbolica(
+    program: &Program,
+    template: ExpressionEvaluator<Complex<Rational>>,
+    n_params: usize,
+    n_outputs: usize,
+) -> Result<()> {
+    let mut reference = template.map_coeff(&|c| Complex::new(c.re.to_f64(), c.im.to_f64()));
+    let params = check_parameters(n_params);
+    let mut want = vec![Complex::new(0.0f64, 0.0); n_outputs];
+    reference.evaluate(&params, &mut want);
+    let got = program.evaluate_once(&0.0f64, &params);
+    let same = |a: &Complex<f64>, b: &Complex<f64>| {
+        let bits = |x: f64, y: f64| x.to_bits() == y.to_bits() || (x.is_nan() && y.is_nan());
+        bits(a.re, b.re) && bits(a.im, b.im)
+    };
+    if got.len() != want.len() {
+        return Err(Error::Unsupported(format!(
+            "QCD coefficients: the exported program has {} outputs, Symbolica's evaluator {}",
+            got.len(),
+            want.len()
+        )));
+    }
+    if let Some(i) = (0..got.len()).find(|&i| !same(&got[i], &want[i])) {
+        return Err(Error::Unsupported(format!(
+            "QCD coefficients: the exported program does not reproduce Symbolica's evaluator at the check \
+             point (output {i}: {:?} against {:?})",
+            got[i], want[i]
+        )));
+    }
+    Ok(())
 }
 
 fn check_bytes(program: &Program, n_params: usize, n_outputs: usize) -> Vec<u8> {
@@ -170,7 +208,7 @@ pub fn cached(
     }
     let template = build()?;
     let result = compiled(&template)?;
-    drop(template);
+    check_against_symbolica(&result.program, template, n_params, n_outputs)?;
     let stored = match (&dir, &file) {
         (Some(d), Some(path)) => match store(d, path, &key, &result, n_params, n_outputs) {
             Ok(()) => Some(path.clone()),

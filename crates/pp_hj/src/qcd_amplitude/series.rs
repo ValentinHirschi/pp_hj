@@ -85,8 +85,10 @@ pub struct KernelLogs<T: QcdReal> {
 }
 
 impl<T: QcdReal> KernelLogs<T> {
-    /// The logarithms for squared masses `mt2`, `mb2` (GeV^2; zero masses give a zero
-    /// logarithm, which only kernels of pieces with that mass would use).
+    /// The logarithms for squared masses `mt2`, `mb2` in the unit of the evaluation (the
+    /// coefficients are evaluated with the invariants and masses in units of `mH^2`; zero
+    /// masses give a zero logarithm, which only kernels of pieces with that mass would
+    /// use).
     pub fn new(prototype: &T, mt2: &T, mb2: &T) -> Self {
         let p = prototype;
         let ln = |x: &T| if x.is_zero() { p.zero() } else { x.log() };

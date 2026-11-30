@@ -32,13 +32,22 @@
 //! returned with their honest estimate and `target_met = false`, as the electroweak engine
 //! does. Values are never non-finite (an evaluation that stays non-finite up to
 //! `max_bits` is an [`Error::Accuracy`]); an error estimate is infinite where no
-//! estimate could be formed. Every estimate includes the rounding of the returned binary64
-//! values ([`OUTPUT_FLOOR`] times each value), so a target below `2^-53` is never met and
-//! the ladder does not escalate to chase it.
+//! estimate could be formed. The rounding estimate of a coefficient, from the difference
+//! of two arithmetics, is at least [`ROUNDING_SAFETY`] times the unit of the more precise
+//! one on the sum of the sizes of its terms (where both round to the same binary64 value
+//! the difference shows nothing). Every estimate includes the rounding of the returned
+//! binary64 values ([`OUTPUT_FLOOR`] times each value), so a target below `2^-53` is never
+//! met and the ladder does not escalate to chase it.
 //!
 //! In units of `mH^2` the coefficients stay inside the exponent range of binary64 and
 //! double-double from `sqrt(s)` = 130 GeV to 100 TeV and `z` = 1e-4 to 1 - 1e-4 (tests
-//! `qcd_grid_points`). The two-loop `g g > H g` and `q q~ > H g` coefficients of `ytqcd`
+//! `qcd_grid_points`). The cancellations grow towards the collinear edges: up to `z` =
+//! 0.995, the grid's edge, the default [`QcdRequest::max_bits`] (424) meets the default
+//! target, while at `z = 1 - 1e-4` from about 50 TeV on 424 bits do not suffice (the
+//! result is flagged, `target_met = false`, with relative error estimates of 1e2 to 1e5:
+//! no correct digit); such points need a larger `max_bits` (the grid provider asks for up
+//! to [`crate::qcd::grid_provider::DEFAULT_MAX_BITS`] bits; whether that suffices there has
+//! not been measured, and the flag tells). The two-loop `g g > H g` and `q q~ > H g` coefficients of `ytqcd`
 //! and `ybqcd` have a spurious singularity at `t = u` (`z = 1/2`): the point is refused
 //! with [`Error::Accuracy`] before any evaluation (the test is exact, on the rational
 //! invariants); near it the cancellations grow and the ladder escalates. The boundary grid
@@ -412,21 +421,28 @@ impl QcdFormFactorEvaluator {
             .into_iter()
             .map(|rows| rows.into_iter().map(|row| row.into_iter().map(finite_or_infinite).collect()).collect())
             .collect();
-        // rounding of the internal arithmetic, master errors, and the rounding of the
-        // returned binary64 values
+        // rounding of the internal arithmetic (at least its unit on the sum of the terms'
+        // sizes: two arithmetics that round to the same binary64 value show no difference),
+        // master errors, and the rounding of the returned binary64 values
+        let resolution = ROUNDING_SAFETY * unit;
         let errors: Bounds = rounding
             .iter()
             .zip(&master_errors)
             .zip(&values)
-            .map(|((r, m), v)| {
+            .zip(&sizes)
+            .map(|(((r, m), v), sz)| {
                 r.iter()
                     .zip(m)
                     .zip(v)
-                    .map(|((a, b), c)| {
+                    .zip(sz)
+                    .map(|(((a, b), c), d)| {
                         a.iter()
                             .zip(b)
                             .zip(c)
-                            .map(|((x, y), z)| finite_or_infinite(x + y + OUTPUT_FLOOR * z.re.hypot(z.im)))
+                            .zip(d)
+                            .map(|(((x, y), z), size)| {
+                                finite_or_infinite(nan_max(*x, resolution * size) + y + OUTPUT_FLOOR * z.re.hypot(z.im))
+                            })
                             .collect()
                     })
                     .collect()
