@@ -1,0 +1,304 @@
+"""Live progress displays of pp_hj's calls.
+
+Every evaluation of a ``pp_hj.Calculator`` accepts ``progress=``: None (the calculator's
+own ``progress``, by default none), False (none), True (``default_display``: one line on
+a terminal, a progress bar in marimo, an updated line in Jupyter) or any callable. While
+the call runs, the callable receives about ten times a second the state of the
+computation, a dict:
+
+``title``
+    what the call computes (terms, process, points);
+``status``
+    ``"running"``, ``"cancelling"`` (after an interrupt, while the work stops), then once
+    ``"done"``, ``"failed"`` or ``"cancelled"``; ``finished`` is True for these three;
+``stage`` and ``detail``
+    ``"setup"`` (building engines and kernels, once per process), ``"transports"`` (master
+    integrals of the QCD pieces), ``"form factors"`` (their coefficients at the points),
+    ``"electroweak"`` (the electroweak amplitudes), ``"finished"``;
+``transports_done``, ``transports_planned``, ``charts``
+    transports of master integrals and the Taylor charts they built;
+``points_done``, ``points_total``
+    points evaluated by the slow providers (a point counts once per piece or boson);
+``fraction``
+    the share of the announced work that is done (None before any is announced);
+``elapsed``
+    seconds since the call started.
+
+An exception raised by the callable stops the call like Ctrl-C: the work is cancelled and
+the exception raised once it has stopped.
+
+>>> import pp_hj
+>>> calc = pp_hj.Calculator(progress=True)        # every call shows its progress
+>>> log = pp_hj.progress.Recorder()                # or keep the states
+>>> calc.evaluate(s=[1e6], t=[-3e5], terms="|top|^2", progress=log)  # doctest: +SKIP
+"""
+
+from __future__ import annotations
+
+import shutil
+import sys
+import time
+
+__all__ = [
+    "JupyterDisplay",
+    "MarimoDisplay",
+    "Recorder",
+    "TerminalDisplay",
+    "default_display",
+    "describe",
+    "eta",
+]
+
+# A display appears only for calls that run longer than this (no flicker for fast calls).
+DELAY = 0.4
+
+
+def eta(state: dict) -> float | None:
+    """Seconds left, estimated from the share of the announced work done so far (None
+    when unknown). Totals grow as a call announces its pieces, so this is a guide."""
+    fraction = state.get("fraction")
+    elapsed = state.get("elapsed", 0.0)
+    if fraction is None or fraction <= 0.02 or fraction >= 1.0 or elapsed < 1.0:
+        return None
+    return elapsed * (1.0 - fraction) / fraction
+
+
+def _duration(seconds: float) -> str:
+    if seconds < 60:
+        return f"{seconds:.1f} s"
+    if seconds < 3600:
+        return f"{int(seconds // 60)} min {int(seconds % 60):02d} s"
+    return f"{int(seconds // 3600)} h {int(seconds % 3600 // 60):02d} min"
+
+
+def describe(state: dict) -> str:
+    """One line of text: stage, counts, rate and estimated time left."""
+    parts = []
+    stage = state.get("stage", "")
+    detail = state.get("detail") or ""
+    planned = state.get("transports_planned", 0)
+    total = state.get("points_total", 0)
+    if stage == "setup":
+        parts.append(detail or "setting up")
+    if planned:
+        done = state.get("transports_done", 0)
+        parts.append(f"transports {done}/{planned} ({state.get('charts', 0)} charts)")
+    if total:
+        parts.append(f"points {state.get('points_done', 0)}/{total}")
+    if stage in ("form factors", "electroweak", "transports") and detail:
+        parts.append(detail)
+    if not parts:
+        parts.append("starting")
+    elapsed = state.get("elapsed", 0.0)
+    parts.append(_duration(elapsed))
+    left = eta(state)
+    if left is not None and state.get("status") == "running":
+        parts.append(f"about {_duration(left)} left")
+    return " · ".join(parts)
+
+
+def _summary(state: dict) -> str:
+    """The closing line of a call."""
+    status = state.get("status")
+    elapsed = _duration(state.get("elapsed", 0.0))
+    counts = []
+    if state.get("transports_planned"):
+        counts.append(f"{state.get('transports_done', 0)} transports ({state.get('charts', 0)} charts)")
+    if state.get("points_total"):
+        counts.append(f"{state.get('points_done', 0)} points")
+    tail = (" · " + ", ".join(counts)) if counts else ""
+    if status == "done":
+        return f"✓ {state.get('title', 'pp_hj')} · {elapsed}{tail}"
+    if status == "cancelled":
+        return f"✗ cancelled after {elapsed}{tail}: {state.get('title', '')}"
+    return f"✗ failed after {elapsed}: {state.get('title', '')}"
+
+
+class Recorder:
+    """Keeps every state it receives in ``states`` (for tests and custom displays)."""
+
+    def __init__(self):
+        self.states: list[dict] = []
+
+    def __call__(self, state: dict) -> None:
+        self.states.append(dict(state))
+
+    @property
+    def last(self) -> dict | None:
+        return self.states[-1] if self.states else None
+
+
+class TerminalDisplay:
+    """One line on standard error, redrawn in place: a bar, the stage and counts, and the
+    estimated time left; a closing line when the call returns."""
+
+    def __init__(self, title: str = "pp_hj", stream=None, delay: float = DELAY, width: int = 18):
+        self.title = title
+        self.stream = stream if stream is not None else sys.stderr
+        self.delay = delay
+        self.width = width
+        self.shown = False
+        self._last = 0.0
+
+    def _bar(self, fraction: float | None) -> str:
+        if fraction is None:
+            phase = int(time.monotonic() * 6) % (self.width - 3)
+            cells = ["·"] * self.width
+            for k in range(3):
+                cells[phase + k] = "━"
+            return "".join(cells)
+        filled = fraction * self.width
+        full = int(filled)
+        half = "╸" if filled - full >= 0.5 and full < self.width else ""
+        return "━" * full + half + " " * (self.width - full - len(half))
+
+    def __call__(self, state: dict) -> None:
+        if state.get("finished"):
+            if self.shown:
+                self.stream.write("\r\x1b[2K" + _summary(state) + "\n")
+                self.stream.flush()
+            return
+        if not self.shown and state.get("elapsed", 0.0) < self.delay:
+            return
+        now = time.monotonic()
+        if self.shown and now - self._last < 0.1:
+            return
+        self._last = now
+        self.shown = True
+        fraction = state.get("fraction")
+        percent = f"{100 * fraction:3.0f}%" if fraction is not None else "  … "
+        hint = "  (cancelling…)" if state.get("status") == "cancelling" else "  Ctrl-C stops"
+        line = f"pp_hj {self._bar(fraction)} {percent}  {describe(state)}{hint}"
+        columns = shutil.get_terminal_size((100, 20)).columns
+        if len(line) > columns - 1:
+            line = line[: max(columns - 2, 10)] + "…"
+        self.stream.write("\r\x1b[2K" + line)
+        self.stream.flush()
+
+
+class MarimoDisplay:
+    """A marimo progress bar (``mo.status.progress_bar``) with the stage and counts as its
+    subtitle; removed when the call returns (marimo's interrupt button stops the call)."""
+
+    def __init__(self, title: str = "pp_hj", delay: float = DELAY):
+        self.title = title
+        self.delay = delay
+        self._context = None
+        self._bar = None
+        self._shown = 0
+
+    def __call__(self, state: dict) -> None:
+        import marimo as mo
+
+        if state.get("finished"):
+            if self._context is not None:
+                self._context.__exit__(None, None, None)
+                self._context = None
+            return
+        if self._context is None:
+            if state.get("elapsed", 0.0) < self.delay:
+                return
+            self._context = mo.status.progress_bar(
+                total=self._total(state),
+                title=self.title,
+                subtitle=describe(state),
+                show_rate=False,
+                show_eta=False,
+                remove_on_exit=True,
+            )
+            self._bar = self._context.__enter__()
+        done = state.get("points_done", 0) + state.get("transports_done", 0)
+        self._bar.total = self._total(state)
+        step = done - self._shown
+        self._shown = done
+        self._bar.update(increment=step, subtitle=describe(state))
+
+    @staticmethod
+    def _total(state: dict) -> int:
+        return max(1, state.get("points_total", 0) + state.get("transports_planned", 0))
+
+
+def _progress_html(state: dict) -> str:
+    from ._html import esc
+
+    fraction = state.get("fraction")
+    width = 0 if fraction is None else 100 * fraction
+    finished = state.get("finished")
+    text = _summary(state) if finished else describe(state)
+    colour = {"done": "#0b7a0b", "cancelled": "#9a4a12", "failed": "#b42323"}.get(state.get("status"), "#2a6cb0")
+    bar = (
+        ""
+        if finished
+        else (
+            '<div style="height:4px;background:#e3e7ec;border-radius:2px;width:260px;margin:3px 0">'
+            f'<div style="height:4px;width:{width:.1f}%;background:{colour};border-radius:2px"></div></div>'
+        )
+    )
+    return (
+        '<div style="font-family:system-ui,sans-serif;font-size:12.5px;color:#16202e">'
+        f"<b>{esc(state.get('title', 'pp_hj'))}</b>{bar}"
+        f'<div style="color:#5a6573">{esc(text)}</div></div>'
+    )
+
+
+class JupyterDisplay:
+    """An HTML line updated in place in a Jupyter output (no widgets needed)."""
+
+    def __init__(self, title: str = "pp_hj", delay: float = DELAY):
+        self.title = title
+        self.delay = delay
+        self._handle = None
+        self._last = 0.0
+
+    def __call__(self, state: dict) -> None:
+        from IPython.display import HTML, display  # type: ignore[import-not-found]
+
+        if state.get("finished"):
+            if self._handle is not None:
+                self._handle.update(HTML(_progress_html(state)))
+            return
+        if self._handle is None:
+            if state.get("elapsed", 0.0) < self.delay:
+                return
+            self._handle = display(HTML(_progress_html(state)), display_id=True)
+            self._last = time.monotonic()
+            return
+        if time.monotonic() - self._last >= 0.25:
+            self._last = time.monotonic()
+            self._handle.update(HTML(_progress_html(state)))
+
+
+def _in_marimo() -> bool:
+    if "marimo" not in sys.modules:
+        return False
+    try:
+        import marimo as mo
+
+        return bool(mo.running_in_notebook())
+    except Exception:
+        return False
+
+
+def _in_jupyter() -> bool:
+    shell = sys.modules.get("IPython")
+    if shell is None:
+        return False
+    try:
+        ip = shell.get_ipython()  # type: ignore[attr-defined]
+    except Exception:
+        return False
+    return ip is not None and type(ip).__name__ == "ZMQInteractiveShell"
+
+
+def default_display(title: str = "pp_hj"):
+    """The display of ``progress=True``: a marimo progress bar inside marimo, an updated
+    HTML line in a Jupyter notebook, one line on standard error when it is a terminal,
+    else None (nothing)."""
+    if _in_marimo():
+        return MarimoDisplay(title)
+    if _in_jupyter():
+        return JupyterDisplay(title)
+    stream = sys.stderr
+    if stream is not None and hasattr(stream, "isatty") and stream.isatty():
+        return TerminalDisplay(title)
+    return None

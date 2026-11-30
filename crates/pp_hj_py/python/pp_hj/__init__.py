@@ -24,6 +24,13 @@ building a calculator and every electroweak evaluation must then happen on one t
 of one process per user (the first thread that needs it, until it exits); other
 threads raise ``LicenceError`` instead of crashing the interpreter. HEFT and top-loop
 evaluations work on any thread. See ``licence_status()`` and the README.
+
+Every evaluation can show its progress live (``progress=True``, or
+``Calculator(progress=True)`` for all of them: a terminal line, a marimo progress bar or a
+Jupyter display; ``pp_hj.progress``) and can be interrupted with Ctrl-C or a notebook's
+interrupt button: the work stops within about a second, ``KeyboardInterrupt`` is raised
+and the calculator stays usable. Results display as tables in marimo and Jupyter
+(``pp_hj.results``); ``pp_hj.amplitudes()`` lists the named amplitudes with their graphs.
 """
 
 from ._pp_hj import (
@@ -48,6 +55,9 @@ from ._pp_hj import (
     version,
 )
 from ._pp_hj import licence_status_dict as _licence_status_dict
+from . import progress, results
+from ._amplitudes import Amplitude, Amplitudes, amplitudes
+from .results import Evaluation, FormFactors, Inputs, LaurentSeries, PoleCheck, Results, Values, laurent
 
 
 def licence_status() -> dict:
@@ -66,21 +76,34 @@ def licence_status() -> dict:
 
 __all__ = [
     "AccuracyError",
+    "Amplitude",
+    "Amplitudes",
     "BudgetError",
     "CacheError",
     "Calculator",
+    "Evaluation",
+    "FormFactors",
+    "Inputs",
     "KinematicsError",
+    "LaurentSeries",
     "LicenceError",
     "MissingBankError",
     "Parameters",
+    "PoleCheck",
     "PpHjError",
     "QcdOptions",
+    "Results",
     "TransportError",
     "UnsupportedError",
+    "Values",
     "__version__",
+    "amplitudes",
     "check_momenta",
+    "laurent",
     "licence_status",
     "merge_banks",
+    "progress",
+    "results",
     "term_name",
     "terms",
     "verify_bank",
