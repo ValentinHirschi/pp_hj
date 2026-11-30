@@ -833,7 +833,13 @@ impl QcdEvaluator {
                 }
             };
             let norm = |a: &[C; 4]| bilinear(a, a).max(0.0).sqrt();
-            let delta_norm = |e: &[f64; 4]| colour.sqrt() * (0..4).map(|j| e[j] * norms[j]).sum::<f64>();
+            // a configuration that a quark channel's helicity rules exclude (every class
+            // weight zero) has an amplitude that vanishes whatever the form factors: its
+            // values are exact zeros, without error
+            let vanishing = quark_weights.is_some_and(|w| w.iter().all(|&x| x == 0.0));
+            let delta_norm = |e: &[f64; 4]| {
+                if vanishing { 0.0 } else { colour.sqrt() * (0..4).map(|j| e[j] * norms[j]).sum::<f64>() }
+            };
             // Each term on its own: a term that fails leaves its value NaN and makes the
             // point fail (with the first failure's reason), the other terms keep theirs.
             let mut first_failure: Option<Error> = None;

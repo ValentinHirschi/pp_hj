@@ -36,6 +36,19 @@
 //! `GGGHEW^2==1 GGGHEFT^2==1`), every other square or interference of HEFT, top, W and
 //! Z, or a sum of them; see [`terms`].
 //!
+//! # Plain and detailed evaluations
+//!
+//! [`Calculator::evaluate`] and [`Calculator::evaluate_subprocess`] return the values. A
+//! value whose estimated relative error is 1 or more (no significant digit) raises
+//! [`Error::Accuracy`], naming the point. Values that miss the precision target by less
+//! are returned, and the call records one [`Shortfall`] in [`Calculator::warnings`] (the
+//! first of a calculator is also printed to standard error). The detailed evaluations
+//! ([`Calculator::evaluate_detailed`], [`Calculator::evaluate_subprocess_detailed`])
+//! return every point with its error estimate and flags, whatever its accuracy.
+//! [`Calculator::evaluate_with_shortfall`] and
+//! [`Calculator::evaluate_subprocess_with_shortfall`] return the shortfall instead of
+//! recording it, for hosts that report it their own way (the Python module warns).
+//!
 //! # Inputs and mass ratios
 //!
 //! Every calculator starts from the one default parameter set,
@@ -76,6 +89,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use symbolica::domains::float::Complex;
@@ -210,6 +224,131 @@ impl Evaluation {
     pub fn all_met(&self) -> bool {
         self.met.iter().all(|&met| met)
     }
+
+    /// The values of a plain evaluation ([`Calculator::evaluate`]) and the [`Shortfall`]
+    /// of the points that missed the precision target, if any; `kinematics` describes a
+    /// point for the messages. The evaluation has no failures (the plain evaluations raise
+    /// them first).
+    ///
+    /// # Errors
+    /// [`Error::Accuracy`] when a value has no significant digit (an estimated relative
+    /// error of 1 or more), naming the worst such point, its kinematics and its estimate.
+    pub fn into_plain(self, kinematics: impl Fn(usize) -> String) -> Result<(Vec<Vec<f64>>, Option<Shortfall>)> {
+        let n = self.len();
+        // (quantity, point, relative error) of the worst value without a significant digit
+        // and of the worst miss, and their counts
+        let mut rough: Option<(usize, usize, f64)> = None;
+        let mut roughs = 0usize;
+        let mut worst: Option<(usize, usize, f64)> = None;
+        let mut missed = 0usize;
+        for i in 0..n {
+            let mut point_missed = false;
+            for q in 0..self.values.len() {
+                let relative = self.relative_errors[q][i];
+                if relative >= 1.0 || relative.is_nan() {
+                    roughs += 1;
+                    if rough.is_none_or(|(_, _, r)| relative > r || relative.is_nan()) {
+                        rough = Some((q, i, relative));
+                    }
+                } else if !self.term_met[q][i] {
+                    point_missed = true;
+                    if worst.is_none_or(|(_, _, r)| relative > r) {
+                        worst = Some((q, i, relative));
+                    }
+                }
+            }
+            missed += usize::from(point_missed);
+        }
+        if let Some((q, i, relative)) = rough {
+            let others = match roughs - 1 {
+                0 => String::new(),
+                1 => "; one more value has none".to_string(),
+                more => format!("; {more} more values have none"),
+            };
+            return Err(Error::Accuracy(format!(
+                "{} at point {i} ({}) has no significant digit: its relative error estimate is {relative:.1e} \
+                 (precision target {:.0e}){others}. The detailed evaluation returns such values flagged",
+                self.names[q],
+                kinematics(i),
+                self.precision_target
+            )));
+        }
+        let shortfall = worst.map(|(q, i, relative)| Shortfall {
+            missed,
+            points: n,
+            target: self.precision_target,
+            quantity: self.names[q].clone(),
+            point: i,
+            kinematics: kinematics(i),
+            relative_error: relative,
+        });
+        Ok((self.values, shortfall))
+    }
+}
+
+/// The most shortfalls of plain evaluations that [`Calculator::warnings`] keeps.
+pub const MAX_SHORTFALL_WARNINGS: usize = 100;
+
+/// The points of a plain evaluation ([`Calculator::evaluate`],
+/// [`Calculator::evaluate_subprocess`]) that missed the precision target. Their values were
+/// returned, each with an estimated relative error below 1 (a value without a significant
+/// digit raises [`Error::Accuracy`]); the detailed evaluations flag them point by point.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shortfall {
+    /// The points at which some quantity missed the target.
+    pub missed: usize,
+    /// The points of the evaluation.
+    pub points: usize,
+    /// The precision target.
+    pub target: f64,
+    /// The quantity with the largest relative error estimate among the misses.
+    pub quantity: String,
+    /// Its point: the index in the batch.
+    pub point: usize,
+    /// The point's kinematics (`sqrt(s) = ... GeV, z = ...`).
+    pub kinematics: String,
+    /// The largest relative error estimate among the misses.
+    pub relative_error: f64,
+}
+
+impl std::fmt::Display for Shortfall {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} of {} point{} missed the precision target {:.0e} (largest relative error estimate {:.1e}: {} at point {}, \
+             {}); the values are returned, the detailed evaluation flags them",
+            self.missed,
+            self.points,
+            if self.points == 1 { "" } else { "s" },
+            self.target,
+            self.relative_error,
+            self.quantity,
+            self.point,
+            self.kinematics
+        )
+    }
+}
+
+/// The most points of a quick request ([`is_quick`]).
+pub const QUICK_POINTS: usize = 64;
+
+/// Whether a request is quick: at most [`QUICK_POINTS`] points of HEFT and the one-loop
+/// amplitudes from their closed forms (`g g > H g` at `eps^0`, as `gg_eps0` says; every
+/// order of the quark channels), with no electroweak amplitude, no two-loop piece and no
+/// master integral, hence no transport and no kernel. Such a request takes well under a
+/// second; hosts may run it without a [`crate::progress::Monitor`] (the Python module
+/// does, so that a call of one point costs microseconds).
+pub fn is_quick(
+    subprocess: Subprocess,
+    contributions: impl IntoIterator<Item = Contribution>,
+    gg_eps0: bool,
+    points: usize,
+) -> bool {
+    points <= QUICK_POINTS
+        && (subprocess != Subprocess::GgHg || gg_eps0)
+        && contributions
+            .into_iter()
+            .all(|c| matches!(c, Contribution::Heft | Contribution::TopLoop | Contribution::BottomLoop))
 }
 
 /// Form factors of a QCD piece over a batch ([`Calculator::qcd_form_factors`]).
@@ -691,6 +830,7 @@ impl CalculatorBuilder {
             bank: Mutex::new(None),
             ew: Mutex::new(None),
             warnings: Mutex::new(warnings),
+            shortfalls: AtomicUsize::new(0),
         })
     }
 }
@@ -738,6 +878,8 @@ pub struct Calculator {
     bank: Mutex<Option<Arc<BankState>>>,
     ew: Mutex<Option<Arc<EwState>>>,
     warnings: Mutex<Vec<String>>,
+    /// Shortfalls of plain evaluations so far ([`Calculator::record_shortfall`]).
+    shortfalls: AtomicUsize,
 }
 
 impl std::fmt::Debug for Calculator {
@@ -798,18 +940,6 @@ impl Plan {
                 .iter()
                 .any(|c| matches!(c, Contribution::EwW | Contribution::EwZ))
         })
-    }
-
-    fn values(&self, values: &[Vec<f64>]) -> Vec<Vec<f64>> {
-        self.parts
-            .iter()
-            .map(|parts| {
-                let n = values[parts[0]].len();
-                (0..n)
-                    .map(|i| parts.iter().map(|&p| values[p][i]).sum())
-                    .collect()
-            })
-            .collect()
     }
 }
 
@@ -887,9 +1017,54 @@ impl Calculator {
     }
 
     /// Warnings recorded so far (licence, electroweak engine, a bottom-mass QCD piece at
-    /// `nf = 5`).
+    /// `nf = 5`, plain evaluations whose points missed the precision target: their
+    /// [`Shortfall`]s, at most [`MAX_SHORTFALL_WARNINGS`]).
     pub fn warnings(&self) -> Vec<String> {
         self.warnings.lock().expect("warnings").clone()
+    }
+
+    /// Record the [`Shortfall`] of a plain evaluation in [`Self::warnings`] (the first
+    /// [`MAX_SHORTFALL_WARNINGS`] of them, then one note that later ones are not kept); with
+    /// `print`, the first of the calculator is also printed to standard error. The plain
+    /// evaluations call it with `print`; a host that reports shortfalls its own way (the
+    /// Python module warns) calls it without.
+    pub fn record_shortfall(&self, shortfall: &Shortfall, print: bool) {
+        let count = self.shortfalls.fetch_add(1, Ordering::Relaxed);
+        let text = match count {
+            0..MAX_SHORTFALL_WARNINGS => shortfall.to_string(),
+            MAX_SHORTFALL_WARNINGS => format!(
+                "more than {MAX_SHORTFALL_WARNINGS} plain evaluations missed the precision target; the later ones are \
+                 not recorded"
+            ),
+            _ => return,
+        };
+        if print && count == 0 {
+            eprintln!("pp_hj: warning: {text} (later ones are recorded in the calculator's warnings)");
+        }
+        self.warnings.lock().expect("warnings").push(text);
+    }
+
+    /// Whether an evaluation of `quantities` for `subprocess` at `points` points is quick
+    /// ([`is_quick`]) with this calculator's QCD output mode.
+    pub fn is_quick_evaluation(&self, subprocess: Subprocess, quantities: &[NamedTerm], points: usize) -> bool {
+        is_quick(
+            subprocess,
+            quantities.iter().flat_map(NamedTerm::contributions),
+            self.qcd.one_loop_at_eps0(),
+            points,
+        )
+    }
+
+    /// `sqrt(s) = ... GeV, z = ...` of the point `index` of a batch (for messages).
+    fn point_text(&self, points: &Points, index: usize) -> String {
+        match self.kinematics(points) {
+            Ok(batch) if index < batch.s.len() => {
+                let (s, t) = (batch.s[index], batch.t[index]);
+                let z = -t / (s - self.parameters.mh() * self.parameters.mh());
+                format!("sqrt(s) = {:.6} GeV, z = {z:.6}", s.sqrt())
+            }
+            _ => format!("point {index}"),
+        }
     }
 
     /// Whether the electroweak engine has been built.
@@ -1061,8 +1236,10 @@ impl Calculator {
     }
 
     /// Evaluate quantities over a batch to the precision target: one vector per quantity.
-    /// Points that miss the target keep their best values ([`Self::evaluate_detailed`]
-    /// flags them).
+    /// Values that miss the target are returned, and the call records one [`Shortfall`]
+    /// ([`Self::warnings`]; [`Self::evaluate_detailed`] flags them point by point); a value
+    /// without a significant digit (an estimated relative error of 1 or more) raises
+    /// [`Error::Accuracy`].
     ///
     /// The quantities are those of `g g > H g`. When they contain a two-loop QCD piece, or
     /// when the QCD output mode is not the plugin's `eps^0` ([`QcdOptions::output`]), the
@@ -1078,7 +1255,8 @@ impl Calculator {
     /// # Errors
     /// Invalid input (named point), a missing provider, or a provider failure at a point
     /// (named point and contribution); [`Error::Unsupported`] for quantities without the
-    /// order the QCD output mode asks for (above).
+    /// order the QCD output mode asks for (above); [`Error::Accuracy`] for a value without
+    /// a significant digit.
     pub fn evaluate(
         &self,
         quantities: &[NamedTerm],
@@ -1086,25 +1264,48 @@ impl Calculator {
         alpha_s: AlphaS<'_>,
         helicity: HelicitySelection,
     ) -> Result<Vec<Vec<f64>>> {
+        let (values, shortfall) = self.evaluate_with_shortfall(quantities, points, alpha_s, helicity)?;
+        if let Some(shortfall) = &shortfall {
+            self.record_shortfall(shortfall, true);
+        }
+        Ok(values)
+    }
+
+    /// [`Self::evaluate`] that returns the [`Shortfall`] of the points that missed the
+    /// precision target instead of recording it.
+    ///
+    /// # Errors
+    /// As [`Self::evaluate`].
+    pub fn evaluate_with_shortfall(
+        &self,
+        quantities: &[NamedTerm],
+        points: &Points,
+        alpha_s: AlphaS<'_>,
+        helicity: HelicitySelection,
+    ) -> Result<(Vec<Vec<f64>>, Option<Shortfall>)> {
         crate::progress::check()?;
         let plan = Plan::new(quantities)?;
         if plan.needs_qcd_evaluator(&self.qcd) {
             // two-loop QCD pieces (or QCD output modes): the QCD evaluator of g g > H g
-            return self.evaluate_subprocess(Subprocess::GgHg, quantities, points, alpha_s, RenormalisationScale::Reference, helicity);
+            return self.evaluate_subprocess_with_shortfall(
+                Subprocess::GgHg,
+                quantities,
+                points,
+                alpha_s,
+                RenormalisationScale::Reference,
+                helicity,
+            );
         }
         let engine = self.matrix_element_for(plan.needs_ew())?;
-        let values = match points {
-            Points::Invariants(batch) => engine.evaluate(&plan.terms, batch, alpha_s, helicity)?,
-            Points::Momenta(momenta) => engine.evaluate_momenta(
-                &plan.terms,
-                momenta,
-                alpha_s,
-                helicity,
-                self.momentum_tolerance,
-            )?,
-        };
+        // the plain values are those of the detailed evaluation (the engine computes it
+        // either way), checked for their accuracy
+        let detailed = self.detailed(&engine, &plan.terms, points, alpha_s, helicity)?;
         crate::progress::check()?;
-        Ok(plan.values(&values))
+        if detailed.failures.iter().any(Option::is_some) {
+            let failure = detailed.failures.into_iter().flatten().next().expect("a failure was found");
+            return Err(failure.error);
+        }
+        aggregate(quantities, &plan, detailed).into_plain(|index| self.point_text(points, index))
     }
 
     /// [`Self::evaluate`] with error estimates, flags and per-point failures. Errors
@@ -1202,12 +1403,14 @@ impl Calculator {
     /// partons `p1`, `p2`, `p4` for every subprocess.
     ///
     /// Terms with a bottom-mass piece at `nf = 5` and `MB > 0` record a warning
-    /// ([`QcdOptions::bottom_counted_twice`], [`Self::warnings`]).
+    /// ([`QcdOptions::bottom_counted_twice`], [`Self::warnings`]). Values that miss the
+    /// precision target are returned and recorded as one [`Shortfall`], as in
+    /// [`Self::evaluate`].
     ///
     /// # Errors
-    /// As [`Self::evaluate`] (a failure at a point is raised with its kind);
-    /// [`Error::Unsupported`] for pieces or orders that are not available yet (the two-loop
-    /// QCD pieces).
+    /// As [`Self::evaluate`] (a failure at a point is raised with its kind; a value without a
+    /// significant digit raises [`Error::Accuracy`]); [`Error::Unsupported`] for pieces or
+    /// orders that are not available yet (the two-loop QCD pieces).
     pub fn evaluate_subprocess(
         &self,
         subprocess: Subprocess,
@@ -1217,6 +1420,28 @@ impl Calculator {
         mu_r: RenormalisationScale<'_>,
         helicity: HelicitySelection,
     ) -> Result<Vec<Vec<f64>>> {
+        let (values, shortfall) =
+            self.evaluate_subprocess_with_shortfall(subprocess, quantities, points, alpha_s, mu_r, helicity)?;
+        if let Some(shortfall) = &shortfall {
+            self.record_shortfall(shortfall, true);
+        }
+        Ok(values)
+    }
+
+    /// [`Self::evaluate_subprocess`] that returns the [`Shortfall`] of the points that missed
+    /// the precision target instead of recording it.
+    ///
+    /// # Errors
+    /// As [`Self::evaluate_subprocess`].
+    pub fn evaluate_subprocess_with_shortfall(
+        &self,
+        subprocess: Subprocess,
+        quantities: &[NamedTerm],
+        points: &Points,
+        alpha_s: AlphaS<'_>,
+        mu_r: RenormalisationScale<'_>,
+        helicity: HelicitySelection,
+    ) -> Result<(Vec<Vec<f64>>, Option<Shortfall>)> {
         crate::progress::check()?;
         let plan = Plan::new(quantities)?;
         let contributions: Vec<Contribution> =
@@ -1224,7 +1449,7 @@ impl Calculator {
         self.warn_once(self.flavour_warning(contributions.iter().copied()));
         if crate::qcd::generic_evaluator_suffices(subprocess, contributions, &self.qcd) {
             mu_r.check(points.len())?;
-            return self.evaluate(quantities, points, alpha_s, helicity);
+            return self.evaluate_with_shortfall(quantities, points, alpha_s, helicity);
         }
         let result = self.qcd_evaluate(subprocess, &plan, points, alpha_s, mu_r, helicity)?;
         crate::progress::check()?;
@@ -1236,7 +1461,8 @@ impl Calculator {
         {
             return Err(kind.with_message(failure.clone()));
         }
-        Ok(plan.values(&result.values))
+        self.qcd_aggregate(quantities, &plan, &result)
+            .into_plain(|index| self.point_text(points, index))
     }
 
     fn qcd_evaluate(
@@ -1279,6 +1505,11 @@ impl Calculator {
         }
         let result = self.qcd_evaluate(subprocess, &plan, points, alpha_s, mu_r, helicity)?;
         crate::progress::check()?;
+        Ok(self.qcd_aggregate(quantities, &plan, &result))
+    }
+
+    /// The quantities of a QCD evaluation with their errors and flags.
+    fn qcd_aggregate(&self, quantities: &[NamedTerm], plan: &Plan, result: &crate::qcd::QcdEvaluation) -> Evaluation {
         let n = result.failures.len();
         let target = self.precision_target();
         let mut evaluation = Evaluation {
@@ -1316,7 +1547,7 @@ impl Calculator {
             evaluation.relative_errors.push(relative);
             evaluation.term_met.push(met);
         }
-        Ok(evaluation)
+        evaluation
     }
 
     /// The form factors of a QCD piece (or HEFT) for a subprocess at `eps^order`, in

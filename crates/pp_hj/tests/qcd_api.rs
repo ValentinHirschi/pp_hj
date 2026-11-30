@@ -1,8 +1,9 @@
 //! The QCD pieces through the public API: subprocess routing, crossing and charge
 //! conjugation of the one-loop amplitudes, the output modes, the one default parameter
 //! set, the term names, the renormalisation scale per point, a massless bottom loop, the
-//! flavour-counting warning, the kinds of per-point failures and the refusal of the
-//! two-loop pieces off the stored nodes when transports are switched off.
+//! flavour-counting warning, the kinds of per-point failures, the refusal of the
+//! two-loop pieces off the stored nodes when transports are switched off, and what the
+//! plain evaluations do with values that miss the precision target.
 //!
 //! The tests pass with and without `SYMBOLICA_LICENSE`: without a licence only one
 //! thread may use Symbolica (deriving the parameters of a calculator uses it), so every
@@ -13,7 +14,7 @@ use std::sync::mpsc;
 
 use std::sync::Arc;
 
-use pp_hj::calculator::{Calculator, NamedTerm, Points};
+use pp_hj::calculator::{Calculator, MAX_SHORTFALL_WARNINGS, NamedTerm, Points, is_quick};
 use pp_hj::kinematics::KinematicsBatch;
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
 use pp_hj::params::SmInputs;
@@ -610,4 +611,113 @@ fn an_overflowing_term_does_not_take_the_others_with_it() {
         assert!((r.values[1][0] / 2.8703e-4 - 1.0).abs() < 1e-4 && r.term_met[1][0], "{:?}", r.values);
         assert!(!r.met[0]);
     });
+}
+
+/// A calculator whose two-loop source returns `value` with the error estimate `error` at
+/// every point ([`GivenProvider`]).
+fn given_calculator(value: f64, error: f64) -> Calculator {
+    Calculator::builder()
+        .qcd_two_loop(Arc::new(GivenProvider { value, error }))
+        .default_banks(false)
+        .build()
+        .unwrap()
+}
+
+/// The plain evaluations return values that miss the precision target and record one
+/// shortfall per call (a bounded number of them); a value without a significant digit
+/// (relative error estimate 1 or more) raises `Error::Accuracy` naming the point. The
+/// detailed evaluation returns both, flagged.
+#[test]
+fn plain_evaluations_report_misses_and_refuse_values_without_a_digit() {
+    symbolic(|| {
+        let term = "2Re(ytqcd top*)";
+        let slight = given(1.0, 1e-3, &[term]);
+        let rough = given(1.0, 1e3, &[term]);
+        let target = slight.precision_target;
+        assert!(slight.relative_errors[0][0] > target && slight.relative_errors[0][0] < 1.0, "{:?}", slight.relative_errors);
+        assert!(!slight.term_met[0][0] && slight.failures[0].is_none());
+        assert!(rough.relative_errors[0][0] >= 1.0 && rough.values[0][0].is_finite() && !rough.term_met[0][0], "{:?}", rough.relative_errors);
+
+        let terms = [NamedTerm::parse(term).unwrap()];
+        let plain = |c: &Calculator| {
+            let p = c.invariants(vec![1.0e6], vec![-3.0e5]).unwrap();
+            c.evaluate_subprocess(
+                Subprocess::QgHq,
+                &terms,
+                &p,
+                AlphaS::Reference,
+                RenormalisationScale::Reference,
+                HelicitySelection::Summed,
+            )
+        };
+        let missed = |c: &Calculator| -> Vec<String> {
+            c.warnings().into_iter().filter(|w| w.contains("missed the precision target")).collect()
+        };
+
+        // a slight miss: the value, and one warning naming the worst point
+        let c = given_calculator(1.0, 1e-3);
+        let values = plain(&c).unwrap();
+        assert_eq!(values[0][0].to_bits(), slight.values[0][0].to_bits());
+        let recorded = missed(&c);
+        assert_eq!(recorded.len(), 1, "{recorded:?}");
+        assert!(
+            recorded[0].starts_with("1 of 1 point missed the precision target 1e-5")
+                && recorded[0].contains("2Re(ytqcd top*) at point 0, sqrt(s) = 1000.000000 GeV, z = 0.304762"),
+            "{}",
+            recorded[0]
+        );
+        // returned instead of recorded
+        let p = c.invariants(vec![1.0e6], vec![-3.0e5]).unwrap();
+        let (again, shortfall) = c
+            .evaluate_subprocess_with_shortfall(
+                Subprocess::QgHq,
+                &terms,
+                &p,
+                AlphaS::Reference,
+                RenormalisationScale::Reference,
+                HelicitySelection::Summed,
+            )
+            .unwrap();
+        assert_eq!(again, values);
+        let shortfall = shortfall.expect("the point missed the target");
+        assert_eq!((shortfall.missed, shortfall.points, shortfall.point), (1, 1, 0));
+        assert_eq!(shortfall.relative_error, slight.relative_errors[0][0]);
+        assert_eq!(missed(&c).len(), 1);
+        // the record is bounded
+        for _ in 0..MAX_SHORTFALL_WARNINGS + 5 {
+            plain(&c).unwrap();
+        }
+        let recorded = missed(&c);
+        assert_eq!(recorded.len(), MAX_SHORTFALL_WARNINGS + 1);
+        assert!(recorded.last().unwrap().contains("not recorded"), "{:?}", recorded.last());
+
+        // no significant digit: an accuracy error naming the point and the estimate
+        let error = plain(&given_calculator(1.0, 1e3)).unwrap_err();
+        assert!(
+            matches!(&error, Error::Accuracy(m) if m.contains("2Re(ytqcd top*) at point 0 (sqrt(s) = 1000.000000 GeV")
+                && m.contains("no significant digit") && m.contains("relative error estimate")),
+            "{error}"
+        );
+        // an infinite estimate (none could be formed) has no significant digit either
+        assert!(matches!(plain(&given_calculator(1.0, f64::INFINITY)), Err(Error::Accuracy(_))));
+        // a value that meets the target: no warning
+        let exact = given_calculator(1.0, 0.0);
+        plain(&exact).unwrap();
+        assert!(missed(&exact).is_empty());
+    });
+}
+
+/// Quick requests (no transport, no kernel, no electroweak amplitude, few points), which
+/// hosts may run without a monitor.
+#[test]
+fn quick_requests_need_no_master_integrals() {
+    use Contribution::*;
+    assert!(is_quick(Subprocess::GgHg, [Heft, TopLoop, BottomLoop], true, 1));
+    // g g > H g beyond eps^0 takes the one-loop masters from the two-loop source
+    assert!(!is_quick(Subprocess::GgHg, [TopLoop], false, 1));
+    // the quark channels have closed forms at every order
+    assert!(is_quick(Subprocess::QgHq, [Heft, TopLoop], false, 64));
+    assert!(!is_quick(Subprocess::QgHq, [TopLoop], false, 65));
+    assert!(!is_quick(Subprocess::GgHg, [Heft, EwW], true, 1));
+    assert!(!is_quick(Subprocess::QQbarHg, [TopTwoLoopQcd], true, 1));
 }
