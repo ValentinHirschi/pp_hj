@@ -45,6 +45,7 @@ once per call (provisional numbers, see
 - [The Symbolica licence](#the-symbolica-licence)
 - [Installation](#installation)
 - [Quick start: Rust, Python, command line](#quick-start)
+- [Examples: a script and a marimo notebook](example/README.md)
 - [QCD with exact top and bottom masses](#qcd-with-exact-top-and-bottom-masses)
 - [Quantities and the old coupling orders](#quantities-and-the-old-coupling-orders)
 - [Conventions](#conventions)
@@ -286,6 +287,24 @@ input), `pp_hj.KinematicsError` (a subclass of `ValueError`, naming the point),
 `pp_hj.LicenceError` (a subclass of both `pp_hj.UnsupportedError` and `RuntimeError`:
 Symbolica is not licensed and another thread or process holds its allowance, or
 `SYMBOLICA_LOCK_DIR` is unusable) or `OSError` (files).
+
+**Progress, interruption, notebooks.** Every evaluation (`evaluate`, `form_factors`,
+`qcd_form_factors`, `qcd_pole_check`, `helicity_amplitudes`, `ggh`) takes `progress=`: None
+(the calculator's `progress`, by default none), True (a live display: one line on a
+terminal with the stage, transports, Taylor charts, points and time left; a progress bar in
+marimo; an updated line in Jupyter) or a callable that receives the state about ten times a
+second (`pp_hj.progress`). Ctrl-C, or the interrupt button of marimo or Jupyter, stops a call
+within about a second (one Taylor chart of a transport, one electroweak point, one QCD
+form-factor point): the call raises `KeyboardInterrupt`, what finished stays in the caches,
+and the calculator stays usable (the next call returns what an uninterrupted call returns).
+The results are the dicts above with displays for marimo and Jupyter (`pp_hj.results`:
+values ± errors, targets met or missed, eps-order tables), `pp_hj.amplitudes()` lists the
+named amplitudes with their Feynman graphs, and `pp_hj.laurent(calc, "ytqcd", s=..., t=...)`
+gives the eps expansion of a two-loop piece with its poles against Catani's prediction.
+[`example/`](example/README.md) has a standalone script (`python example/steer.py`) and a
+marimo notebook (`marimo edit example/notebook.py`) that steer every two-loop matrix element.
+In Rust the same monitor is `pp_hj::progress::Monitor` (`monitor.run(|| calc.evaluate(...))`,
+`monitor.cancel()` from any thread, `Error::Cancelled`).
 
 ### Command line
 
@@ -570,8 +589,9 @@ banks:
   straight segment avoids every singular locus (exact test), else along two segments; at
   another mass ratio than the grid's (`MT`, `MB` off the grid) the segment also moves in
   `mH^2/m^2`. The transport is RustFlow's single-pass kernel for general algebraic systems
-  (`AlgebraicKernel`): it extracts the exact data of a system once per process (about
-  15-25 s and 0.4 GB for the two-loop system with a licence, on 8 threads; 44 s on one),
+  (`AlgebraicKernel`): it extracts the exact data of a system once per calculator on the
+  calculator's threads (`threads`, one by default: about 44 s and 0.4 GB for the two-loop
+  system; 15-25 s on 8 threads with a licence),
   then carries all masters and `eps` orders along the path in one numerical pass, in
   double-double arithmetic at the default 16 digits. A two-loop transport takes about
   0.3-0.9 s next to a node and next to the collinear edges (one or two Taylor charts; C4,
@@ -624,7 +644,11 @@ banks:
   chart count is deterministic (independent of the machine, its load and the threads) and
   is the limit that binds; the wall-clock cap is a safety net, checked before every chart
   (on the general route also between the stages of a segment, so it can be overrun by one
-  exact stage, 2-10 minutes). Every kernel transport we measured stays far below it (at
+  exact stage, 2-10 minutes; the general route's error-carrying kernel runs within the same
+  budget, with at least the kernel's 64 charts of its own). A transport whose repetition at
+  more digits (after its own error missed the target) uses up the budget returns the attempt
+  that finished, with its honest, larger errors, flagged in the transport's report
+  (`target_met = false`) and in the terms' error estimates, instead of failing. Every kernel transport we measured stays far below it (at
   most 21 charts, outside the grid), while a pathological one stops instead of running for
   long: that point fails with a budget error (Rust `Error::Budget`, Python `BudgetError`)
   naming the point, the system, the plan and how to raise the budget; the other points of
@@ -1066,17 +1090,20 @@ point, the full QCD grid, `mu = 125` GeV; measured on the same host at load 300-
 per point, the two-loop masters transported with the kernel; machine-readable data with the
 benchmark data):
 
-| point (provider campaign) | old plugin, wall per point | general route, core-s per point | pp_hj (kernel), one thread | pp_hj, 16 threads per point |
-|---|---|---|---|---|
-| grid node (N1-N4) | 204-263 s | 5 s (no transport) | 2.1 s | 0.6 s |
-| next to a node (C1-C3, C5-C7) | 687-868 s | 762-829 s | 4.5 s | 0.8 s |
-| between nodes (F1-F4) | 828-1114 s | 872-2277 s | 7.5 s | 1.9 s |
-| collinear edge (C4, C8) | 794, 995 s | 4704 s; C8 not reached in 2 h | 3.3 s | 1.9 s |
-| 129 GeV corner, outside the grid | not measured | budget used up | 11-13 s | 3.6-3.7 s |
+| point (provider campaign) | old plugin, wall per point | general route, core-s per point | pp_hj (kernel), one thread | pp_hj, 16 threads: core-s per point | pp_hj, 16 threads: wall per point |
+|---|---|---|---|---|---|
+| grid node (N1-N4) | 204-263 s | 5 s (no transport) | 2.1 s | 2.0 s | 0.6 s |
+| next to a node (C1-C3, C5-C7) | 687-868 s | 762-829 s | 4.5 s | 3.5 s | 0.8 s |
+| between nodes (F1-F4) | 828-1114 s | 872-2277 s | 7.5 s | 6.6 s | 1.9 s |
+| collinear edge (C4, C8) | 794, 995 s | 4704 s; C8 not reached in 2 h | 3.3 s | 3.5 s | 1.9 s |
+| 129 GeV corner, outside the grid | not measured | budget used up | 11-13 s | 9.5-11 s | 3.6-3.7 s |
 
 The kernel's columns are after the first use in the process (the kernels built, the
 coefficients compiled: half a minute to a minute and a half more for the first point);
-peak memory 0.8-1.0 GB on one thread and 0.8-1.6 GB on 16. The old plugin's and the
+peak memory 0.8-1.0 GB on one thread and 0.8-1.6 GB on 16. Core-seconds per point (the cost
+measure) do not depend on the machine's load; the wall time of a batch on 16 threads does: it
+was measured at a load of 300-360 of 384 logical CPUs, and an independent run at a load of
+350-400 took 2.7 s per point next to a node instead of 0.8 s. The old plugin's and the
 general route's numbers are those of the provider campaign (one old worker per point; the
 general route on 16 threads, core-seconds summed).
 
