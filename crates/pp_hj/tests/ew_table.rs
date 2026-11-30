@@ -161,8 +161,10 @@ fn load(path: &Path) -> Table {
     table
 }
 
-fn selection(count: usize) -> Vec<usize> {
-    let spec = std::env::var("PPHJ_TABLE_ROWS").unwrap_or_else(|_| "all".into());
+/// The rows of `PPHJ_TABLE_ROWS`, else of `default` (a test's own selection, never written
+/// into the environment: the tests of this binary share one process).
+fn selection(count: usize, default: &str) -> Vec<usize> {
+    let spec = std::env::var("PPHJ_TABLE_ROWS").unwrap_or_else(|_| default.into());
     let parts: Vec<&str> = spec.split(':').collect();
     match parts.as_slice() {
         ["all"] => (0..count).collect(),
@@ -379,7 +381,7 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
             SYMBOLICA_LICENSE for threads"]
 fn old_monte_carlo_table_interference() {
     let table = load(&table_path());
-    let rows = selection(table.rows.len());
+    let rows = selection(table.rows.len(), "all");
     let threads: usize = std::env::var("PPHJ_EW_THREADS")
         .ok()
         .map_or(16, |v| v.parse().unwrap());
@@ -643,17 +645,11 @@ fn worst_rows_independent_check() {
     use pp_hj::ew::projection::Arithmetic;
     use pp_hj::kinematics::PhaseSpacePoint;
     use pp_hj::matrix_element::AmplitudeBatch;
-    if std::env::var("PPHJ_TABLE_ROWS").is_err() {
-        // SAFETY of the test harness: only this test reads the variable here.
-        unsafe {
-            std::env::set_var(
-                "PPHJ_TABLE_ROWS",
-                "list:13265,21307,17360,8062,21226,10718,23961,27891,18574,23930,10624",
-            )
-        };
-    }
     let table = load(&table_path());
-    let rows = selection(table.rows.len());
+    let rows = selection(
+        table.rows.len(),
+        "list:13265,21307,17360,8062,21226,10718,23961,27891,18574,23930,10624",
+    );
     let bank = full_grid();
     let threads: usize = std::env::var("PPHJ_EW_THREADS")
         .ok()
@@ -804,12 +800,8 @@ fn grid_ratio_rows_against_exact_references() {
     use pp_hj::kinematics::PhaseSpacePoint;
     use pp_hj::matrix_element::AmplitudeBatch;
     use symbolica::domains::rational::Rational;
-    if std::env::var("PPHJ_TABLE_ROWS").is_err() {
-        // SAFETY of the test harness: only this test reads the variable here.
-        unsafe { std::env::set_var("PPHJ_TABLE_ROWS", "list:1820,2298,2776,1332") };
-    }
     let table = load(&table_path());
-    let rows = selection(table.rows.len());
+    let rows = selection(table.rows.len(), "list:1820,2298,2776,1332");
     let bank = full_grid();
     let threads: usize = std::env::var("PPHJ_EW_THREADS")
         .ok()

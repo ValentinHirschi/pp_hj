@@ -460,8 +460,8 @@ def test_qcd_options_defaults_and_unavailable_two_loop():
         assert np.array_equal(alone, calculator.evaluate(s=s, t=t, terms=["top2"], process=process)["top2"])
     values = calculator.evaluate(s=s, t=t, terms=["|qcd1l|^2", "2Re(top HEFT*)"], process="u~ g > h u~")
     assert values["|qcd1l|^2"][0] > 0.0
-    # off the nodes of the QCD banks the two-loop pieces need a transport (minutes on
-    # RustFlow's general route): with transports switched off they are refused
+    # off the nodes of the QCD banks the two-loop pieces need a transport (about a second
+    # with the kernel): with transports switched off they are refused
     nodes_only = pp_hj.Calculator(qcd=pp_hj.QcdOptions(), qcd_region="nodes")
     with pytest.raises(pp_hj.UnsupportedError, match="not a stored node"):
         nodes_only.evaluate(s=s, t=t, terms=["2Re((ytqcd+ytmt) top*)"], process="d g > h d")
@@ -547,11 +547,13 @@ def test_qcd_transport_budget_and_error_classes():
     assert issubclass(pp_hj.MissingBankError, pp_hj.CacheError)
     banks = [str(REPOSITORY / "data" / "cache" / "qcd")]
     # g g > H g at one loop beyond eps^0 needs the one-loop masters: off the grid's nodes a
-    # transport (about a second), which a millisecond's wall-clock cap stops for that point
+    # transport, which a millisecond's wall-clock cap stops for that point on the general
+    # route (whose exact stages take longer than that; a one-loop kernel transport can end
+    # within a millisecond)
     s = np.array([998001.0, 1.0e6])
     t = np.array([-(998001.0 - 15625.0) * 403.0 / 1400.0, -3.0e5])
     eps1 = pp_hj.QcdOptions(output="orders:1,0")
-    tight = pp_hj.Calculator(qcd=eps1, qcd_banks=banks, qcd_transport_seconds=1e-3)
+    tight = pp_hj.Calculator(qcd=eps1, qcd_banks=banks, qcd_transport="general", qcd_transport_seconds=1e-3)
     with pytest.raises(pp_hj.BudgetError, match="qcd_transport_seconds"):
         tight.evaluate(s=s, t=t, terms=["top2"], process="g g > h g")
     detailed = tight.evaluate(s=s, t=t, terms=["top2"], process="g g > h g", detailed=True)
@@ -563,6 +565,13 @@ def test_qcd_transport_budget_and_error_classes():
     assert np.all(np.isfinite(values))
     charted = pp_hj.Calculator(qcd=eps1, qcd_banks=banks, qcd_transport_charts=20, qcd_transport_seconds=600.0)
     assert np.array_equal(charted.evaluate(s=s, t=t, terms=["top2"], process="g g > h g")["top2"], values)
-    for bad in ({"qcd_transport_charts": 0}, {"qcd_transport_seconds": 0.0}):
+    # the general route gives the same values within their estimates
+    general = pp_hj.Calculator(qcd=eps1, qcd_banks=banks, qcd_transport="general")
+    other = general.evaluate(s=s, t=t, terms=["top2"], process="g g > h g", detailed=True)
+    mine = default.evaluate(s=s, t=t, terms=["top2"], process="g g > h g", detailed=True)
+    for k in range(2):
+        difference = abs(other["values"]["top2"][k] - mine["values"]["top2"][k])
+        assert difference <= other["errors"]["top2"][k] + mine["errors"]["top2"][k]
+    for bad in ({"qcd_transport_charts": 0}, {"qcd_transport_seconds": 0.0}, {"qcd_transport": "fast"}):
         with pytest.raises(ValueError):
             pp_hj.Calculator(**bad)
