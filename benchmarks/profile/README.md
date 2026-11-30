@@ -1,50 +1,34 @@
 # Profiling pp_hj (`benchmarks/profile`)
 
-Scripts that measure pp_hj's running time, peak memory and stable digits through its Python module, and reduce them to the
-numbers of `docs/benchmark.pdf`. Standard library and numpy only, plus the `pp_hj` module (`maturin develop --release` in
-`crates/pp_hj_py`). The old code's numbers are read from `benchmarks/reference`.
+Scripts that measure pp_hj's running time, peak memory and stable digits through its Python module and reduce them to the
+numbers of `docs/benchmark.pdf`. Standard library, numpy and the `pp_hj` module; a Symbolica licence is assumed
+(`SYMBOLICA_LICENSE` set). The old code's numbers are read from `benchmarks/reference`.
 
 | file | purpose |
 | --- | --- |
-| `run_all.sh` | every suite of the report into `results/`, with `--smoke` (a few points, two minutes) |
-| `measure.py SUITE` | one suite: `heft`, `top`, `ew`, `ggh`, `qcd1l`, `qcd2l`; times on one core and several threads, peak memory of fresh processes |
-| `stability.py` | stable digits against the old code's values and exact arithmetic, and the ratio true / reported error |
-| `stability_qcd.py` | stable digits of the QCD form factors against the old code's campaign (one JSON line per point, mode and process) |
-| `test_profile.py` | unit tests of the helpers (`python3 -m unittest discover -s benchmarks/profile`) |
+| `run_all.sh` | every measurement of the report into `results/`; `--smoke` for a quick test |
+| `amplitudes.json`, `check_names.py` | the named amplitudes, and their comparison with the running module |
+| `measure_amplitudes.py` | time and peak memory of every named amplitude per subprocess (and two-loop QCD point class) |
+| `measure.py SUITE` | `ew`, `top`, `heft`, `ggh`: the W and Z pair with either boundary grid (full or shipped) and thread counts |
+| `stability.py` | digits against the old code's values and exact arithmetic |
+| `stability_qcd.py` | digits of the QCD form factors against the old code's campaign (JSON lines) |
 | `worker.py`, `common.py` | the measured child process (fresh, pinned with `taskset`) and helpers |
-| `reduce.py` | `results/*.json` and `benchmarks/reference` to `docs/benchmark/data/report.json` |
-| `kernel_reference.json` | constants of the speed-up section from dependency benchmarks |
-| `results/` | the measurements of the report (smoke results are not committed) |
-
-## Run
-
-```sh
-python3 -m venv .venv && . .venv/bin/activate
-pip install maturin numpy && (cd crates/pp_hj_py && maturin develop --release)
-export SYMBOLICA_LICENSE=...                      # several threads
-export PP_HJ_FULL_GRID=/path/to/full-grid         # planar-full.pphj, nonplanar-full.pphj (release grid-v1)
-export PP_HJ_CACHE_DIR=/path/with/4GB             # QCD: pp_hj_cache qcd fetch
-benchmarks/profile/run_all.sh --smoke             # test; then without --smoke
-python3 benchmarks/profile/measure.py qcd2l --classes node,near,bulk --transport default --threads 1,16 \
-    --rss-points 4 --out benchmarks/profile/results/qcd2l.json
-docs/benchmark/build.sh                           # reduce and typeset
-```
-
-The QCD stability needs the old code's reference values (the old campaign's `campaign2.jsonl`, with its
-per-point `campaign2_timing.jsonl` for the old times, `reduce.py --old-qcd DIR`); see `benchmarks/old_code/README.md`.
+| `reduce.py`, `reduce_amplitudes.py` | `results/*.json` and `benchmarks/reference` to `docs/benchmark/data/report.json` |
+| `kernel_reference.json` | constants of the causes figure, with their sources |
+| `test_profile.py` | unit tests (`python3 -m unittest discover -s benchmarks/profile`) |
+| `results/` | the measurements of the report |
 
 ```sh
-python3 benchmarks/profile/stability_qcd.py --reference campaign2.jsonl --classes bulk --transport default     --out benchmarks/profile/results/stability_qcd.json
+(cd crates/pp_hj_py && maturin develop --release)
+export PP_HJ_FULL_GRID=/path/to/full-grid          # planar-full.pphj, nonplanar-full.pphj (release grid-v1)
+export PP_HJ_CACHE_DIR=/path/with/4GB              # QCD grid: pp_hj_cache qcd fetch
+benchmarks/profile/run_all.sh --smoke              # then without --smoke
+python3 benchmarks/profile/measure_amplitudes.py --groups two --classes node,bulk,edge,below,beyond,threshold,mass \
+    --transport NAME --out two.json                # two-loop QCD, with a transport route
+docs/benchmark/build.sh                            # reduce and typeset
 ```
 
-`measure.py` options: `--threads`, `--rounds` (interleaved repetitions), `--points` (limit per class), `--classes`,
-`--transport` (passed to the calculator as its QCD transport keyword; unknown names are an error), `--banks`,
-`--transport-charts`, `--transport-seconds`, `--rss-points`, `--rss-batches`, `--smoke`, `--no-pin`.
-
-## Output format
-
-`results/SUITE.json` (schema `pp_hj.profile.v1`): `host`, `settings`, `points` (id, s, t, u, alpha_s, class), `time` (per
-thread count, a list of runs: `wall_s` per point and repetition, `cpu_s`, `startup_s`, `peak_rss_bytes`, `ids`) and `rss`
-(one-point and batch processes). `stability.json` (schema `pp_hj.stability.v1`): per contribution, `rows` with the point id, the
-relative deviation from the reference, pp_hj's own estimate and whether the old code's numbers were identical in its
-repetitions. The QCD values are provisional until the boundary-grid transport is final: see `docs/benchmark/SOURCES.md`.
+`--transport NAME` is passed to the calculator as its QCD transport keyword; a name that the module does not know is an error.
+Output formats: `pp_hj.amplitudes.v1` (`measure_amplitudes.py`: per entry `amplitude/subprocess[@class]` the points and the runs:
+`one_core[*].wall_s` per point, `threads[*].wall_s` per point of a batch, `rss_one_point`, `rss_batch`), `pp_hj.profile.v1`
+(`measure.py`) and `pp_hj.stability.v1`.

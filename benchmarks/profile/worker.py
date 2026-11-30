@@ -1,21 +1,12 @@
 #!/usr/bin/env python3
 """One measurement of the pp_hj Python module, in a fresh process (started by run_child of common.py).
 
-Reads a JSON specification on standard input and prints one line "RESULT {json}".
-Suites (spec["suite"]) and the quantity that each evaluates per phase-space point:
+Reads a JSON specification on standard input and prints one line "RESULT {json}". Kinds (spec["kind"]):
 
-  heft   |HEFT|^2 (g g > H g, tree level)
-  top    |top|^2 (g g > H g, finite-mt one loop)
-  ew     2 Re(EW HEFT*) (g g > H g, W and Z exchange, two loops; HEFT included)
-  ggh    every g g > H piece of the old interface (ew_heft_virtual; one call per point)
-  qcd1l  2 Re(qcd1l qcd1l*) of the one-loop quark channels, per process
-  qcd2l  2 Re(qcd2l qcd1l*) and |qcd1l|^2 of every subprocess: one point at a time, every piece, masters shared
-  ff     complex form factors of one contribution (values for the stability comparison)
-
-Kinds (spec["kind"]):
-  time     per-point times: one point per call (threads = 1) and the whole batch (threads > 1)
+  time     per-point times of the term spec["term"] for spec["process"] (or the g g > H piece spec["ggh"]): one point per call
+           (threads = 1) or the whole batch per call; spec["replicas"] evaluates every point that many times in the call
   rss      peak resident memory of one fresh evaluation of the points
-  values   the numbers themselves
+  values   the numbers: form factors of one contribution (suite "ff"), |HEFT|^2 ("heft") or QCD form factors ("qcd_ff")
 """
 
 import json
@@ -26,16 +17,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common  # noqa: E402
-
-SUBPROCESSES = [
-    "g g > h g",
-    "d d~ > h g",
-    "d~ d > h g",
-    "d g > h d",
-    "g d > h d",
-    "d~ g > h d~",
-    "g d~ > h d~",
-]
 
 
 def calculator(spec):
@@ -56,7 +37,7 @@ def calculator(spec):
             options[name] = spec[name]
     transport = spec.get("transport", "default")
     if transport != "default":
-        known = inspect.signature(pp_hj.Calculator.__init__).parameters
+        known = inspect.signature(pp_hj.Calculator).parameters  # the class: PyO3 gives __init__ no names
         key = next((k for k in ("qcd_transport", "qcd_transport_route", "transport") if k in known), None)
         if key is None:
             raise RuntimeError(f"this pp_hj has no transport keyword; cannot use transport={transport!r}")
@@ -64,11 +45,10 @@ def calculator(spec):
     return pp_hj.Calculator(parameters, **options)
 
 
-def prepare_suite(calc, spec, points):
-    """A zero-argument function that evaluates the points of one suite in one call (arrays are built beforehand)."""
+def prepare(calc, spec, points):
+    """A zero-argument function that evaluates the points in one call (the arrays are built beforehand)."""
     import numpy as np
 
-    suite = spec["suite"]
     s = np.array([p["s"] for p in points])
     t = np.array([p["t"] for p in points])
     u = np.array([p["u"] for p in points]) if all("u" in p for p in points) else None
@@ -77,21 +57,9 @@ def prepare_suite(calc, spec, points):
     kinematics = {"s": s, "t": t}
     if u is not None:
         kinematics["u"] = u
-    if suite == "heft":
-        return lambda: calc.evaluate(**kinematics, terms="|HEFT|^2", alpha_s=alpha, detailed=True)
-    if suite == "top":
-        return lambda: calc.evaluate(**kinematics, terms="top2", alpha_s=alpha, detailed=True)
-    if suite == "ew":
-        return lambda: calc.evaluate(**kinematics, terms="ew_heft", alpha_s=alpha, detailed=True)
-    if suite == "ggh":
-        return lambda: [calc.ggh("ew_heft_virtual") for _ in points]
-    if suite == "qcd1l":
-        return lambda: calc.evaluate(**kinematics, terms="|qcd1l|^2", process=spec["process"], detailed=True)
-    if suite == "qcd2l":
-        processes = spec.get("processes", SUBPROCESSES)
-        terms = ["2Re(qcd2l qcd1l*)", "|qcd1l|^2"]
-        return lambda: [calc.evaluate(**kinematics, terms=terms, process=p, detailed=True) for p in processes]
-    raise ValueError(f"unknown suite {suite!r}")
+    if spec.get("ggh"):
+        return lambda: [calc.ggh(spec["ggh"]) for _ in points]
+    return lambda: calc.evaluate(**kinematics, terms=[spec["term"]], process=spec["process"], alpha_s=alpha, detailed=True)
 
 
 def warm_up(calc, spec):
@@ -100,7 +68,7 @@ def warm_up(calc, spec):
     The warm-up point must not be a point of the measurement: pp_hj caches what it has evaluated (the QCD form
     factors of a point, the EW transport vectors). ``spec["warm_point"]`` names one; its cost is reported on its own.
     """
-    call = prepare_suite(calc, spec, [spec.get("warm_point") or spec["points"][0]])
+    call = prepare(calc, spec, [spec.get("warm_point") or spec["points"][0]])
     started = time.perf_counter()
     call()
     return time.perf_counter() - started
@@ -116,6 +84,8 @@ def kind_time(spec):
     per_point = None
     repeats = spec.get("repeat", 1)
     replicas = spec.get("replicas", 1)  # a point evaluated this many times in one call: the call's Python overhead vanishes
+    if spec.get("warm_point"):  # one untimed call of the timed size (allocations, page faults), at the warm-up point
+        prepare(calc, spec, [spec["warm_point"]] * (replicas * spec.get("chunk", 1)))()
     if spec["threads"] == 1:
         per_point = []
         chunk = spec.get("chunk", 1)  # points per call (>1 where the Python call costs more than the evaluation)
@@ -123,7 +93,7 @@ def kind_time(spec):
         for _ in range(repeats):
             row = []
             for group in groups:
-                call = prepare_suite(calc, spec, group * replicas)
+                call = prepare(calc, spec, group * replicas)
                 t0 = time.perf_counter()
                 c0 = time.process_time()
                 call()
@@ -138,7 +108,7 @@ def kind_time(spec):
     else:
         rows = []
         for _ in range(repeats):
-            call = prepare_suite(calc, spec, list(spec["points"]) * replicas)
+            call = prepare(calc, spec, list(spec["points"]) * replicas)
             t0 = time.perf_counter()
             c0 = time.process_time()
             call()
@@ -170,9 +140,9 @@ def kind_rss(spec):
     calc = calculator(spec)
     if spec["threads"] == 1:
         for p in spec["points"]:
-            prepare_suite(calc, spec, [p])()
+            prepare(calc, spec, [p])()
     else:
-        prepare_suite(calc, spec, spec["points"])()
+        prepare(calc, spec, spec["points"])()
     return {"peak_rss_bytes": common.peak_rss_bytes(), "threads": spec["threads"], "n_points": len(spec["points"])}
 
 

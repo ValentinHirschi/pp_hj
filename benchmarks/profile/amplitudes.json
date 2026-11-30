@@ -1,0 +1,201 @@
+{
+ "note": "The amplitudes that pp_hj exposes, by the name a user types (Contribution enum of crates/pp_hj/src/types.rs, NamedTerm grammar of crates/pp_hj/src/calculator/terms.rs, ggh pieces of crates/pp_hj/src/ggh.rs). check_names.py compares this list with the running module.",
+ "subprocesses": {
+  "gg": "g g > h g",
+  "qqbar": "d d~ > h g",
+  "qg": "d g > h d"
+ },
+ "amplitudes": [
+  {
+   "name": "heft",
+   "group": "eff",
+   "loops": 0,
+   "coupling": "as^(3/2) / v",
+   "subprocesses": [
+    "gg",
+    "qqbar",
+    "qg"
+   ],
+   "eps": "0",
+   "what": "contact vertex of the Higgs with gluons (infinitely heavy top)"
+  },
+  {
+   "name": "top",
+   "group": "one",
+   "loops": 1,
+   "coupling": "yt as^(3/2)",
+   "subprocesses": [
+    "gg",
+    "qqbar",
+    "qg"
+   ],
+   "eps": "0 to 2",
+   "what": "top quark loop, exact top mass"
+  },
+  {
+   "name": "bottom",
+   "group": "one",
+   "loops": 1,
+   "coupling": "yb as^(3/2)",
+   "subprocesses": [
+    "gg",
+    "qqbar",
+    "qg"
+   ],
+   "eps": "0 to 2",
+   "what": "bottom quark loop, exact bottom mass"
+  },
+  {
+   "name": "ytqcd",
+   "group": "top2",
+   "loops": 2,
+   "coupling": "yt as^(5/2)",
+   "subprocesses": [
+    "gg",
+    "qqbar",
+    "qg"
+   ],
+   "eps": "-2 to 0",
+   "what": "Higgs on a top loop, gluon corrections without another closed heavy-quark loop"
+  },
+  {
+   "name": "ytmt",
+   "group": "top2",
+   "loops": 2,
+   "coupling": "yt as^(5/2)",
+   "subprocesses": [
+    "gg",
+    "qqbar",
+    "qg"
+   ],
+   "eps": "-2 to 0",
+   "what": "Higgs on a top loop, with a further closed top loop"
+  },
+  {
+   "name": "ytmb",
+   "group": "mix2",
+   "loops": 2,
+   "coupling": "yt as^(5/2)",
+   "subprocesses": [
+    "gg",
+    "qqbar",
+    "qg"
+   ],
+   "eps": "-2 to 0",
+   "what": "Higgs on a top loop, with a further closed bottom loop"
+  },
+  {
+   "name": "ybqcd",
+   "group": "bot2",
+   "loops": 2,
+   "coupling": "yb as^(5/2)",
+   "subprocesses": [
+    "gg",
+    "qqbar",
+    "qg"
+   ],
+   "eps": "-2 to 0",
+   "what": "Higgs on a bottom loop, gluon corrections without another closed heavy-quark loop"
+  },
+  {
+   "name": "ybmb",
+   "group": "bot2",
+   "loops": 2,
+   "coupling": "yb as^(5/2)",
+   "subprocesses": [
+    "gg",
+    "qqbar",
+    "qg"
+   ],
+   "eps": "-2 to 0",
+   "what": "Higgs on a bottom loop, with a further closed bottom loop"
+  },
+  {
+   "name": "ybmt",
+   "group": "mix2",
+   "loops": 2,
+   "coupling": "yb as^(5/2)",
+   "subprocesses": [
+    "gg",
+    "qqbar",
+    "qg"
+   ],
+   "eps": "-2 to 0",
+   "what": "Higgs on a bottom loop, with a further closed top loop"
+  },
+  {
+   "name": "w",
+   "group": "ew2",
+   "loops": 2,
+   "coupling": "gw^3 as^(3/2) mW",
+   "subprocesses": [
+    "gg"
+   ],
+   "eps": "0",
+   "what": "light-quark loop exchanging two W bosons that fuse into the Higgs"
+  },
+  {
+   "name": "z",
+   "group": "ew2",
+   "loops": 2,
+   "coupling": "gw^3 as^(3/2) mW, Z",
+   "subprocesses": [
+    "gg"
+   ],
+   "eps": "0",
+   "what": "light-quark loop exchanging two Z bosons that fuse into the Higgs"
+  }
+ ],
+ "sums": [
+  {
+   "name": "ew",
+   "is": "w + z"
+  },
+  {
+   "name": "qcd1l",
+   "is": "top + bottom"
+  },
+  {
+   "name": "qcd2l",
+   "is": "the six two-loop QCD amplitudes"
+  },
+  {
+   "name": "qcd2lt",
+   "is": "ytqcd + ytmt + ytmb"
+  },
+  {
+   "name": "qcd2lb",
+   "is": "ybqcd + ybmb + ybmt"
+  }
+ ],
+ "ggh": [
+  {
+   "name": "heft_born",
+   "loops": 0,
+   "eps": "0",
+   "what": "effective vertex squared, lowest order",
+   "coupling": "as^2 / v^2"
+  },
+  {
+   "name": "heft_virtual",
+   "loops": 1,
+   "eps": "-2 to 0",
+   "what": "its correction by one virtual gluon",
+   "coupling": "as^3 / v^2"
+  },
+  {
+   "name": "ew_heft_born",
+   "loops": 2,
+   "eps": "0",
+   "what": "electroweak amplitude (light quarks, W and Z) times the effective vertex",
+   "coupling": "a^2 as^2"
+  },
+  {
+   "name": "ew_heft_virtual",
+   "loops": 3,
+   "eps": "0",
+   "what": "its correction by one virtual gluon",
+   "coupling": "a^2 as^3"
+  }
+ ]
+}
