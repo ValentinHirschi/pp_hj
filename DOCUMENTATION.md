@@ -369,6 +369,8 @@ second (`pp_hj.progress`). Ctrl-C, or the interrupt button of marimo or Jupyter,
 within about a second (one Taylor chart of a transport, one electroweak point, one QCD
 form-factor point): the call raises `KeyboardInterrupt`, what finished stays in the caches,
 and the calculator stays usable (the next call returns what an uninterrupted call returns).
+Quick calls without a display (HEFT and the one-loop pieces at up to 64 points, `ggh`) run
+inline, without the monitor's worker thread; Ctrl-C takes effect when they return.
 The results are the dicts above with displays for marimo and Jupyter (`pp_hj.results`:
 values ± errors, targets met or missed, eps-order tables), `pp_hj.amplitudes()` lists the
 named amplitudes with their Feynman graphs, and `pp_hj.laurent(calc, "ytqcd", s=..., t=...)`
@@ -951,8 +953,13 @@ binary64 rounding of the assembly. Providers are first asked at `0.25 * target`;
 that miss the target are re-requested from the dominant provider at a tighter tolerance
 (at most four rounds). Points that still miss it keep their best value and are flagged
 (`met`, `point_met`, `*_met` columns); a point at which a provider cannot produce a
-value at all is reported as a failure naming the contribution and the point (the plain
-values API raises it instead).
+value at all is reported as a failure naming the contribution and the point. The plain
+values API (Rust `Calculator::evaluate` and `evaluate_subprocess`, Python `evaluate`
+without `detailed`) raises such a failure instead. It also raises `Error::Accuracy`
+(Python `pp_hj.AccuracyError`) for a value without a significant digit, an estimated
+relative error of 1 or more, naming the point; values that miss the target by less are
+returned with one warning per call (Rust `Calculator::warnings`, which keeps 100 of them,
+Python a `pp_hj.PrecisionWarning`; the command line reports misses on standard error).
 
 **The error estimates are estimates, not proofs.** They combine rounding analysis with
 bounds calibrated on measurements, and they were checked against independent
@@ -966,7 +973,10 @@ bounds, and points can exist where they are too small. Known limits, all flagged
 - Per-helicity values of the configurations `l1 = l2 = -l4` are limited by binary64
   rounding at very high energies (about 1e-7 relative at 13 TeV for the top loop), and
   per-helicity values of strongly suppressed configurations near collinear limits can
-  miss the target, because the form factors are controlled on the helicity sum.
+  miss the target, because the form factors are controlled on the helicity sum (the plain
+  API then warns, or raises `AccuracyError` for a value without a significant digit; ask
+  for the helicity sum, or with `detailed=True`). The configurations that a quark channel's
+  helicity rules exclude are exact zeros.
 - The electroweak engine rejects points outside its supported region at once, as
   failures naming the bound (`ew::engine::SupportedRegion`): soft points with
   `(s - mH^2)/s < 1e-6`, and collinear points whose `min(|t|,|u|)/(s - mH^2)` lies below

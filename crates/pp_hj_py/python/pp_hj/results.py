@@ -230,10 +230,12 @@ class Evaluation(_Result):
             else:
                 cells = ""
                 for t in terms:
-                    digits = H.digits_for(rel[t][i])
+                    value = H.sci(values[t][i], H.digits_for(rel[t][i]))
+                    if H.rough(rel[t][i]):
+                        value = f'<span class="m" title="at most one significant digit">≈ {value}</span>'
                     mark = "" if met[t][i] else H.badge("miss", "missed")
                     err = f'<span class="e">± {H.short(errors[t][i])} <span class="m">({H.short(rel[t][i], 1)})</span></span>'
-                    cells += H.td(f"{H.sci(values[t][i], digits)}{mark}{err}")
+                    cells += H.td(f"{value}{mark}{err}")
             rows.append(f"<tr>{_point_cells(self, i)}{cells}</tr>")
         helicity = self.meta.get("helicity")
         extra = [
@@ -270,6 +272,9 @@ class Evaluation(_Result):
             if failures[i] is not None:
                 return "failed"
             flag = "" if met[term][i] else " missed"
+            if H.rough(rel[term][i]):
+                # at most one significant digit
+                return f"≈{values[term][i]:.0e} ({rel[term][i]:.0e}){flag}"
             return f"{values[term][i]: .9e} ({rel[term][i]:.0e}){flag}"
 
         width = max(len(t) for t in terms)

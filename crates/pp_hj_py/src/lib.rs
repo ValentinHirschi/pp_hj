@@ -4,7 +4,11 @@
 //!
 //! # Progress and interruption
 //!
-//! Every evaluation runs under a [`pp_hj::progress::Monitor`] (`monitored`). With a
+//! A quick call ([`pp_hj::calculator::is_quick`]: HEFT and the one-loop amplitudes from
+//! their closed forms, at most 64 points; and `g g > H`) without a progress display runs
+//! inline, the GIL released, without a monitor: a worker thread would cost more than the
+//! call (about 0.15 ms against 10-20 µs for one point); Ctrl-C takes effect when it
+//! returns. Every other evaluation runs under a [`pp_hj::progress::Monitor`] (`monitored`). With a
 //! Symbolica licence the work runs on a worker thread while the calling thread polls ten
 //! times a second: it runs Python's signal handlers ([`Python::check_signals`]: Ctrl-C,
 //! marimo's and Jupyter's interrupt buttons raise `KeyboardInterrupt` there) and feeds the
@@ -13,17 +17,27 @@
 //! transport, one electroweak point or one QCD form-factor point) and raises it. Without a
 //! licence the work stays on the calling thread, which owns Symbolica, and the same checks
 //! run from the work's own checkpoints ([`pp_hj::progress::Monitor::poll_on_this_thread`]).
+//!
+//! # Locks
+//!
+//! A calculator is read by every call and written by `set_precision_target`, which waits
+//! for the running calls. Those may need the GIL to finish (their progress and result
+//! objects), so no thread waits for the lock while it holds the GIL: the writer waits
+//! with the GIL released, and so does a reader that finds the lock taken (a waiting writer
+//! holds back new readers).
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use numpy::{AllowTypeChange, Complex64, PyArray1, PyArrayLike1, PyArrayLikeDyn, PyArrayMethods};
 use pyo3::create_exception;
-use pyo3::exceptions::{PyException, PyKeyboardInterrupt, PyOSError, PyRuntimeError, PyValueError};
+use pyo3::exceptions::{
+    PyException, PyKeyboardInterrupt, PyOSError, PyRuntimeError, PyUserWarning, PyValueError,
+};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyBool, PyDict, PyList, PyString, PyTuple, PyType};
+use pyo3::types::{PyBool, PyDict, PyList, PyModule, PyString, PyTuple, PyType};
 
 use pp_hj::cache::{
     AppendReport, BankStats, LoadReport, SaveReport, VerifyReport, family_name, format_rational,
@@ -31,7 +45,7 @@ use pp_hj::cache::{
 };
 use pp_hj::calculator::madgraph::{CHECK_SQRT_S, check_point, parse_param_card};
 use pp_hj::calculator::{
-    self, Calculator, GgHOptions, GgHPiece, NamedTerm, Points, licence_status,
+    self, Calculator, GgHOptions, GgHPiece, NamedTerm, Points, Shortfall, is_quick, licence_status,
 };
 use pp_hj::ggh::{EpsOrder, EwBosons, EwLoops};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
@@ -92,6 +106,14 @@ create_exception!(
     UnsupportedError,
     PpHjError,
     "The feature or parameter range is not implemented."
+);
+create_exception!(
+    pp_hj,
+    PrecisionWarning,
+    PyUserWarning,
+    "Values of a plain evaluation (``evaluate`` without ``detailed``) missed the precision \
+     target; they are returned (``detailed=True`` flags them point by point). A value \
+     without a significant digit raises AccuracyError instead."
 );
 
 /// `pp_hj.LicenceError`, a subclass of `UnsupportedError` and `RuntimeError` created when
@@ -174,34 +196,41 @@ impl<'py> Report<'py> {
     /// The display that ``progress`` asks for: None (the calculator's default), False
     /// (none), True (``pp_hj.progress.default_display(title)``: a terminal line, a marimo
     /// progress bar or a Jupyter display, or none) or a callable taking the state dict.
+    /// `title` is called only when one of them is asked for.
     fn of(
         py: Python<'py>,
         progress: Option<&Bound<'py, PyAny>>,
         default: Option<&Py<PyAny>>,
-        title: String,
+        title: impl FnOnce() -> String,
     ) -> PyResult<Self> {
         let chosen = match progress {
-            Some(value) if !value.is_none() => Some(value.clone()),
-            _ => default.map(|value| value.bind(py).clone()),
-        };
-        let display = match chosen {
-            None => None,
-            Some(value) if value.is_instance_of::<PyBool>() => {
-                if value.extract::<bool>()? {
-                    let display = py
-                        .import("pp_hj.progress")?
-                        .call_method1("default_display", (&title,))?;
-                    (!display.is_none()).then_some(display)
-                } else {
-                    None
+            Some(value) if !value.is_none() => value.clone(),
+            _ => match default {
+                Some(value) => value.bind(py).clone(),
+                None => {
+                    return Ok(Report {
+                        display: None,
+                        title: String::new(),
+                    });
                 }
+            },
+        };
+        let title = title();
+        let display = if chosen.is_instance_of::<PyBool>() {
+            if chosen.extract::<bool>()? {
+                let display = py
+                    .import("pp_hj.progress")?
+                    .call_method1("default_display", (&title,))?;
+                (!display.is_none()).then_some(display)
+            } else {
+                None
             }
-            Some(value) if value.is_callable() => Some(value),
-            Some(_) => {
-                return Err(PyValueError::new_err(
-                    "progress must be None, True, False or a callable that takes the progress state (a dict)",
-                ));
-            }
+        } else if chosen.is_callable() {
+            Some(chosen)
+        } else {
+            return Err(PyValueError::new_err(
+                "progress must be None, True, False or a callable that takes the progress state (a dict)",
+            ));
         };
         Ok(Report { display, title })
     }
@@ -262,8 +291,38 @@ fn monitored<T: Send>(
         return Err(error);
     }
     let value = result.py_err()?;
-    closing?;
+    if let Err(error) = closing {
+        // the result is complete: an exception of the display's closing call is reported,
+        // not raised (an interrupt still is)
+        if error.is_instance_of::<PyKeyboardInterrupt>(py) {
+            return Err(error);
+        }
+        error.write_unraisable(py, report.display.as_ref());
+    }
     Ok(value)
+}
+
+/// Run the work of a call: inline, the GIL released and without a monitor, when it is
+/// quick and no progress display is asked for (module documentation); else
+/// [`monitored`].
+fn run_call<T: Send>(
+    py: Python<'_>,
+    report: &Report<'_>,
+    quick: bool,
+    work: impl FnOnce() -> pp_hj::Result<T> + Send,
+) -> PyResult<T> {
+    if quick && report.display.is_none() {
+        return py.detach(work).py_err();
+    }
+    monitored(py, report, work)
+}
+
+/// Report the shortfall of a plain evaluation: in the calculator's warnings and as a
+/// ``PrecisionWarning`` (which a warnings filter may turn into an exception).
+fn warn_shortfall(py: Python<'_>, calculator: &Calculator, shortfall: &Shortfall) -> PyResult<()> {
+    calculator.record_shortfall(shortfall, false);
+    let message = std::ffi::CString::new(shortfall.to_string().replace('\0', " ")).unwrap_or_default();
+    PyErr::warn(py, py.get_type::<PrecisionWarning>().as_any(), &message, 1)
 }
 
 /// The work on a worker thread, the calling thread polling (licensed Symbolica).
@@ -354,6 +413,9 @@ fn on_this_thread<T: Send>(
     (result, pending)
 }
 
+/// The module `pp_hj.results`, imported on first use.
+static RESULTS: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
+
 /// A result object of the package (``pp_hj.results``): the class `class` built from
 /// `data` (a dict subclass with the same keys) and the keywords `meta`.
 fn result_object<'py>(
@@ -362,7 +424,8 @@ fn result_object<'py>(
     data: Bound<'py, PyDict>,
     meta: Bound<'py, PyDict>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    py.import("pp_hj.results")?.getattr(class)?.call((data,), Some(&meta))
+    let results = RESULTS.get_or_try_init(py, || py.import("pp_hj.results").map(Bound::unbind))?;
+    results.bind(py).getattr(class)?.call((data,), Some(&meta))
 }
 
 /// What a result object shows besides its data: the points (``s``, ``t``, ``u`` where they
@@ -1066,8 +1129,16 @@ struct PyCalculator {
 }
 
 impl PyCalculator {
-    fn read(&self) -> std::sync::RwLockReadGuard<'_, Calculator> {
-        self.inner.read().unwrap_or_else(|e| e.into_inner())
+    /// The calculator for reading (module documentation, *Locks*): at once when the lock
+    /// is free; else the GIL is released until a writer is done.
+    fn read(&self, py: Python<'_>) -> RwLockReadGuard<'_, Calculator> {
+        loop {
+            match self.inner.try_read() {
+                Ok(guard) => return guard,
+                Err(TryLockError::Poisoned(poisoned)) => return poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => py.detach(|| drop(self.inner.read())),
+            }
+        }
     }
 }
 
@@ -1177,6 +1248,12 @@ impl PyCalculator {
     /// ``Calculator``). Ctrl-C (or a notebook's interrupt button) stops the call within about
     /// a second and raises ``KeyboardInterrupt``; the calculator stays usable.
     ///
+    /// Without ``detailed``, a value without a significant digit (an estimated relative
+    /// error of 1 or more) raises ``AccuracyError`` naming the point; values that miss the
+    /// precision target by less are returned with one ``pp_hj.PrecisionWarning`` per call
+    /// (also in ``warnings``). ``detailed=True`` returns every point with its errors and
+    /// flags.
+    ///
     /// Returns ``{term: values}`` (a ``pp_hj.results.Values``, a dict); with
     /// ``detailed=True`` a ``pp_hj.results.Evaluation`` (a dict) with ``values``,
     /// ``errors``, ``relative_errors`` and ``met`` (each ``{term: array}``),
@@ -1210,7 +1287,7 @@ impl PyCalculator {
             .py_err()?;
         let coupling = Coupling::of(alpha_s.as_ref())?;
         let helicity = helicity_of(helicity.as_ref())?;
-        let calculator = self.read();
+        let calculator = self.read(py);
         let points = points_of(
             &calculator,
             momenta.as_ref(),
@@ -1238,23 +1315,28 @@ impl PyCalculator {
             Some(values) => RenormalisationScale::PerPoint(values),
             None => RenormalisationScale::Reference,
         };
-        // The evaluation runs monitored (module documentation): on a worker thread with a
-        // licence, on this thread without one (the electroweak engine and the QCD transports
-        // must then run on the thread that owns Symbolica).
+        // The evaluation runs inline when it is quick, else monitored (module
+        // documentation): on a worker thread with a licence, on this thread without one (the
+        // electroweak engine and the QCD transports must then run on the thread that owns
+        // Symbolica).
+        let quick = calculator.is_quick_evaluation(subprocess, &quantities, points.len());
         let report = Report::of(
             py,
             progress.as_ref(),
             self.progress.as_ref(),
-            title(&keys.join(", "), subprocess.label(), points.len()),
+            || title(&keys.join(", "), subprocess.label(), points.len()),
         )?;
         let calc: &Calculator = &calculator;
         let clock = Instant::now();
         let result = PyDict::new(py);
         let helicity_label = helicity_text(helicity);
         if !detailed {
-            let values = monitored(py, &report, || {
-                calc.evaluate_subprocess(subprocess, &quantities, &points, coupling.get(), scale, helicity)
+            let (values, shortfall) = run_call(py, &report, quick, || {
+                calc.evaluate_subprocess_with_shortfall(subprocess, &quantities, &points, coupling.get(), scale, helicity)
             })?;
+            if let Some(shortfall) = &shortfall {
+                warn_shortfall(py, calc, shortfall)?;
+            }
             for (key, values) in keys.iter().zip(values) {
                 result.set_item(key, array(py, values))?;
             }
@@ -1263,7 +1345,7 @@ impl PyCalculator {
             meta.set_item("output", calc.qcd_options().output.label())?;
             return result_object(py, "Values", result, meta);
         }
-        let evaluation = monitored(py, &report, || {
+        let evaluation = run_call(py, &report, quick, || {
             calc.evaluate_subprocess_detailed(subprocess, &quantities, &points, coupling.get(), scale, helicity)
         })?;
         let values = PyDict::new(py);
@@ -1314,7 +1396,7 @@ impl PyCalculator {
     ) -> PyResult<Bound<'py, PyAny>> {
         let name = contribution.to_ascii_lowercase();
         let contribution = contribution_of(contribution)?;
-        let calculator = self.read();
+        let calculator = self.read(py);
         let points = points_of(
             &calculator,
             momenta.as_ref(),
@@ -1326,11 +1408,12 @@ impl PyCalculator {
             py,
             progress.as_ref(),
             self.progress.as_ref(),
-            title(&format!("{name} form factors"), "g g > h g", points.len()),
+            || title(&format!("{name} form factors"), "g g > h g", points.len()),
         )?;
         let calc: &Calculator = &calculator;
         let clock = Instant::now();
-        let evaluation = monitored(py, &report, || calc.form_factors(contribution, &points, tolerance))?;
+        let quick = is_quick(Subprocess::GgHg, [contribution], true, points.len());
+        let evaluation = run_call(py, &report, quick, || calc.form_factors(contribution, &points, tolerance))?;
         let n = evaluation.values.len();
         let flat: Vec<Complex64> = evaluation
             .values
@@ -1374,7 +1457,7 @@ impl PyCalculator {
         let name = contribution.to_ascii_lowercase();
         let contribution = contribution_of(contribution)?;
         let subprocess = Subprocess::parse(process).py_err()?;
-        let calculator = self.read();
+        let calculator = self.read(py);
         let points = points_of(
             &calculator,
             momenta.as_ref(),
@@ -1391,11 +1474,12 @@ impl PyCalculator {
             py,
             progress.as_ref(),
             self.progress.as_ref(),
-            title(&what, subprocess.label(), points.len()),
+            || title(&what, subprocess.label(), points.len()),
         )?;
         let calc: &Calculator = &calculator;
         let clock = Instant::now();
-        let evaluation = monitored(py, &report, || {
+        let quick = !remainder && is_quick(subprocess, [contribution], eps_order == 0, points.len());
+        let evaluation = run_call(py, &report, quick, || {
             if remainder {
                 calc.qcd_finite_remainder(contribution, subprocess, &points, plugin)
             } else {
@@ -1446,13 +1530,13 @@ impl PyCalculator {
         let name = contribution.to_ascii_lowercase();
         let contribution = contribution_of(contribution)?;
         let subprocess = Subprocess::parse(process).py_err()?;
-        let calculator = self.read();
+        let calculator = self.read(py);
         let points = points_of(&calculator, momenta.as_ref(), s.as_ref(), t.as_ref(), u.as_ref())?;
         let report = Report::of(
             py,
             progress.as_ref(),
             self.progress.as_ref(),
-            title(&format!("{name} pole check"), subprocess.label(), points.len()),
+            || title(&format!("{name} pole check"), subprocess.label(), points.len()),
         )?;
         let calc: &Calculator = &calculator;
         let clock = Instant::now();
@@ -1491,16 +1575,19 @@ impl PyCalculator {
             .map(|n| contribution_of(n))
             .collect::<PyResult<_>>()?;
         let coupling = Coupling::of(alpha_s.as_ref())?;
-        let calculator = self.read();
+        let calculator = self.read(py);
         let points = points_of(&calculator, Some(&momenta), None, None, None)?;
         let report = Report::of(
             py,
             progress.as_ref(),
             self.progress.as_ref(),
-            title(&format!("helicity amplitudes of {}", names.join(" + ")), "g g > h g", points.len()),
+            || title(&format!("helicity amplitudes of {}", names.join(" + ")), "g g > h g", points.len()),
         )?;
         let calc: &Calculator = &calculator;
-        let amplitudes = monitored(py, &report, || calc.helicity_amplitudes(&contributions, &points, coupling.get()))?;
+        let quick = is_quick(Subprocess::GgHg, contributions.iter().copied(), true, points.len());
+        let amplitudes = run_call(py, &report, quick, || {
+            calc.helicity_amplitudes(&contributions, &points, coupling.get())
+        })?;
         let n = amplitudes.len();
         let flat: Vec<Complex64> = amplitudes
             .iter()
@@ -1526,7 +1613,7 @@ impl PyCalculator {
         alpha_s: Option<f64>,
         progress: Option<Bound<'_, PyAny>>,
     ) -> PyResult<f64> {
-        let what = piece.to_string();
+        let label = piece;
         let bosons = match bosons.to_ascii_lowercase().as_str() {
             "both" => EwBosons::Both,
             "w" => EwBosons::W,
@@ -1549,9 +1636,13 @@ impl PyCalculator {
             }
         };
         let options = ggh_options(mu_r, eps_order, ew_loops, alpha_s)?;
-        let calculator = self.read();
+        let calculator = self.read(py);
         let calc: &Calculator = &calculator;
-        let report = Report::of(py, progress.as_ref(), self.progress.as_ref(), format!("{what} · g g > h"))?;
+        let report = Report::of(py, progress.as_ref(), self.progress.as_ref(), || format!("{label} · g g > h"))?;
+        if report.display.is_none() {
+            // a few operations on constants: no thread, no monitor
+            return calc.ggh(piece, &options).py_err();
+        }
         monitored(py, &report, || calc.ggh(piece, &options))
     }
 
@@ -1570,15 +1661,18 @@ impl PyCalculator {
         progress: Option<Bound<'_, PyAny>>,
     ) -> PyResult<f64> {
         let options = ggh_options(mu_r, eps_order, ew_loops, alpha_s)?;
-        let calculator = self.read();
+        let calculator = self.read(py);
         let calc: &Calculator = &calculator;
-        let report = Report::of(py, progress.as_ref(), self.progress.as_ref(), format!("{orders} · g g > h"))?;
+        let report = Report::of(py, progress.as_ref(), self.progress.as_ref(), || format!("{orders} · g g > h"))?;
+        if report.display.is_none() {
+            return calc.ggh_orders(orders, &options).py_err();
+        }
         monitored(py, &report, || calc.ggh_orders(orders, &options))
     }
 
     /// What was loaded into the point bank (loads it if needed).
     fn bank_sources<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
-        let calculator = self.read();
+        let calculator = self.read(py);
         let sources = py.detach(|| calculator.bank_sources()).py_err()?;
         let list = PyList::empty(py);
         for source in &sources {
@@ -1591,7 +1685,7 @@ impl PyCalculator {
     /// another schema version (QCD banks belong in the ``qcd/`` subdirectory): a list of
     /// dicts with ``path`` and ``reason`` (each also recorded in ``warnings()``).
     fn bank_skipped<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
-        let calculator = self.read();
+        let calculator = self.read(py);
         let skipped = py.detach(|| calculator.bank_skipped()).py_err()?;
         let list = PyList::empty(py);
         for file in &skipped {
@@ -1605,7 +1699,7 @@ impl PyCalculator {
 
     /// Record counts of the point bank per family.
     fn bank_statistics<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
-        let calculator = self.read();
+        let calculator = self.read(py);
         let all = py.detach(|| calculator.bank_statistics()).py_err()?;
         let list = PyList::empty(py);
         for entry in &all {
@@ -1616,7 +1710,7 @@ impl PyCalculator {
 
     /// Merge a bank file or a directory of ``*.pphj`` files into the bank.
     fn load_bank<'py>(&self, py: Python<'py>, path: PathBuf) -> PyResult<Bound<'py, PyList>> {
-        let calculator = self.read();
+        let calculator = self.read(py);
         let reports = py.detach(|| calculator.load_bank(&path)).py_err()?;
         let list = PyList::empty(py);
         for report in &reports {
@@ -1626,8 +1720,8 @@ impl PyCalculator {
     }
 
     /// Records (planar, non-planar) the bank gained since it was loaded.
-    fn grown_records(&self) -> PyResult<(usize, usize)> {
-        let [planar, nonplanar] = self.read().grown_records().py_err()?;
+    fn grown_records(&self, py: Python<'_>) -> PyResult<(usize, usize)> {
+        let [planar, nonplanar] = self.read(py).grown_records().py_err()?;
         Ok((planar, nonplanar))
     }
 
@@ -1639,7 +1733,7 @@ impl PyCalculator {
         directory: PathBuf,
         stem: &str,
     ) -> PyResult<Bound<'py, PyList>> {
-        let calculator = self.read();
+        let calculator = self.read(py);
         let written = py
             .detach(|| calculator.save_grown(&directory, stem))
             .py_err()?;
@@ -1663,7 +1757,7 @@ impl PyCalculator {
         directory: PathBuf,
         stem: &str,
     ) -> PyResult<Bound<'py, PyList>> {
-        let calculator = self.read();
+        let calculator = self.read(py);
         let written = py
             .detach(|| calculator.append_grown(&directory, stem))
             .py_err()?;
@@ -1687,82 +1781,85 @@ impl PyCalculator {
         path: PathBuf,
     ) -> PyResult<Bound<'py, PyDict>> {
         let family = parse_family(family).py_err()?;
-        let calculator = self.read();
+        let calculator = self.read(py);
         let report = py.detach(|| calculator.save_bank(family, &path)).py_err()?;
         save_report(py, &path, Some(family_name(family)), &report)
     }
 
     /// The precision target.
     #[getter]
-    fn precision_target(&self) -> f64 {
-        self.read().precision_target()
+    fn precision_target(&self, py: Python<'_>) -> f64 {
+        self.read(py).precision_target()
     }
 
-    /// Change the precision target (waits for running evaluations).
-    fn set_precision_target(&self, target: f64) -> PyResult<()> {
-        self.inner
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .set_precision_target(target)
-            .py_err()
+    /// Change the precision target (waits for running evaluations, with the GIL
+    /// released).
+    fn set_precision_target(&self, py: Python<'_>, target: f64) -> PyResult<()> {
+        py.detach(|| {
+            self.inner
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .set_precision_target(target)
+        })
+        .py_err()
     }
 
     /// The parameters.
     #[getter]
-    fn parameters(&self) -> PyParameters {
+    fn parameters(&self, py: Python<'_>) -> PyParameters {
         PyParameters {
-            inner: self.read().parameters().clone(),
+            inner: self.read(py).parameters().clone(),
         }
     }
 
     /// Threads requested.
     #[getter]
-    fn threads(&self) -> usize {
-        self.read().threads()
+    fn threads(&self, py: Python<'_>) -> usize {
+        self.read(py).threads()
     }
 
     /// Threads of the electroweak engine (1 without a Symbolica licence).
     #[getter]
-    fn ew_threads(&self) -> usize {
-        self.read().ew_threads()
+    fn ew_threads(&self, py: Python<'_>) -> usize {
+        self.read(py).ew_threads()
     }
 
     /// Whether Symbolica was licensed when the calculator was built.
     #[getter]
-    fn licensed(&self) -> bool {
-        self.read().licensed()
+    fn licensed(&self, py: Python<'_>) -> bool {
+        self.read(py).licensed()
     }
 
     /// The deterministic work budget of every electroweak point, in kernel-chart units.
     #[getter]
-    fn work_budget(&self) -> u64 {
-        self.read().work_budget()
+    fn work_budget(&self, py: Python<'_>) -> u64 {
+        self.read(py).work_budget()
     }
 
     /// Whether the electroweak engine has been built.
     #[getter]
-    fn ew_ready(&self) -> bool {
-        self.read().ew_ready()
+    fn ew_ready(&self, py: Python<'_>) -> bool {
+        self.read(py).ew_ready()
     }
 
     /// Whether the point bank has been loaded.
     #[getter]
-    fn bank_ready(&self) -> bool {
-        self.read().bank_ready()
+    fn bank_ready(&self, py: Python<'_>) -> bool {
+        self.read(py).bank_ready()
     }
 
     /// Warnings recorded so far (licence, electroweak engine, a bottom-mass QCD piece at
     /// nf = 5).
     #[getter]
-    fn warnings(&self) -> Vec<String> {
-        self.read().warnings()
+    fn warnings(&self, py: Python<'_>) -> Vec<String> {
+        self.read(py).warnings()
     }
 
     /// The QCD options.
     #[getter]
-    fn qcd(&self) -> PyQcdOptions {
+    fn qcd(&self, py: Python<'_>) -> PyQcdOptions {
         PyQcdOptions {
-            inner: *self.read().qcd_options(),
+            inner: *self.read(py).qcd_options(),
         }
     }
 
@@ -1774,7 +1871,7 @@ impl PyCalculator {
     /// ``QcdOptions(**inputs["qcd"])`` gives the same options; ``mu_r`` is left out for a
     /// per-point scale, ``mu_m`` when it follows ``mu_r``).
     fn inputs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
-        let calculator = self.read();
+        let calculator = self.read(py);
         let meta = PyDict::new(py);
         meta.set_item("threads", calculator.threads())?;
         meta.set_item("precision_target", calculator.precision_target())?;
@@ -1782,8 +1879,8 @@ impl PyCalculator {
         result_object(py, "Inputs", inputs_dict(py, &calculator, false)?, meta)
     }
 
-    fn __repr__(&self) -> String {
-        format!("{:?}", *self.read())
+    fn __repr__(&self, py: Python<'_>) -> String {
+        format!("{:?}", *self.read(py))
     }
 }
 
@@ -1974,6 +2071,7 @@ fn _pp_hj(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("BudgetError", py.get_type::<BudgetError>())?;
     m.add("AccuracyError", py.get_type::<AccuracyError>())?;
     m.add("UnsupportedError", py.get_type::<UnsupportedError>())?;
+    m.add("PrecisionWarning", py.get_type::<PrecisionWarning>())?;
     let licence_error =
         LICENCE_ERROR.get_or_try_init(py, || create_licence_error(py).map(Bound::unbind))?;
     m.add("LicenceError", licence_error.bind(py))?;

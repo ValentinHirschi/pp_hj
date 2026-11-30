@@ -43,7 +43,13 @@ class BudgetError(TransportError):
     (``qcd_transport_charts=``, ``qcd_transport_seconds=``)."""
 
 class AccuracyError(PpHjError):
-    """The requested accuracy could not be reached."""
+    """The requested accuracy could not be reached (also: a plain evaluation's value
+    without a significant digit, an estimated relative error of 1 or more)."""
+
+class PrecisionWarning(UserWarning):
+    """Values of a plain evaluation (``evaluate`` without ``detailed``) missed the
+    precision target; they are returned (``detailed=True`` flags them point by point). A
+    value without a significant digit raises AccuracyError instead."""
 
 class UnsupportedError(PpHjError):
     """The feature or parameter range is not implemented."""
@@ -325,7 +331,11 @@ class Calculator:
         ``failures``, ``names``, ``precision_target``, ``rerequested_points`` and
         ``inputs`` (as ``Calculator.inputs()``).
         Without ``detailed`` a point at which a provider fails raises (CacheError,
-        AccuracyError, ... naming the point); with it the failure is reported per point.
+        AccuracyError, ... naming the point), a value without a significant digit (an
+        estimated relative error of 1 or more) raises AccuracyError, and values that miss
+        the precision target by less are returned with one ``PrecisionWarning`` per call
+        (also in ``warnings``); with ``detailed`` every point is returned, failures and
+        misses flagged.
         The results are ``pp_hj.Values`` and ``pp_hj.Evaluation`` (dicts with the points,
         the process and the seconds of the call as attributes, displayed as tables by
         marimo and Jupyter). ``progress``: as in ``Calculator``; KeyboardInterrupt after
@@ -437,7 +447,8 @@ class Calculator:
     def precision_target(self) -> float:
         """The relative precision target on every quantity."""
     def set_precision_target(self, target: float) -> None:
-        """Change the precision target."""
+        """Change the precision target (waits for running evaluations, with the GIL
+        released)."""
     @property
     def parameters(self) -> Parameters: ...
     @property
@@ -458,7 +469,8 @@ class Calculator:
     @property
     def warnings(self) -> list[str]:
         """Warnings recorded so far (licence, electroweak engine, a bottom-mass QCD piece
-        at nf = 5)."""
+        at nf = 5, plain evaluations whose points missed the precision target: at most
+        100)."""
     @property
     def qcd(self) -> QcdOptions:
         """The QCD options."""

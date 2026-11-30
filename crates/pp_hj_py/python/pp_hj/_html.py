@@ -150,10 +150,22 @@ def short(x: float, digits: int = 2) -> str:
 
 
 def digits_for(relative_error: float | None, most: int = 9, least: int = 3) -> int:
-    """Significant digits worth showing for a value with this relative error."""
-    if relative_error is None or not (relative_error > 0.0) or not math.isfinite(relative_error):
-        return 7 if relative_error == 0.0 else least
+    """Significant digits worth showing for a value with this relative error: one when it
+    is 0.1 or more (``rough``: the displays mark such a value with ≈), else at least
+    ``least``."""
+    if relative_error is None or not (relative_error >= 0.0):
+        return least
+    if relative_error == 0.0:
+        return 7
+    if relative_error >= 0.1:
+        return 1
     return max(least, min(most, int(math.floor(-math.log10(relative_error))) + 1))
+
+
+def rough(relative_error: float | None) -> bool:
+    """Whether a value has at most one significant digit (a relative error of 0.1 or
+    more; infinite when none could be estimated)."""
+    return relative_error is not None and relative_error >= 0.1
 
 
 def cplx(z: complex, digits: int = 4) -> str:
