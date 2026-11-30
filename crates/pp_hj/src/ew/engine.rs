@@ -1419,6 +1419,20 @@ fn largest_error(boundary: &CachedBoundary) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// Add `amount` to `counter` if the sum stays at most `limit`, atomically; whether it did.
+fn reserve(counter: &AtomicUsize, amount: usize, limit: usize) -> bool {
+    let mut current = counter.load(Ordering::Acquire);
+    loop {
+        let Some(next) = current.checked_add(amount).filter(|&n| n <= limit) else {
+            return false;
+        };
+        match counter.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => return true,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
 impl EwEngine {
     /// Load the systems, build the kernels, the projection and the source index of
     /// `bank`.
@@ -2312,9 +2326,7 @@ impl EwEngine {
             .sum::<usize>()
             * 3
             / 2;
-        if self.written_records.load(Ordering::Relaxed) >= policy.max_records
-            || self.written_bytes.load(Ordering::Relaxed) + bytes > policy.max_bytes
-        {
+        let limit_reached = |transported: &mut Transported| {
             transported.report.write_back_error = Some(format!(
                 "write-back limit reached ({} records, {} bytes of at most {} and {})",
                 self.written_records.load(Ordering::Relaxed),
@@ -2322,6 +2334,11 @@ impl EwEngine {
                 policy.max_records,
                 policy.max_bytes
             ));
+        };
+        if self.written_records.load(Ordering::Relaxed) >= policy.max_records
+            || self.written_bytes.load(Ordering::Relaxed) + bytes > policy.max_bytes
+        {
+            limit_reached(transported);
             return;
         }
         // Separation from the stored records (all digits, same mass ratio).
@@ -2340,6 +2357,22 @@ impl EwEngine {
                 return;
             }
         }
+        // Reserve the record and its bytes atomically before inserting, so that concurrent
+        // transports never write more than the limits allow (the check above is only the
+        // fast path); a reservation that is not used is released.
+        if !reserve(&self.written_records, 1, policy.max_records) {
+            limit_reached(transported);
+            return;
+        }
+        if !reserve(&self.written_bytes, bytes, policy.max_bytes) {
+            self.written_records.fetch_sub(1, Ordering::AcqRel);
+            limit_reached(transported);
+            return;
+        }
+        let release = || {
+            self.written_records.fetch_sub(1, Ordering::AcqRel);
+            self.written_bytes.fetch_sub(bytes, Ordering::AcqRel);
+        };
         let system = self.system(target.family);
         let outcome = boundary_record(system, &transported.boundary).and_then(|mut record| {
             let evidence = match transported.report.rung {
@@ -2355,11 +2388,9 @@ impl EwEngine {
             self.bank.insert_record(&record)
         });
         match outcome {
-            Ok(crate::cache::InsertOutcome::Kept) => {}
+            Ok(crate::cache::InsertOutcome::Kept) => release(),
             Ok(_) => {
                 transported.report.inserted = true;
-                self.written_records.fetch_add(1, Ordering::Relaxed);
-                self.written_bytes.fetch_add(bytes, Ordering::Relaxed);
                 let info = self
                     .bank
                     .nearest_info(
@@ -2386,7 +2417,10 @@ impl EwEngine {
                     }
                 }
             }
-            Err(error) => transported.report.write_back_error = Some(error.to_string()),
+            Err(error) => {
+                release();
+                transported.report.write_back_error = Some(error.to_string());
+            }
         }
     }
 

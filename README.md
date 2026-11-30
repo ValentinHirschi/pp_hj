@@ -174,7 +174,7 @@ time, and make sure no other process of yours uses Symbolica meanwhile (or give 
 a private `SYMBOLICA_LOCK_DIR`, see above):
 
 ```sh
-cargo test --release -p pp_hj --bins --tests -- --test-threads 1
+cargo test --release -p pp_hj --bins --test '*' -- --test-threads 1
 ```
 
 (about 10 minutes and 17 CPU-minutes). Tests that need several Symbolica threads then
