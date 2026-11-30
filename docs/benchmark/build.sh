@@ -15,11 +15,9 @@ if [ -z "$TYPST" ]; then
 fi
 [ -n "$TYPST" ] || { echo "Typst 0.15 not found; set TYPST=/path/to/typst" >&2; exit 1; }
 if [ "${1:-}" != "--no-reduce" ]; then
-  # --stage-split: the EW engine's stage totals (examples/ew_engine_bench.rs json= output, one thread, full grid)
-  STAGES="${PP_HJ_EW_STAGES:-benchmarks/profile/results/ew_stage_split.json}"
+  # PP_HJ_OLD_QCD: the directory of the old code's QCD campaign (campaign2.jsonl), if it is at hand
   ARGS=()
-  [ -f "$STAGES" ] && ARGS+=(--stage-split "$STAGES")
-  [ -f docs/benchmark/data/qcd_provisional.json ] && ARGS+=(--qcd-provisional docs/benchmark/data/qcd_provisional.json)
+  [ -n "${PP_HJ_OLD_QCD:-}" ] && ARGS+=(--old-qcd "$PP_HJ_OLD_QCD")
   python3 benchmarks/profile/reduce.py "${ARGS[@]}"
 fi
 "$TYPST" compile --root docs docs/benchmark.typ docs/benchmark.pdf
