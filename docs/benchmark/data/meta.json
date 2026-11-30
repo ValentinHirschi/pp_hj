@@ -1,0 +1,10 @@
+{
+ "date": "2026-11-30",
+ "version": "0.1.0",
+ "host": {
+  "cpu": "AMD EPYC 9754 128-Core Processor",
+  "cpu_short": "EPYC 9754",
+  "logical": 384,
+  "memory": "1133 GiB"
+ }
+}

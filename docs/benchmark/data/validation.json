@@ -1,0 +1,48 @@
+{
+ "ew_calibration": {
+  "evaluations": 1200,
+  "reference_digits": "24, 22 or 20",
+  "ratio_median_1e-6": 0.0136,
+  "ratio_p99_1e-6": 0.216,
+  "ratio_median_1e-10": 0.0279,
+  "ratio_p99_1e-10": 0.228,
+  "ratio_max": 0.514,
+  "above_1": 0
+ },
+ "top_loop_honesty": {
+  "evaluations": 29175,
+  "reference_bits": 512,
+  "tolerance": "1e-10",
+  "ratio_max": 0.0453,
+  "error_median": 3.43e-14,
+  "error_max": 2.77e-12,
+  "above_1": 0,
+  "source": "the top loop's measurement on the old Monte Carlo table against 512-bit MPFR (binary64 points 27,937, double-double 1,238); the largest ratio of true to reported error is that of the binary64 points"
+ },
+ "full_table": {
+  "rows": 29175,
+  "median": 1.78e-15,
+  "p99": 1.79e-12,
+  "max": 1.8e-08,
+  "refused": 1,
+  "above_1e-5": 0,
+  "escalated_fraction": 0.06563838903170523,
+  "cpu_s_per_row": 0.1581,
+  "peak_mib": 863.0752563476562
+ },
+ "qcd_transports": {
+  "transports": 126,
+  "reference_bits": 316,
+  "ratio_max_dd": 0.023,
+  "ratio_max_188": 0.048,
+  "above_1": 0,
+  "segments": 42
+ },
+ "old_kernel_growth": {
+  "after_requests": 50,
+  "kernels": 8,
+  "median_mib": 3375,
+  "max_mib": null,
+  "source": "benchmarks/old_code/SUMMARY.md (final maximum resident memory of the persistent kernels of the mc200 run)"
+ }
+}

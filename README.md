@@ -788,8 +788,8 @@ mass ratios of its grid instead of its masses, keeping `s` and `t`, which moved 
 `2.3e-3 GeV^2` with its card. On the old Monte Carlo table this changes
 `2Re(EW HEFT*)` by more than 1e-5 at 240 of the 29,175 points (all with `|t|` or `|u|`
 below 100 GeV^2, up to 4.6e-2); at 60 of them we compared with 22-digit references at
-the requested masses, and there the old code's numbers are the ones that are off
-(Section 3.4 of [docs/benchmark.pdf](docs/benchmark.pdf) has the details). The tests
+the requested masses, and there the old code's numbers are the ones that are off.
+The tests
 that compare with the old code rebuild its inputs (its card, and its points at the
 grid's mass ratios) and reproduce its numbers to about 1e-15 at the check point and to
 better than 1e-5 on the whole table.
@@ -830,7 +830,7 @@ bounds calibrated on measurements, and they were checked against independent
 high-precision references: electroweak estimates on 1,200 evaluations (300 rows of the
 old Monte Carlo table, W and Z, tolerances 1e-6 and 1e-10) against 24-, 22- or 20-digit
 references (no true error above its estimate; true/estimate median 0.014 at 1e-6 and
-0.028 at 1e-10, at most 0.51: `calibration` in `docs/benchmark/data/numbers.json`),
+0.028 at 1e-10, at most 0.51: `docs/benchmark/data/validation.json`),
 top-loop estimates on 6,006 points against 512-bit references. They are not rigorous
 bounds, and points can exist where they are too small. Known limits, all flagged:
 
@@ -991,9 +991,9 @@ recorded there.
 
 ## Performance and validation
 
-*Provisional numbers from [`docs/benchmark.pdf`](docs/benchmark.pdf) (data in
-`docs/benchmark/data/numbers.json`), which explains the methods and caveats; the final
-benchmark campaign will replace them.* Host: 2 x AMD EPYC 9754 (256 cores, 384 logical
+*Provisional numbers of the earlier measurements over the whole old Monte Carlo table;
+[`docs/benchmark.pdf`](docs/benchmark.pdf) reports measured distributions on a sample of
+phase-space points, with the old code next to pp_hj.* Host: 2 x AMD EPYC 9754 (256 cores, 384 logical
 CPUs), shared and loaded (load average 80-260); cost in CPU core-seconds per
 phase-space point, averaged over the 29,175 points of the old Monte Carlo table (old
 code: table-weighted mean of 200 stratified points, with its standard error).
