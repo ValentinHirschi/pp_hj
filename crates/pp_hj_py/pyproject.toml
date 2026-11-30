@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "pp_hj"
-description = "Squared matrix elements of g g > H g and g g > H: HEFT, finite-top one loop and two-loop mixed QCD-electroweak amplitudes"
+description = "Squared matrix elements of p p > H j and g g > H: HEFT, finite-top one loop, two-loop mixed QCD-electroweak, and one- and two-loop QCD with exact top and bottom masses"
 readme = "README.md"
 license = "0BSD"
 requires-python = ">=3.10"

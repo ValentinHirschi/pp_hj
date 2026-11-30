@@ -1011,7 +1011,9 @@ The loci between the cells are listed in `pp_hj::masters::singular` (`t = u`,
 `z = (3 -+ sqrt 3)/6`, the top threshold, and for the top mass three pairs of lines of
 constant `t` and `u`); `pp_hj_cache qcd cells --scan ENERGIES,ANGLES` lists the records per
 cell and the cells of a fine scan of the physical region that hold no record. Such cells
-exist below `sqrt(s) = 129 GeV` and in thin slivers just above the top threshold at the edge
+exist below the grid's lowest energy, `sqrt(s) = 129 GeV` (for the two-loop top system where
+`z > 0.79` and `t > -545 GeV^2`, or `z < 0.21` and `u > -545 GeV^2`: below `sqrt(s)` =
+127.2-127.7 GeV, depending on `z`), and in thin slivers just above the top threshold at the edge
 angles; two of the slivers reach into the grid's range (`sqrt(s)` from 346.11 to 346.90 GeV
 at `z < 0.00524` and `z > 0.99476`; a 4000 x 400 scan is too coarse to see them), and a
 target there gets an error naming the locus instead of a source.

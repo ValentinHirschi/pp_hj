@@ -1,12 +1,14 @@
-"""pp_hj: squared matrix elements of g g > H g and g g > H.
+"""pp_hj: squared matrix elements of p p > H j and g g > H.
 
 HEFT, the finite-top one-loop amplitude and the two-loop mixed QCD-electroweak
-amplitude (W and Z), with all their squares and interferences, per helicity or
-helicity-summed, to a requested relative precision. This is the Python interface of
-the Rust crate pp_hj; it reproduces the old MadGraph plugin ``higgsew``. The pure-QCD
-pieces with exact top and bottom masses of the plugin ``linlo_pp_hj``, for every
-partonic subprocess, are in development (``QcdOptions``, ``evaluate(process=...)``,
-``Calculator.qcd_form_factors``; the two-loop pieces raise UnsupportedError for now).
+amplitude (W and Z) of g g > H g, with all their squares and interferences, per
+helicity or helicity-summed, to a requested relative precision. This is the Python
+interface of the Rust crate pp_hj; it reproduces the old MadGraph plugin ``higgsew``.
+It also has the pure-QCD one- and two-loop pieces with exact top and bottom masses of
+the plugin ``linlo_pp_hj`` for every partonic subprocess (``QcdOptions``,
+``evaluate(process=...)``, ``Calculator.qcd_form_factors``); off the nodes of the QCD
+boundary grid the two-loop pieces need transports of their master integrals on
+RustFlow's general route, minutes per point (a faster kernel is in progress).
 
 >>> import pp_hj
 >>> calc = pp_hj.Calculator()

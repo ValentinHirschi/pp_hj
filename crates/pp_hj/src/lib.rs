@@ -1,5 +1,7 @@
 //! Two-loop mixed QCD-EW, finite-top one-loop and HEFT amplitudes for `p p > h j`, and the
-//! pure-QCD amplitudes with exact top and bottom masses ([`qcd`], in development).
+//! pure-QCD amplitudes with exact top and bottom masses ([`qcd`]; off the nodes of their
+//! boundary grid the two-loop master integrals are transported on RustFlow's general
+//! route, minutes per point, while a faster kernel is in progress).
 //!
 //! The numerical transport of the two-loop master integrals is delegated to RustFlow
 //! (`symbolica-amflow`); model information, tensor algebra and polarisation vectors come

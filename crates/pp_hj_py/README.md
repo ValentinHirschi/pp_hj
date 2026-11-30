@@ -1,8 +1,10 @@
 # pp_hj (Python)
 
 Python interface of the Rust crate `pp_hj`: squared matrix elements of `g g > H g` and
-`g g > H` (HEFT, finite-top one loop, two-loop mixed QCD-electroweak), per helicity or
-helicity-summed, to a requested precision, with numpy arrays in and out.
+`g g > H` (HEFT, finite-top one loop, two-loop mixed QCD-electroweak) and the one- and
+two-loop QCD amplitudes with exact top and bottom masses of every `p p > H j`
+subprocess, per helicity or helicity-summed, to a requested precision, with numpy arrays
+in and out.
 
 Build and install from a checkout of the repository:
 
@@ -12,6 +14,8 @@ maturin build --release        # wheel in ../../target/wheels or $CARGO_TARGET_D
 pip install <the wheel printed by maturin>
 ```
 
-The electroweak engine uses Symbolica: without `SYMBOLICA_LICENSE` it runs on one
-thread. The repository's README.md documents the licence, the conventions, the
-precision target, threads and the point bank.
+The electroweak engine and the QCD transports use Symbolica: without
+`SYMBOLICA_LICENSE` they run on one thread. The two-loop QCD pieces need the QCD point
+banks (`pp_hj_cache qcd fetch` installs the full grid into `$PP_HJ_CACHE_DIR/qcd`). The
+repository's README.md documents the licence, the conventions, the precision target,
+threads, the point banks and the QCD grid.

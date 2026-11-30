@@ -2,7 +2,9 @@
 //! one- and two-loop pieces of the `linlo_pp_hj` plugin (arXiv:2206.10490) for
 //! `g g > H g`, `q q~ > H g` and `q g > H q` with all their orientations and antiquarks.
 //!
-//! **Status: in development.** The one-loop pieces ([`Contribution::TopLoop`],
+//! **Status.** Every piece is available at any physical point; off the nodes of the QCD
+//! boundary grid the two-loop master integrals are transported on RustFlow's general
+//! route, which takes minutes per point (a faster kernel is in progress). The one-loop pieces ([`Contribution::TopLoop`],
 //! [`Contribution::BottomLoop`]) are available for every subprocess at `eps^0`, and for
 //! the quark channels also at `eps^1` and `eps^2`; HEFT is available for every subprocess.
 //! The six two-loop pieces (and the one-loop amplitudes to `eps^2`, which `g g > H g`
