@@ -178,10 +178,11 @@ process of yours uses Symbolica meanwhile (or give the tests a private
 cargo test --release -p pp_hj --bins --test '*' -- --test-threads 1
 ```
 
-(about 9 minutes and 18 CPU-minutes). Tests that need several Symbolica threads then
-skip themselves or check that the licence error is returned. The library's own unit tests
-(`--lib`) need a licence: they share one process, in which some of them hold Symbolica's
-one thread while others use it on threads of their own.
+(about 20 minutes and 30 CPU-minutes at a load of about 300). Tests that need several
+Symbolica threads then skip themselves, run on one thread or check that the licence error
+is returned. The library's own unit tests (`--lib`) need a licence: they share one
+process, in which some of them hold Symbolica's one thread while others use it on threads
+of their own.
 
 ### Python module
 
