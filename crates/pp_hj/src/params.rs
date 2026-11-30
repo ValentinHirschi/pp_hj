@@ -232,7 +232,7 @@ impl SmInputs {
     ///
     /// Default QCD evaluations thus sit on the QCD grid. The electroweak bank was built at
     /// `MH = 125.09` ([`Self::electroweak_reference`]): at `MH = 125` the electroweak engine
-    /// also transports in the mass ratio `mH^2/mV^2` (the README has the cost).
+    /// also transports in the mass ratio `mH^2/mV^2` (DOCUMENTATION.md has the cost).
     pub fn pp_hj_default() -> Self {
         Self::from_decimals([
             "132.2319487142026",

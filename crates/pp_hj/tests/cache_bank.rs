@@ -2,7 +2,7 @@
 //! merging, thinning, the JSON seed bundle and the bank shipped in `data/cache`.
 //!
 //! The tests marked `#[ignore]` need the full grid (the banks converted from the complete
-//! grid of the old implementation), which is too large to ship. Download it (README) or
+//! grid of the old implementation), which is too large to ship. Download it (README.md) or
 //! create it with `pp_hj_cache convert-grid` (see `docs/cache-format.md`) and run
 //!
 //! ```text

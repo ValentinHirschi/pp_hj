@@ -23,7 +23,7 @@ The electroweak engine uses Symbolica. Without a licence (environment variable
 building a calculator and every electroweak evaluation must then happen on one thread
 of one process per user (the first thread that needs it, until it exits); other
 threads raise ``LicenceError`` instead of crashing the interpreter. HEFT and top-loop
-evaluations work on any thread. See ``licence_status()`` and the README.
+evaluations work on any thread. See ``licence_status()`` and DOCUMENTATION.md.
 
 Every evaluation can show its progress live (``progress=True``, or
 ``Calculator(progress=True)`` for all of them: a terminal line, a marimo progress bar or a

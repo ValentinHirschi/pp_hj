@@ -1,1272 +1,151 @@
 # pp_hj
 
-> **Status:** the numbers in [`docs/benchmark.pdf`](docs/benchmark.pdf) are provisional
-> until the final benchmark campaign. The two-loop QCD amplitudes are available at any
-> physical point; off the nodes of their boundary grid their master integrals are
-> transported with RustFlow's single-pass kernel, about half a second per two-loop
-> transport in the bulk of the grid and a few seconds in its corners and outside it.
+Squared matrix elements of Higgs plus jet production for Monte Carlo use: `g g > H g`,
+`q q~ > H g`, `q g > H q` (and their crossings) and `g g > H`. pp_hj is a Rust crate
+with a command-line tool and a Python module. It re-implements two MadGraph plugins
+without Mathematica, MadGraph or Fortran:
 
-`pp_hj` computes, for Monte Carlo use, the squared matrix elements of `g g > H g` and
-`g g > H` that the old MadGraph plugin `higgsew` exposed:
+- `higgsew`: the Higgs effective theory (HEFT), the one-loop amplitude with the exact top
+  mass, and the two-loop mixed QCD-electroweak amplitudes (light quarks, W and Z);
+- `linlo_pp_hj`: the one- and two-loop QCD amplitudes with exact top and bottom masses.
 
-- the Higgs effective theory (HEFT, infinite top mass),
-- the one-loop QCD amplitude with the exact top-mass dependence ("top"),
-- the two-loop mixed QCD-electroweak amplitude with light quarks, W and Z exchange
-  ("EW", `EW = W + Z`),
+Every square and interference is available, summed over helicities or per helicity, to
+a chosen relative precision (default `1e-5`), with an error estimate at every point.
 
-and every square and interference of them (`|HEFT|^2`, `|top|^2`, `|EW|^2`,
-`2Re(EW HEFT*)`, `2Re(top HEFT*)`, W-only, Z-only, coherent sums, ...), summed over
-helicities or per helicity configuration, together with the complex helicity amplitudes,
-to a relative precision you choose (default `1e-5`), with an error estimate at every
-point. It also computes the pure-QCD one- and two-loop amplitudes with exact top- and
-bottom-mass dependence of the MadGraph plugin `linlo_pp_hj` for `g g > H g`,
-`q q~ > H g` and `q g > H q` with every orientation
-([QCD with exact top and bottom masses](#qcd-with-exact-top-and-bottom-masses)). It is a
-pure-Rust crate with a command-line tool and a Python module; no Mathematica, no
-MadGraph and no Fortran are needed.
+| two-loop amplitudes | speed-up over the old Mathematica code (per point, one core) |
+|---|---|
+| `ytqcd + ytmt`, `ybqcd + ybmb` (QCD) | ×430–930 between the grid nodes, ×510–680 at the collinear edges |
+| `ytmb + ybmt` (QCD, both quark masses) | ×1,500–2,600 between the grid nodes, ×4,200–5,700 at the collinear edges |
+| `w`, `z` (mixed QCD-electroweak) | ×250–280 averaged over the phase space |
 
-The old plugin was written for the computation of the next-to-leading-order QCD
-corrections to the light-quark mixed QCD-electroweak contribution to Higgs boson
-production in gluon fusion. The real-emission process `g g > H g` needs the two-loop
-mixed QCD-electroweak amplitude, which the plugin decomposed on four tensor structures
-whose form factors are combinations of canonical two-loop master integrals; these were
-evaluated by transporting stored boundary values with their differential equations in
-Mathematica (44 to 53 core-seconds per phase-space point for W and Z together in our
-measurements). `pp_hj` reproduces the plugin's numbers (same tensor structures,
-normalisations and coupling orders) and evaluates the masters with RustFlow's canonical
-series kernel in Rust, with about 130 to 270 times fewer core-seconds per phase-space
-point: 130 with the shipped point bank only, against the old code with a persistent
-Mathematica kernel, up to 270 with the full grid, against the old code started
-once per call (provisional numbers, see
-[Performance and validation](#performance-and-validation)).
+These numbers are provisional: [docs/benchmark.pdf](docs/benchmark.pdf) has the distributions of time,
+memory and stability.
 
-## Contents
+## Named amplitudes
 
-- [The Symbolica licence](#the-symbolica-licence)
-- [Installation](#installation)
-- [Quick start: Rust, Python, command line](#quick-start)
-- [Examples: a script and a marimo notebook](example/README.md)
-- [QCD with exact top and bottom masses](#qcd-with-exact-top-and-bottom-masses)
-- [Quantities and the old coupling orders](#quantities-and-the-old-coupling-orders)
-- [Conventions](#conventions)
-- [Parameters and mass ratios](#parameters-and-mass-ratios)
-- [Precision target and error estimates](#precision-target-and-error-estimates)
-- [Threads](#threads)
-- [Caches: point banks and the compiled projection](#caches-point-banks-and-the-compiled-projection)
-- [Performance and validation](#performance-and-validation)
-- [Dependencies](#dependencies)
-- [Licence, acknowledgements and citation](#licence-acknowledgements-and-citation)
+| name | what it is | processes |
+|---|---|---|
+| `heft` | the Higgs effective theory (infinite top mass) | all |
+| `top`, `bottom` | one loop, the Higgs on a top or a bottom loop | all |
+| `ytqcd`, `ybqcd` | two loops, the Higgs on a top or a bottom loop, QCD corrections | all |
+| `ytmt`, `ytmb`, `ybmt`, `ybmb` | two loops, the Higgs on a top (`yt`) or a bottom (`yb`) loop, plus a closed top (`mt`) or bottom (`mb`) loop | all |
+| `w`, `z` (`ew = w + z`) | two loops, mixed QCD-electroweak: a light-quark loop coupled to the Higgs through two W or two Z bosons | `g g > H g` |
+| `heft_born`, `heft_virtual`, `ew_heft_born`, `ew_heft_virtual` | the HEFT and electroweak pieces of `g g > H` | `g g > H` |
 
-## The Symbolica licence
+Terms combine them, for example `|top|^2`, `2Re(ytqcd top*)`, `2Re(EW HEFT*)` or
+`2Re(qcd2l qcd1l*)`, where `qcd1l = top + bottom` and `qcd2l` is the sum of the six
+two-loop QCD pieces. The plugins' coupling orders, such as `GGGHQCD^2==2`, are also
+accepted. `pp_hj terms` lists every term. The two-loop QCD pieces give the plugin's output,
+its `eps` orders, or the Catani-subtracted finite remainder.
 
-> **`pp_hj` uses [Symbolica](https://symbolica.io) (exact algebra, multi-precision
-> arithmetic, and the symbolic kernels of the electroweak engine and of the transports of
-> the QCD master integrals). Symbolica has its own licence terms.**
->
-> - **Request a licence on the Symbolica website, <https://symbolica.io>.** A licence is
->   **free for one core** (one Symbolica thread).
-> - For **multicore use** (several threads, or several `pp_hj` processes at a time, as
->   in parallel Monte Carlo jobs) **request a trial licence** on the same website; its
->   terms can be renewed.
-> - Set the licence key in the environment of every process that uses `pp_hj` (shell,
->   batch job script, notebook server), before `pp_hj` starts:
->
->   ```sh
->   export SYMBOLICA_LICENSE=<your licence key>
->   ```
->
-> - Check what `pp_hj` sees with `pp_hj licence`, `pp_hj.licence_status()` (Python) or
->   `pp_hj::calculator::licence_status()` (Rust).
+## Install
 
-**Without a licence key** Symbolica runs restricted: at the time of writing its notice
-says *non-commercial use only, limited to one Symbolica thread per user*. Symbolica
-enforces this with a per-user lock file (in Symbolica's per-user lock directory, or in
-`$SYMBOLICA_LOCK_DIR` if set), and it aborts any second thread or process of the same
-user that tries to use it. `pp_hj` applies the same rule itself, so that you get an
-error instead of a crash:
-
-- The first thread of a process that uses Symbolica (deriving the parameters, building a
-  calculator, building or using the electroweak engine) becomes the owner. Any other
-  thread that tries gets `Error::Unsupported` (in Python the exception
-  `pp_hj.LicenceError`, a subclass of both `pp_hj.UnsupportedError` and `RuntimeError`),
-  naming `SYMBOLICA_LICENSE` and the one-thread rule, before Symbolica is touched. When
-  the owner thread exits, the next thread can become the owner; a thread that asks while
-  the owner is exiting waits for it (up to 50 ms), so a calculator built in a worker
-  thread can be used right after joining the worker (also on CPython 3.10 to 3.12, whose
-  `Thread.join()` returns before the thread has quite finished).
-- HEFT and top-loop evaluations use no Symbolica per point: a calculator built on the
-  owner thread evaluates them from any thread, with all its `threads`.
-- Electroweak evaluations run on the owner thread, on one thread whatever `threads` asks
-  for (the calculator records a warning), and so do the transports of the QCD master
-  integrals (one after the other).
-- The rule holds **per user across processes**: while one unlicensed process of yours
-  uses Symbolica, a second one cannot. On Linux `pp_hj` checks Symbolica's lock before
-  its first use and returns the same error instead of letting Symbolica abort (best
-  effort: a process that starts at the same moment can still make Symbolica abort; on
-  other systems a second process aborts with Symbolica's notice *Cannot start another
-  restricted Symbolica thread*). **Parallel Monte Carlo jobs, process pools and several
-  notebooks or scripts at a time therefore need a licence.**
-- `SYMBOLICA_LOCK_DIR`, if you set it (for example to keep separate jobs apart), must be a
-  directory that only you can access: create it with `mktemp -d` or `chmod 700` it.
-  Symbolica aborts on a directory that others can access; `pp_hj` checks the directory
-  first and returns the licence error naming it.
-- The command-line tool prints a notice on standard error (instead of Symbolica's notice
-  on standard output, which would corrupt JSON and CSV output).
-
-## Installation
-
-You need a Rust toolchain (edition 2024, `rust-version = 1.96`), a C compiler, `make` and
-`m4` (GMP and MPFR are built from source by `gmp-mpfr-sys`), and git access to the
-dependencies listed under [Dependencies](#dependencies). A first build takes about ten
-minutes.
-
-### Rust crate and command-line tool
-
-In a checkout of the repository:
+You need a Rust toolchain (1.96 or later), a C compiler, `make` and `m4`. The first build
+takes about ten minutes.
 
 ```sh
-cargo build --release -p pp_hj --bins                # pp_hj, pp_hj_cache and pp_hj_qcd_systems
-cargo run --release -p pp_hj --example quickstart
+git clone https://github.com/ValentinHirschi/pp_hj && cd pp_hj
+cargo build --release -p pp_hj --bins               # target/release/pp_hj and pp_hj_cache
+python3 -m venv .venv && source .venv/bin/activate
+pip install maturin numpy
+(cd crates/pp_hj_py && maturin develop --release)   # the Python module pp_hj
 ```
 
-The binaries are `target/release/pp_hj`, `target/release/pp_hj_cache` and
-`target/release/pp_hj_qcd_systems` (or under `$CARGO_TARGET_DIR/release`); the examples
-below assume that directory is on your `PATH`.
-
-To use the crate from another project, depend on it by git:
-
-```toml
-[dependencies]
-pp_hj = { git = "https://github.com/valentinHirschi/pp_hj" }
-
-# Cargo ignores the patch tables of dependencies, and every crate of the graph must
-# resolve Symbolica from the community commit that HEPKit and RustFlow share: copy this.
-[patch.crates-io]
-symbolica = { git = "https://github.com/symbolica-dev/symbolica", rev = "4b15efef7baa286e41eddf02f72b1088eed0a26b" }
-numerica = { git = "https://github.com/symbolica-dev/symbolica", rev = "4b15efef7baa286e41eddf02f72b1088eed0a26b" }
-graphica = { git = "https://github.com/symbolica-dev/symbolica", rev = "4b15efef7baa286e41eddf02f72b1088eed0a26b" }
-symbolica-typst-plugin = { git = "https://github.com/symbolica-dev/symbolica-typst-plugin", rev = "57b7455b37c30f4f87353c0073e49f5225e937ab" }
-```
-
-The default features are `native` (GMP/MPFR and the threaded RustFlow engine) and
-`embedded-bank` (the shipped electroweak point bank, 14.9 MB, compiled into the library so
-that no data files are needed at run time). The data of the QCD amplitudes and of their
-differential equations (`data/qcd`, 9.0 MB) are always compiled in; the QCD point banks
-are files (see [The QCD grid](#the-qcd-grid-and-the-cost-of-a-two-loop-point)).
-
-### Running the tests
+**Symbolica licence.** pp_hj uses [Symbolica](https://symbolica.io), which has its own
+licence terms. A licence is free for one core. For several cores or parallel jobs, request
+a trial licence on the same website. Set the key before pp_hj starts:
 
 ```sh
-export SYMBOLICA_LICENSE=<your licence key>     # see "The Symbolica licence"
-cargo test --release -p pp_hj
+export SYMBOLICA_LICENSE=<your licence key>
 ```
 
-builds and runs the default suite; the long validations against the old code's tables
-are `#[ignore]`d and documented in the test files. libtest runs one test per hardware
-thread at a time; four at a time,
+Without a key, pp_hj runs on one thread, in one process at a time. `pp_hj licence` shows
+the state.
 
-```sh
-RAYON_NUM_THREADS=4 cargo test --release -p pp_hj -- --test-threads 4
-```
-
-took about 9-11 minutes and 40 CPU-minutes once built, with cold evaluator caches (on our
-384-thread host at a load of 450-550, other users' jobs included). Without a licence, run
-the integration tests and the tools' unit tests one at a time, and make sure no other
-process of yours uses Symbolica meanwhile (or give the tests a private
-`SYMBOLICA_LOCK_DIR`, see above):
-
-```sh
-cargo test --release -p pp_hj --bins --test '*' -- --test-threads 1
-```
-
-(about 20 minutes and 30 CPU-minutes at a load of about 300). Tests that need several
-Symbolica threads then skip themselves, run on one thread or check that the licence error
-is returned. The library's own unit tests (`--lib`) need a licence: they share one
-process, in which some of them hold Symbolica's one thread while others use it on threads
-of their own.
-
-### Python module
-
-The Python module `pp_hj` is built with [maturin](https://www.maturin.rs) from
-`crates/pp_hj_py` (pyo3 0.28 and numpy 0.28, stable ABI: one module for every
-CPython >= 3.10). In a checkout of the repository, with bash or zsh:
-
-```sh
-python3 -m venv .venv
-source .venv/bin/activate                     # fish: source .venv/bin/activate.fish
-pip install maturin numpy pytest
-cd crates/pp_hj_py
-maturin develop --release                     # builds pp_hj and installs it into .venv
-python -m pytest tests -v                     # with SYMBOLICA_LICENSE set, see above
-```
-
-`maturin develop` compiles the Rust code (about ten minutes the first time) and
-installs the module into the active virtual environment. Without a licence the tests
-that need several Symbolica threads or processes are skipped. To build a wheel to
-install elsewhere instead:
-
-```sh
-maturin build --release --out dist            # in crates/pp_hj_py
-pip install dist/pp_hj-*.whl
-```
-
-The wheel (about 49 MB, of which 14.9 MB are the embedded electroweak point bank and
-9.0 MB the QCD data) depends only on numpy.
-
-### Pre-filled grids: one archive
-
-pp_hj works out of the box with the small banks it ships, but its pre-filled grids make
-transports short everywhere: the electroweak full grid (two-loop mixed QCD-electroweak
-masters) and the full QCD grid (one- and two-loop QCD masters with exact top and bottom
-masses). Both come as one archive, **`pp_hj-grids-v1.tar.zst`** (1.64 GB; 4.2 GB
-unpacked; SHA-256
-`bf0c5ee8ac782e5cb9b3f592c536d4aa0f0533b8ae28b6dc1f1fffd0039a35af`), an asset of the release
-[`grids-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/grids-v1) (mirrors may
-host the same file). It holds the same
-files as the releases [`grid-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/grid-v1)
-and [`qcd-grid-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/qcd-grid-v1), in
-the layout pp_hj reads from `$PP_HJ_CACHE_DIR`:
-
-```text
-pp_hj-grids-v1/
-  planar-full.pphj, nonplanar-full.pphj    electroweak masters (W, Z), 65,376 records
-  GRID_MANIFEST.json
-  qcd/qcd-1l-top.pphj, qcd-1l-bottom.pphj  one-loop QCD masters, loop mass MT / MB
-  qcd/qcd-2l-top.pphj, qcd-2l-bottom.pphj  two-loop QCD masters, 41,800 points each
-  qcd/QCD_MANIFEST.json
-  README.txt, SHA256SUMS
-```
-
-Download it (from the release, or from any mirror) and install it; any directory with
-4.3 GB free works, `/data/pp_hj` below is an example:
+**Pre-filled grids.** pp_hj ships small banks of master integrals. The pre-filled grids
+make the transports short everywhere. They come as one archive of 1.64 GB, an asset of
+the release [`grids-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/grids-v1).
+Two-loop QCD points away from the 44 grid nodes shipped in the source tree need the
+archive, and a wheel installed elsewhere needs it for every two-loop QCD piece.
 
 ```sh
 curl -fL -C - -O https://github.com/ValentinHirschi/pp_hj/releases/download/grids-v1/pp_hj-grids-v1.tar.zst
-sha256sum pp_hj-grids-v1.tar.zst          # must print bf0c5ee8...a35af (macOS: shasum -a 256)
-mkdir -p /data/pp_hj
-tar -I zstd -xf pp_hj-grids-v1.tar.zst -C /data/pp_hj          # about a minute
-# without GNU tar's -I: zstd -dc pp_hj-grids-v1.tar.zst | tar -xf - -C /data/pp_hj
-cd /data/pp_hj/pp_hj-grids-v1 && sha256sum -c SHA256SUMS        # every file: OK
-export PP_HJ_CACHE_DIR=/data/pp_hj/pp_hj-grids-v1              # also in your shell profile
+sha256sum pp_hj-grids-v1.tar.zst   # bf0c5ee8ac782e5cb9b3f592c536d4aa0f0533b8ae28b6dc1f1fffd0039a35af
+mkdir -p /data/pp_hj && tar -I zstd -xf pp_hj-grids-v1.tar.zst -C /data/pp_hj
+export PP_HJ_CACHE_DIR=/data/pp_hj/pp_hj-grids-v1   # any directory with 4.3 GB free
 ```
-
-That is all: pp_hj loads every `*.pphj` file of `$PP_HJ_CACHE_DIR` (the electroweak banks)
-and the QCD banks of `$PP_HJ_CACHE_DIR/qcd/`, before the banks it ships. To check what it
-finds:
-
-```sh
-pp_hj bank                         # lists planar-full.pphj and nonplanar-full.pphj (32,689 and 32,687 records)
-pp_hj_cache qcd fetch --dry-run    # qcd-1l-top.pphj ... qcd-2l-bottom.pphj: "present and checked"
-pp_hj_cache verify --manifest "$PP_HJ_CACHE_DIR/GRID_MANIFEST.json" \
-    "$PP_HJ_CACHE_DIR/planar-full.pphj" "$PP_HJ_CACHE_DIR/nonplanar-full.pphj"   # optional, decodes every record
-```
-
-From Python, set the variable before the first `Calculator` (or export it in the shell
-that starts Python), or give the files explicitly:
-
-```python
-import os
-os.environ["PP_HJ_CACHE_DIR"] = "/data/pp_hj/pp_hj-grids-v1"
-import pp_hj
-calc = pp_hj.Calculator()                  # finds both grids
-# or, without the variable:
-grids = "/data/pp_hj/pp_hj-grids-v1"
-calc = pp_hj.Calculator(banks=[f"{grids}/planar-full.pphj", f"{grids}/nonplanar-full.pphj"],
-                        qcd_banks=[f"{grids}/qcd"])
-```
-
-The command-line tools take the same paths with `--bank FILE` and `--qcd-bank DIR`. The
-archive replaces the downloads of [The QCD grid](#the-qcd-grid-and-the-cost-of-a-two-loop-point)
-(`pp_hj_cache qcd fetch`) and of the electroweak full grid
-([The point bank](#the-point-bank)); the installed files are identical. The data are 0BSD
-like the code (see [Licence](#licence-acknowledgements-and-citation)).
 
 ## Quick start
 
-### Rust
-
-```rust
-use pp_hj::calculator::{Calculator, NamedTerm};
-use pp_hj::matrix_element::{AlphaS, HelicitySelection};
-
-fn main() -> pp_hj::Result<()> {
-    // The pp_hj defaults (MH = 125, MT = ymt = 125 sqrt(23/12), MW = 80.385); see
-    // "Parameters and mass ratios" for other inputs.
-    let calculator = Calculator::new()?;
-    let terms: Vec<NamedTerm> = ["GGGHEFT^2==2", "|top|^2", "ew2", "2Re(EW HEFT*)"]
-        .iter()
-        .map(|t| NamedTerm::parse(t))
-        .collect::<pp_hj::Result<_>>()?;
-    let points = calculator.invariants(vec![1.0e6], vec![-2.95745822106593405e5])?;
-    let evaluation = calculator.evaluate_detailed(
-        &terms,
-        &points,
-        AlphaS::Reference,
-        HelicitySelection::Summed,
-    )?;
-    for (q, name) in evaluation.names.iter().enumerate() {
-        println!(
-            "{name} = {:e} +- {:.1e}",
-            evaluation.values[q][0], evaluation.errors[q][0]
-        );
-    }
-    Ok(())
-}
-```
-
-This is `crates/pp_hj/examples/readme_api.rs`;
-`crates/pp_hj/examples/quickstart.rs` (run with
-`cargo run --release -p pp_hj --example quickstart`) also shows momenta, a strong
-coupling per point, one helicity configuration and the complex amplitudes. The facade is
-`pp_hj::calculator::Calculator` (builder: parameters, precision target, threads, banks,
-electroweak engine options); the lower layers
-(`matrix_element::MatrixElement`, the providers in `heft`, `top_loop`, `ew`, and `ggh`
-for `g g > H`) are public as well. `cargo doc -p pp_hj --no-deps` documents every item
-(`target/doc/pp_hj/index.html`).
-
-### Python
-
-```python
-import numpy as np
-import pp_hj
-
-calc = pp_hj.Calculator()                         # the defaults; inputs: pp_hj.Parameters
-momenta = pp_hj.check_momenta()[None]               # shape (1, 4, 4): MadGraph's check point
-out = calc.evaluate(momenta, terms=["|HEFT|^2", "GGGHQCD^2==2", "ew2", "ew_heft"], detailed=True)
-print(out["values"]["ew_heft"], out["relative_errors"]["ew_heft"], out["point_met"])
-
-s = np.array([1.0e6, 4.0e5]); t = np.array([-2.95745822106593405e5, -1.0e5])
-print(calc.evaluate(s=s, t=t, terms="top2", alpha_s=[0.118, 0.13], helicity="+-+"))
-print(calc.helicity_amplitudes(["heft", "top"], momenta))     # complex, shape (1, 8)
-print(calc.form_factors("w", s=s, t=t)["values"])              # complex, shape (2, 4)
-print(calc.ggh("heft_virtual"))                               # g g > H, GeV^2
-ew_ref = pp_hj.Calculator(pp_hj.Parameters.electroweak_reference())  # MH = 125.09, MT = 173 GeV
-print(ew_ref.ggh("ew_heft_virtual"))  # the electroweak g g > H pieces hold at these masses
-```
-
-`evaluate` takes momenta of shape `(n, 4, 4)` or `(n, 16)` or invariants `s`, `t`
-(optionally `u`); `alpha_s` is None (the reference value), a number or one value per
-point; `helicity` is None (summed), an index 0..7, a tuple `(l1, l2, l4)` or a pattern
-such as `"+-+"`. It returns `{term: array}`, or with `detailed=True` the values,
-absolute and relative error estimates, target flags and per-point failures. Type stubs
-(`pp_hj/_pp_hj.pyi`) document every function. Errors raise `ValueError` (invalid
-input), `pp_hj.KinematicsError` (a subclass of `ValueError`, naming the point),
-`pp_hj.CacheError`, `pp_hj.AccuracyError`, `pp_hj.UnsupportedError`,
-`pp_hj.LicenceError` (a subclass of both `pp_hj.UnsupportedError` and `RuntimeError`:
-Symbolica is not licensed and another thread or process holds its allowance, or
-`SYMBOLICA_LOCK_DIR` is unusable) or `OSError` (files).
-
-**Progress, interruption, notebooks.** Every evaluation (`evaluate`, `form_factors`,
-`qcd_form_factors`, `qcd_pole_check`, `helicity_amplitudes`, `ggh`) takes `progress=`: None
-(the calculator's `progress`, by default none), True (a live display: one line on a
-terminal with the stage, transports, Taylor charts, points and time left; a progress bar in
-marimo; an updated line in Jupyter) or a callable that receives the state about ten times a
-second (`pp_hj.progress`). Ctrl-C, or the interrupt button of marimo or Jupyter, stops a call
-within about a second (one Taylor chart of a transport, one electroweak point, one QCD
-form-factor point): the call raises `KeyboardInterrupt`, what finished stays in the caches,
-and the calculator stays usable (the next call returns what an uninterrupted call returns).
-The results are the dicts above with displays for marimo and Jupyter (`pp_hj.results`:
-values ± errors, targets met or missed, eps-order tables), `pp_hj.amplitudes()` lists the
-named amplitudes with their Feynman graphs, and `pp_hj.laurent(calc, "ytqcd", s=..., t=...)`
-gives the eps expansion of a two-loop piece with its poles against Catani's prediction.
-[`example/`](example/README.md) has a standalone script (`python example/steer.py`) and a
-marimo notebook (`marimo edit example/notebook.py`) that steer every two-loop matrix element.
-In Rust the same monitor is `pp_hj::progress::Monitor` (`monitor.run(|| calc.evaluate(...))`,
-`monitor.cancel()` from any thread, `Error::Cancelled`).
-
-### Command line
-
-`pp_hj check` prints the evaluation at MadGraph's standalone check point in the layout of
-the old `check` program. The old plugin's `param_card.dat` has the masses of
-`--electroweak-reference` (`MH = 125.09`, `MT = ymt = 173`) and truncates `aEWM1` to
-`132.2319`:
-
-```sh
-pp_hj check --electroweak-reference --aEWM1 132.2319
-pp_hj check --electroweak-reference --aEWM1 132.2319 --process "g g > H g GGGHQCD^2==2"
-pp_hj check --electroweak-reference --aEWM1 132.2319 --process "g g > H GGHEFT^2==1 GGHEW^2==1 QCD^2==6"
-pp_hj check --electroweak-reference --aEWM1 132.2319 --process "GGGHQCD^2==2" --helicity all
-```
-
-The first command prints
-
-```text
-
- Phase space point:
-
- -----------------------------
- n   E   px   py   pz   m 
- 1   0.5000000E+03  0.0000000E+00  0.0000000E+00  0.5000000E+03  0.0000000E+00
- 2   0.5000000E+03  0.0000000E+00  0.0000000E+00 -0.5000000E+03  0.0000000E+00
- 3   0.5078238E+03  0.1091886E+03  0.4378703E+03 -0.1964304E+03  0.1250900E+03
- 4   0.4921762E+03 -0.1091886E+03 -0.4378703E+03  0.1964304E+03  0.1078959E-04
- -----------------------------
- 1) Matrix element for (QCD=6 GGGHEW=2 GGGHEFT=0) =    5.8687347248142010E-008
- 2) Matrix element for (QCD=6 GGGHEW=1 GGGHEFT=1) =    2.1698253411734960E-005
- 3) Matrix element for (QCD=6 GGGHEW=0 GGGHEFT=2) =    2.1754014903880938E-003
- Selected squared coupling orders combination for the sum below:
-
- Total Matrix element =    2.1698253411734960E-005  GeV^           0
- -----------------------------
-```
-
-where the old program printed `5.8687340870758073E-008`, `2.1698252286841051E-005`,
-`2.1754014903880943E-003` and the same momenta: the momenta agree digit for digit (the
-RAMBO generator and RANMAR seeds of `check_sa.f` are reproduced exactly), `|HEFT|^2` to
-1e-15, and the two electroweak entries to 1.1e-7 and 5.2e-8, the effect of the mass
-ratios at which the old code evaluated the electroweak amplitudes (see
-[Parameters and mass ratios](#parameters-and-mass-ratios)). The old program's parameter
-printout and its calls of the Mathematica scripts are not reproduced. `--point` takes
-another point (16 comma-separated numbers, MadGraph order), which is validated first.
-
-Batches go through `pp_hj eval`, with JSON or CSV input and output (format from the file
-extensions, or `--input-format` and `--format`):
-
-```sh
-cat > points.json <<'EOF'
-{"s": [1.0e6, 4.0e5], "t": [-2.95745822106593405e5, -1.0e5], "alpha_s": [0.118, 0.13]}
-EOF
-pp_hj eval points.json --term "|HEFT|^2" --term top2 --term "GGGHEW^2==1 GGGHEFT^2==1" --output values.json
-printf 's,t,u\n1.0e6,-2.95745822106593405e5,-688629.1778934\n' > points.csv
-pp_hj eval points.csv --term heft2 --term top2 --helicity +-+ --output values.csv
-```
-
-The JSON input holds `"momenta"` (a list of points of 16 numbers, or of four
-four-vectors, MadGraph order) or `"s"`, `"t"` and optionally `"u"`, plus optional
-`"alpha_s"` and `"mu_r"` arrays with one value per point. The CSV input has a header row
-with columns `s`, `t` (and `u`; other columns are then ignored with a notice) or exactly
-16 momentum columns (MadGraph order), plus optional `alpha_s` and `mu_r` and the label
-columns `index` and `id` (any text, ignored), and at least one data row; a UTF-8
-byte-order mark, as spreadsheet programs write it, is accepted. Lines starting with `#`
-are comments only before the header; after it every non-empty line is a data row, so a
-label such as `#1` keeps its row and a stray comment line is an error. `mu_r` is the
-renormalisation scale of the QCD pieces at each point (it replaces `--qcd-mu-r`, which
-may then not be given) and is passed through to the output; the strong coupling is not
-run, so give `alpha_s(mu_r)` with it. Malformed input (an `alpha_s` or `mu_r` column of
-the wrong length, a header that is not a list of column names, no points) is an error
-before anything is evaluated. The output has the inputs used (JSON: `"inputs"`, with the
-masses and the QCD options; CSV: a `#` comment line before the header), and for every
-quantity the values, the estimated absolute errors, the relative errors (JSON) and the
-target flags, plus a flag and a failure message per point. Points that fail are
-reported, not fatal.
-
-Form factors, optionally in the layout of the old Mathematica scripts (`expew.wls`,
-`exphj1l.wls`: four real parts, then four imaginary parts):
-
-```sh
-pp_hj form-factors --electroweak-reference --aEWM1 132.2319 --s 1.00000000000000000e+06 --t -2.95745822106593405e+05 --contribution w --old-layout
-pp_hj form-factors --s 4e5 --t -1e5 --contribution top --json
-```
-
-Global options (before or after the command): `--param-card PATH` (a MadGraph
-`param_card.dat`: `Block SMINPUTS` 1-3, `MASS` 5, 6, 23, 25, `YUKAWA` 5, 6, and `MU_R`
-and `PPHJ_nf` as the defaults of `--qcd-mu-r` and `--nf`), `--electroweak-reference`
-(start from `MH = 125.09`, `MT = ymt = 173` instead of the defaults), single inputs
-`--aEWM1 --Gf --MZ --MH --MT --ymt --MB --ymb --alpha-s` (each replaces that input only,
-after the card), the QCD options of the next section, `--precision TARGET`, `--threads N`,
-`--bank PATH` (repeatable), `--no-default-banks`, `--momentum-tolerance`,
-`--work-budget UNITS` (see [Precision target](#precision-target-and-error-estimates)).
-`pp_hj terms` lists the named quantities, `pp_hj licence` the licence state, `pp_hj
-bank` the point bank; `pp_hj help <command>` documents the rest.
-
-## QCD with exact top and bottom masses
-
-This part extends `pp_hj` with the pure-QCD one- and two-loop amplitudes with exact top-
-and bottom-mass dependence of the MadGraph plugin `linlo_pp_hj`
-([arXiv:2206.10490](https://arxiv.org/abs/2206.10490)): the subprocesses, the one-loop
-amplitudes and HEFT for every subprocess, the two-loop pieces with every output mode, the
-infrared subtraction and the schemes, at any physical point and masses.
-
-> **Status:** the two-loop master integrals come from the boundary grid of the plugin
-> ([The QCD grid](#the-qcd-grid-and-the-cost-of-a-two-loop-point)): at its nodes in
-> milliseconds, elsewhere transported with RustFlow's single-pass kernel, about half a
-> second per two-loop transport in the bulk of the grid, a few seconds next to its edges,
-> in its corners and outside it, with an error estimate for every coefficient. RustFlow's
-> general route (minutes per transport) remains selectable for validation.
-
-**Subprocesses.** `g g > h g`, `q q~ > h g`, `q~ q > h g`, `q g > h q`, `g q > h q`,
-`q~ g > h q~` and `g q~ > h q~`, with `q` any massless quark (`d u s c b`; one amplitude
-serves every flavour). The points keep pp_hj's convention for every subprocess:
-MadGraph order `p1 p2 > H j`, `s = (p1+p2)^2`, `t = (p1-p4)^2`.
-
-**Pieces**, named after the plugin's switches (`yt`/`yb`: the quark the Higgs couples to;
-`mt`/`mb`: a further closed top or bottom loop; `qcd`: everything else):
-
-| name | loops | status |
-|---|---|---|
-| `top` (`yt`), `bottom` (`yb`) | 1 | `eps^0` for every subprocess (closed forms); `eps^1`, `eps^2` for the quark channels (closed forms) and for `g g > h g` (from the one-loop master integrals: a second at most) |
-| `ytqcd`, `ytmt`, `ytmb`, `ybqcd`, `ybmb`, `ybmt` | 2 | everywhere: at the grid's nodes at once, elsewhere after transporting the two-loop masters (about a second) |
-
-Groups: `qcd1l = top + bottom`, `qcd2l` (all six two-loop pieces), `qcd2lt`, `qcd2lb`. So
-`2Re((ytqcd+ytmt) top*)` is the plugin's validation card and `2Re(qcd2l qcd1l*)` its
-two-loop output with every switch on; the plugin's coupling orders (`GGHG1LQCD^2==2`,
-`QQHG1LQCD^2==1 QQHG2LQCD^2==1`, ...) are accepted too.
-
-**Steering** (`QcdOptions`; command line `--nf`, `--qcd-mu-r`, `--qcd-mu-m`,
-`--mass-scheme`, `--yukawa-scheme`, `--bottom-mass-scheme`, `--bottom-yukawa-scheme`,
-`--qcd-output`): `nf` (default 5, or the card's `PPHJ_nf`), `mu_r` (default `MH`, or the
-card's `MU_R`; per point: the `mu_r` column of `eval`, the `mu_r` argument of Python's
-`evaluate`, `RenormalisationScale::PerPoint` in Rust), `mu_m` (the scale of the MSbar
-masses and Yukawa couplings, default `mu_r`), the mass and Yukawa schemes (`msbar`
-default, `on-shell`; the bottom quark's may differ, e.g. the top on shell and the bottom
-MSbar) and the output:
-
-| output | what a term evaluates to |
-|---|---|
-| `orders:a,b` (default `orders:0,0`) | the plugin's output: `eps^a` of every one-loop and `eps^b` of every two-loop amplitude, renormalised and not IR-subtracted (`orders:0,0` reproduces `pphj_validation_results.txt`) |
-| `laurent:k` | `eps^k` of the squared terms, cross terms included: `[|A1|^2]_k` for `k = 0..2`, `[2Re(A2 A1*)]_k` for `k = -2..0`, `[|A2|^2]_k` for `k <= -2` (four-dimensional helicity sums); orders below a term's leading power give exact zeros, orders above its known range are refused |
-| `remainder` | the Catani-subtracted finite remainder: each two-loop amplitude replaced by `F^(2) = [A2 - Ihat A1/(8 pi^2)]_(eps^0)` with the full one-loop amplitude of the same Yukawa coupling, so `2Re(A2 A1*)` gives `2Re(F^(2) A1^(0)*)`; one-loop squares as `orders:0,0`; not defined for `|A2|^2` |
-
-The remainder is that of the MSbar convention with `S_eps = (4 pi)^eps e^(-eps gammaE)` per
-loop and Catani's `I^(1)` (prefactor `e^(eps gammaE)/Gamma(1-eps)`, phase
-`(-mu^2/(s_ij + i0))^eps`); the plugin's two-loop amplitudes carry `e^(-eps gammaE)
-Gamma(1-eps)` per extra loop beyond that convention, which cancels the prefactor exactly,
-so `F^(2)` subtracts `Ihat` (the operator without its prefactor) from the plugin's
-amplitude. Details: the module documentation of `pp_hj::qcd::ir`. A bottom-mass piece
-(`bottom`, `ytmb`, `ybqcd`, `ybmb`, `ybmt`) with `nf = 5` counts the bottom quark both as
-a massless flavour and as a massive loop; pp_hj then records a warning (printed once,
-`Calculator::warnings`).
-
-**Scale variations.** `mu_r` costs nothing (the amplitudes are polynomials in
-`ln(mu_r^2/MH^2)`, also per point). A separate `mu_m` keeps the masses `m(mu_m)` and so the
-master integrals; it costs one more evaluation of the coefficients of `ytqcd` and `ybqcd`
-(their on-shell counterterms), no transport. Running masses, `m(mu)` in the propagators at
-every scale, change the masses of the master integrals: every value needs its own
-transports, like any other mass; pp_hj does not run masses.
-
-**Masses.** The defaults of pp_hj are the masses of the QCD boundary grid, `MH = 125`,
-`MT = ymt = 125 sqrt(23/12)` and `MB = ymb = 4.2` (see
-[Parameters and mass ratios](#parameters-and-mass-ratios)), so that default evaluations
-start on the grid; every mass and Yukawa mass can be changed (`--MH`, `--MT`, `--ymt`,
-`--MB`, `--ymb`, one at a time). `MB = 0` removes the bottom loop (its pieces vanish; the
-two-loop pieces with a massive bottom loop are then refused) and `ymb = 0` the bottom
-Yukawa coupling.
-
-**Precision.** The one-loop quark amplitudes are evaluated to `0.25 x` the precision
-target with bounds that include the rounding of every cancelling sum: binary64 in
-general, double-double and MPFR (256 to 1024 bits) where needed, in practice next to the
-soft limit `s12 -> mH^2` of the quark line (binary64 loses about three digits per decade
-of `(s12 - mH^2)/mH^2`). Next to the threshold `s12 = 4 m^2` the amplitudes vary like
-`sqrt(4 m^2 - s12)`, and the bounds include the effect of the rounding of `s12` itself
-(about `1e-10` relative at `|s12/(4 m^2) - 1| = 1e-12`), which no arithmetic removes; this
-term takes the worst case of the rounding and is conservative (targets of `1e-13` and
-below are flagged as missed within about 0.3% of the threshold, although the values are
-usually better).
-`g g > h g` uses the top loop's own escalation.
-
-The command-line examples use `points.json` of [Command line](#command-line) and two
-nodes of the QCD grid that the shipped subset holds (`sqrt(s)` = 999 GeV at `z` = 403/1400
-and 2001 GeV at `z` = 667/1400), so that the node examples run in seconds without the
-full grid; the two-loop examples at other points transport the master integrals, which
-is meant to be done with the full grid installed (see the next section):
-
-```sh
-echo '{"s": [998001.0, 4004001.0], "t": [-282783.94857142857, -1900176.28]}' > nodes.json
-pp_hj eval points.json --process "d g > h d" --term top2 --term "2Re(top HEFT*)"
-pp_hj --qcd-output laurent:1 eval points.json --process "u u~ > h g" --term qcd1l2
-pp_hj qcd-form-factors --process "g d > h d" --s 1e6 --t -2.9575e5 --contribution bottom --eps-order 2 --plugin
-# two loops at the grid's nodes, as the plugin or IR-subtracted: seconds
-pp_hj --qcd-output remainder --nf 4 eval nodes.json --term "2Re(qcd2l qcd1l*)"
-pp_hj --qcd-region nodes eval nodes.json --term "2Re(qcd2l qcd1l*)"   # grid nodes only, no transport
-pp_hj qcd-form-factors --s 998001 --t -282783.94857142857 --contribution ytqcd --remainder
-# two loops elsewhere: about a second per point (the transports of a batch on 8 threads)
-pp_hj --threads 8 eval points.json --process "d g > h d" --term "2Re((ytqcd+ytmt) top*)"
-pp_hj qcd-check        # the plugin's validation numbers next to pp_hj's (two-loop rows: seconds)
-# next to a collinear edge (here sqrt(s) = 450.1 GeV, z = 0.0052): one Taylor chart
-echo '{"s": [202590.01], "t": [-972.218052]}' > edge.json
-pp_hj eval edge.json --term "2Re(ytqcd top*)"
-# the same with RustFlow's general route, for validation: about an hour (60 charts), so
-# raise both limits of its budget (20 charts, 3600 s by default)
-pp_hj --qcd-transport general --qcd-transport-charts 200 --qcd-transport-seconds 21600 eval edge.json --term "2Re(ytqcd top*)"
-```
-
 ```python
 import pp_hj
-momenta = pp_hj.check_momenta()[None]                    # shape (1, 4, 4), MadGraph order
-calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4))     # the defaults: grid masses
-calc.evaluate(momenta, terms=["top2", "|qcd1l|^2"], process="d g > h d", mu_r=250.0)
-calc.qcd_form_factors("bottom", momenta, process="d d~ > h g", eps_order=2, plugin=True)
-nodes = pp_hj.Calculator(qcd=pp_hj.QcdOptions(output="remainder"), qcd_region="nodes")
-nodes.evaluate(s=[998001.0], t=[-282783.94857142857], terms=["2Re(qcd2l qcd1l*)"], process="g g > h g")
-calc = pp_hj.Calculator(threads=8, qcd_transport_charts=128)  # transports on 8 threads, twice the budget
-general = pp_hj.Calculator(qcd_transport="general")      # RustFlow's general route, for validation
-calc.inputs()                                           # the masses and options in use
-calc = pp_hj.Calculator(pp_hj.Parameters(mt=173))       # one mass changed, the rest default
+
+calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4), progress=True)  # live progress; Ctrl-C stops cleanly
+s, t = [998001.0], [-282783.94857142857]          # GeV^2, t = (p1 - p4)^2: a node of the QCD grid
+print(calc.evaluate(s=s, t=t, terms=["|top|^2", "2Re(qcd2l qcd1l*)"]))           # g g > H g
+print(calc.evaluate(s=s, t=t, terms="2Re(ytqcd top*)", process="q g > h q"))
+print(calc.evaluate(s=s, t=t, terms=["2Re(W HEFT*)", "|EW|^2"], detailed=True))  # with errors
 ```
 
-```rust
-use pp_hj::calculator::{Calculator, NamedTerm};
-use pp_hj::matrix_element::{AlphaS, HelicitySelection};
-use pp_hj::qcd::{QcdOptions, RenormalisationScale, Subprocess};
-
-fn main() -> pp_hj::Result<()> {
-    let calc = Calculator::builder()
-        .qcd_options(QcdOptions { nf: 4, ..QcdOptions::default() })
-        .mt("173")? // one mass changed, the rest default
-        .build()?;
-    // d(p1) g(p2) > H d(p4) at s = 1e6 GeV^2, t = (p1 - p4)^2 = -3e5 GeV^2
-    let points = calc.invariants(vec![1.0e6], vec![-3.0e5])?;
-    let values = calc.evaluate_subprocess(
-        Subprocess::QgHq,
-        &[NamedTerm::parse("top2")?, NamedTerm::parse("2Re(top HEFT*)")?],
-        &points,
-        AlphaS::Reference,
-        RenormalisationScale::Reference,
-        HelicitySelection::Summed,
-    )?;
-    println!("|top|^2 = {:e}, 2Re(top HEFT*) = {:e}", values[0][0], values[1][0]);
-    Ok(())
-}
-```
-
-This is `crates/pp_hj/examples/readme_qcd.rs` (`cargo run --release -p pp_hj --example
-readme_qcd`).
-
-### The QCD grid and the cost of a two-loop point
-
-The two-loop pieces need the master integrals of the two-loop basis (447 masters) at the
-loop mass of the piece, and the one-loop basis (14 masters) at both masses for the two-mass
-pieces `ytmb`, `ybmt`; `pp_hj::qcd::grid_provider::GridProvider` (registered by default)
-obtains them from the boundary grid of the plugin, 41,800 points per system and mass
-(`sqrt(s)` = 129..30099 GeV at `MH = 125`, `-t/(s - MH^2)` = 0.005..0.995), stored as point
-banks:
-
-* **Install the full grid** (or all grids at once from the archive of
-  [Pre-filled grids: one archive](#pre-filled-grids-one-archive); 3.5 GB, four files of the release
-  [`qcd-grid-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/qcd-grid-v1), checked
-  against `data/cache/QCD_GRID_MANIFEST.json`):
-
-  ```sh
-  export PP_HJ_CACHE_DIR=/a/directory/with/4GB/free
-  pp_hj_cache qcd fetch                  # downloads (curl), checks, installs into $PP_HJ_CACHE_DIR/qcd/
-  pp_hj_cache qcd fetch --dry-run        # what it would do; --from DIR copies local files instead
-  ```
-
-  An interrupted download resumes; installed files that check out are kept. Without the
-  full grid pp_hj uses the test subset shipped in `data/cache/qcd` of the source tree it was
-  built from (44 points per system and mass; not part of a wheel installed elsewhere, which
-  then needs the full grid for the two-loop pieces), from which other points are far away
-  and slow to reach. `--qcd-bank PATH` (Python
-  `qcd_banks=`, Rust `CalculatorBuilder::qcd_bank`) adds banks, searched first.
-* **At a node of the grid** (exactly, or within `1e-13` relative in `s` and `t` for
-  binary64 inputs; either orientation `t <-> u`) the masters are read from the bank: a
-  piece costs about 2 ms (one loop) to 0.15 s (two loops) for the quark channels and up to
-  0.6 s for `g g > h g` (`ytqcd`: its coefficients in double-double, MPFR where they
-  cancel); every piece of every subprocess at a point, about 5 s of one core.
-* **Elsewhere** the masters are transported from the nearest record of the target's cell
-  of the differential equations' singular set (or of the crossed target's, `t <-> u`) whose
-  straight segment avoids every singular locus (exact test), else along two segments; at
-  another mass ratio than the grid's (`MT`, `MB` off the grid) the segment also moves in
-  `mH^2/m^2`. The transport is RustFlow's single-pass kernel for general algebraic systems
-  (`AlgebraicKernel`): it extracts the exact data of a system once per calculator on the
-  calculator's threads (`threads`, one by default: about 44 s and 0.4 GB for the two-loop
-  system; 15-25 s on 8 threads with a licence),
-  then carries all masters and `eps` orders along the path in one numerical pass, in
-  double-double arithmetic at the default 16 digits. A two-loop transport takes about
-  0.3-0.9 s next to a node and next to the collinear edges (one or two Taylor charts; C4,
-  450.1 GeV at `z = 0.0052`: one chart), 1-7 s between the nodes and in the 129 GeV
-  corners (up to 12 charts), up to about 15 s outside the grid (21 charts at 2 TeV and
-  `z = 0.997`), on our loaded host; a one-loop transport a few milliseconds. Every piece
-  of every subprocess at a point costs, on one thread with the kernels built: about 2 s at
-  a node (the coefficients), 3-5 s next to one, 7-11 s between the nodes and in the grid's
-  corners and 13 s outside the grid (the transports most of it); on 16 threads a batch
-  takes 0.6 s (nodes) to 4 s (corners, outside) per point.
-  The first use in a process adds the construction of the kernels and the compilation of
-  the coefficients (half a minute to a minute and a half, depending on the threads; the
-  compiled coefficients are cached on disk, see [the compiled projection](#the-compiled-projection)). A point needs at most two two-loop transports (top and bottom loop),
-  only those of the pieces asked for (top pieces never touch the bottom banks), shared by
-  every piece and orientation at that point; with a Symbolica licence the transports of a
-  batch run in parallel on `--threads` threads (Python `threads=`, Rust
-  `CalculatorBuilder::threads`; the default, one thread, runs them one after the other).
-  **The general route** (`--qcd-transport general`, Python `qcd_transport="general"`, Rust
-  `CalculatorBuilder::qcd_transport(QcdTransport::GeneralRoute)`) remains selectable to
-  check the kernel's values: it transports the values with RustFlow's general route (an
-  exact pullback and preparation of every segment, 4-6 minutes, then about a minute of one
-  core per chart: 6-18 minutes per two-loop transport in the bulk, an hour and more next to
-  the collinear edges) and takes the errors from the kernel along the same segments. The
-  two agree to `4e-13` of the form factors' scale on the campaign below.
-* **Errors.** Every transported master carries an error estimate per coefficient: the
-  source record's errors carried along the path by the kernel's propagators, plus the
-  transport's own truncation and rounding (held below `1e-16` of `max(1, |coefficient|)`:
-  `EngineOptions::transport_target`, five digits below the form factors' default target
-  `1e-11`; a transport that misses it is repeated with more digits). Nothing is assumed
-  about the amplification, which is far from uniform: small masters inherit the errors of
-  large ones, by factors of `1e2-1e4` between neighbours in the bulk and up to `1e8-1e10`
-  next to the collinear edges at high energy and in the corners (tests move every source
-  coefficient by its error and check that the transported change stays within these
-  estimates: `tests/qcd_transport_errors.rs`). The banks' error claims dominate (the
-  two-loop bottom bank claims about `2e-20` of each master's largest coefficient, its
-  values are good to 60 digits and more), so the estimates are conservative: `ybqcd`, whose
-  coefficients cancel most, is estimated to `2e-12..1e-9` of its scale at the grid's nodes
-  for `g g > h g` and below `5e-12` for the quark channels, to `3e-13..3e-8` after a
-  transport in the bulk and `3e-5` at 9 TeV next to the collinear edge (C8), while its
-  actual deviation from the old code is at most `4e-13`; the terms `2Re(ybqcd bottom*)` are
-  estimated to `4e-12..1e-6` (`g g > h g`, the largest at C8) and below `3e-11` (quark
-  channels), `2Re(qcd2l qcd1l*)` below `7e-9`, the top pieces to `2e-10` and better:
-  every term meets the default target `1e-5`.
-* **Budget** (`--qcd-transport-charts N`, `--qcd-transport-seconds S`; Python
-  `qcd_transport_charts=`, `qcd_transport_seconds=`; Rust
-  `CalculatorBuilder::qcd_transport_budget`): a two-loop transport may build at most 64
-  Taylor charts (one-loop transports 640), counted over all its segments and repetitions,
-  and run at most 600 s; the general route's defaults are 20 charts and 3600 s (it needs
-  1-13 charts in the bulk of the grid and 60 and more next to the collinear edges). The
-  chart count is deterministic (independent of the machine, its load and the threads) and
-  is the limit that binds; the wall-clock cap is a safety net, checked before every chart
-  (on the general route also between the stages of a segment, so it can be overrun by one
-  exact stage, 2-10 minutes; the general route's error-carrying kernel runs within the same
-  budget, with at least the kernel's 64 charts of its own). A transport whose repetition at
-  more digits (after its own error missed the target) uses up the budget returns the attempt
-  that finished, with its honest, larger errors, flagged in the transport's report
-  (`target_met = false`) and in the terms' error estimates, instead of failing. Every kernel transport we measured stays far below it (at
-  most 21 charts, outside the grid), while a pathological one stops instead of running for
-  long: that point fails with a budget error (Rust `Error::Budget`, Python `BudgetError`)
-  naming the point, the system, the plan and how to raise the budget; the other points of
-  the batch are served, and the same point fails at once when asked again. The budget is
-  per transport, not per batch. Other transport failures are `Error::Transport`
-  (`TransportError`), a missing bank `Error::MissingBank` (`MissingBankError`, which fails
-  the whole call; both, like `BudgetError`, are `CacheError`s in Python). The reports of
-  `Calculator::qcd_grid()` list the charts, digits and own error of every transport.
-* **Region** (`--qcd-region`, Python `qcd_region=`, Rust `CalculatorBuilder::qcd_region`):
-  `anywhere` (default) transports from the nearest admissible record also outside the
-  grid's range, as the plugin did: the two-loop transports to the targets we tried at
-  127 GeV, 40 TeV, `z = 0.003` and `z = 0.997` take 2-15 s; `grid` refuses points outside
-  the range at once; `nodes` serves the
-  grid's nodes only. Points on a singular locus (`t = u` exactly, `s = 4 MT^2`, ...) are
-  refused. Next to `t = u` the two-loop errors grow like `(z - 1/2)^-2` and the transports
-  need many charts: at 1 TeV the default budget serves `|z - 1/2| = 1e-5` (the two-loop
-  bottom form factors then to `2e-6` of their scale), not `1e-6` (budget error), and from
-  about `1e-8` the transport is refused for its error. Where no record shares the target's cell the error (`Error::Cache`) names the
-  loci in the way: below the grid's lowest energy (129 GeV) at large angles, for the
-  two-loop top system where `z > 0.79` and `t > -545 GeV^2` (or `z < 0.21` and
-  `u > -545 GeV^2`), i.e. below `sqrt(s)` = 127.2-127.7 GeV depending on `z`, in thin
-  slivers next to the top threshold at the angular edges, two of which reach into the
-  grid's range for the two-loop top system: `sqrt(s)` = 346.11-346.90 GeV at `z < 0.00524`
-  and at `z > 0.99476`, and beyond the grid's angles also for the two-loop bottom system
-  (at 1 TeV, `z = 0.001` and `z = 0.999`). There the pieces that need that system are
-  refused with that error, under every region policy (reaching such a target needs a path
-  through complex kinematics, which neither transport provides), and the others are served.
-
-**Validation of the two-loop pieces at grid nodes** (`tests/qcd_ir.rs`). The poles of
-`ytqcd` and `ybqcd` equal Catani's operator on the one-loop amplitude (to `2e-13` of the form
-factors' scale, mostly `1e-15`) and those of the closed-loop pieces vanish, for every
-subprocess, top and bottom, `nf = 3..5`, both schemes and scales from 62.5 to 500 GeV. The
-old worker's form factors at four exact grid nodes (all pieces, `eps` orders, `nf`, scales
-and schemes; 9216 values) agree to `7e-14`, every output mode built from them to `7e-12`;
-the printed two-loop validation numbers are reproduced to `2.3e-14` (with the old worker's
-transported masters at the validation point, which is off the grid), its Laurent
-coefficients of `2Re(A2 A1*)` too; the one-loop `g g > h g` at `eps^1, eps^2` to `5e-15`. The
-scale dependence follows the renormalisation group (`alpha_s`, and the masses and Yukawa
-couplings in MSbar; the on-shell counterterms are `-C_F (4 + 3 ln(mu^2/m^2))` times the
-one-loop amplitude and times its mass derivative). The poles also cancel at points whose
-masters are transported (to `1e-12` of the poles' scale at 30 TeV next to the collinear
-edge, `1e-15` in the bulk; with the full grid at the campaign's twelve near and off-node
-points to `8e-14`).
-
-**Validation of the grid provider** (transported master integrals included;
-`tests/qcd_provider.rs`). At all 22,000 nodes of the plugin's interpolation tables
-(`sqrt(s)` = 129..3126 GeV, top loop, `MB = 0`, every order and power of `ln(mu)`: 1.76
-million coefficients) the form factors agree with the tables to `2.3e-14` (`g g > h g`)
-and `1e-15` (quark channels) of their scale, within pp_hj's estimates, and so do 2,200 of
-those nodes when their masters are transported with the kernel from the neighbouring
-energies instead. They agree with the old worker at the validation point (every
-subprocess, orientation, piece and order) to `4.6e-14`, also at `MT = 173.0547`, off the
-grid (the masters are transported in the mass ratio), and at four grid nodes and twelve
-points near and between the nodes (`sqrt(s)` = 150..9009 GeV, the collinear edges at 450
-and 9009 GeV included) to `2e-14` (one loop), `9e-14` (top pieces) and `4e-13` (bottom
-pieces, within their estimates): the old worker's own precision is the limit there (its
-`g g > h g` form factors violate Bose symmetry by `7e-15..7e-14` at the same points). The
-kernel and the general route agree to `4e-13` of the form factors' scale at those twelve
-points. `pp_hj qcd-check` reproduces the printed two-loop numbers to `2.3e-14` with
-pp_hj's own transported masters, and transports between stored neighbours reproduce the
-banks to 29-30 digits (one loop and two-loop top; 21 for the two-loop bottom bank, whose
-values are rounded 24 bits below its claim), within their estimates.
-
-**Validation of the one-loop pieces.** The one-loop form factors reproduce the plugin's own (its final
-amplitude files with its processed master integrals at exact grid points) to `2.3e-13`
-for all channels, `eps^0..eps^2`, top and bottom loops and two scales. The plugin's four
-one-loop validation numbers (`pphj_validation_results.txt`, `pp_hj qcd-check`) are
-reproduced to `2e-15`; note that they were produced with `MT = ymt = 173.0547` GeV, not
-with the `173.05466381079324` of the `restrict_validation.dat` printed next to them (which
-moves them by `-2.6e-7`..`-5.4e-7`; `pp_hj --MT 173.05466381079324 --ymt
-173.05466381079324 qcd-check` shows them, single inputs apply on top of the validation
-card). Helicity-resolved values are available for every
-subprocess (the configuration `(l1, l2, l4)` gives the helicities of `p1`, `p2`, `p4`).
-Conventions: the module documentation of `pp_hj::qcd`.
-
-## Quantities and the old coupling orders
-
-A quantity can be written as a readable name, an identifier or the old coupling orders
-(`pp_hj terms` prints the list):
-
-| quantity        | identifier     | old coupling orders            |
-|-----------------|----------------|--------------------------------|
-| `\|HEFT\|^2`    | `heft2`        | `GGGHEFT^2==2`                 |
-| `\|top\|^2`     | `top2`         | `GGGHQCD^2==2`                 |
-| `\|EW\|^2`      | `ew2`          | `GGGHEW^2==2`                  |
-| `2Re(EW HEFT*)` | `ew_heft`      | `GGGHEW^2==1 GGGHEFT^2==1`     |
-| `2Re(top HEFT*)`| `top_heft`     | `GGGHQCD^2==1 GGGHEFT^2==1`    |
-| `2Re(EW top*)`  | `ew_top`       | `GGGHQCD^2==1 GGGHEW^2==1`     |
-| `\|W\|^2`, `\|Z\|^2`, `2Re(W Z*)` | `w2`, `z2`, `w_z` | `WW^2==2`, `ZZ^2==2`, `ZZ^2==1 WW^2==1` |
-| `2Re(W HEFT*)`, `2Re(Z HEFT*)`, `2Re(W top*)`, `2Re(Z top*)` | `w_heft`, `z_heft`, `w_top`, `z_top` | |
-| `\|HEFT+top\|^2`, `\|HEFT+EW\|^2`, `\|top+EW\|^2`, `\|HEFT+top+EW\|^2` | `heft_top2`, `heft_ew2`, `top_ew2`, `heft_top_ew2` | `GGGHEW^2==0`, `GGGHQCD^2==0`, `GGGHEFT^2==0`, `QCD^2==6` |
-
-The first four are the entries of the old interface. A coupling-order constraint
-`X^2==n` (also written `X=n`, as the old check output printed it) selects every product
-of two amplitudes whose orders `X` add up to `n`, as MadGraph's squared-order
-constraints did, with the amplitude orders of the old UFO model (HEFT `GGGHEFT=1`, top
-`GGGHQCD=1`, W `GGGHEW=1 WW=1`, Z `GGGHEW=1 ZZ=1`; `QCD=3` for all). Names of sums such
-as `2Re((HEFT+top) EW*)` and sums of names such as `|HEFT|^2 + |top|^2` work as well.
-
-`g g > H` (two-to-one kinematics) has the pieces of the old interface: HEFT at tree level
-(`GGHEFT^2==2 QCD^2==4`) and one loop (`QCD^2==6`), and the interference of the
-electroweak two- and three-loop amplitudes with HEFT (`GGHEFT^2==1 GGHEW^2==1` with
-`QCD^2==4` or `QCD^2==6`, optionally `WW^2==1` or `ZZ^2==1`), with the old switches
-`eps_order_HEFT` and `n_loops_EW`. They use the old analytic constants, valid at the
-masses `mH = 125.09`, `mW = 80.385`, `mZ = 91.1876` (to 1e-4) and at `muR = mH` only;
-elsewhere they return an `Unsupported` error. The default `MH = 125` is outside: use
-`--electroweak-reference` (`SmInputs::electroweak_reference`,
-`pp_hj.Parameters.electroweak_reference()`) for the electroweak `g g > H` pieces.
-
-## Conventions
-
-- **Momenta**: MadGraph order `g(p1) g(p2) > H(p3) g(p4)` (for the QCD subprocesses the
-  same order with their partons, e.g. `d(p1) g(p2) > H(p3) d(p4)`), physical momenta
-  (incoming `p1`, `p2`, outgoing `p3`, `p4`), each `(E, px, py, pz)` in GeV, metric
-  `(+,-,-,-)`.
-  Momenta are validated (on-shell gluons, `p3^2 = mH^2`, momentum conservation, to a
-  relative tolerance of 1e-6 by default) and converted with cancellation-free products.
-- **Invariants**: `s = (p1+p2)^2`, `t = (p1-p4)^2`, `u = (p2-p4)^2`, with
-  `s + t + u = mH^2`; `mH` is the Higgs mass of the parameters, not `p3^2`. Give `u`
-  explicitly near the soft and collinear limits, where `mH^2 - s - t` loses digits.
-- **Amplitude**: `f^{abc} A(l1, l2, l4)` with `A = sum_i C_i S_i`, where `S_1..S_4` are the
-  tensor structures `gggHTensStruc1..4` of the old UFO model contracted with the
-  polarisation vectors, `C_i = prefactor * F_i`, and `F_i` the form factors in the
-  normalisation of the old scripts (top: including `i/(16 pi^2) mt^-3`; EW: including
-  `-1/(4 pi)^4 mV^-4`; HEFT: `F1 = -4/t, F2 = 4/s, F3 = -4/s, F4 = -4(1/s+1/t+1/u)`).
-- **Helicities** are physical: `l1`, `l2` of the incoming gluons, `l4` of the outgoing
-  gluon. Configurations are indexed `4[l1=+] + 2[l2=+] + [l4=+]`, i.e. MadGraph order
-  `---, --+, -+-, -++, +--, +-+, ++-, +++`. Polarisation vectors and phases are those of
-  HELAS (`vxxxxx`) as implemented by FeynKIT; phases are defined for beams exactly on the
-  z axis. The overall sign of the complex amplitudes relative to the old ALOHA code
-  could not be checked (it cancels in every squared quantity).
-- **Normalisation**: squared matrix elements are summed over colours and helicities and
-  averaged over the initial state, `(24/256) sum |A|^2` (24 = `f^{abc} f^{abc}`,
-  256 = 2 x 2 helicities x 8 x 8 colours); interferences are `2 Re(A_L conj A_R)` with
-  the same factor. A per-helicity value carries the same `24/256`, so the eight
-  configurations add up to the helicity sum (the old per-helicity entry point multiplied
-  by 4, i.e. averaged over colours only). No symmetry factor or flux is included.
-- **Units**: GeV. `g g > H g` matrix elements are dimensionless (`GeV^0`), `g g > H` ones
-  are in `GeV^2`.
-- **Strong coupling**: every amplitude is proportional to `aS^(3/2)`; give `aS` per point
-  (`AlphaS::PerPoint`, the `alpha_s` argument or column) or use the reference value.
-
-## Parameters and mass ratios
-
-**Parameters.** The inputs are those of the `(aEWM1, Gf, MZ)` scheme of the Standard
-Model UFO with `MH`, `MT`, `ymt`, `aS` and the bottom mass `MB` and Yukawa mass `ymb` of
-the QCD pieces; every derived quantity (`MW`, `sw2`, `vev`, couplings) is taken
-symbolically from FeynKIT's model. pp_hj has **one default parameter set**, the same in
-Rust (`SmInputs::pp_hj_default`, `Calculator::new()`), Python (`pp_hj.Parameters()`,
-`pp_hj.Calculator()`) and on the command line (no input options), whatever is
-evaluated: the masses of the QCD boundary grid, **`MH = 125`**,
-**`MT = ymt = 125 sqrt(23/12)`** (`mt^2/mH^2 = 23/12`) and **`MB = ymb = 4.2`**, with
-`aEWM1 = 132.2319487142026`, chosen so that **`MW = 80.385`** (to better than 1e-15),
-`Gf = 1.16639e-5`, `MZ = 91.1876` and `aS = 0.118`. The inputs are exact rationals, so
-the default `MT` is `125 sqrt(23/12)` to 40 significant digits
-(`173.0546638107932260955054738522394168798`): its `mt^2/mH^2` is `23/12` to `1e-39`,
-far below the 25-30 digits of the grid, and pp_hj recognises it (any mass within `1e-35`
-of the grid's ratio, `SmInputs::top_on_qcd_grid`) as the grid's mass. Other inputs are
-set explicitly, each option changing that input only:
-
-| | Rust | Python | command line |
-|---|---|---|---|
-| single inputs | `CalculatorBuilder::mt("173")?` (and `mh`, `ymt`, `mb`, `ymb`), or `inputs(SmInputs { aewm1: decimal("132.2319")?, ..SmInputs::pp_hj_default() })` | `pp_hj.Calculator(pp_hj.Parameters(mt=173))` | `--MT 173` (and `--aEWM1`, `--Gf`, `--MZ`, `--MH`, `--ymt`, `--MB`, `--ymb`, `--alpha-s`) |
-| the old electroweak code's masses (`MH = 125.09`, `MT = ymt = 173`) | `SmInputs::electroweak_reference()` | `pp_hj.Parameters.electroweak_reference()` | `--electroweak-reference` |
-| a MadGraph `param_card.dat` | `calculator::madgraph::parse_param_card` | `pp_hj.Parameters.from_param_card(path)`, `pp_hj.QcdOptions.from_param_card(path)` | `--param-card PATH` |
-
-`eval` echoes the inputs it used, `Calculator.inputs()` returns them in Python. The old
-electroweak plugin's `param_card.dat` has the masses of `electroweak_reference` and
-truncates `aEWM1` to `132.2319` (`MW = 80.38499404477372`). The electroweak values move
-by about 3e-7 between the two values of `aEWM1`; HEFT and top do not move.
-
-**Mass ratios.** The electroweak master integrals depend on `s`, `t`, `u` and the ratio
-`b = mH^2/mV^2` (`V = W, Z`). The point bank stores boundary values at two fixed ratios
-(those of the old code's grid, `13074/5399` and `14631/7775`, i.e. `MH = 125.09`). The
-electroweak engine evaluates every point at the exact ratio of your parameters: when it
-differs from the stored one, as at the default `MH = 125`, the transport also moves in
-`b`, and the error estimate refers to the point you asked for. On 400 random rows of the
-old Monte Carlo table (W and Z, tolerance 1e-6, the rows' `s - mH^2`, `t` and `u` kept)
-the default `MH = 125` costs about 10-20% more core-seconds per point than
-`MH = 125.09` with the full grid (about 0.17-0.23 core-s per point on 1 to 16 threads;
-repeated runs spread by about 10%, so the split by thread count is noise), and no
-measurable difference with the shipped bank (about 0.35 core-s per point); the work
-counted per point is the same, no point fails and every estimate meets the tolerance
-(`crates/pp_hj/examples/ew_engine_bench.rs`, `card=default` with and without
-`mh=125.09`). Pass `MH = 125.09` (or `--electroweak-reference`) for electroweak work at
-the bank's ratios.
-
-**Comparison with the old numbers.** With the old plugin's `param_card.dat`
-(`--electroweak-reference --aEWM1 132.2319`), HEFT and the top loop agree with the old
-numbers to about 1e-15. The electroweak ones differ by
-about 1e-7 at the check point: the old code evaluated the electroweak amplitudes at the
-mass ratios of its grid instead of its masses, keeping `s` and `t`, which moved `u` by
-`2.3e-3 GeV^2` with its card. On the old Monte Carlo table this changes
-`2Re(EW HEFT*)` by more than 1e-5 at 240 of the 29,175 points (all with `|t|` or `|u|`
-below 100 GeV^2, up to 4.6e-2); at 60 of them we compared with 22-digit references at
-the requested masses, and there the old code's numbers are the ones that are off.
-The tests
-that compare with the old code rebuild its inputs (its card, and its points at the
-grid's mass ratios) and reproduce its numbers to about 1e-15 at the check point and to
-better than 1e-5 on the whole table.
-
-## Precision target and error estimates
-
-Every evaluated quantity aims at a relative precision `target`, **default `1e-5`**, at
-every point. Set it with:
-
-- Rust: `Calculator::builder().precision_target(1e-7)`, or
-  `calculator.set_precision_target(1e-7)?` on an existing calculator;
-- command line: `--precision 1e-7` (a global option, before or after the command:
-  `pp_hj --precision 1e-7 eval points.json --term ew_heft`);
-- Python: `pp_hj.Calculator(precision_target=1e-7)` or
-  `calc.set_precision_target(1e-7)`.
-
-The target applies as
-
-```text
-error <= target * scale,   scale = |value|                                for |A_L|^2,
-                           scale = max(|value|, 0.01 * 2 ||A_L|| ||A_R||)  for 2 Re(A_L conj A_R).
-```
-
-An interference that crosses zero is thus measured against 1% of its Cauchy-Schwarz
-bound. The error is a bound built from each provider's estimate of the relative error
-of its amplitude in the helicity-summed Gram norm (HEFT: rounding only; top loop:
-empirical bounds of the scalar integrals in binary64, double-double or MPFR; EW: the
-propagated errors of the transported master integrals and of the projection) plus the
-binary64 rounding of the assembly. Providers are first asked at `0.25 * target`; points
-that miss the target are re-requested from the dominant provider at a tighter tolerance
-(at most four rounds). Points that still miss it keep their best value and are flagged
-(`met`, `point_met`, `*_met` columns); a point at which a provider cannot produce a
-value at all is reported as a failure naming the contribution and the point (the plain
-values API raises it instead).
-
-**The error estimates are estimates, not proofs.** They combine rounding analysis with
-bounds calibrated on measurements, and they were checked against independent
-high-precision references: electroweak estimates on 1,200 evaluations (300 rows of the
-old Monte Carlo table, W and Z, tolerances 1e-6 and 1e-10) against 24-, 22- or 20-digit
-references (no true error above its estimate; true/estimate median 0.014 at 1e-6 and
-0.028 at 1e-10, at most 0.51: `docs/benchmark/data/validation.json`),
-top-loop estimates on 6,006 points against 512-bit references. They are not rigorous
-bounds, and points can exist where they are too small. Known limits, all flagged:
-
-- Per-helicity values of the configurations `l1 = l2 = -l4` are limited by binary64
-  rounding at very high energies (about 1e-7 relative at 13 TeV for the top loop), and
-  per-helicity values of strongly suppressed configurations near collinear limits can
-  miss the target, because the form factors are controlled on the helicity sum.
-- The electroweak engine rejects points outside its supported region at once, as
-  failures naming the bound (`ew::engine::SupportedRegion`): soft points with
-  `(s - mH^2)/s < 1e-6`, and collinear points whose `min(|t|,|u|)/(s - mH^2)` lies below
-  a bound that depends on the energy `s - mH^2` and on which invariant is small (small
-  `t` is served down to `1e-10` at high energy, small `u` only to `1e-7`; both bounds
-  rise towards the soft corner). Every row of the old Monte Carlo table is inside except
-  row 6634 (soft, small `u`), which no budget serves.
-- Each electroweak point has a **deterministic work budget**, counted in kernel charts
-  (one unit is about 10 ms of one core) from what the transports do, not from time: by
-  default 15,000 units per phase of a point (about 3 core-minutes; the old Monte Carlo
-  table needs a median of 30 units per row, W and Z together, and at most 688). Set it
-  with `CalculatorBuilder::work_budget(units)`, `--work-budget UNITS` or
-  `pp_hj.Calculator(work_budget=units)`; below 46 units only points stored in the bank
-  are served, since a transport starts only when the remaining work pays for one chart
-  at the price of RustFlow's MPFR fallback. The result of a point therefore depends only on
-  its inputs, the bank and the settings, not on the machine, its load or the number of
-  threads. A point that uses up its budget returns its best value with its honest
-  estimate (flagged when it misses the target), or fails when a master integral could
-  not be obtained at all. Points near the region's edges can do so for tight targets.
-  Behind the work budget a wall-clock cap of 15 minutes per point
-  (`EngineOptions::escalation_budget`, 120 s before) stops pathological cases; only a
-  result cut off by that cap depends on the machine's load. Each of a point's seven
-  master-integral vectors may use the whole budget in its first round, so the worst case
-  of one point is about seven budgets (20 core-minutes); the points we measured that use
-  up the budget stayed near one (under a core-minute).
-
-## Threads
-
-`threads = n` (`--threads n`) gives the calculator a private pool of `n` threads for the
-HEFT and top-loop evaluation and gives the electroweak engine `n` threads of its own;
-the default is one thread and the global rayon pool is never touched. The transports of
-the QCD master integrals use the same `n` threads (one after the other for `n = 1`).
-Results do not depend on the number of threads (tested bit for bit). Without a Symbolica
-licence the electroweak engine and the QCD transports use one thread, and only the owner
-thread may build calculators and evaluate electroweak amplitudes (see
-[The Symbolica licence](#the-symbolica-licence)).
-The primary cost measure is core-seconds per phase-space point: threads shorten the wall
-time of a batch, not its cost.
-
-## Caches: point banks and the compiled projection
-
-### The point bank
-
-The electroweak engine starts every transport from a stored boundary value of the master
-integrals: the *point bank*, files `*.pphj` in a portable binary format (exact rationals,
-independent of the build; specified in [docs/cache-format.md](docs/cache-format.md)).
-Every computation uses `pp_hj::cache::default_banks`, which merges, in this order:
-
-1. the banks you give explicitly (`CalculatorBuilder::bank`, `banks=[...]`, `--bank`;
-   files or directories of `*.pphj` files);
-2. every `*.pphj` file of the directory `$PP_HJ_CACHE_DIR`, if set;
-3. the **shipped bank, embedded in the library** (`data/cache/planar.pphj` and
-   `nonplanar.pphj`, 1,177 records per family, 14.9 MB; cargo feature `embedded-bank`),
-   so that no data files are needed at run time.
-
-At points present in several sources the more accurate record wins. `--no-default-banks`
-(`default_banks(false)`, `default_banks=False`) keeps only the explicit banks.
-`pp_hj bank` shows what a calculator loads, `pp_hj_cache defaults` what the lookup
-finds. A `*.pphj` file in `$PP_HJ_CACHE_DIR` that is not a readable bank (damaged, or
-not a bank at all) stops electroweak evaluations with a cache error naming the file:
-every one when its header or index is damaged, otherwise those that need a damaged
-record (which also hides the shipped bank's intact copy of it). HEFT and top-loop
-evaluations are not affected. A file cut short (an interrupted
-download or write) is read up to its last complete record. Check a file with
-`pp_hj_cache verify FILE`, then delete or replace a damaged one, or salvage the complete
-records of a truncated one with `pp_hj_cache recover --output NEW.pphj FILE`.
-
-**The full grid.** The shipped bank serves the whole physical region; the full grid
-(the complete boundary grid of the old implementation converted to point banks,
-`planar-full.pphj` and `nonplanar-full.pphj`, 65,376 records) makes transports
-shorter, in particular near the soft and collinear limits, and about halves the cost
-per point. It is hosted as gzip files with a checksum list (it is also part of the
-archive of [Pre-filled grids: one archive](#pre-filled-grids-one-archive)). Download it into
-`$PP_HJ_CACHE_DIR`:
+The command line does the same:
 
 ```sh
-# The full grid: the complete boundary grid of the old implementation,
-# 296 MB download, 395 MB on disk. Any directory works; pp_hj finds the banks
-# through PP_HJ_CACHE_DIR.
-export PP_HJ_CACHE_DIR="$HOME/.cache/pp_hj"      # or "$PWD/data/cache" in a checkout
-mkdir -p "$PP_HJ_CACHE_DIR" && cd "$PP_HJ_CACHE_DIR"
-for f in planar-full.pphj.gz nonplanar-full.pphj.gz SHA256SUMS; do
-    curl -fL --retry 3 -O "https://github.com/ValentinHirschi/pp_hj/releases/download/grid-v1/$f"
-done
-sha256sum -c --ignore-missing SHA256SUMS         # the downloads (macOS: shasum -a 256 -c ...)
-gunzip planar-full.pphj.gz nonplanar-full.pphj.gz
-sha256sum -c --ignore-missing SHA256SUMS         # the decompressed banks
-# Optional, with pp_hj built: decode every record and compare with the manifest.
-pp_hj_cache verify --manifest <pp_hj checkout>/data/cache/GRID_MANIFEST.json \
-    planar-full.pphj nonplanar-full.pphj
+pp_hj check                                    # MadGraph's standalone check point
+echo '{"s": [998001.0], "t": [-282783.94857142857]}' > points.json
+pp_hj --nf 4 eval points.json --term "2Re(ytqcd top*)" --output values.json   # JSON or CSV
+pp_hj help
 ```
 
-The files are assets of the release [`grid-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/grid-v1). Instead of `gunzip`,
-`pp_hj_cache unpack --manifest <pp_hj checkout>/data/cache/GRID_MANIFEST.json
---output-dir "$PP_HJ_CACHE_DIR" planar-full.pphj.gz nonplanar-full.pphj.gz` checks
-each download, decompresses it and checks the result before putting it in place. With
-the variable set, `pp_hj bank` lists the two banks next to the embedded one.
-`pp_hj_cache convert-grid` produces the same two files from the grid directories of the
-old implementation ([docs/cache-format.md](docs/cache-format.md), section 5).
+From Rust, `cargo run --release -p pp_hj --example quickstart` runs a short example. The
+[Rust quick start](DOCUMENTATION.md#rust) covers the crate's API.
 
-**Extending banks in Monte Carlo jobs.** With `grow_bank` (`Calculator(grow_bank=True)`,
-`CalculatorBuilder::grow_bank(true)`, `pp_hj eval --grow-bank DIR`) the engine inserts
-its verified transport results into the bank, so that later points of the run start
-nearer. Persist them with `save_grown(directory, stem)` (one file per job, written
-atomically) or `append_grown(directory, stem)` (one shared file appended to under a
-file lock, safe for concurrent processes where the file system supports locks);
-`pp_hj eval --grow-bank DIR` appends to `DIR/grown_planar.pphj` and
-`DIR/grown_nonplanar.pphj`. Merge the job files afterwards and put the result where
-every later run finds it:
+## Examples
+
+[`example/`](example/README.md) steers every two-loop matrix element from Python. It
+holds a script and a [marimo](https://marimo.io) notebook, both with a live progress
+monitor and a clean Ctrl-C. In the virtual environment above:
 
 ```sh
-export PP_HJ_CACHE_DIR="${PP_HJ_CACHE_DIR:-$HOME/.cache/pp_hj}" && mkdir -p "$PP_HJ_CACHE_DIR"
-# Each job grows the bank and appends its records to its own directory (from Rust or
-# Python, save_grown("jobs", "job_1") writes jobs/job_1_planar.pphj and so on instead).
-echo '{"s": [1.0e6, 2.5e5], "t": [-2.0e5, -6.0e4]}' > points_1.json
-echo '{"s": [4.0e5, 9.0e6], "t": [-1.0e5, -3.0e6]}' > points_2.json
-pp_hj eval points_1.json --term ew_heft --grow-bank jobs/job_1
-pp_hj eval points_2.json --term ew_heft --grow-bank jobs/job_2
-# Afterwards: merge (files or directories of *.pphj files), check, install.
-pp_hj_cache merge jobs/job_1 jobs/job_2 --output-dir merged --prefix grown_
-pp_hj_cache verify merged/grown_planar.pphj merged/grown_nonplanar.pphj
-mv merged/grown_*.pphj "$PP_HJ_CACHE_DIR"/
+pip install marimo altair "symbolica[notebook-display]"   # symbolica: optional, draws the Feynman graphs
+python example/steer.py --smoke     # the grid nodes only: seconds
+python example/steer.py             # the tour: off-grid points and a scan (needs the grids)
+marimo edit example/notebook.py     # the notebook: tables, Feynman graphs, plots, controls
 ```
 
-or fold job files into an existing shared file without rewriting it with
-`pp_hj_cache append --to "$PP_HJ_CACHE_DIR/grown_planar.pphj" jobs/job_*/grown_planar.pphj`
-(`pp_hj_cache compact` later removes superseded records, `pp_hj_cache clean` the
-temporary files of killed jobs). `pp_hj.merge_banks(...)` and `pp_hj.verify_bank(...)`
-do the same from Python. `pp_hj_cache export-json` and `import-json` convert between
-banks and the JSON seed format of `data/seeds` (every number as an exact
-`[numerator, denominator, bits]` triple). `pp_hj_cache help` lists the other commands
-(conversion of the old grid, thinning, recovery, inspection), and
-[docs/cache-format.md](docs/cache-format.md) is the reference for the format, the
-merge and locking rules, the hosting bundle and the measurements.
+## Tests
 
-### The compiled projection
+```sh
+cargo test --release -p pp_hj                                # with SYMBOLICA_LICENSE set
+pip install pytest && (cd crates/pp_hj_py && python -m pytest tests)
+```
 
-The electroweak engine projects the master integrals onto the form factors with a
-compiled Symbolica evaluator. Building it takes about 7 s; `pp_hj` therefore stores it
-on disk on first use (about 4 MB per Symbolica and `pp_hj` version) and later processes
-load it in about 0.1 s (engine start-up then about 1 s). The directory is
-`$PP_HJ_EVALUATOR_CACHE` if set (`off`, `0` or an empty value disable the cache), else
-`$XDG_CACHE_HOME/pp_hj`, else `~/.cache/pp_hj`. A file is used only if its digest
-matches and it reproduces recorded values bit for bit; otherwise the evaluator is
-rebuilt and stored again, so deleting the directory is always safe. Files of other
-versions that no process has loaded for 30 days are removed when a new one is stored.
-The coefficients of the QCD amplitudes are compiled the same way, once per amplitude set
-and loop order (up to about 20 s for the two-loop `g g > H g`), and stored in the same
-directory as `qcd-*.bin`: a program is stored only if it reproduces Symbolica's own
-evaluator bit for bit at a check point, and loaded only if it reproduces the values
-recorded there.
+## Documentation
 
-## Performance and validation
+[DOCUMENTATION.md](DOCUMENTATION.md) has everything else:
 
-*Provisional numbers of the earlier measurements over the whole old Monte Carlo table;
-[`docs/benchmark.pdf`](docs/benchmark.pdf) reports measured distributions on a sample of
-phase-space points, with the old code next to pp_hj.* Host: 2 x AMD EPYC 9754 (256 cores, 384 logical
-CPUs), shared and loaded (load average 80-260); cost in CPU core-seconds per
-phase-space point, averaged over the 29,175 points of the old Monte Carlo table (old
-code: table-weighted mean of 200 stratified points, with its standard error).
+- the [Symbolica licence](DOCUMENTATION.md#the-symbolica-licence) without a key;
+- [installation](DOCUMENTATION.md#installation) details and the
+  [grid archive](DOCUMENTATION.md#pre-filled-grids-one-archive);
+- the [Rust, Python and command-line](DOCUMENTATION.md#quick-start) interfaces;
+- [QCD with exact top and bottom masses](DOCUMENTATION.md#qcd-with-exact-top-and-bottom-masses):
+  subprocesses, output modes, schemes and scales, and the QCD grid;
+- [quantities](DOCUMENTATION.md#quantities-and-the-old-coupling-orders),
+  [conventions](DOCUMENTATION.md#conventions) and
+  [parameters](DOCUMENTATION.md#parameters-and-mass-ratios);
+- [precision and error estimates](DOCUMENTATION.md#precision-target-and-error-estimates),
+  [threads](DOCUMENTATION.md#threads) and
+  [caches](DOCUMENTATION.md#caches-point-banks-and-the-compiled-projection);
+- [performance and validation](DOCUMENTATION.md#performance-and-validation) against the old
+  code, and [dependencies](DOCUMENTATION.md#dependencies).
 
-| quantity | old plugin (Mathematica) | pp_hj | ratio |
-|---|---|---|---|
-| EW two-loop W + Z, core-s per point, full grid | 44.0 +- 3.2 (persistent kernel); 53.0 +- 2.9 (new process per call) | 0.199 (all 29,175 points, 12 threads) | 222 (persistent); 267 (new process) |
-| same, shipped bank only | as above | 0.340 (6,000 random points, 14 threads) | 130; 156 |
-| HEFT and top loop together, core-s per point | not compared | 2.3e-5 (1 thread) | |
-| HEFT, core-s per point | not measured | 1.9e-7 | |
-| EW wall clock per point on one core | 44.9 +- 3.2 s | about 0.21 s (estimate) | |
-| peak memory, EW | 340 MB per process (median); 3.4 GB per persistent kernel after 50 points | 311 MiB (1 thread, 400 points) to 2.0 GiB (12 threads, full table) | |
+`cargo doc -p pp_hj --no-deps` documents the Rust API. The type stubs in
+`crates/pp_hj_py/python/pp_hj/_pp_hj.pyi` document the Python API.
 
-The one-loop amplitudes are not compared: pp_hj evaluates closed forms there, while the
-old code transports numerically.
+## Licence and citation
 
-The EW numbers of the table were measured at the old code's electroweak points (its
-grid's mass ratios); at the exact masses the cost was about 10% more with the full grid
-(0.22-0.23 core-s per point in full-table runs) and nothing measurable with the shipped
-bank. With RustFlow's reviewed kernel (the current pin) the full table takes 0.17
-core-s per point with the full grid (12 threads), as its soft points no longer fall back
-to MPFR, while transports that need no fallback cost about 8% more: a 400-point batch
-takes 0.15 (full grid) and 0.30 (shipped bank) core-s per point on 1 or 16 threads. The
-memory has since been reduced: a 400-point batch at 16 threads peaks at about 0.54 GB
-(shipped bank) to 0.66 GB (full grid), and the full table at 12 threads at about 1.6 GB
-when it is evaluated as one
-batch of 29,175 rows and at about 1.1 GB in batches of 2,000 rows (`tests/ew_table.rs`,
-resident memory sampled every 5 s).
-The difference is the batch's results: the engine returns the estimates of a batch
-together, several kB per point with the reports of the seven master vectors, so very
-large batches should be split. Python measurements of this module
-(`crates/pp_hj_py/tests/test_performance.py`) agree: a 10,000-point HEFT + top batch
-takes 21-23 core-us per point on one thread; a 200-point EW batch with the shipped bank
-takes 0.26-0.31 core-s per point.
-
-The QCD pieces with exact top and bottom masses (every piece of every subprocess at a
-point, the full QCD grid, `mu = 125` GeV; measured on the same host at load 300-360;
-per point, the two-loop masters transported with the kernel; machine-readable data with the
-benchmark data):
-
-| point (provider campaign) | old plugin, wall per point | general route, core-s per point | pp_hj (kernel), one thread | pp_hj, 16 threads: core-s per point | pp_hj, 16 threads: wall per point |
-|---|---|---|---|---|---|
-| grid node (N1-N4) | 204-263 s | 5 s (no transport) | 2.1 s | 2.0 s | 0.6 s |
-| next to a node (C1-C3, C5-C7) | 687-868 s | 762-829 s | 4.5 s | 3.5 s | 0.8 s |
-| between nodes (F1-F4) | 828-1114 s | 872-2277 s | 7.5 s | 6.6 s | 1.9 s |
-| collinear edge (C4, C8) | 794, 995 s | 4704 s; C8 not reached in 2 h | 3.3 s | 3.5 s | 1.9 s |
-| 129 GeV corner, outside the grid | not measured | budget used up | 11-13 s | 9.5-11 s | 3.6-3.7 s |
-
-The kernel's columns are after the first use in the process (the kernels built, the
-coefficients compiled: half a minute to a minute and a half more for the first point);
-peak memory 0.8-1.0 GB on one thread and 0.8-1.6 GB on 16. Core-seconds per point (the cost
-measure) do not depend on the machine's load; the wall time of a batch on 16 threads does: it
-was measured at a load of 300-360 of 384 logical CPUs, and an independent run at a load of
-350-400 took 2.7 s per point next to a node instead of 0.8 s. The old plugin's and the
-general route's numbers are those of the provider campaign (one old worker per point; the
-general route on 16 threads, core-seconds summed).
-
-Validation against the old code (all tests are in the repository):
-
-The tests evaluate at the old code's inputs, rebuilt in the tests: its parameter card
-and, for the electroweak amplitudes, its points at the grid's mass ratios (see
-[Parameters and mass ratios](#parameters-and-mass-ratios)).
-
-- Check point: `|HEFT|^2`, `|top|^2`, `|EW|^2`, `2Re(EW HEFT*)` and the `g g > H` pieces
-  agree with the old printed numbers to 2.2e-15 or better; the W, Z and top form factors
-  to 2e-16 of the largest one.
-- The full Monte Carlo sample of the old code (29,175 points, `2Re(EW HEFT*)`, full
-  grid, amplitude tolerance 1e-6): every point within 1e-5 of the old value, median
-  deviation 1.8e-15, largest 1.8e-8; one point (0.046 GeV^2 above threshold) lies
-  outside the electroweak engine's supported region and is refused.
-  `|HEFT|^2` on the same sample: largest deviation 8.3e-9, the old code's rounding.
-- Top-loop form factors against the old script at 44 points (soft, collinear,
-  thresholds, high energy): Gram-norm distance at most 1.1e-12; error estimates honest
-  on 6,006 random points against 512-bit references.
-- Electroweak error estimates against 24-, 22- or 20-digit references on 1,200
-  evaluations (300 rows, W and Z, tolerances 1e-6 and 1e-10): every true error below its
-  estimate, true/estimate at most 0.51.
-
-## Dependencies
-
-All from public git repositories (versions pinned in `Cargo.lock`):
-
-- [HEPKit / FeynKIT](https://github.com/alphal00p/gammaloop) (`main` at commit
-  `cd79757a`, pinned by revision as RustFlow pins it): the Standard Model, the effective
-  vertices, tensor algebra and polarisation vectors.
-- [Symbolica](https://github.com/symbolica-dev/symbolica) (community commit `4b15efef`,
-  pinned by revision because the `community` branch was rewritten after it; the tag
-  `rustflow-4b15efef` of github.com/ValentinHirschi/symbolica keeps it reachable): exact
-  algebra, multi-precision arithmetic, compiled evaluators. **Needs a licence for more
-  than one core**, see [The Symbolica licence](#the-symbolica-licence).
-- [RustFlow](https://github.com/alphal00p/RustFlow) (`symbolica-amflow`): the canonical
-  differential equations of the electroweak master integrals and their series
-  transport, the single-pass kernel of the QCD masters' algebraic systems, and the
-  general route. RustRed comes in through it (commit `7142e80e`, pinned by revision).
-- [OneLoopMaster](https://github.com/alphal00p/oneloopmaster): scalar one-loop integrals
-  in binary64, double-double and MPFR for the top loop.
-- rayon, serde, serde_json, clap, flate2, blake3, sha2, bincode, thiserror; pyo3 and
-  numpy for the Python module.
-
-The workspace `Cargo.toml` pins RustFlow to a GitHub revision, `d68b338a`: RustFlow `main`
-(`6906fdbf`) with
-[alphal00p/RustFlow#38](https://github.com/alphal00p/RustFlow/pull/38) (the single-pass
-kernel of general algebraic systems, which transports the QCD masters) and
-[#37](https://github.com/alphal00p/RustFlow/pull/37) (a whole-step bound of the canonical
-kernel's truncation), until both are merged into `main`. Every GammaLoop crate, Symbolica
-and RustRed follow RustFlow's own pins (its `docs/dependency-embedding.md`), as Cargo
-requires one source per crate.
-
-## Licence, acknowledgements and citation
-
-The code of `pp_hj` and everything it ships or fetches are released under the
-[BSD Zero Clause License](LICENSE) (0BSD): the electroweak point banks, and the QCD data
-derived from the plugin `linlo_pp_hj` (the amplitude, master-integral and
-differential-equation data in `data/qcd`, the QCD point banks in `data/cache/qcd` and the
-release `qcd-grid-v1` with its manifest). As a courtesy, please cite the boundary conditions
-the QCD data are derived from, "LINLO_pp_hj_boundary_conditions", V. Hirschi, v1.0 (2022),
-UCLouvain Dataverse, [doi:10.14428/DVN/046TAO](https://doi.org/10.14428/DVN/046TAO), and
-the work below. `pp_hj licence` prints the licence. Symbolica, a dependency, has its own
-licence terms (see [above](#the-symbolica-licence)).
-
-`pp_hj` re-implements the MadGraph plugin `higgsew` (the tensor structures and coupling
-orders of its UFO model `UFO_model_gggH`, its form-factor normalisations and its
-standalone `check` output), the two-loop master integrals and boundary-value grids of its
-electroweak form factors, and the one-loop top-quark form factors of its
-`ComputationFormFacGGHGLOQCD` scripts. If you use `pp_hj`, please cite the work for
-which the plugin was written,
-
-- M. Becchetti, R. Bonciani, V. Del Duca, V. Hirschi, F. Moriello and A. Schweitzer,
-  *Next-to-leading order corrections to light-quark mixed QCD-EW contributions to Higgs
-  boson production*, Phys. Rev. D 103 (2021) 054037, arXiv:2010.09451,
-
-and, for the `g g > H` electroweak constants,
-
-- M. Bonetti, K. Melnikov and L. Tancredi, *Three-loop mixed QCD-electroweak corrections
-  to Higgs boson gluon fusion*, Phys. Rev. D 97 (2018) 034004, arXiv:1711.11113,
-- M. Bonetti, K. Melnikov and L. Tancredi, *Higher order corrections to mixed QCD-EW
-  contributions to Higgs production in gluon fusion*, Phys. Rev. D 97 (2018) 056017,
-  arXiv:1801.10403,
-
-for the QCD amplitudes with exact top and bottom masses, which re-implement the
-amplitudes, master integrals and boundary grid of the MadGraph plugin `linlo_pp_hj`,
-
-- R. Bonciani, V. Del Duca, H. Frellesvig, M. Hidding, V. Hirschi, F. Moriello,
-  G. Salvatori, G. Somogyi and F. Tramontano, arXiv:2206.10490, the next-to-leading-order
-  QCD prediction of the Higgs transverse momentum with the exact dependence on the quark
-  masses in the loops, for which `linlo_pp_hj` was written, and its boundary conditions,
-  V. Hirschi, "LINLO_pp_hj_boundary_conditions", UCLouvain Dataverse (2022),
-  doi:10.14428/DVN/046TAO,
-
-together with Symbolica, RustFlow, HEPKit and OneLoopMaster.
+pp_hj and its data are released under the [BSD Zero Clause License](LICENSE) (0BSD). This
+covers the point banks, the QCD data and the grid archive. As a courtesy, please cite
+arXiv:2010.09451 (the mixed QCD-electroweak amplitudes of `higgsew`) and arXiv:2206.10490
+(the QCD amplitudes with exact quark masses of `linlo_pp_hj`), and the boundary data of the
+QCD grid, [doi:10.14428/DVN/046TAO](https://doi.org/10.14428/DVN/046TAO). The full
+list is in [DOCUMENTATION.md](DOCUMENTATION.md#licence-acknowledgements-and-citation).

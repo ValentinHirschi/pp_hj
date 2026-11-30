@@ -1,4 +1,4 @@
-//! The Rust example of the QCD section of README.md, verbatim (`cargo run --release -p pp_hj
+//! The Rust example of the QCD section of DOCUMENTATION.md, verbatim (`cargo run --release -p pp_hj
 //! --example readme_qcd`; `tests/api_cli.rs` checks that the two agree).
 
 use pp_hj::calculator::{Calculator, NamedTerm};

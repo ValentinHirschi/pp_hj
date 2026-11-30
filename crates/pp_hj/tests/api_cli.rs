@@ -1,7 +1,7 @@
 //! The `pp_hj` command-line tool, run as a process: the old MadGraph check layout and
 //! numbers, batch evaluation from JSON and CSV, form factors in the old scripts' layout,
 //! parameter cards, input validation, error exits, and the command-line examples of
-//! README.md run as written.
+//! DOCUMENTATION.md run as written.
 //!
 //! Without a Symbolica licence only one process per user may use Symbolica at a time, so
 //! the `pp_hj` processes of these tests then run one after the other (this test process
@@ -870,12 +870,12 @@ fn check_validates_the_point_and_the_inputs() {
     );
 }
 
-/// The fenced blocks of `language` in the section of README.md that starts with the
+/// The fenced blocks of `language` in the section of DOCUMENTATION.md that starts with the
 /// heading `heading`, up to the next heading of the same or a higher level.
 fn readme_blocks(heading: &str, language: &str) -> Vec<String> {
     let readme =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"))
-            .expect("README.md at the repository root");
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../DOCUMENTATION.md"))
+            .expect("DOCUMENTATION.md at the repository root");
     let level = heading.chars().take_while(|&c| c == '#').count();
     let mut blocks = Vec::new();
     let mut inside_section = false;
@@ -917,7 +917,7 @@ fn readme_blocks(heading: &str, language: &str) -> Vec<String> {
     blocks
 }
 
-/// The Rust examples of README.md are the example programs `readme_api` and `readme_qcd`
+/// The Rust examples of DOCUMENTATION.md are the example programs `readme_api` and `readme_qcd`
 /// (compiled and run with the examples), verbatim apart from their leading comment.
 #[test]
 fn readme_rust_examples_are_the_example_programs() {
@@ -933,7 +933,7 @@ fn readme_rust_examples_are_the_example_programs() {
             .skip_while(|line| line.starts_with("//!") || line.is_empty())
             .map(|line| format!("{line}\n"))
             .collect();
-        assert_eq!(blocks[0], body, "README block under '{heading}' and examples/{example} differ");
+        assert_eq!(blocks[0], body, "DOCUMENTATION.md block under '{heading}' and examples/{example} differ");
     }
 }
 
@@ -971,7 +971,7 @@ fn readme_command_line_examples_run_as_written() {
     let csv = std::fs::read_to_string(directory.join("values.csv")).unwrap();
     let header = csv.lines().find(|line| !line.starts_with('#')).unwrap();
     assert!(header.starts_with("index,heft2,heft2_error,heft2_met,top2,"));
-    // The printed output of the first `pp_hj check` command: the README's text block is
+    // The printed output of the first `pp_hj check` command: the documentation's text block is
     // the beginning of the first block's output, lines without numbers verbatim and the
     // matrix elements to 1e-12.
     let printed = &readme_blocks("### Command line", "text")[0];

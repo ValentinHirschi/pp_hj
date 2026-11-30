@@ -721,7 +721,7 @@ Hosted files: `planar-full.pphj.gz`, `nonplanar-full.pphj.gz`, `SHA256SUMS` (the
 checksums of the two compressed and the two uncompressed files) and a copy of
 `GRID_MANIFEST.json`.
 
-README snippet (the files are assets of the GitHub release `grid-v1` of this repository):
+Download snippet of DOCUMENTATION.md (the files are assets of the GitHub release `grid-v1` of this repository):
 
 ```sh
 # The full grid: the complete boundary grid of the old implementation,

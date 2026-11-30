@@ -10,21 +10,21 @@ Two ways to steer pp_hj from Python, both with a live progress monitor and a cle
 
 ## Install
 
-In a checkout of the repository (a Rust toolchain is needed, see the [main README](../README.md#installation)):
+In a checkout of the repository (a Rust toolchain is needed, see [Installation](../DOCUMENTATION.md#installation)):
 
 ```sh
 python3 -m venv .venv && source .venv/bin/activate
 pip install maturin marimo altair
 (cd crates/pp_hj_py && maturin develop --release)     # about ten minutes the first time
 pip install "symbolica[notebook-display]"              # optional: the Feynman graphs (HEPKit) and formulas
-export SYMBOLICA_LICENSE=<your licence key>            # see the main README, "The Symbolica licence"
+export SYMBOLICA_LICENSE=<your licence key>            # see the README, "Symbolica licence"
 ```
 
 Without `symbolica` the notebook shows the same tables without graphs; its `notebook-display`
 extra (typst) draws the graphs' labels as outlines (without it HEPKit embeds a math font in every
 graph). Without a licence
 everything runs on one thread; the monitor and Ctrl-C still work between points and transports
-([The Symbolica licence](../README.md#the-symbolica-licence)).
+([The Symbolica licence](../DOCUMENTATION.md#the-symbolica-licence)).
 
 ## The QCD grid
 

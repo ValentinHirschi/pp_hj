@@ -1,4 +1,4 @@
-//! The Rust quick start of README.md, verbatim (`cargo run --release -p pp_hj --example
+//! The Rust quick start of DOCUMENTATION.md, verbatim (`cargo run --release -p pp_hj --example
 //! readme_api`; `tests/api_cli.rs` checks that the two agree).
 
 use pp_hj::calculator::{Calculator, NamedTerm};
