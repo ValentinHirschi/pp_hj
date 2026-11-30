@@ -253,7 +253,8 @@ enum Command {
     FormFactors(FormFactorArgs),
     /// List the named quantities with their identifiers and old coupling orders
     Terms,
-    /// Show whether Symbolica runs licensed
+    /// Show whether Symbolica runs licensed, and the licences of pp_hj's code (0BSD) and of
+    /// its QCD data (CC BY-SA 4.0)
     Licence,
     /// Show the point bank: sources and record counts
     Bank,
@@ -553,8 +554,9 @@ impl Global {
 }
 
 /// The inputs a calculator used, for the output of `eval` (the binary64 values the
-/// calculator evaluates with) and the QCD options under the names of their options
-/// (`mu_r` is `per-point` for a per-point scale, `mu_m` is `mu_r` when it follows it).
+/// calculator evaluates with) and the QCD options under the names of their options, each
+/// a valid input: `mu_r` is left out for a per-point scale (the output carries the
+/// `mu_r` column), `mu_m` when it follows `mu_r`.
 fn inputs_document(calculator: &Calculator, per_point_mu_r: bool) -> Value {
     let parameters = calculator.parameters();
     let inputs = parameters.inputs();
@@ -562,11 +564,13 @@ fn inputs_document(calculator: &Calculator, per_point_mu_r: bool) -> Value {
         json!(value.to_f64())
     };
     let qcd = calculator.qcd_options();
-    let mut qcd_document = json!({
-        "nf": qcd.nf,
-        "mu_r": if per_point_mu_r { json!("per-point") } else { json!(qcd.mu_r_or(parameters.mh())) },
-        "mu_m": match qcd.mu_m { Some(mu) => json!(mu), None => json!("mu_r") },
-    });
+    let mut qcd_document = json!({ "nf": qcd.nf });
+    if !per_point_mu_r {
+        qcd_document["mu_r"] = json!(qcd.mu_r_or(parameters.mh()));
+    }
+    if let Some(mu) = qcd.mu_m {
+        qcd_document["mu_m"] = json!(mu);
+    }
     for (name, scheme) in qcd.scheme_entries() {
         qcd_document[name] = json!(scheme);
     }
@@ -1326,12 +1330,16 @@ fn terms() -> Outcome<()> {
 fn licence() -> Outcome<()> {
     let status = licence_status();
     emit(&format!(
-        "licensed: {}\nelectroweak threads: {}\n{}\n",
+        "licensed: {}\nelectroweak threads: {}\n{}\n\
+         code: 0BSD (LICENSE)\n\
+         QCD data (data/qcd, data/cache/qcd, the release {}; LICENSE-DATA): {}\n",
         status.licensed,
         status
             .max_threads
             .map_or("any number".to_string(), |n| n.to_string()),
-        status.summary
+        status.summary,
+        pp_hj::masters::fetch::RELEASE_TAG,
+        pp_hj::masters::release::LICENCE
     ))
 }
 

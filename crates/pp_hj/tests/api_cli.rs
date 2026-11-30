@@ -310,7 +310,8 @@ fn eval_reads_json_and_csv_and_writes_both() {
     assert_eq!(document["inputs"]["MT"], 173.0);
     assert_eq!(document["inputs"]["aEWM1"], 132.2319);
     assert_eq!(document["inputs"]["MB"], 4.2);
-    assert_eq!(document["inputs"]["qcd"]["mu_r"], "per-point");
+    // a per-point scale is not one input: the echo leaves it out (the output has the column)
+    assert!(document["inputs"]["qcd"].get("mu_r").is_none(), "{}", document["inputs"]);
     assert_eq!(document["process"], "g g > H g");
     let terms = document["terms"].as_array().unwrap();
     assert_eq!(terms[1]["name"], "|top|^2");
@@ -588,6 +589,13 @@ fn listing_commands_and_error_exits() {
     assert!(terms.contains("2Re(EW HEFT*)        ew_heft        GGGHEW^2==1 GGGHEFT^2==1"));
     let licence = stdout(&run(&["licence"]));
     assert!(licence.starts_with("licensed: "));
+    // the licences of the code and of the QCD data, with the data's attribution
+    assert!(licence.contains("code: 0BSD (LICENSE)"), "{licence}");
+    let data = licence.lines().find(|line| line.starts_with("QCD data")).expect("the QCD data line");
+    for needle in ["qcd-grid-v1", "LICENSE-DATA", "CC BY-SA 4.0", "doi:10.14428/DVN/046TAO", "V. Hirschi", "arXiv:2206.10490"] {
+        assert!(data.contains(needle), "{needle}: {data}");
+    }
+    assert!(!licence.contains("to be confirmed"), "{licence}");
     let failures = [
         vec!["eval", "/nonexistent/points.json", "--term", "heft2"],
         vec!["check", "--process", "g g > H g g GGGHEW^2==2"],
@@ -1105,7 +1113,10 @@ fn one_default_parameter_set_and_echoed_inputs() {
     let column = evaluate(&["--qcd-output", "orders:1,0", "eval", scaled, "--process", "d d~ > h g", "--term", "top2"]);
     let option = evaluate(&["--qcd-output", "orders:1,0", "--qcd-mu-r", "250", "eval", input, "--process", "d d~ > h g", "--term", "top2"]);
     assert_eq!(column["terms"][0]["values"], option["terms"][0]["values"]);
-    assert_eq!(column["inputs"]["qcd"]["mu_r"], "per-point");
+    assert!(column["inputs"]["qcd"].get("mu_r").is_none(), "{}", column["inputs"]);
+    assert_eq!(column["mu_r"], serde_json::json!([250.0, 250.0]));
+    assert_eq!(option["inputs"]["qcd"]["mu_r"], 250.0);
+    assert!(option["inputs"]["qcd"].get("mu_m").is_none(), "mu_m follows mu_r: {}", option["inputs"]);
     // The QCD options are echoed under their names, as valid input, also on the CSV line.
     let mixed = evaluate(&["--mass-scheme", "on-shell", "--bottom-mass-scheme", "msbar", "eval", scaled, "--process", "d d~ > h g", "--term", "top2"]);
     for (key, scheme) in [("mass_scheme", "on-shell"), ("yukawa_scheme", "msbar"), ("bottom_mass_scheme", "msbar"), ("bottom_yukawa_scheme", "msbar")] {
@@ -1117,7 +1128,7 @@ fn one_default_parameter_set_and_echoed_inputs() {
     for pair in pairs.split_whitespace() {
         assert!(pair.split_once('=').is_some_and(|(k, v)| !k.is_empty() && !v.is_empty()), "{pair} in {echo}");
     }
-    assert!(echo.contains("qcd.mu_r=per-point") && echo.contains("qcd.bottom_mass_scheme=msbar"), "{echo}");
+    assert!(!echo.contains("qcd.mu_r=") && echo.contains("qcd.bottom_mass_scheme=msbar"), "{echo}");
     fails_with(&["--qcd-mu-r", "125", "eval", scaled, "--process", "d d~ > h g", "--term", "top2"], "mu_r column");
     // The help texts.
     let help = stdout(&run(&["--help"])).split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1146,7 +1157,7 @@ fn qcd_two_loop_pieces_at_grid_nodes_from_the_banks() {
     let orders = evaluate(&["--qcd-bank", banks, "eval", input, "--process", "d g > h d", "--term", term]);
     let remainder = evaluate(&["--qcd-bank", banks, "--qcd-output", "remainder", "eval", input, "--process", "d g > h d", "--term", term]);
     assert_eq!(remainder["inputs"]["qcd"]["output"], "remainder");
-    assert_eq!(remainder["inputs"]["qcd"]["mu_m"], "mu_r");
+    assert!(remainder["inputs"]["qcd"].get("mu_m").is_none(), "mu_m follows mu_r");
     for (a, b) in values(&orders).iter().zip(values(&remainder)) {
         assert!(a.is_finite() && b.is_finite() && (a - b).abs() > 1e-6 * a.abs(), "{a} {b}");
     }

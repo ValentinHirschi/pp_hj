@@ -1375,8 +1375,10 @@ impl PyCalculator {
     /// The masses and inputs the calculator evaluates with (floats) and its QCD options:
     /// ``MH``, ``MT``, ``ymt``, ``MB``, ``ymb``, ``MZ``, ``MW``, ``aEWM1``, ``Gf``, ``aS``
     /// and ``qcd`` (``nf``, ``mu_r``, ``mu_m``, ``mass_scheme``, ``yukawa_scheme``,
-    /// ``bottom_mass_scheme``, ``bottom_yukawa_scheme``, ``output``: the keywords of
-    /// ``QcdOptions``, with the bottom quark's schemes in effect).
+    /// ``bottom_mass_scheme``, ``bottom_yukawa_scheme``, ``output``: keywords of
+    /// ``QcdOptions``, with the bottom quark's schemes in effect, so that
+    /// ``QcdOptions(**inputs["qcd"])`` gives the same options; ``mu_r`` is left out for a
+    /// per-point scale, ``mu_m`` when it follows ``mu_r``).
     fn inputs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         inputs_dict(py, &self.read(), false)
     }
@@ -1412,14 +1414,13 @@ fn inputs_dict<'py>(
     let options = calculator.qcd_options();
     let qcd = PyDict::new(py);
     qcd.set_item("nf", options.nf)?;
-    if per_point_mu_r {
-        qcd.set_item("mu_r", "per-point")?;
-    } else {
+    // every entry is a keyword of QcdOptions: mu_r is left out for a per-point scale,
+    // mu_m when it follows mu_r
+    if !per_point_mu_r {
         qcd.set_item("mu_r", options.mu_r_or(parameters.mh()))?;
     }
-    match options.mu_m {
-        Some(mu) => qcd.set_item("mu_m", mu)?,
-        None => qcd.set_item("mu_m", "mu_r")?,
+    if let Some(mu) = options.mu_m {
+        qcd.set_item("mu_m", mu)?;
     }
     for (name, scheme) in options.scheme_entries() {
         qcd.set_item(name, scheme)?;

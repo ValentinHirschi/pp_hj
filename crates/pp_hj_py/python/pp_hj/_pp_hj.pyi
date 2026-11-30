@@ -422,9 +422,10 @@ class Calculator:
     def inputs(self) -> dict[str, Any]:
         """The masses and inputs in use (MH, MT, ymt, MB, ymb, MZ, MW, aEWM1, Gf, aS) and
         the QCD options (``qcd``: nf, mu_r, mu_m, mass_scheme, yukawa_scheme,
-        bottom_mass_scheme, bottom_yukawa_scheme, output: the keywords of ``QcdOptions``,
-        with the bottom quark's schemes in effect; ``mu_r`` is ``"per-point"`` for a
-        per-point scale, ``mu_m`` is ``"mu_r"`` when it follows it)."""
+        bottom_mass_scheme, bottom_yukawa_scheme, output: keywords of ``QcdOptions``,
+        with the bottom quark's schemes in effect, so that ``QcdOptions(**inputs()["qcd"])``
+        gives the same options; ``mu_r`` is left out for a per-point scale, ``mu_m`` when it
+        follows ``mu_r``)."""
 
 def version() -> str: ...
 def licence_status_dict() -> dict[str, Any]: ...
