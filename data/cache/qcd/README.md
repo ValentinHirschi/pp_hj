@@ -41,4 +41,12 @@ Each record stores its cell, the signs of the factors of its system's singular s
 (`data/qcd/systems/*-singular.json`). Provenance and accuracy are those of the full banks
 (`pp_hj::masters::banks`): values rounded 24 bits below an error of `rho` times each
 master's largest `eps` coefficient, with `rho` from the plugin solver's own error
-estimates. Licence to be confirmed by the owner; cite arXiv:2206.10490.
+estimates.
+
+Licence: these banks, like the full banks of the release `qcd-grid-v1` and the rest of
+pp_hj's QCD data, are licensed under CC BY-SA 4.0
+(<https://creativecommons.org/licenses/by-sa/4.0/>), separately from the code's 0BSD: they
+are derived from the boundary conditions of the MadGraph plugin `linlo_pp_hj`,
+"LINLO_pp_hj_boundary_conditions" (V. Hirschi, v1.0, 2022, UCLouvain Dataverse,
+doi:10.14428/DVN/046TAO), which are licensed CC BY-SA 4.0. Please cite arXiv:2206.10490. See `LICENSE-DATA` at
+the repository root.

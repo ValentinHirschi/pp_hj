@@ -6,7 +6,9 @@ build-backend = "maturin"
 name = "pp_hj"
 description = "Squared matrix elements of p p > H j and g g > H: HEFT, finite-top one loop, two-loop mixed QCD-electroweak, and one- and two-loop QCD with exact top and bottom masses"
 readme = "README.md"
-license = "0BSD"
+# The code is 0BSD; the module embeds pp_hj's QCD data, which are CC BY-SA 4.0
+# (LICENSE-DATA of the repository).
+license = "0BSD AND CC-BY-SA-4.0"
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.21"]
 classifiers = [

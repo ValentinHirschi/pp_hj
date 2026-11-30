@@ -21,8 +21,11 @@ use super::systems::System;
 use crate::cache::v2::{BankFile, Layout, Writer};
 use crate::{Error, Result};
 
-/// The licence statement of the converted grid data.
-pub const LICENCE: &str = "licence to be confirmed by the owner; cite arXiv:2206.10490";
+/// The licence statement of the converted grid data (and of pp_hj's other QCD data,
+/// `data/qcd` and `data/cache/qcd`; `LICENSE-DATA` of the repository). The boundary data
+/// of the plugin `linlo_pp_hj` are licensed CC BY-SA 4.0, and so are the data derived from
+/// them.
+pub const LICENCE: &str = "CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/); derived from LINLO_pp_hj_boundary_conditions (V. Hirschi, v1.0, 2022, UCLouvain Dataverse, doi:10.14428/DVN/046TAO); cite arXiv:2206.10490";
 
 /// Largest size of one release asset.
 pub const MAX_ASSET_BYTES: u64 = 2_000_000_000;

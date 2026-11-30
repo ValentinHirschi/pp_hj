@@ -150,7 +150,7 @@ symbolica-typst-plugin = { git = "https://github.com/symbolica-dev/symbolica-typ
 The default features are `native` (GMP/MPFR and the threaded RustFlow engine) and
 `embedded-bank` (the shipped electroweak point bank, 14.9 MB, compiled into the library so
 that no data files are needed at run time). The data of the QCD amplitudes and of their
-differential equations (`data/qcd`, 8.6 MB) are always compiled in; the QCD point banks
+differential equations (`data/qcd`, 9.0 MB) are always compiled in; the QCD point banks
 are files (see [The QCD grid](#the-qcd-grid-and-the-cost-of-a-two-loop-point)).
 
 ### Running the tests
@@ -207,8 +207,8 @@ maturin build --release --out dist            # in crates/pp_hj_py
 pip install dist/pp_hj-*.whl
 ```
 
-The wheel (about 49 MB, of which 15 MB are the embedded electroweak point bank and 9 MB
-the QCD data) depends only on numpy.
+The wheel (about 49 MB, of which 14.9 MB are the embedded electroweak point bank and
+9.0 MB the QCD data) depends only on numpy.
 
 ## Quick start
 
@@ -1071,10 +1071,16 @@ the head of that pull-request stack.
 
 The code of `pp_hj` is released under the [BSD Zero Clause License](LICENSE) (0BSD).
 Symbolica, a dependency, has its own licence terms (see [above](#the-symbolica-licence)).
-The QCD data derived from the plugin `linlo_pp_hj` (the amplitude and master-integral
-data in `data/qcd`, the QCD point banks in `data/cache/qcd` and the release `qcd-grid-v1`)
-are not covered by the 0BSD licence: their licence is to be confirmed by the owner;
-please cite arXiv:2206.10490 when you use them.
+The QCD data derived from the plugin `linlo_pp_hj` (the amplitude, master-integral and
+differential-equation data in `data/qcd`, the QCD point banks in `data/cache/qcd` and the
+release `qcd-grid-v1` with its manifest) are distributed separately from the code, under
+the [Creative Commons Attribution-ShareAlike 4.0 licence](https://creativecommons.org/licenses/by-sa/4.0/)
+(CC BY-SA 4.0), as the boundary conditions they are derived from: "LINLO_pp_hj_boundary_conditions",
+V. Hirschi, v1.0 (2022), UCLouvain Dataverse,
+[doi:10.14428/DVN/046TAO](https://doi.org/10.14428/DVN/046TAO). See
+[LICENSE-DATA](LICENSE-DATA); `pp_hj licence` prints both licences. Since the library embeds
+`data/qcd`, its builds and the Python wheel contain CC BY-SA 4.0 data (package licence
+`0BSD AND CC-BY-SA-4.0`).
 
 `pp_hj` re-implements the MadGraph plugin `higgsew` (the tensor structures and coupling
 orders of its UFO model `UFO_model_gggH`, its form-factor normalisations and its
@@ -1098,8 +1104,11 @@ and, for the `g g > H` electroweak constants,
 for the QCD amplitudes with exact top and bottom masses, which re-implement the
 amplitudes, master integrals and boundary grid of the MadGraph plugin `linlo_pp_hj`,
 
-- arXiv:2206.10490, the next-to-leading-order QCD prediction of the Higgs transverse
-  momentum with the exact dependence on the quark masses in the loops, for which
-  `linlo_pp_hj` was written,
+- R. Bonciani, V. Del Duca, H. Frellesvig, M. Hidding, V. Hirschi, F. Moriello,
+  G. Salvatori, G. Somogyi and F. Tramontano, arXiv:2206.10490, the next-to-leading-order
+  QCD prediction of the Higgs transverse momentum with the exact dependence on the quark
+  masses in the loops, for which `linlo_pp_hj` was written, and its boundary conditions,
+  V. Hirschi, "LINLO_pp_hj_boundary_conditions", UCLouvain Dataverse (2022),
+  doi:10.14428/DVN/046TAO,
 
 together with Symbolica, RustFlow, HEPKit and OneLoopMaster.

@@ -1021,5 +1021,8 @@ target there gets an error naming the locus instead of a source.
 They are published as release assets (each under 2 GB) with `QCD_MANIFEST.json` and
 `SHA256SUMS`, to be installed into `$PP_HJ_CACHE_DIR/qcd/`; `data/cache/qcd/` ships a
 subset around the validation point, the corner `sqrt(s) = 129 GeV`, a high-energy line and
-both sides of the two-loop loci and of the top threshold, for the tests. The licence of the
-converted data is to be confirmed by the owner; cite arXiv:2206.10490.
+both sides of the two-loop loci and of the top threshold, for the tests. The converted data
+are licensed under CC BY-SA 4.0, like the boundary conditions they are derived from
+("LINLO_pp_hj_boundary_conditions", V. Hirschi, v1.0, 2022, UCLouvain Dataverse,
+doi:10.14428/DVN/046TAO); the manifest's `licence` field says so; cite arXiv:2206.10490
+(`LICENSE-DATA` of the repository).
