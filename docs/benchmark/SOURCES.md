@@ -110,8 +110,8 @@ agent/core2: 32332df 03:17:24, c7aae52 03:40:50). A log whose cargo lines show `
 | Symbolica 3.0.2 `4b15efef`, FeynKIT `bbe81189`, OneLoopMaster `a4b16f70`, rustred `7142e80e` | `lock.*` | `Cargo.lock` (`source = ...#<commit>` of `symbolica`, `feynkit-model`, `oneloop`, `rustred`); version 3.0.2 from `Cargo.toml` |
 | rustc 1.99.1 | (text) | `rustc --version` on the host at the time of writing (not recorded by the build logs) |
 | 1,177 records per family, 14,887,432 B | `banks.shipped_records`, `banks.shipped_bytes` | `data/cache/MANIFEST.json` `files[].records`; file sizes of `data/cache/{planar,nonplanar}.pphj` |
-| legacy banks within the certified errors, values rounded 24 bits below each record's error, rounding added to the stored error | (text) | `REP/impl_cache.md:11` |
-| 32,689 / 32,687 records, 395,335,491 B | `banks.legacy_records`, `banks.legacy_bytes` | `data/cache/LEGACY_MANIFEST.json` `files[]`; sizes of `WORK/cache/legacy_{planar,nonplanar}.pphj` (169,015,735 + 226,319,756 B, also `REP/impl_cache.md:8`) |
+| full-grid banks within the certified errors, values rounded 24 bits below each record's error, rounding added to the stored error | (text) | `REP/impl_cache.md:11` |
+| 32,689 / 32,687 records, 395,335,491 B | `banks.legacy_records`, `banks.legacy_bytes` | `data/cache/GRID_MANIFEST.json` `files[]` (then `LEGACY_MANIFEST.json`); sizes of `WORK/cache/legacy_{planar,nonplanar}.pphj` (169,015,735 + 226,319,756 B, also `REP/impl_cache.md:8`) |
 | 8 kernels, 200 points, 6 strata, 10,000 replicates, 700 s | (text) | `OLDC/RUNS.md:8`; `benchmarks/points/mc200.json` (`strata`); `REF/summary.json` (`bootstrap.replicates`, `old_time_limit.limit_s`) |
 | W+Z kernel not cleared; top-loop reference with `--clear-cache` | (text) | `OLDC/RUNS.md:16, 19` (`mc200_per` without, `mc200_top_per` with `--clear-cache`) |
 | 8.8 % process over engine CPU (13.9 % pre-merge) | `ew_table_full.process_over_engine`, `ew_table_full_premerge.process_over_engine` | 5793.7 s (`VEW2/table/full.log:8`) / 5327.24 s (sum of `cpu_w + cpu_z` in `VEW2/table/full.tsv`) - 1; 6391.5 s (`final_legacy.log:9`) / 5609.99 s (`EW2/table/final_legacy.tsv`) - 1 |
@@ -126,7 +126,7 @@ agent/core2: 32332df 03:17:24, c7aae52 03:40:50). A log whose cargo lines show `
 | 48 planar, 61 non-planar masters | `masters`: `data/gg_hg/integral-systems.json:21` and `:9435` (`dimension`) |
 | four crossings (s,u), (s,t), (u,t), (t,s); 7 transports per boson, 14 for W+Z | `OLDC/REFERENCE.md:148`; `transcribed.transports_per_boson`: `REP/impl_ew.md:2` |
 | 8 helicity configurations | `REP/impl_core.md:15-17` |
-| aEW^-1 = 132.2319487142026, mW = 80.385; legacy 132.2319, mW = 80.38499404477372 | `OPS/COORDINATOR_STATE.md:35`; `REP/impl_core.md:61`; `REF/mc200.json` `old_code.parameters_for_matrix_elements` |
+| aEW^-1 = 132.2319487142026, mW = 80.385; old card 132.2319, mW = 80.38499404477372 | `OPS/COORDINATOR_STATE.md:35`; `REP/impl_core.md:61`; `REF/mc200.json` `old_code.parameters_for_matrix_elements` |
 | target 1e-5 (user-settable) | `OPS/COORDINATOR_STATE.md:36`; `REP/impl_core2.md:29` |
 | amplitude tolerance 1e-6 | `REP/impl_ew2.md:17`, table line 113 |
 | double-double 106 bit; MPFR when digits + guard > 27 | `REP/impl_ew2.md:8`; `REP/impl_rustflow-perf.md:7` |
@@ -182,7 +182,7 @@ and 6000-row runs.
 | coordinates of the named points: soft s = 1.6e4, t = -150; t = -10 at s = 1e6; collinear u = -50 at s = 4e6; q6 s = 4e8 | (text) | `EW2/oracle/points.txt` (r5, r6, r7); `VEW2/probe_oracle_legacy.log:11` |
 | 24-digit reference (worst rows); 22- and 20-digit references (q3, q6); 30-digit seeds-only references; 24/22/20-digit calibration references, 300 rows × 2 bosons | (text) | `REP/impl_ew2.md:212-215`; `REP/verify_ew2.md:15-17`; `REP/impl_ew2.md:226-228` |
 | 18 hardest soft rows | `v_soft_1e12.rows` | `VEW2/table/soft_1e-12.log:8` |
-| Figure 1 | `data/ew_deviation_hist.csv` | histograms (0.25 dex) of the `deviation` columns of `VEW2/table/full.tsv` (all rows; rows 0-2999), `VEW2/table/tu3000.tsv`, `VEW2/table/shipped6000.tsv`, `VEW2/table/tight2000.tsv` (unchanged from the pre-merge files, the deviations being identical); 679 = rows with deviation exactly 0. Caption (b): KeepTU vs unsnapped 1.6e-7 (W, legacy card) and 2.7e-9 (Z) from `VEW2/probe_snapcheck2.log`, so the bulk of the outline mixes both snapping errors |
+| Figure 1 | `data/ew_deviation_hist.csv` | histograms (0.25 dex) of the `deviation` columns of `VEW2/table/full.tsv` (all rows; rows 0-2999), `VEW2/table/tu3000.tsv`, `VEW2/table/shipped6000.tsv`, `VEW2/table/tight2000.tsv` (unchanged from the pre-merge files, the deviations being identical); 679 = rows with deviation exactly 0. Caption (b): KeepTU vs unsnapped 1.6e-7 (W, old card) and 2.7e-9 (Z) from `VEW2/probe_snapcheck2.log`, so the bulk of the outline mixes both snapping errors |
 
 ### Text of 3.3-3.5
 
@@ -271,7 +271,7 @@ and 6000-row runs.
 | HEFT + top 43 (1 thread), 62-95 (16 threads) | `toploop_perf.peak_mib_*` | `WORK/core2/perf1.log:7-9, 11-13` (VmHWM kB / 1024) |
 | disk 14.2, 377 | `banks.shipped_mib`, `banks.legacy_mib` | file sizes / 2^20 |
 | repeating a batch does not grow memory; MPFR transients hundreds of MiB per thread | (text) | `REP/impl_ew2.md:330`, `:362` |
-| superseded run 11.8 GiB | `ew_table_superseded.peak_gib` | 12627 MB, `EW2/table/full_legacy.log:8` (02:34 UTC, 16 threads, an earlier commit; its 15 failed rows, line 13, show it is not the final code). Note: `OPS/COORDINATOR_STATE.md:56` labels "2.8 GB (shipped bank) / 12.6 GB (full legacy)"; the raw logs show 2,815 MB is the pre-merge legacy-bank run and 1,040 MB the pre-merge shipped-bank run, so the raw logs are used |
+| superseded run 11.8 GiB | `ew_table_superseded.peak_gib` | 12627 MB, `EW2/table/full_legacy.log:8` (02:34 UTC, 16 threads, an earlier commit; its 15 failed rows, line 13, show it is not the final code). Note: `OPS/COORDINATOR_STATE.md:56` labels "2.8 GB (shipped bank) / 12.6 GB (full legacy)"; the raw logs show 2,815 MB is the pre-merge full-grid run and 1,040 MB the pre-merge shipped-bank run, so the raw logs are used |
 
 ## 6 Precision control
 

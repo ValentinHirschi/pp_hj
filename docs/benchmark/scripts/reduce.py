@@ -202,7 +202,7 @@ TRANSCRIBED = {
 # ---------------------------------------------------------------------------------------------
 RUNS = [
     {"id": "full", "logs": ["table_full_log"],
-     "run": "EW, all 29,175 rows, legacy banks, 12 threads (verifier)",
+     "run": "EW, all 29,175 rows, full-grid banks, 12 threads (verifier)",
      "used": "headline EW CPU, wall clock and memory; every engine-CPU table and figure; validation",
      "code": "agent/ew2 at 918a020, clean tree: the EW engine merged in 8a2eea1"},
     {"id": "shipped_tight", "logs": ["table_shipped_tight_log"],
@@ -214,7 +214,7 @@ RUNS = [
      "used": "Sections 3.3–3.5",
      "code": "918a020, as above"},
     {"id": "premerge_full", "logs": ["premerge_full_log"],
-     "run": "EW, all 29,175 rows, legacy banks, 14 threads (implementer, final_legacy)",
+     "run": "EW, all 29,175 rows, full-grid banks, 14 threads (implementer, pre-merge run)",
      "used": "conservative pre-merge CPU figure; pre-merge rows of the thread and memory tables",
      "code": "compiled at 03:56 from the agent/ew2 working tree between 829787d (03:23) and ea8f646 (04:13), "
              "with uncommitted changes; without the windowed source search (ea8f646) and the per-point task "

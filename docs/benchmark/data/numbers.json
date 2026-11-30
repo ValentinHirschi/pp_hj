@@ -208,7 +208,7 @@
  "runs": [
   {
    "id": "full",
-   "run": "EW, all 29,175 rows, legacy banks, 12 threads (verifier)",
+   "run": "EW, all 29,175 rows, full-grid banks, 12 threads (verifier)",
    "used": "headline EW CPU, wall clock and memory; every engine-CPU table and figure; validation",
    "code": "agent/ew2 at 918a020, clean tree: the EW engine merged in 8a2eea1",
    "logs": [
@@ -243,7 +243,7 @@
   },
   {
    "id": "premerge_full",
-   "run": "EW, all 29,175 rows, legacy banks, 14 threads (implementer, final_legacy)",
+   "run": "EW, all 29,175 rows, full-grid banks, 14 threads (implementer, pre-merge run)",
    "used": "conservative pre-merge CPU figure; pre-merge rows of the thread and memory tables",
    "code": "compiled at 03:56 from the agent/ew2 working tree between 829787d (03:23) and ea8f646 (04:13), with uncommitted changes; without the windowed source search (ea8f646) and the per-point task scheduling (e223ede, 04:31)",
    "logs": [

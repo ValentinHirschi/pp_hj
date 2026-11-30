@@ -158,7 +158,7 @@
 the electroweak part), averaged over the 29,175 points of the old Monte Carlo table. Old code:
 table-weighted mean of 200 stratified points with its bootstrap standard error; the W+Z kernel is aged
 as the old code runs it (a kernel cleared after every request is about #pct(H.old_ew_clearcache_ratio - 1, d: 1) faster, Section 4.1).
-pp\_hj: process CPU over all 29,175 rows with the legacy banks, from the merged EW code (`918a020`),
+pp\_hj: process CPU over all 29,175 rows with the full-grid banks, from the merged EW code (`918a020`),
 and from an earlier pre-merge build as a conservative figure; over 6000 random rows with the shipped bank; top loop:
 HEFT and top loop together through the matrix-element layer on all rows. The one-core wall clock of
 pp\_hj is an estimate (Section 4.1). Memory is in MiB ($2^20$ bytes). Details and caveats are in Sections 1.4 and 3--5.
@@ -169,13 +169,13 @@ pp\_hj is an estimate (Section 4.1). Memory is in MiB ($2^20$ bytes). Details an
   columns: (2.3fr, 2.3fr, 2.5fr, 1.45fr),
   align: (left, left, left, left),
   header: ([quantity], [old code (Mathematica)], [pp\_hj (provisional)], [speed-up]),
-  [EW two-loop W+Z, core-s per point, legacy banks], [#pmv(H.old_ew_persistent, H.old_ew_persistent_se) persistent kernel \ #pmv(H.old_ew_syscall, H.old_ew_syscall_se) fresh process per call],
+  [EW two-loop W+Z, core-s per point, full-grid banks], [#pmv(H.old_ew_persistent, H.old_ew_persistent_se) persistent kernel \ #pmv(H.old_ew_syscall, H.old_ew_syscall_se) fresh process per call],
     [#num(H.new_ew_full, d: 4) (all rows, merged code, #H.new_ew_full_threads threads)], [#xr(H.speedup_ew_persistent) persistent \ #xr(H.speedup_ew_syscall) fresh process],
   [same, pre-merge build (conservative)], [as above], [#num(H.new_ew_full_premerge, d: 4) (all rows, #H.new_ew_full_premerge_threads threads)], [#xr(H.speedup_ew_persistent_premerge) persistent \ #xr(H.speedup_ew_syscall_premerge) fresh process],
   [same, shipped bank], [as above], [#num(H.new_ew_shipped, d: 4) (#N.ew_table_shipped.log.rows random rows, merged code)], [#xr(H.speedup_ew_persistent_shipped) persistent \ #xr(H.speedup_ew_syscall_shipped) fresh process],
   [Top-quark loop, core-s per point], [#pmv(H.old_top_persistent, H.old_top_persistent_se) persistent (reset grid) \ #pmv(H.old_top_syscall, H.old_top_syscall_se) fresh process], [#sci(H.new_top, d: 4) (HEFT + top loop, 1 thread)], [#sym.times#sci(H.speedup_top_persistent, d: 2) persistent],
   [Wall clock per W+Z point on one core], [#pmv(H.old_ew_persistent_wall, H.old_ew_persistent_wall_se) s (persistent)], [#sym.approx~#num(H.new_ew_one_core_estimate, d: 2) s (estimate: process CPU per row #sym.times one-thread wall/CPU, Section 4.1)], [],
-  [EW validation, all 29,175 table rows (old snapping convention KeepST, legacy banks)], [reference], [median #sci(F.log.deviation.median), max #sci(F.log.deviation.max). With the provider default KeepTU, #pct(TUg.at("above_1e-5") / TUg.rows) of rows 0--#(TUg.rows - 1) deviate by more than $10^(-5)$, where the old table's own snapping is wrong (Section 3.4)], [],
+  [EW validation, all 29,175 table rows (old snapping convention KeepST, full-grid banks)], [reference], [median #sci(F.log.deviation.median), max #sci(F.log.deviation.max). With the provider default KeepTU, #pct(TUg.at("above_1e-5") / TUg.rows) of rows 0--#(TUg.rows - 1) deviate by more than $10^(-5)$, where the old table's own snapping is wrong (Section 3.4)], [],
   [Peak memory, EW (MiB)], [#mib(O.mc200_timing.syscall.W.rss.median) per fresh process (median); #mib(O.runs.mc200_per.kernels.final_max_rss_mb.median) persistent kernel after 50 requests (median)], [#mib(B.t1.peak_mib) (1 thread, #B.t1.points rows) to #mib(F.log.peak_mib) (#F.log.threads threads, full table, merged code; pre-merge build, #FP.log.threads threads: #mib(FP.log.peak_mib))], [],
 )
 #v(0.1cm)
@@ -220,9 +220,9 @@ they were measured.
     OneLoopMaster #raw(N.lock.oneloop)\; rustred #raw(N.lock.rustred) (all from `Cargo.lock`). Release profile; rustc 1.99.1 is the
     compiler on the host's path at the time of writing.],
   [boundary data], [shipped bank (`data/cache`): #ig(N.banks.shipped_records.planar) records per family,
-    #ig(N.banks.shipped_bytes) B. Legacy banks (the old grid converted within its certified errors: each value
+    #ig(N.banks.shipped_bytes) B. Full-grid banks (the old grid converted within its certified errors: each value
     rounded to the binary grid 24 bits below its record's error, the rounding added to the stored error): #ig(N.banks.legacy_records.planar) planar and
-    #ig(N.banks.legacy_records.nonplanar) non-planar records, #ig(N.banks.legacy_bytes) B. The comparisons with the old code use the legacy
+    #ig(N.banks.legacy_records.nonplanar) non-planar records, #ig(N.banks.legacy_bytes) B. The comparisons with the old code use the full-grid
     banks, i.e. the same boundary data as the old code, unless "shipped" is stated.],
 )
 
@@ -245,7 +245,7 @@ they were measured.
     of the whole process from `/proc/self/stat`) over the evaluation batch only; one-off costs (bank loading, projection build) are measured separately.
     *Engine CPU per point*: thread CPU time (`CLOCK_THREAD_CPUTIME_ID`) of the work recorded for the point; a lower bound that omits discarded
     escalation attempts (the process CPU of the full-table run exceeds the summed engine CPU by
-    #pct(F.process_over_engine - 1, d: 1), in the pre-merge run by #pct(FP.process_over_engine - 1, d: 1)). Legacy parameter card for every comparison with old numbers;
+    #pct(F.process_over_engine - 1, d: 1), in the pre-merge run by #pct(FP.process_over_engine - 1, d: 1)). The old parameter card for every comparison with old numbers;
     $alpha_s$ of each table row.],
 )
 
@@ -284,7 +284,7 @@ squared matrix elements of the old plugin:
   and complex helicity amplitudes in HELAS phase conventions.
 
 *Electroweak inputs.* Default: exact $alpha_"EW"^(-1) = 132.2319487142026$, giving $m_W = 80.385$ GeV exactly. The
-truncated card value $alpha_"EW"^(-1) = 132.2319$ ($m_W = 80.38499404477372$ GeV) is kept as the legacy preset and is
+truncated card value $alpha_"EW"^(-1) = 132.2319$ ($m_W = 80.38499404477372$ GeV) is kept as the old-card preset and is
 used for every comparison with old-code numbers in this document.
 
 *Precision target and escalation.* The user-settable target is the relative precision of the final squared matrix
@@ -342,14 +342,14 @@ amplitude agrees to $10^(-13)$). The top loop needs no Symbolica licence and no 
     align: (left, right, right, right, right, left),
     header: ([comparison set (old code = reference)], [rows], [median], [99 %], [max], [notes]),
     [check_sa form factors (16 numbers), shipped bank / seeds only], [1], [], [], [#sci(N.check_sa_ew.shipped_Z, d: 3)], [W #num(N.check_sa_ew.shipped_W), Z #sci(N.check_sa_ew.shipped_Z)],
-    [*full old table*, legacy banks, KeepST, tolerance $10^(-6)$ (merged code)], [#ig(F.rows)], [#sci(F.log.deviation.median)], [#sci(F.log.deviation.p99)], [#sci(F.log.deviation.max)], [#F.log.unmet unmet estimate; #F.above.at("1e-05") rows above $10^(-5)$],
+    [*full old table*, full-grid banks, KeepST, tolerance $10^(-6)$ (merged code)], [#ig(F.rows)], [#sci(F.log.deviation.median)], [#sci(F.log.deviation.p99)], [#sci(F.log.deviation.max)], [#F.log.unmet unmet estimate; #F.above.at("1e-05") rows above $10^(-5)$],
     [same, pre-merge build], [#ig(FP.log.rows)], [#sci(FP.log.deviation.median)], [#sci(FP.log.deviation.p99)], [#sci(FP.log.deviation.max)], [identical deviation in every row],
     [random rows, tolerance $10^(-10)$], [#ig(T.log.rows)], [#sci(T.log.deviation.median)], [#sci(T.log.deviation.p99)], [#sci(T.log.deviation.max)], [#T.log.unmet unmet estimates (rows #T.unmet_rows.map(str).join(", ")); pre-merge build identical],
     [random rows, shipped bank], [#ig(Sh.log.rows)], [#sci(Sh.log.deviation.median)], [#sci(Sh.log.deviation.p99)], [#sci(Sh.log.deviation.max)], [#Sh.unmet unmet; pre-merge build identical],
     [rows 0--2999, *KeepTU* (provider default)], [#ig(TU.rows)], [#sci(TU.deviation.median)], [#sci(TU.deviation.p99)], [#sci(TU.deviation.max)], [#TU.at("above_1e-5") rows above $10^(-5)$ (Section 3.4)],
     [same rows, KeepST], [#ig(TU.keepst_same_rows.n)], [#sci(TU.keepst_same_rows.median)], [#sci(TU.keepst_same_rows.p99)], [#sci(TU.keepst_same_rows.max)], [#TU.at("keepst_same_rows_above_1e-5") rows above $10^(-5)$],
     [mc200 points against fresh old-code runs (baseline reference form factors)], [#Pd.n], [#sci(Pd.new_dev_reference.median)], [#sci(Pd.new_dev_reference.p99)], [#sci(Pd.new_dev_reference.max)], [#Pd.at("new_dev_reference_above_1e-10") above $10^(-10)$],
-    [old-code reference points of round 1, legacy banks], [#calc.quo(N.round1.evaluations, 2)], [], [], [#sci(N.round1.max)], [form factors, per component, W and Z],
+    [old-code reference points of round 1, full-grid banks], [#calc.quo(N.round1.evaluations, 2)], [], [], [#sci(N.round1.max)], [form factors, per component, W and Z],
     [new points near the root-6 surface ($4 - b + s = 0$), #N.root6.evaluations old runs], [#N.root6.points], [], [], [#sci(N.root6.all_max, d: 3)], [per component; the #N.root6.regular_points regular points #sci(N.root6.regular_max, d: 2)\; see text],
     [verifier points near the root-6 surface, #(2 * N.v_root6.points) old runs], [#N.v_root6.points], [], [], [#sci(N.v_root6.all_max_component)], [per component (q6, undecided); the #N.v_root6.regular_points regular points #sci(N.v_root6.regular_max_component)\; see text],
   ),
@@ -363,7 +363,7 @@ amplitude agrees to $10^(-13)$). The top loop needs no Symbolica licence and no 
 #figure(
   image("benchmark/figures/ew_deviation_hist.svg", width: 100%),
   caption: [Distribution of $log_10 |"ME"_"new"\/"ME"_"old" - 1|$ for $2"Re"("EW" "HEFT"^*)$ on the old Monte Carlo table.
-    (a) all #ig(F.rows) rows with the legacy banks and the old snapping convention, tolerance $10^(-6)$;
+    (a) all #ig(F.rows) rows with the full-grid banks and the old snapping convention, tolerance $10^(-6)$;
     #ig(F.zeros) rows agree to all printed digits ("=0"). The vertical line marks $10^(-5)$.
     (b) rows 0--2999 with the old convention (bars) and with the provider default KeepTU (outline): the outline is
     the KeepTU--KeepST difference; above $10^(-5)$ it is dominated by the old table's own snapping error (Section 3.4).],
@@ -398,13 +398,13 @@ pp\_hj's production value by #sci(RP.collinear.W.ours_component, d: 3) and #sci(
 #sci(N.v_root6.regular_max_component, d: 3) per component; at q3 the Gram-norm difference is #sci(N.v_root6.q3_gram, d: 2) (a 22-digit
 reference sides with pp\_hj) and at q6 ($s = 4 times 10^8$ GeV#super[2]) #sci(N.v_root6.q6_gram, d: 3), where a suppressed component
 differs by #sci(N.v_root6.q6_max_component, d: 2) (W\; #sci(N.v_root6.q6_max_component_z, d: 2) for Z). At q6 the 20-digit reference
-shares the legacy boundary data, and the case is not decided.
+shares the old boundary data, and the case is not decided.
 
 == The snapping issue: KeepST, KeepTU and the old table
 With KeepTU, #TU.at("above_1e-5") of the first 3000 rows (#pct(TU.at("above_1e-5") / TU.rows)) deviate from the table by more than
 $10^(-5)$, up to #sci(TU.deviation.max) at row #TU.worst_row (median #sci(TU.deviation.median)), whereas KeepST reproduces all of
 them (@fig:dev b). An evaluation without snapping (transport in $b = m_H^2\/m_V^2$) decides which convention is right
-at #N.snap_summary.rows.len() such rows (rows #N.snap_summary.rows.map(str).join(", ")\; legacy card, W): KeepTU differs from the
+at #N.snap_summary.rows.len() such rows (rows #N.snap_summary.rows.map(str).join(", ")\; old card, W): KeepTU differs from the
 unsnapped value by #sci(N.snap_summary.keeptu_legacy_min, d: 3) to #sci(N.snap_summary.keeptu_legacy_max, d: 3), KeepST by up to
 #sci(N.snap_summary.keepst_legacy_max, d: 3) (row #N.snap_summary.keepst_legacy_max_row). The snapped ratio shifts $u$ by about
 #sci(tv("verify_ew2_keepst_u_shift_gev2"), d: 2) GeV#super[2], which matters where $|u|$ is small: at the #TU.at("above_1e-5") failing rows
@@ -424,7 +424,7 @@ The cost of the ew3 default is pending measurement.
 == Unmet precision and error estimates
 - *Full table:* one row misses its target: row #F.unmet_rows.at(0).row ($s - m_H^2 = #num(F.unmet_rows.at(0).s_minus_mh2, d: 3)$ GeV#super[2],
   $u = #sci(F.unmet_rows.at(0).u, d: 3)$ GeV#super[2]), where the Z estimate is #sci(F.unmet_rows.at(0).err_z, d: 3) because the
-  legacy boundary digits do not support more; its deviation from the table is #sci(F.unmet_rows.at(0).deviation, d: 3). The old
+  old boundary digits do not support more; its deviation from the table is #sci(F.unmet_rows.at(0).deviation, d: 3). The old
   code's binary64 $u$ there carries about $10^(-6)$ relative input error, so no reference decides this row.
 - *Tolerance $10^(-10)$:* #T.log.unmet unmet estimates at rows #T.unmet_rows.map(str).join(" and "), where $s - m_H^2$ =
   #T.unmet_s_minus_mh2.map(x => num(x, d: 2)).join(" and ") GeV#super[2].
@@ -436,7 +436,7 @@ The cost of the ew3 default is pending measurement.
   the commit that added the 22- and 20-digit reference fallback (@tab:runs)\; it reports no reference failure, while the run just
   before it skipped #N.calibration_previous_skipped of #N.calibration.at(0).points points. A verifier's #tv("kclass_cal_points_verifier") further evaluations gave
   max #num(float(N.v_calibration.at(0).at(3)), d: 2). Seeds-only 30-digit references at #tv("verify_ew2_seeds_hard_points") hard points,
-  independent of the old grid, agree with the legacy-bank production to #sci(tv("verify_ew2_seeds_max_dev"), d: 2), every difference
+  independent of the old grid, agree with the full-grid production to #sci(tv("verify_ew2_seeds_max_dev"), d: 2), every difference
   within its estimate (max ratio #num(tv("verify_ew2_seeds_max_ratio"), d: 2)).
 - These are *estimates, not bounds*: the double-double rounding term is heuristic with a thin margin, and the review of
   the RustFlow kernel found that its weighted Dyson bound can underestimate error growth (Section 7).
@@ -450,7 +450,7 @@ The cost of the ew3 default is pending measurement.
     persistent Mathematica kernel, table-weighted mean of 200 stratified points (EW) and of the same points for the
     top loop (reset grid). With the grid growing as in the old production the old top loop costs at least
     #num(H.old_top_grow_ratio, d: 2) times less (ticks), and W+Z+top then gains at most about #xr(H.speedup_sum_grow, d: 2) instead of #xr(H.speedup_sum).
-    pp\_hj EW: process CPU over all 29,175 rows (legacy banks, merged code `918a020`, #H.new_ew_full_threads threads\; the pre-merge
+    pp\_hj EW: process CPU over all 29,175 rows (full-grid banks, merged code `918a020`, #H.new_ew_full_threads threads\; the pre-merge
     build gave #num(H.new_ew_full_premerge, d: 4)); top loop: CPU of HEFT and top loop through
     the matrix-element layer at the $10^(-5)$ target, 29,175 rows, one thread (median of three runs). The W+Z+top bars
     are sums of the two means.],
@@ -522,7 +522,7 @@ later); the reference uses the reset grid. With the growing grid the top-loop sp
     [table-weighted], [100~%], [#Pd.n], [#pmv(Pd.old_weighted, Pd.old_boot.se)], [#num(Pd.new_weighted_sample, d: 3) ± #num(Pd.new_boot.se, d: 2)], [#num(Pd.new_weighted_table, d: 4) (29,175)], [#xr(Pd.old_weighted / Pd.new_weighted_table)],
   ),
   caption: [W+Z CPU per point by stratum of the old table: old persistent kernel (user + system CPU) against pp\_hj
-    *engine* CPU (per-point thread CPU, full-table run of the merged code, legacy banks). "Same points": the 200 mc200 points; "all rows":
+    *engine* CPU (per-point thread CPU, full-table run of the merged code, full-grid banks). "Same points": the 200 mc200 points; "all rows":
     every table row of the stratum. Ratio: old mean over the pp\_hj all-rows mean. Engine CPU omits about
     #pct(F.process_over_engine - 1, d: 0) of process overhead, so the process-CPU ratio of the previous table is the conservative one.],
 ) <tab:strata>
@@ -550,7 +550,7 @@ these data cannot tell. The headline therefore uses pp\_hj's full-table process 
   [old, persistent (mc200 sample)], [#Ot.persistent.at("W+Z").cpu.n], [#num(Ot.persistent.at("W+Z").cpu.median)], [#num(Ot.persistent.at("W+Z").cpu.mean, d: 4)], [#num(Ot.persistent.at("W+Z").cpu.p90, d: 4)], [–], [#num(Ot.persistent.at("W+Z").cpu.max, d: 4)],
   [old, fresh process (mc200 sample)], [#Ot.syscall.at("W+Z").cpu.n], [#num(Ot.syscall.at("W+Z").cpu.median)], [#num(Ot.syscall.at("W+Z").cpu.mean, d: 4)], [#num(Ot.syscall.at("W+Z").cpu.p90, d: 4)], [–], [#num(Ot.syscall.at("W+Z").cpu.max, d: 4)],
   [pp\_hj engine, same 200 points], [#Pd.new_cpu.n], [#num(Pd.new_cpu.median)], [#num(Pd.new_cpu.mean)], [#num(Pd.new_cpu.p90)], [#num(Pd.new_cpu.p99)], [#num(Pd.new_cpu.max)],
-  [pp\_hj engine, full table, legacy banks], [#ig(F.engine_cpu.n)], [#num(F.log.engine_cpu.median, d: 4)], [#num(F.log.engine_cpu.mean, d: 4)], [#num(F.log.engine_cpu.p90, d: 4)], [#num(F.log.engine_cpu.p99, d: 4)], [#num(F.log.engine_cpu.max, d: 3)],
+  [pp\_hj engine, full table, full-grid banks], [#ig(F.engine_cpu.n)], [#num(F.log.engine_cpu.median, d: 4)], [#num(F.log.engine_cpu.mean, d: 4)], [#num(F.log.engine_cpu.p90, d: 4)], [#num(F.log.engine_cpu.p99, d: 4)], [#num(F.log.engine_cpu.max, d: 3)],
   [pp\_hj engine, shipped bank, random rows], [#ig(Sh.log.rows)], [#num(Sh.log.engine_cpu.median, d: 4)], [#num(Sh.log.engine_cpu.mean, d: 4)], [#num(Sh.log.engine_cpu.p90, d: 4)], [#num(Sh.log.engine_cpu.p99, d: 4)], [#num(Sh.log.engine_cpu.max, d: 3)],
   [pp\_hj engine, 1 thread, 400 random rows (no tail rows)], [#B.t1.points], [#num(B.t1.engine_cpu.median)], [#num(B.t1.engine_cpu.mean)], [#num(B.t1.engine_cpu.p90)], [#num(B.t1.engine_cpu.p99)], [#num(B.t1.engine_cpu.max)],
 )
@@ -562,7 +562,7 @@ took #num(F.log.engine_cpu.max, d: 3) engine-s.
 
 #figure(
   image("benchmark/figures/ew_cpu_hist.svg", width: 100%),
-  caption: [pp\_hj engine CPU per row (W+Z) over the old table, legacy banks, tolerance $10^(-6)$, merged code, #F.log.threads threads. The tail
+  caption: [pp\_hj engine CPU per row (W+Z) over the old table, full-grid banks, tolerance $10^(-6)$, merged code, #F.log.threads threads. The tail
     above a few seconds is mostly the soft corner $(s - m_H^2)\/s < 10^(-4)$ (@tab:soft): of the #N.ew_table_full.rows_over_3s rows above 3 s,
     #(N.ew_table_full.rows_over_3s - N.ew_table_full.over_3s_not_soft.len()) lie there. The exceptions are near-collinear:
     #N.ew_table_full.over_3s_not_soft.map(x => [row #x.row (#num(x.cpu, d: 2) s, softness #num(x.softness, d: 2), $min(|t|,|u|)\/s =$ #sci(x.min_tu_over_s, d: 1))]).join([ and ]).],
@@ -578,7 +578,7 @@ took #num(F.log.engine_cpu.max, d: 3) engine-s.
       [#pct(b.escalated / b.n, d: 1)], [#sci(b.dev_median, d: 2)], [#sci(b.dev_max, d: 2)],
     )).flatten(),
   ),
-  caption: [Full table (legacy banks, KeepST, tolerance $10^(-6)$) binned in the softness $(s - m_H^2)\/s$: engine CPU per
+  caption: [Full table (full-grid banks, KeepST, tolerance $10^(-6)$) binned in the softness $(s - m_H^2)\/s$: engine CPU per
     row, fraction of rows with an escalation, and deviation from the table.],
 ) <tab:soft>
 
@@ -587,12 +587,12 @@ took #num(F.log.engine_cpu.max, d: 3) engine-s.
   columns: (2.7fr, 0.8fr, 1.1fr, 1.1fr, 1.1fr, 0.9fr, 1fr),
   align: (left, right, right, right, right, right, right),
   header: ([pp\_hj EW, tolerance $10^(-6)$], [threads], [batch wall s], [wall s / point], [core-s / point], [cores busy], [peak MiB]),
-  [#B.t1.points random table rows (no tail rows), legacy banks], [1], [#num(B.t1.wall_s, d: 4)], [#num(B.t1.wall_per_point, d: 4)], [#num(B.t1.core_s_per_point, d: 4)], [#num(B.t1.cores_busy, d: 2)], [#mib(B.t1.peak_mib)],
+  [#B.t1.points random table rows (no tail rows), full-grid banks], [1], [#num(B.t1.wall_s, d: 4)], [#num(B.t1.wall_per_point, d: 4)], [#num(B.t1.core_s_per_point, d: 4)], [#num(B.t1.cores_busy, d: 2)], [#mib(B.t1.peak_mib)],
   [same], [4], [#num(B.t4.wall_s, d: 4)], [#num(B.t4.wall_per_point, d: 3)], [#num(B.t4.core_s_per_point, d: 4)], [#num(B.t4.cores_busy, d: 3)], [not measured#super[a]],
   [same], [16], [#num(B.t16.wall_s, d: 3)], [#num(B.t16.wall_per_point, d: 2)], [#num(B.t16.core_s_per_point, d: 4)], [#num(B.t16.cores_busy, d: 3)], [#mib(B.t16.peak_mib)],
-  [#B.tol6.points random table rows (#N.bench_samples.tol6_1500.tail_rows tail rows), legacy banks], [16], [#num(B.tol6.wall_s, d: 4)], [#num(B.tol6.wall_per_point, d: 3)], [#num(B.tol6.core_s_per_point, d: 4)], [#num(B.tol6.cores_busy, d: 3)], [#mib(B.tol6.peak_mib)],
+  [#B.tol6.points random table rows (#N.bench_samples.tol6_1500.tail_rows tail rows), full-grid banks], [16], [#num(B.tol6.wall_s, d: 4)], [#num(B.tol6.wall_per_point, d: 3)], [#num(B.tol6.core_s_per_point, d: 4)], [#num(B.tol6.cores_busy, d: 3)], [#mib(B.tol6.peak_mib)],
   [#B.shipped1500.points random rows, *shipped bank*], [16], [#num(B.shipped1500.wall_s, d: 4)], [#num(B.shipped1500.wall_per_point, d: 3)], [#num(B.shipped1500.core_s_per_point, d: 4)], [#num(B.shipped1500.cores_busy, d: 3)], [#mib(B.shipped1500.peak_mib)],
-  [all #ig(F.rows) rows, legacy banks, merged code], [#F.log.threads], [#num(F.log.wall_s, d: 4)], [#num(F.log.wall_per_row, d: 3)], [#num(F.log.cpu_per_row, d: 4)], [#num(F.log.cores_busy, d: 3)], [#mib(F.log.peak_mib)],
+  [all #ig(F.rows) rows, full-grid banks, merged code], [#F.log.threads], [#num(F.log.wall_s, d: 4)], [#num(F.log.wall_per_row, d: 3)], [#num(F.log.cpu_per_row, d: 4)], [#num(F.log.cores_busy, d: 3)], [#mib(F.log.peak_mib)],
   [same rows, pre-merge build (chunked batches)], [#FP.log.threads], [#num(FP.log.wall_s, d: 5)], [#num(FP.log.wall_per_row, d: 3)], [#num(FP.log.cpu_per_row, d: 4)], [#num(FP.log.cores_busy, d: 2)], [#mib(FP.log.peak_mib)],
 )
 #text(size: 8.2pt)[#super[a] The 4-thread batch ran in the same process right after the 16-thread batch (`threads=16,4`); the process peak
@@ -634,7 +634,7 @@ took #num(T.log.engine_cpu.max, d: 2) engine-s).
   [old: static data per call], [reloading in every request as in the original fifo script costs #pct(O.comparisons.preload.sum_ratio - 1, d: 1) more in total],
   [pp\_hj: projection evaluator build], [#num(N.ranges.projection_build_s.at(0), d: 3)--#num(N.ranges.projection_build_s.at(1), d: 3) s once per process (#ig(tv("projection_coefficients")) coefficients compiled into one Symbolica evaluator)],
   [pp\_hj: integral systems, kernels], [#num(N.ranges.systems_s.at(0), d: 2)--#num(N.ranges.systems_s.at(1), d: 2) s and #num(N.ranges.kernels_s.at(0), d: 2)--#num(N.ranges.kernels_s.at(1), d: 2) s],
-  [pp\_hj: bank index], [#num(N.ranges.index_legacy_s.at(0), d: 2)--#num(N.ranges.index_legacy_s.at(1), d: 2) s (legacy banks, lazy payload loading), #num(N.ranges.index_shipped_s.at(0), d: 2)--#num(N.ranges.index_shipped_s.at(1), d: 2) s (shipped)],
+  [pp\_hj: bank index], [#num(N.ranges.index_legacy_s.at(0), d: 2)--#num(N.ranges.index_legacy_s.at(1), d: 2) s (full-grid banks, lazy payload loading), #num(N.ranges.index_shipped_s.at(0), d: 2)--#num(N.ranges.index_shipped_s.at(1), d: 2) s (shipped)],
   [pp\_hj: total engine start], [#num(N.ranges.load_total_s.at(0), d: 3)--#num(N.ranges.load_total_s.at(1), d: 3) s wall, dominated by the projection build (ew3 caches it)],
   [pp\_hj: parameters, top loop], [first `Parameters` construction in a process #tv("params_first_ms_lo")--#tv("params_first_ms_hi") ms; a top-loop evaluator #num(N.ranges.toploop_new_us.at(0), d: 3)--#num(N.ranges.toploop_new_us.at(1), d: 3) µs],
 )
@@ -650,15 +650,15 @@ All memory figures are in MiB ($2^20$ bytes). pp\_hj's logs print the peak resid
   [old, fresh process per call (mc200)], [W median #mib(Ot.syscall.W.rss.median) (max #mib(Ot.syscall.W.rss.max)), Z median #mib(Ot.syscall.Z.rss.median) (max #mib(Ot.syscall.Z.rss.max)), top median #mib(Ot.syscall.top.rss.median) (max #mib(Ot.syscall.top.rss.max))],
   [old, persistent W+Z kernel as the old code runs], [memory in use (Mathematica's `MemoryInUse[]`, not RSS) grows by #num(cc.growth_per_request_as_is_mb.median) MiB per request (median\; mean #num(cc.growth_per_request_as_is_mb.mean))\; peak RSS #mib(O.runs.mc200_per.kernels.final_max_rss_mb.median) after 50 requests (median of 8 kernels, max #mib(O.runs.mc200_per.kernels.final_max_rss_mb.max))],
   [old, persistent with `ClearSystemCache[]` (not in the old code)], [#mib(cc.memory_cleared.vm_hwm_mb.median) median, #mib(cc.memory_cleared.vm_hwm_mb.max) max],
-  [pp\_hj EW, legacy banks, 1 thread, #B.t1.points rows], [#mib(B.t1.peak_mib) (#B.t1.rss_before_mib resident before the batch)],
-  [pp\_hj EW, legacy banks, 16 threads, #B.t16.points rows], [#mib(B.t16.peak_mib) (4 threads: not measured separately, at most this)],
-  [pp\_hj EW, legacy, 16 threads, #B.tol6.points rows at $10^(-6)$, $10^(-8)$, $10^(-10)$], [#mib(B.tol6.peak_mib), #mib(B.tol8.peak_mib), #mib(B.tol10.peak_mib)],
-  [pp\_hj EW, legacy, full table], [#mib(F.log.peak_mib) (merged code, #F.log.threads threads)\; #mib(FP.log.peak_mib) (pre-merge build, #FP.log.threads threads)],
-  [pp\_hj EW, legacy, #T.log.rows rows at $10^(-10)$, #T.log.threads threads], [#mib(T.log.peak_mib) (merged code)\; #mib(N.ew_table_tight_premerge.log.peak_mib) (pre-merge build)],
+  [pp\_hj EW, full-grid banks, 1 thread, #B.t1.points rows], [#mib(B.t1.peak_mib) (#B.t1.rss_before_mib resident before the batch)],
+  [pp\_hj EW, full-grid banks, 16 threads, #B.t16.points rows], [#mib(B.t16.peak_mib) (4 threads: not measured separately, at most this)],
+  [pp\_hj EW, full grid, 16 threads, #B.tol6.points rows at $10^(-6)$, $10^(-8)$, $10^(-10)$], [#mib(B.tol6.peak_mib), #mib(B.tol8.peak_mib), #mib(B.tol10.peak_mib)],
+  [pp\_hj EW, full grid, full table], [#mib(F.log.peak_mib) (merged code, #F.log.threads threads)\; #mib(FP.log.peak_mib) (pre-merge build, #FP.log.threads threads)],
+  [pp\_hj EW, full grid, #T.log.rows rows at $10^(-10)$, #T.log.threads threads], [#mib(T.log.peak_mib) (merged code)\; #mib(N.ew_table_tight_premerge.log.peak_mib) (pre-merge build)],
   [pp\_hj EW, shipped bank, 16 threads, #B.shipped1500.points rows], [#mib(B.shipped1500.peak_mib) (#B.shipped1500.rss_before_mib before the batch)],
   [pp\_hj EW, shipped bank, #Sh.log.threads threads, #Sh.log.rows rows], [#mib(Sh.log.peak_mib) (merged code)\; #mib(N.ew_table_shipped_premerge.log.peak_mib) (pre-merge build)],
   [pp\_hj HEFT + top loop, 29,175 points], [#num(N.toploop_perf.peak_mib_t1, d: 2) (1 thread), #num(N.toploop_perf.peak_mib_t16_min, d: 2)--#num(N.toploop_perf.peak_mib_t16, d: 2) (16 threads)],
-  [boundary data on disk], [shipped #num(N.banks.shipped_mib, d: 3) (embedded in the library by default)\; legacy #num(N.banks.legacy_mib, d: 3)],
+  [boundary data on disk], [shipped #num(N.banks.shipped_mib, d: 3) (embedded in the library by default)\; full grid #num(N.banks.legacy_mib, d: 3)],
 )
 Repeating a batch does not grow pp\_hj's memory. Peak memory rises with threads and with escalations (transient MPFR
 allocations in the kernel's series steps, hundreds of MiB per thread on restarts); ew3 targets this peak. An earlier
@@ -669,7 +669,7 @@ it is superseded and not used for any other number.
 #btable(
   columns: (3.2fr, 2.4fr),
   align: (left, left),
-  header: ([full table, legacy banks, tolerance $10^(-6)$], [rows]),
+  header: ([full table, full-grid banks, tolerance $10^(-6)$], [rows]),
   [rows with any escalation], [#ig(F.escalated_rows) (#pct(F.escalated_frac, d: 2))],
   [only the double-double projection (one per boson)], [#ig(F.projections2_rows) (#pct(F.projections2_rows / F.rows, d: 1))],
   [3--4 projections (MPFR re-projection)], [#ig(F.projections34_rows) (#pct(F.projections34_rows / F.rows, d: 2))],
@@ -711,7 +711,7 @@ to double-double and none to MPFR, with no re-request; at the top loop's own def
   per-point escalation budget (#tv("escalation_budget_s") s) is not enforced (#tv("verify_ew2_budget_wall_min_s")--#tv("verify_ew2_budget_wall_max_s") s wall, ending in a flagged value, at a collinear point
   $u = -10^(-4)$ GeV#super[2], $s = 4 times 10^6$ GeV#super[2], beyond the old table's coverage), and a point within a relative
   $10^(-12)$ of the root-6 surface at $s = 10^6$ GeV#super[2] ends in an error only after #tv("root6_surface_fail_s_lo")--#tv("root6_surface_fail_s_hi") s with
-  the shipped bank (the legacy banks serve it in #tv("root6_surface_legacy_s") s); without a licence a call from a
+  the shipped bank (the full-grid banks serve it in #tv("root6_surface_legacy_s") s); without a licence a call from a
   thread other than the constructing one aborts; one failing point in a batch makes the matrix-element layer bisect
   (about $3n$ evaluations); per-point CPU accounting omits discarded attempts; memory peak.
 - *Unlicensed Symbolica:* one restricted thread per user (a file lock); a second unlicensed thread or process of the same
@@ -744,7 +744,7 @@ python3 old_code/summarize.py
 table runs as the verifier repeated them, the implementer's pre-merge runs are `SCRATCHPAD/work/ew2/run_tables.sh`
 with 14 threads throughout; benchmarks `run_bench.sh`):
 ```
-export PPHJ_LEGACY_BANKS=SCRATCHPAD/work/cache
+export PPHJ_FULL_GRID=SCRATCHPAD/work/cache   # the full-grid banks (the runs used this variable's former name)
 T="cargo test --release -p pp_hj --test ew_table -- --ignored --nocapture old_monte_carlo_table_interference"
 PPHJ_EW_THREADS=12 PPHJ_TABLE_ROWS=all PPHJ_TABLE_OUT=full.tsv $T
 export PPHJ_EW_THREADS=14

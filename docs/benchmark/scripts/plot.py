@@ -107,7 +107,7 @@ def fig_deviation():
     ax.set_xlabel("log10 |ME_new / ME_old - 1|")
     ax.set_ylabel("rows per 0.25 bin")
     total = sum(counts) + int(zero["full_keepst"])
-    ax.set_title(f"(a) all {total:,} rows, legacy banks, KeepST", loc="left")
+    ax.set_title(f"(a) all {total:,} rows, full-grid banks, KeepST", loc="left")
     # (b) rows 0..2999: KeepST vs KeepTU
     ax = axes[1]
     st = np.array([int(r["rows0_2999_keepst"]) for r in body])
