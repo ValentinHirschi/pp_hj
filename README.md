@@ -5,7 +5,7 @@ Squared matrix elements of Higgs plus jet production for Monte Carlo use: `g g >
 with a command-line tool and a Python module. It re-implements two MadGraph plugins
 without Mathematica, MadGraph or Fortran:
 
-- `higgsew`: the Higgs effective theory (HEFT), the one-loop amplitude with the exact top
+- `higgsew`: the Higgs effective field theory (HEFT), the one-loop amplitude with the exact top
   mass, and the two-loop mixed QCD-electroweak amplitudes (light quarks, W and Z);
 - `linlo_pp_hj`: the one- and two-loop QCD amplitudes with exact top and bottom masses.
 
@@ -16,7 +16,7 @@ a chosen relative precision (default `1e-5`), with an error estimate at every po
 |---|---|
 | `ytqcd + ytmt`, `ybqcd + ybmb` (QCD) | ×430–930 between the grid nodes, ×510–680 at the collinear edges |
 | `ytmb + ybmt` (QCD, both quark masses) | ×1,500–2,600 between the grid nodes, ×4,200–5,700 at the collinear edges |
-| `w`, `z` (mixed QCD-electroweak) | ×250–280 averaged over the phase space |
+| `w`, `z` (mixed QCD-electroweak) | ×250–280 (median over the phase space) |
 
 These numbers are provisional: [docs/benchmark.pdf](docs/benchmark.pdf) has the distributions of time,
 memory and stability.
@@ -25,18 +25,20 @@ memory and stability.
 
 | name | what it is | processes |
 |---|---|---|
-| `heft` | the Higgs effective theory (infinite top mass) | all |
-| `top`, `bottom` | one loop, the Higgs on a top or a bottom loop | all |
-| `ytqcd`, `ybqcd` | two loops, the Higgs on a top or a bottom loop, QCD corrections | all |
-| `ytmt`, `ytmb`, `ybmt`, `ybmb` | two loops, the Higgs on a top (`yt`) or a bottom (`yb`) loop, plus a closed top (`mt`) or bottom (`mb`) loop | all |
+| `heft` | the Higgs effective field theory (infinite top mass) | all H + jet |
+| `top`, `bottom` | one loop, the Higgs on a top or a bottom loop | all H + jet |
+| `ytqcd`, `ybqcd` | two loops, the Higgs on a top or a bottom loop, QCD corrections | all H + jet |
+| `ytmt`, `ytmb`, `ybmt`, `ybmb` | two loops, the Higgs on a top (`yt`) or a bottom (`yb`) loop, plus a closed top (`mt`) or bottom (`mb`) loop | all H + jet |
 | `w`, `z` (`ew = w + z`) | two loops, mixed QCD-electroweak: a light-quark loop coupled to the Higgs through two W or two Z bosons | `g g > H g` |
-| `heft_born`, `heft_virtual`, `ew_heft_born`, `ew_heft_virtual` | the HEFT and electroweak pieces of `g g > H` | `g g > H` |
+| `heft_born`, `heft_virtual`, `ew_heft_born`, `ew_heft_virtual` | the squared HEFT and electroweak pieces of `g g > H`, from `calc.ggh(...)` (the electroweak ones with `Parameters.electroweak_reference()`) | `g g > H` |
 
-Terms combine them, for example `|top|^2`, `2Re(ytqcd top*)`, `2Re(EW HEFT*)` or
-`2Re(qcd2l qcd1l*)`, where `qcd1l = top + bottom` and `qcd2l` is the sum of the six
+For H + jet, terms combine the amplitudes, for example `|top|^2`, `2Re(ytqcd top*)`,
+`2Re(EW HEFT*)` or `2Re(qcd2l qcd1l*)`, where `qcd1l = top + bottom` and `qcd2l` is the sum of the six
 two-loop QCD pieces. The plugins' coupling orders, such as `GGGHQCD^2==2`, are also
-accepted. `pp_hj terms` lists every term. The two-loop QCD pieces give the plugin's output,
-its `eps` orders, or the Catani-subtracted finite remainder.
+accepted. `pp_hj terms` lists the standard terms, and `pp_hj.amplitudes()` lists the named
+amplitudes with their Feynman graphs. By default the QCD pieces give the plugin's output
+(`orders:0,0`). The orders of their Laurent series in `eps` (`d = 4 - 2 eps`) and the
+Catani-subtracted finite remainder are also available.
 
 ## Install
 
@@ -46,6 +48,7 @@ takes about ten minutes.
 ```sh
 git clone https://github.com/ValentinHirschi/pp_hj && cd pp_hj
 cargo build --release -p pp_hj --bins               # target/release/pp_hj and pp_hj_cache
+export PATH="$PWD/target/release:$PATH"
 python3 -m venv .venv && source .venv/bin/activate
 pip install maturin numpy
 (cd crates/pp_hj_py && maturin develop --release)   # the Python module pp_hj
@@ -71,8 +74,8 @@ archive, and a wheel installed elsewhere needs it for every two-loop QCD piece.
 ```sh
 curl -fL -C - -O https://github.com/ValentinHirschi/pp_hj/releases/download/grids-v1/pp_hj-grids-v1.tar.zst
 sha256sum pp_hj-grids-v1.tar.zst   # bf0c5ee8ac782e5cb9b3f592c536d4aa0f0533b8ae28b6dc1f1fffd0039a35af
-mkdir -p /data/pp_hj && tar -I zstd -xf pp_hj-grids-v1.tar.zst -C /data/pp_hj
-export PP_HJ_CACHE_DIR=/data/pp_hj/pp_hj-grids-v1   # any directory with 4.3 GB free
+mkdir -p ~/pp_hj-data && tar -I zstd -xf pp_hj-grids-v1.tar.zst -C ~/pp_hj-data   # any directory with 4.3 GB free
+export PP_HJ_CACHE_DIR=~/pp_hj-data/pp_hj-grids-v1
 ```
 
 ## Quick start
@@ -106,7 +109,7 @@ holds a script and a [marimo](https://marimo.io) notebook, both with a live prog
 monitor and a clean Ctrl-C. In the virtual environment above:
 
 ```sh
-pip install marimo altair "symbolica[notebook-display]"   # symbolica: optional, draws the Feynman graphs
+pip install marimo altair "symbolica[notebook-display]"   # for the notebook; symbolica (optional) draws the graphs
 python example/steer.py --smoke     # the grid nodes only: seconds
 python example/steer.py             # the tour: off-grid points and a scan (needs the grids)
 marimo edit example/notebook.py     # the notebook: tables, Feynman graphs, plots, controls
