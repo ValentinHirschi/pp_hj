@@ -7,7 +7,14 @@
 A live monitor runs on standard error when it is a terminal, and Ctrl-C stops the
 calculation cleanly at any time. The two-loop QCD pieces read their master integrals
 from the QCD grid: in a source checkout the shipped subset serves its nodes (used here);
-points off the nodes need the full grid (3.5 GB):
+points off the nodes need the full grid: the archive of the pre-filled grids (1.64 GB,
+example/README.md),
+
+    curl -fL -C - -O https://github.com/ValentinHirschi/pp_hj/releases/download/grids-v1/pp_hj-grids-v1.tar.zst
+    tar -I zstd -xf pp_hj-grids-v1.tar.zst -C /a/directory/with/4.3GB/free
+    export PP_HJ_CACHE_DIR=/a/directory/with/4.3GB/free/pp_hj-grids-v1
+
+or the QCD grid alone (3.5 GB):
 
     cargo build --release -p pp_hj --bins
     export PP_HJ_CACHE_DIR=/a/directory/with/4GB/free
@@ -111,7 +118,8 @@ def main(smoke: bool) -> None:
         section("off-grid points: skipped")
         print(
             "  The full QCD grid is not installed (the shipped subset holds 44 nodes, from which other\n"
-            "  points take minutes). Install it with\n"
+            "  points take minutes). Unpack the pre-filled grids, pp_hj-grids-v1.tar.zst (see\n"
+            "  example/README.md), and point PP_HJ_CACHE_DIR at them, or fetch the QCD grid alone with\n"
             "      export PP_HJ_CACHE_DIR=/a/directory/with/4GB/free; ./target/release/pp_hj_cache qcd fetch\n"
             "  and run this script again."
         )

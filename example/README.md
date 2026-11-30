@@ -30,11 +30,20 @@ everything runs on one thread; the monitor and Ctrl-C still work between points 
 
 The two-loop QCD pieces read their master integrals from the boundary grid of `linlo_pp_hj`. A
 source checkout ships 44 nodes per system and mass, and both examples evaluate two of them at
-once. Points between the nodes need the full grid (3.5 GB):
+once. Points between the nodes need the full grid. It comes with the electroweak grid in one
+archive, `pp_hj-grids-v1.tar.zst` (1.64 GB; checksum and details in
+[Pre-filled grids](../DOCUMENTATION.md#pre-filled-grids-one-archive)):
+
+```sh
+curl -fL -C - -O https://github.com/ValentinHirschi/pp_hj/releases/download/grids-v1/pp_hj-grids-v1.tar.zst
+mkdir -p ~/pp_hj-data && tar -I zstd -xf pp_hj-grids-v1.tar.zst -C ~/pp_hj-data   # 4.3 GB unpacked
+export PP_HJ_CACHE_DIR=~/pp_hj-data/pp_hj-grids-v1
+```
+
+or the QCD grid alone (3.5 GB), with `PP_HJ_CACHE_DIR` set to a directory with 4 GB free:
 
 ```sh
 cargo build --release -p pp_hj --bins                  # pp_hj, pp_hj_cache (in target/release)
-export PP_HJ_CACHE_DIR=/a/directory/with/4GB/free
 ./target/release/pp_hj_cache qcd fetch
 ```
 
@@ -51,7 +60,8 @@ marimo run example/notebook.py       # the notebook as an app (code hidden; no i
 ```
 
 The first two-loop call of a process loads (or, the first time on a machine, compiles) the
-coefficients of the amplitudes and builds the transport kernels: up to a minute or two, once.
+coefficients of the amplitudes, and the first transport of a calculator builds its kernel: up to a
+minute or two on one thread, less with `threads=8` as in the examples.
 
 **Progress and interruption.** `Calculator(progress=True)` shows every call live: one line on a
 terminal (stage, transports, Taylor charts, points, time left), a progress bar in marimo, an

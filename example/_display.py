@@ -130,9 +130,9 @@ def missing_grid():
             mo.callout(
                 mo.md(
                     "**The full QCD grid is not installed**, so the scan is skipped (from the shipped subset "
-                    "it would take minutes per point). Install it with "
-                    "`export PP_HJ_CACHE_DIR=/a/directory/with/4GB/free; ./target/release/pp_hj_cache qcd fetch` "
-                    "and restart."
+                    "it would take minutes per point). Unpack the pre-filled grids, `pp_hj-grids-v1.tar.zst` "
+                    "(example/README.md), and point `PP_HJ_CACHE_DIR` at them, or fetch the QCD grid alone with "
+                    "`./target/release/pp_hj_cache qcd fetch`; then restart."
                 ),
                 kind="warn",
             ),
