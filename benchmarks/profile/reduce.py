@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common  # noqa: E402
 from reduce_amplitudes import old_two_loop, reduce_amplitudes  # noqa: E402
 
+ABOVE_ROUNDING = 1e-14
 DIGIT_EDGES = (3, 5, 8, 10, 12, 14, 15)
 
 
@@ -56,13 +57,23 @@ def median_times(document):
 
 
 def digits(stability):
-    """Digit classes of the amplitudes compared by stability.py."""
+    """Digit classes of the amplitudes compared by stability.py, at the default and the tight tolerance, and the ratio of true
+    to reported error: over all values (deviation / (estimate + 1e-15): 1e-15 is the rounding of the binary64 numbers that both
+    codes print) and over the values whose deviation is above that rounding (1e-14)."""
     out = {}
-    for key, name in (("heft", "heft"), ("top", "top"), ("ew_w", "w"), ("ew_z", "z")):
-        deviations = [r["deviation"] for r in stability["points"].get(key, {}).get("rows", []) if r.get("deviation") is not None]
-        if deviations:
-            out[name] = {"classes": digit_classes(deviations), "n": len(deviations),
-                         "worst_digits": min(16.0 if d == 0 else -math.log10(d) for d in deviations)}
+    for name, runs in stability["amplitudes"].items():
+        entry = {}
+        for label, run in runs.items():
+            done = [r for r in run["rows"] if "deviation" in r]
+            ratios = [r["deviation"] / (r["estimate"] + 1e-15) for r in done]
+            above = [r["deviation"] / r["estimate"] for r in done if r["deviation"] > ABOVE_ROUNDING]
+            q = common.quantiles(ratios)
+            entry[label] = {"tolerance": run["tolerance"], "n": len(done), "failures": len(run["rows"]) - len(done),
+                            "classes": digit_classes([r["deviation"] for r in done]),
+                            "worst_digits": min(16.0 if r["deviation"] == 0 else -math.log10(r["deviation"]) for r in done),
+                            "ratio": {"median": q[3], "p99": sorted(ratios)[int(0.99 * len(ratios))], "max": q[6], "above_1": sum(x > 1 for x in ratios)},
+                            "ratio_above_rounding": {"n": len(above), "median": common.median(above), "max": max(above, default=None)}}
+        out[name] = entry
     return out
 
 
@@ -112,6 +123,10 @@ def factors(results, amplitudes, profile):
         shipped, _ = median_times(results["ew_shipped"])
         add("grid", shipped / full, shipped / full)
         add("threads_ew", full / full_many, full / full_many)
+    for row in amplitudes["rows"]:
+        if row["group"] == "ew":
+            gain = row["one_core"]["median"] / row["t16"]["median"]
+            add(f"threads_{row['amplitude']}", gain, gain)
     call = profile["per_call"]["W+Z"]
     overhead = sum(call[k]["median"] for k in ("kernel_start_s", "loading_s", "parse_inputs_s")) / call["process_wall_s"]["median"]
     add("persistent", 1 / (1 - overhead), 1 / (1 - overhead))

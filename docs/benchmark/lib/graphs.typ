@@ -48,7 +48,7 @@
 // --- two loops: a second closed heavy loop on the gluon
 #let two-bubble(kind, col, name, col2, name2) = canvas(W, H, {
   let start = (4.8, 6.0)
-  if kind == "gg" { gluon(seg(gin.at(0), start)); gluon(seg(gin.at(1), start)); vertex(start, r: 0.35) } else { quark(seg((0.6, 1.0), start), at: 0.6); quark(seg(start, (0.6, 11.0)), at: 0.6); vertex(start, r: 0.35) }
+  if kind == "gg" { gluon(seg((0.9, 0.8), start), r: 0.5, pitch: 1.0); gluon(seg((0.9, 11.2), start), r: 0.5, pitch: 1.0); vertex(start, r: 0.35) } else { quark(seg((0.6, 1.0), start), at: 0.6); quark(seg(start, (0.6, 11.0)), at: 0.6); vertex(start, r: 0.35) }
   gluon(seg(start, (8.6, 6.0)), r: 0.5, pitch: 1.0)
   loop-circle((10.9, 6.0), 2.3, col2)
   gluon(seg((13.2, 6.0), (16.4, 6.0)), r: 0.5, pitch: 1.0)
@@ -80,10 +80,10 @@
   let (a, b, d, e) = ((7.0, 2.6), (7.0, 9.4), (15.0, 9.4), (15.0, 2.6))
   let f = (22.2, 6.0)
   gluon(seg(gin.at(0), a)); gluon(seg(gin.at(1), b))
-  if gluon-in { gluon(seg((11.0, 2.6), (11.0, 9.4)), r: 0.5, pitch: 1.05) }
+  if gluon-in { gluon(seg((9.9, 2.6), (9.9, 9.4)), r: 0.5, pitch: 1.05) }
   loop-poly((a, e, d, b), q-col)
   boson(seg(e, f)); boson(seg(d, f)); higgs(seg(f, (29.4, 6.0)))
   for p in (a, b, d, e, f) { vertex(p, r: 0.35) }
-  if gluon-in { for p in ((11.0, 2.6), (11.0, 9.4)) { vertex(p, r: 0.35) } }
-  label((if gluon-in { 13.2 } else { 11.0 }, 6.0), [q], col: ink2); label((20.6, 9.6), [W, Z], col: v-col)
+  if gluon-in { for p in ((9.9, 2.6), (9.9, 9.4)) { vertex(p, r: 0.35) } }
+  label((if gluon-in { 12.6 } else { 11.0 }, 6.0), [q], col: ink2); label((20.6, 9.6), [W, Z], col: v-col)
 })

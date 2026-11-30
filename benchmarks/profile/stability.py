@@ -1,19 +1,21 @@
 #!/usr/bin/env python3
-"""Stable digits of pp_hj against independent references, with the honesty of its error estimates.
+"""Stable digits of pp_hj against independent references, and the ratio of true to reported error.
 
     python3 benchmarks/profile/stability.py --out benchmarks/profile/results/stability.json [--smoke] [--ew-bank DIR]
 
-For every point: the relative deviation of pp_hj from a reference (digits = -log10), pp_hj's own error estimate of
-the same quantity (relative), and their ratio true / reported.
+For every value: the relative deviation of pp_hj from a reference and pp_hj's own error estimate, at the default tolerance and
+at a tight one (1e-13).
 
-* ew    the W and Z form factors at the 300 points of mc200 and scan, against the old code's numbers (benchmarks/
-        reference): the old code was run at its grid's mass ratios mH^2/mV^2 = 13074/5399 (W) and 14631/7775 (Z), so
-        pp_hj evaluates the same points (the Higgs mass that gives the ratio exactly). Deviation: the helicity-summed
-        Gram norm of the difference over that of the old value (the norm of pp_hj's error estimates), in exact
-        rational arithmetic.
-* top   the top-loop form factors at the same points, against the old code's one-loop script.
-* heft  |HEFT|^2 against exact rational arithmetic (the closed form), normalised at the first point: this tests the
-        relative accuracy over the points, not the absolute normalisation (which the check-point test covers).
+* w, z  the form factors at the 300 points of mc200 and scan against the old code's numbers (benchmarks/reference). The old code
+        does not evaluate the requested point: it replaces s/mV^2 and t/mV^2 by rationals within an absolute 1e-16, which moves a
+        small t by up to 5e-11 of itself, and takes its grid's mass ratio (13074/5399 for W, 14631/7775 for Z). pp_hj evaluates
+        the point that the old code recorded (the end points of its transports), at the Higgs mass that gives the ratio.
+* top   the top-loop form factors at the same points against the old one-loop script, which squares the binary64 mH.
+* heft  |HEFT|^2 against exact rational arithmetic (the closed form), normalised at the first point: a test of the relative
+        accuracy over the points; the absolute normalisation is covered by the repository's check-point tests.
+
+The deviation of form factors is measured in the helicity-summed Gram norm, the norm of pp_hj's error estimates. The ratio is
+deviation / (estimate + 1e-15); 1e-15 covers the rounding of the binary64 numbers that both codes return.
 """
 
 import argparse
@@ -32,8 +34,9 @@ PI = Decimal("3.14159265358979323846264338327950288419716939937510582097494459")
 OLD_AEWM1 = Decimal("132.2319")
 GF = Decimal("1.16639e-5")
 MZ = Decimal("91.1876")
-B_W = Fraction(13074, 5399)
-B_Z = Fraction(14631, 7775)
+OLD_MH = Decimal(125.09)  # the binary64 number that the old scripts square
+RATIO = {"w": Fraction(13074, 5399), "z": Fraction(14631, 7775)}
+TIGHT = 1e-13
 
 
 def old_boson_masses():
@@ -45,34 +48,30 @@ def old_boson_masses():
 
 
 def higgs_mass(boson):
-    """The Higgs mass at which mH^2/mV^2 is the old grid's ratio exactly (40 digits)."""
-    mw, mz = old_boson_masses()
-    ratio, mass = (B_W, mw) if boson == "w" else (B_Z, mz)
+    """The Higgs mass at which mH^2/mV^2 is the old grid's ratio exactly (to the 60 digits of the arithmetic)."""
+    mass = old_boson_masses()[0 if boson == "w" else 1]
+    ratio = RATIO[boson]
     return (Decimal(ratio.numerator) / Decimal(ratio.denominator)).sqrt() * mass
 
 
+def recorded_point(entry, boson):
+    """(s, t, u)/mV^2 of the point that the old code evaluated: the end points of its transports to the crossings
+    (s, u) and (s, t), recorded as doubles."""
+    ends = {t["crossing"]: t["end"] for t in entry[boson.upper()]["persistent"]["transports"]}
+    return Fraction(ends[2][0]), Fraction(ends[2][1]), Fraction(ends[1][1])
+
+
 def load_reference(names=("mc200", "scan")):
-    """The old code's points and its W, Z and top form factors (8 strings: Re F1..F4, Im F1..F4)."""
-    points = []
+    """The old code's records of the points, with the printed form factors of W, Z and top (Re F1..F4, Im F1..F4)."""
+    out = []
     for name in names:
-        document = json.load(open(common.REFERENCE / f"{name}.json"))
-        for r in document["results"]:
-            entry = {"id": r["id"], "set": name, "s": Decimal(r["old_code_args"]["s"]), "t": Decimal(r["old_code_args"]["t"]), "mh_args": r["old_code_args"].get("mH")}
-            for key in ("W", "Z", "top"):
-                values = None
-                if key in r:
-                    for mode in ("persistent", "syscall"):
-                        block = r[key].get(mode)
-                        if block and block.get("status") == "ok" and block.get("values"):
-                            values = [float(x) for x in block["values"]]
-                            break
-                entry[key] = values
-                repeated = [rep for rep in (r.get(key) or {}).get("repetitions", []) if rep.get("status") == "ok"]
-                entry[f"{key}_reproducible"] = (
-                    all(rep.get("identical_to_reference") for rep in repeated) if repeated else None
-                )
-            points.append(entry)
-    return points
+        for r in json.load(open(common.REFERENCE / f"{name}.json"))["results"]:
+            out.append({"id": r["id"], "record": r, "s": float(r["old_code_args"]["s"]), "t": float(r["old_code_args"]["t"])})
+    return out
+
+
+def printed(entry, channel):
+    return [float(x) for x in entry["record"][channel]["persistent"]["values"]]
 
 
 def gram_exact(s, t, u):
@@ -95,132 +94,87 @@ def gram_exact(s, t, u):
     return g
 
 
-def consistent_point(p, mh2):
-    """The point as binary64 (the doubles nearest to the old code's decimal strings) with u = mH^2 - s - t from those doubles
-    (exact, then rounded): the three invariants belong together, as they do in pp_hj. The old code used the decimal strings
-    themselves, up to half a unit in the last place of s and t away."""
-    s, t = float(p["s"]), float(p["t"])
-    return {"id": p["id"], "s": s, "t": t, "u": float(mh2 - Decimal(s) - Decimal(t))}
-
-
 def deviation(ours, theirs, s, t, u):
-    """Relative distance of two form-factor vectors in the helicity-summed Gram norm (pp_hj's own norm, the one its error
-    estimate refers to), evaluated in exact rational arithmetic on the binary64 values: |F - F'|_G / |F'|_G, theirs = the old
-    code's (four real parts, then four imaginary parts). Exact because the Gram matrix is nearly singular next to the
-    collinear limits, where the individual form factors are ill determined but their norm is not."""
+    """|F - F'| / |F'| in the helicity-summed Gram norm, in exact rational arithmetic on the binary64 values (next to the
+    collinear limits the Gram matrix is nearly singular). ours: four [re, im]; theirs: four real, then four imaginary parts."""
     a = [(Fraction(re), Fraction(im)) for re, im in ours]
     b = [(Fraction(theirs[k]), Fraction(theirs[4 + k])) for k in range(4)]
     g = gram_exact(s, t, u)
 
-    def norm2(v):  # Re(v^dagger G v), G real symmetric
-        total = Fraction(0)
-        for i in range(4):
-            for j in range(4):
-                total += g[i][j] * (v[i][0] * v[j][0] + v[i][1] * v[j][1])
-        return total
+    def norm2(v):
+        return sum(g[i][j] * (v[i][0] * v[j][0] + v[i][1] * v[j][1]) for i in range(4) for j in range(4))
 
-    diff = [(x[0] - y[0], x[1] - y[1]) for x, y in zip(a, b)]
-    reference = norm2(b)
-    distance = norm2(diff)
-    if reference <= 0:
-        return None
-    ratio = distance / reference
+    ratio = norm2([(x[0] - y[0], x[1] - y[1]) for x, y in zip(a, b)]) / norm2(b)
     return math.sqrt(ratio) if ratio > 0 else 0.0
 
 
 def exact_heft(s, t, mh2):
-    """Closed form of |HEFT|^2 up to a constant: (mH^8 + s^4 + t^4 + u^4)/(s t u) (exact rationals)."""
+    """Closed form of |HEFT|^2 up to a constant: (mH^8 + s^4 + t^4 + u^4)/(s t u), exact rationals."""
     s, t, mh2 = Fraction(s), Fraction(t), Fraction(mh2)
     u = mh2 - s - t
     return (mh2**4 + s**4 + t**4 + u**4) / (s * t * u)
 
 
-def run(args):
-    reference = load_reference()
-    if args.smoke:
-        reference = reference[:3] + reference[200:202]
-    document = {"schema": "pp_hj.stability.v1", "host": common.host(), "smoke": args.smoke, "points": {}}
-    mw, mz = old_boson_masses()
-    # ---- electroweak: one process per boson at the old mass ratios
-    for boson, mass in (("w", mw), ("z", mz)):
-        key = boson.upper()
-        mh = higgs_mass(boson)
-        mh2 = mh * mh
-        use = [p for p in reference if p[key]]
-        points = [consistent_point(p, mh2) for p in use]
-        kin = {q["id"]: (q["s"], q["t"], q["u"]) for q in points}
-        spec = {
-            "kind": "values", "suite": "ff", "contribution": boson, "points": points, "threads": args.threads,
-            "parameters": {"mh": str(mh), "mt": "173", "ymt": "173", "aewm1": "132.2319"},
-            "tolerance": args.tolerance,
-        }
-        if args.ew_bank:
-            spec["banks"] = [args.ew_bank]
-        result = common.run_child(spec, cores=common.idle_cores(args.threads), timeout=args.timeout)
-        if "error" in result:
-            print(f"ew {boson}: {result['error'][:500]}", flush=True)
-            continue
-        rows = []
-        for p, value, error, failure in zip(use, result["values"], result["relative_errors"], result["failures"]):
-            if failure or any(not math.isfinite(x) for pair in value for x in pair):
-                rows.append({"id": p["id"], "failure": failure or "non-finite"})
-                continue
-            rows.append({"id": p["id"], "deviation": deviation(value, p[key], *kin[p["id"]]), "estimate": error,
-                         "reproducible": p[f"{key}_reproducible"]})
-        document["points"][f"ew_{boson}"] = {"tolerance": result["tolerance"], "rows": rows}
-        print(f"ew {boson}: {len(rows)} points", flush=True)
-    # ---- top loop
-    use = [p for p in reference if p["top"]]
-    mh2_top = Decimal("125.09") ** 2
-    points = [consistent_point(p, mh2_top) for p in use]
-    kin = {q["id"]: (q["s"], q["t"], q["u"]) for q in points}
-    spec = {"kind": "values", "suite": "ff", "contribution": "top", "points": points, "threads": args.threads,
-            "parameters": {"mh": "125.09", "mt": "173", "ymt": "173"}, "tolerance": args.tolerance}
+def form_factors(contribution, points, parameters, tolerance, args, banks=None):
+    spec = {"kind": "values", "suite": "ff", "contribution": contribution, "points": points, "threads": args.threads, "parameters": parameters, "tolerance": tolerance}
+    if banks:
+        spec["banks"] = [banks]
     result = common.run_child(spec, cores=common.idle_cores(args.threads), timeout=args.timeout)
     if "error" in result:
-        print("top:", result["error"][:500], flush=True)
-    else:
+        sys.exit(f"{contribution}: {result['error'][:500]}")
+    return result
+
+
+def compare(contribution, channel, reference, points, parameters, args, banks=None):
+    """Rows (id, deviation, estimate) at the default and at the tight tolerance."""
+    out = {}
+    for label, tolerance in (("default", None), ("tight", TIGHT)):
+        result = form_factors(contribution, points, parameters, tolerance, args, banks)
         rows = []
-        for p, value, error, failure in zip(use, result["values"], result["relative_errors"], result["failures"]):
+        for entry, p, values, estimate, failure in zip(reference, points, result["values"], result["relative_errors"], result["failures"]):
             if failure:
-                rows.append({"id": p["id"], "failure": failure})
-                continue
-            rows.append({"id": p["id"], "deviation": deviation(value, p["top"], *kin[p["id"]]), "estimate": error, "reproducible": p["top_reproducible"]})
-        document["points"]["top"] = {"tolerance": result["tolerance"], "rows": rows}
-        print(f"top: {len(rows)} points", flush=True)
-    # ---- HEFT against exact arithmetic
-    use = reference
-    points = [consistent_point(p, Decimal("125.09") ** 2) for p in use]
-    spec = {"kind": "values", "suite": "heft", "points": points, "threads": args.threads, "parameters": {"mh": "125.09", "mt": "173", "ymt": "173"}}
-    result = common.run_child(spec, cores=common.idle_cores(args.threads), timeout=args.timeout)
-    if "error" in result:
-        print("heft:", result["error"][:500], flush=True)
-    else:
-        rows = []
-        values = result["values"]
-        exact = [exact_heft(p["s"], p["t"], Fraction(str(Decimal("125.09") ** 2))) for p in points]
-        # normalise at the first point: pp_hj's prefactor
-        scale = None
-        for p, value, e in zip(points, values, exact):
-            if math.isfinite(value) and value != 0:
-                scale = Fraction(value) / Fraction(float(e)) if scale is None else scale
-                break
-        for p, value, e, error in zip(points, values, exact, result["relative_errors"]):
-            ideal = float(Fraction(scale) * e) if scale else None
-            if ideal is None or not math.isfinite(value):
-                continue
-            rows.append({"id": p["id"], "deviation": abs(value - ideal) / abs(ideal), "estimate": error})
-        document["points"]["heft"] = {"rows": rows, "note": "normalisation fixed at the first point"}
-        print(f"heft: {len(rows)} points", flush=True)
-    common.write_json(args.out, document)
+                rows.append({"id": entry["id"], "failure": failure})
+            else:
+                rows.append({"id": entry["id"], "deviation": deviation(values, printed(entry, channel), p["s"], p["t"], p["u"]), "estimate": estimate})
+        out[label] = {"tolerance": result["tolerance"], "rows": rows}
+        worst = max(r["deviation"] for r in rows if "deviation" in r)
+        print(f"{contribution} {label}: {len(rows)} points, largest deviation {worst:.1e}", flush=True)
+    return out
 
 
-if __name__ == "__main__":
+def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--out", required=True)
     parser.add_argument("--threads", type=int, default=16)
-    parser.add_argument("--tolerance", type=float, default=None, help="form-factor tolerance (default: the module's)")
     parser.add_argument("--ew-bank", help="directory of the full grid banks (default: the shipped bank)")
-    parser.add_argument("--timeout", type=float, default=7200)
+    parser.add_argument("--timeout", type=float, default=3600)
     parser.add_argument("--smoke", action="store_true")
-    run(parser.parse_args())
+    args = parser.parse_args()
+    reference = load_reference()
+    if args.smoke:
+        reference = reference[:3] + reference[200:202]
+    document = {"schema": "pp_hj.stability.v2", "host": common.host(), "smoke": args.smoke, "amplitudes": {}}
+    masses = dict(zip("wz", old_boson_masses()))
+    for boson in "wz":
+        mv2 = Fraction(masses[boson] ** 2)
+        points = []
+        for entry in reference:
+            s, t, u = recorded_point(entry["record"], boson)
+            points.append({"id": entry["id"], "s": float(s * mv2), "t": float(t * mv2), "u": float(u * mv2)})
+        parameters = {"mh": str(higgs_mass(boson)), "mt": "173", "ymt": "173", "aewm1": str(OLD_AEWM1)}
+        document["amplitudes"][boson] = compare(boson, boson.upper(), reference, points, parameters, args, args.ew_bank)
+    points = [{"id": e["id"], "s": e["s"], "t": e["t"], "u": float(OLD_MH**2 - Decimal(e["s"]) - Decimal(e["t"]))} for e in reference]
+    parameters = {"mh": str(OLD_MH), "mt": "173", "ymt": "173"}
+    document["amplitudes"]["top"] = compare("top", "top", reference, points, parameters, args)
+    spec = {"kind": "values", "suite": "heft", "points": points, "threads": args.threads, "parameters": parameters}
+    result = common.run_child(spec, cores=common.idle_cores(args.threads), timeout=args.timeout)
+    exact = [exact_heft(p["s"], p["t"], Fraction(OLD_MH**2)) for p in points]
+    scale = Fraction(result["values"][0]) / exact[0]
+    rows = [{"id": p["id"], "deviation": abs(float(Fraction(v) / (scale * e) - 1)), "estimate": err} for p, v, e, err in zip(points, result["values"], exact, result["relative_errors"])]
+    document["amplitudes"]["heft"] = {"default": {"tolerance": None, "rows": rows}}
+    common.write_json(args.out, document)
+    print("wrote", args.out)
+
+
+if __name__ == "__main__":
+    main()

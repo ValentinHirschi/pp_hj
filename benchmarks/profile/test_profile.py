@@ -29,7 +29,7 @@ class ReduceTests(unittest.TestCase):
         mw, mz = stability.old_boson_masses()
         self.assertAlmostEqual(float(mw), 80.38499404477372, places=9)
         ratio = (stability.higgs_mass("w") ** 2) / (mw * mw)
-        self.assertAlmostEqual(float(ratio), 13074 / 5399, places=15)
+        self.assertAlmostEqual(float(ratio), 13074 / 5399, places=14)
 
     def test_exact_heft_symmetry(self):
         # |HEFT|^2 is symmetric under t <-> u

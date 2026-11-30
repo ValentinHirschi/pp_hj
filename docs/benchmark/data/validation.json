@@ -44,5 +44,18 @@
   "median_mib": 3375,
   "max_mib": null,
   "source": "benchmarks/old_code/SUMMARY.md (final maximum resident memory of the persistent kernels of the mc200 run)"
+ },
+ "qcd_memory": {
+  "node_old_bytes": [
+   1400000000.0,
+   2000000000.0
+  ],
+  "off_old_bytes": [
+   5500000000.0,
+   19700000000.0
+  ],
+  "off_new_bytes": 900000000.0,
+  "off_new_threads": 8,
+  "source": "old code: peak memory per worker of the first campaign at 16 points (1.4-2.0 GB at the grid nodes, 5.5-12.3 GB with two-loop transports, 19.7 GB at the farthest point); pp_hj: peak of the whole off-node campaign in one process on 8 threads"
  }
 }

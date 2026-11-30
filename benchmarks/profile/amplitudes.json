@@ -1,5 +1,5 @@
 {
- "note": "The amplitudes that pp_hj exposes, by the name a user types (Contribution enum of crates/pp_hj/src/types.rs, NamedTerm grammar of crates/pp_hj/src/calculator/terms.rs, ggh pieces of crates/pp_hj/src/ggh.rs). check_names.py compares this list with the running module.",
+ "note": "The amplitudes that pp_hj exposes, by the name a user types (Contribution enum of crates/pp_hj/src/types.rs, NamedTerm grammar of crates/pp_hj/src/calculator/terms.rs, ggh pieces of crates/pp_hj/src/ggh.rs). check_names.py compares this list with the running module. eps: the powers of the dimensional regulator with a non-zero coefficient (two-loop QCD accepts -2 to 0, the g g > H virtual pieces too).",
  "subprocesses": {
   "gg": "g g > h g",
   "qqbar": "d d~ > h g",
@@ -56,7 +56,7 @@
     "qg"
    ],
    "eps": "-2 to 0",
-   "what": "Higgs on a top loop, gluon corrections without another closed heavy-quark loop"
+   "what": "Higgs on a top loop, QCD corrections (gluons and light-quark loops) without another closed heavy-quark loop"
   },
   {
    "name": "ytmt",
@@ -68,7 +68,7 @@
     "qqbar",
     "qg"
    ],
-   "eps": "-2 to 0",
+   "eps": "0",
    "what": "Higgs on a top loop, with a further closed top loop"
   },
   {
@@ -81,7 +81,7 @@
     "qqbar",
     "qg"
    ],
-   "eps": "-2 to 0",
+   "eps": "0",
    "what": "Higgs on a top loop, with a further closed bottom loop"
   },
   {
@@ -95,7 +95,7 @@
     "qg"
    ],
    "eps": "-2 to 0",
-   "what": "Higgs on a bottom loop, gluon corrections without another closed heavy-quark loop"
+   "what": "Higgs on a bottom loop, QCD corrections (gluons and light-quark loops) without another closed heavy-quark loop"
   },
   {
    "name": "ybmb",
@@ -107,7 +107,7 @@
     "qqbar",
     "qg"
    ],
-   "eps": "-2 to 0",
+   "eps": "0",
    "what": "Higgs on a bottom loop, with a further closed bottom loop"
   },
   {
@@ -120,30 +120,30 @@
     "qqbar",
     "qg"
    ],
-   "eps": "-2 to 0",
+   "eps": "0",
    "what": "Higgs on a bottom loop, with a further closed top loop"
   },
   {
    "name": "w",
    "group": "ew2",
    "loops": 2,
-   "coupling": "gw^3 as^(3/2) mW",
+   "coupling": "gW^3 mW as^(3/2)",
    "subprocesses": [
     "gg"
    ],
    "eps": "0",
-   "what": "light-quark loop exchanging two W bosons that fuse into the Higgs"
+   "what": "light-quark loop coupled to the Higgs via two W bosons"
   },
   {
    "name": "z",
    "group": "ew2",
    "loops": 2,
-   "coupling": "gw^3 as^(3/2) mW, Z",
+   "coupling": "gZ^3 mZ as^(3/2)",
    "subprocesses": [
     "gg"
    ],
    "eps": "0",
-   "what": "light-quark loop exchanging two Z bosons that fuse into the Higgs"
+   "what": "light-quark loop coupled to the Higgs via two Z bosons"
   }
  ],
  "sums": [
@@ -173,29 +173,33 @@
    "name": "heft_born",
    "loops": 0,
    "eps": "0",
-   "what": "effective vertex squared, lowest order",
-   "coupling": "as^2 / v^2"
+   "what": "effective vertex",
+   "coupling": "as^2 / v^2",
+   "product": "|HEFT0|^2"
   },
   {
    "name": "heft_virtual",
    "loops": 1,
-   "eps": "-2 to 0",
-   "what": "its correction by one virtual gluon",
-   "coupling": "as^3 / v^2"
+   "eps": "0",
+   "what": "effective vertex with one virtual gluon",
+   "coupling": "as^3 / v^2",
+   "product": "2 Re(HEFT1 HEFT0*)"
   },
   {
    "name": "ew_heft_born",
    "loops": 2,
    "eps": "0",
-   "what": "electroweak amplitude (light quarks, W and Z) times the effective vertex",
-   "coupling": "a^2 as^2"
+   "what": "light quarks with W and Z",
+   "coupling": "gV^4 as^2",
+   "product": "2 Re(EW2 HEFT0*)"
   },
   {
    "name": "ew_heft_virtual",
    "loops": 3,
    "eps": "0",
-   "what": "its correction by one virtual gluon",
-   "coupling": "a^2 as^3"
+   "what": "light quarks with W and Z, one virtual gluon",
+   "coupling": "gV^4 as^3",
+   "product": "2 Re(EW3 HEFT0* + EW2 HEFT1*)"
   }
  ]
 }

@@ -1,7 +1,8 @@
 """Per-amplitude numbers of the report (used by reduce.py): results/amplitudes.json, the old code's references and the
 provisional two-loop QCD numbers, as rows amplitude x subprocess x point class.
 
-A cell holds the distributions of both codes' time per point (seconds, one core) and their ratio of medians.
+A cell holds the distributions of both codes' time per point (seconds, one core) and their ratio of medians. The subprocess
+"quarks" of the two-loop QCD groups pools the points of q qbar > H g and q g > H q.
 """
 
 import json
@@ -122,21 +123,29 @@ def reduce_amplitudes(results, provisional, campaign=None):
             else:
                 reference = one_old[name][sub]
             add("one", name, sub, {"all": cell(list(per_point(entries[key]).values()), reference)}, key)
+    def two_loop_times(group, sub, cls):
+        key = f"{group}/{sub}"
+        sixteen = two[group][sub].get(cls, {"new": [], "old": []})
+        if cls == "node":
+            new = list(per_point(entries[key]).values())
+        else:  # measured with pp_hj's transport where the classes were run, else the provisional campaign
+            measured = [f"{key}@{c}" for c in MEASURED[cls] if f"{key}@{c}" in entries]
+            new = [t for m in measured for t in per_point(entries[m]).values()] or sixteen["new"]
+        return new, (campaign or {}).get(group, {}).get(sub, {}).get(cls) or sixteen["old"]
+
     for group in ("top2", "bot2", "mix2"):
-        for sub in SUBS:
-            key = f"{group}/{sub}"
+        for sub, parts in (("gg", ("gg",)), ("quarks", ("qqbar", "qg"))):
             cells = {}
             for cls in CLASSES:
-                sixteen = two[group][sub].get(cls, {"new": [], "old": []})
-                if cls == "node":
-                    new = list(per_point(entries[key]).values())
-                else:  # measured with pp_hj's transport where the classes were run, else the provisional campaign
-                    measured = [f"{key}@{c}" for c in MEASURED[cls] if f"{key}@{c}" in entries]
-                    new = [t for m in measured for t in per_point(entries[m]).values()] or sixteen["new"]
-                reference = (campaign or {}).get(group, {}).get(sub, {}).get(cls) or sixteen["old"]
+                pairs = [two_loop_times(group, part, cls) for part in parts]
+                new, reference = [t for n, _ in pairs for t in n], [t for _, o in pairs for t in o]
                 if new or reference:
                     cells[cls] = cell(new, reference)
-            add("two", group, sub, cells, key)
+            keys = [f"{group}/{part}" for part in parts]
+            rows.append({"group": "two", "amplitude": group, "sub": sub, "cells": cells,
+                         "t16": stats([w for k in keys for w in batch(entries[k])]),
+                         "one_core": stats([t for k in keys for t in per_point(entries[k]).values()]),
+                         "memory": {f: max(peak(entries[k], f"rss_{f}") for k in keys) for f in ("one_point", "batch")}})
     for name in ("w", "z"):
         key = f"{name}/gg"
         times = per_point(entries[key])

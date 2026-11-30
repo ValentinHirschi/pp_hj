@@ -18,12 +18,6 @@
 #let digit-cols = ("#c93a3a", "#f0a9a0", "#e6f1f0", "#bcdcd8", "#7fc1b9", "#429f9b", "#1b6d76", "#0a3f48").map(rgb)
 #let digit-names = ("< 3", "3–5", "5–8", "8–10", "10–12", "12–14", "14–15", "≥ 15")
 #let digit-dark = 6                                         // from this class on, labels are white
-// stages: shared keys of the two codes
-#let stage-cols = (
-  setup: rgb("#8d99ae"), segments: rgb("#34466b"), expansion: rgb("#3f7cac"), integration: rgb("#17777f"),
-  matching: rgb("#c9a94f"), projection: rgb("#a8327a"), selection: rgb("#ddd6c2"), conversion: rgb("#b8c0c8"),
-  transport: rgb("#17777f"), rest: rgb("#e5e8ec"),
-)
 // ------------------------------------------------------------------- type
 #let sans = "Noto Sans"
 #let body-size = 8pt

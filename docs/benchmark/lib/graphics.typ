@@ -10,7 +10,7 @@
   for (i, f, x) in segs.filter(s => s.at(1) > 0).sorted(key: s => -s.at(1)) {
     let ww = w * f
     place(dx: calc.min(x, w - 0.7pt), rect(width: calc.max(ww - (if ww > 2pt { 0.4pt } else { 0pt }), 0.7pt), height: hh, fill: digit-cols.at(i), stroke: none))
-    if labels and ww > 14pt { place(dx: x, box(width: ww, height: hh, align(center + horizon, text(4.6pt, weight: "medium", fill: if i < 2 or i >= digit-dark { white } else { ink }, digit-names.at(i))))) }
+    if labels and ww > 19pt { place(dx: x, box(width: ww, height: hh, align(center + horizon, text(4.6pt, weight: "medium", fill: if i < 2 or i >= digit-dark { white } else { ink }, digit-names.at(i))))) }
   }
 })
 
@@ -31,8 +31,12 @@
   if st == none { return }
   let px(v) = lx(calc.clamp(v, lo, hi), lo, hi) * w
   let mid = h / 2
-  place(dx: px(st.p5), dy: mid - 0.4pt, line(length: px(st.p95) - px(st.p5), stroke: 0.8pt + col.lighten(35%)))
-  place(dx: px(st.p25), dy: mid - 1.6pt, rect(width: calc.max(px(st.p75) - px(st.p25), 1pt), height: 3.2pt, fill: col.lighten(45%), stroke: none, radius: 0.6pt))
+  if st.n < 5 {  // too few points for quantiles: smallest to largest
+    place(dx: px(st.min), dy: mid - 0.4pt, line(length: px(st.max) - px(st.min), stroke: 0.8pt + col.lighten(35%)))
+  } else {
+    place(dx: px(st.p5), dy: mid - 0.4pt, line(length: px(st.p95) - px(st.p5), stroke: 0.8pt + col.lighten(35%)))
+    place(dx: px(st.p25), dy: mid - 1.6pt, rect(width: calc.max(px(st.p75) - px(st.p25), 1pt), height: 3.2pt, fill: col.lighten(45%), stroke: none, radius: 0.6pt))
+  }
   let m = px(st.median)
   let mark = if shape == "disc" { place(dx: m - 2.2pt, dy: mid - 2.2pt, circle(radius: 2.2pt, fill: if hollow { white } else { col }, stroke: 0.9pt + col)) } else if shape == "square" { place(dx: m - 2pt, dy: mid - 2pt, rect(width: 4pt, height: 4pt, fill: if hollow { white } else { col }, stroke: 0.9pt + col)) } else { place(dx: m - 2.6pt, dy: mid - 2.2pt, polygon(fill: if hollow { white } else { col }, stroke: 0.6pt + col, (0pt, 4.4pt), (2.6pt, 0pt), (5.2pt, 4.4pt))) }
   mark
@@ -64,7 +68,7 @@
   let px(v) = lx(calc.clamp(v, axis-lo, axis-hi), axis-lo, axis-hi) * w
   place(dx: px(lo), dy: h / 2 - 0.8pt, rect(width: calc.max(px(hi) - px(lo), 1.5pt), height: 1.6pt, fill: col, stroke: none, radius: 0.8pt))
 })
-#let point-mark(v, axis-lo, axis-hi, w, h, col: new-col, shape: "disc") = box(width: w, height: h, {
+#let point-mark(v, axis-lo, axis-hi, w, h, col: new-col, shape: "disc", hollow: false) = box(width: w, height: h, {
   let m = lx(calc.clamp(v, axis-lo, axis-hi), axis-lo, axis-hi) * w
-  if shape == "disc" { place(dx: m - 2.2pt, dy: h / 2 - 2.2pt, circle(radius: 2.2pt, fill: col, stroke: none)) } else { place(dx: m - 2pt, dy: h / 2 - 2pt, rect(width: 4pt, height: 4pt, fill: white, stroke: 0.9pt + col)) }
+  if shape == "triangle" { place(dx: m - 2.6pt, dy: h / 2 - 2.2pt, polygon(fill: if hollow { white } else { col }, stroke: 0.8pt + col, (0pt, 4.4pt), (2.6pt, 0pt), (5.2pt, 4.4pt))) } else if shape == "disc" { place(dx: m - 2.2pt, dy: h / 2 - 2.2pt, circle(radius: 2.2pt, fill: col, stroke: none)) } else { place(dx: m - 2pt, dy: h / 2 - 2pt, rect(width: 4pt, height: 4pt, fill: white, stroke: 0.9pt + col)) }
 })

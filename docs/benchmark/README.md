@@ -7,7 +7,7 @@ listed in [SOURCES.md](SOURCES.md). The style and the inline graphics are in `li
 | path | content |
 | --- | --- |
 | `data/report.json` | the numbers of the report, written by `benchmarks/profile/reduce.py` |
-| `data/validation.json` | honesty of the error estimates and the old table's comparison (constants with sources) |
+| `data/validation.json` | honesty of the error estimates and the old table's comparison (constants with sources, two-loop QCD memory ranges) |
 | `data/qcd_provisional.json` | the QCD rows (provisional) |
 | `data/meta.json` | host and version block |
 | `lib/` | `base.typ` (colours, number formats), `graphics.typ` (inline charts), `layout.typ` (headings) |
