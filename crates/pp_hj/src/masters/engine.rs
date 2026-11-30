@@ -993,8 +993,9 @@ impl MasterTransport for GeneralRouteTransport {
                 )),
                 other => other,
             })?;
+        // positive or infinite (the budget is validated)
         let remaining = job.budget.seconds - clock.elapsed().as_secs_f64();
-        if !(remaining > 0.0) {
+        if remaining <= 0.0 {
             return Err(Error::Budget(format!(
                 "the transport reached its wall-clock cap of {} s while the kernel carried the source's errors, \
                  before the general route started",
