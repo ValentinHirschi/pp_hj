@@ -468,7 +468,10 @@ pub struct WriteBack {
     /// factor in each singular polynomial).
     pub min_separation: f64,
     /// Largest number of records this engine inserts; further results are used but not
-    /// stored ([`KernelReport::write_back_error`] says why).
+    /// stored ([`KernelReport::write_back_error`] says why). A record is reserved before
+    /// it is inserted and the reservation given back if the bank keeps a better record
+    /// instead, so at the limit a concurrent transport can be refused while such a
+    /// reservation is briefly held (its result is still used, only not stored).
     pub max_records: usize,
     /// Largest number of bytes (estimated from the values' precision) this engine
     /// inserts.
@@ -1419,6 +1422,48 @@ fn largest_error(boundary: &CachedBoundary) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// A reservation of one record and its bytes against the write-back limits; given back
+/// when dropped unless [`Reservation::keep`] was called (also when the insertion panics).
+struct Reservation<'a> {
+    records: &'a AtomicUsize,
+    bytes_written: &'a AtomicUsize,
+    bytes: usize,
+    kept: bool,
+}
+
+impl<'a> Reservation<'a> {
+    /// Reserve one record of `bytes` bytes within the limits of `policy`, atomically.
+    fn take(records: &'a AtomicUsize, bytes_written: &'a AtomicUsize, bytes: usize, policy: &WriteBack) -> Option<Self> {
+        if !reserve(records, 1, policy.max_records) {
+            return None;
+        }
+        if !reserve(bytes_written, bytes, policy.max_bytes) {
+            records.fetch_sub(1, Ordering::AcqRel);
+            return None;
+        }
+        Some(Self {
+            records,
+            bytes_written,
+            bytes,
+            kept: false,
+        })
+    }
+
+    /// The record was stored: the reservation is used.
+    fn keep(mut self) {
+        self.kept = true;
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        if !self.kept {
+            self.records.fetch_sub(1, Ordering::AcqRel);
+            self.bytes_written.fetch_sub(self.bytes, Ordering::AcqRel);
+        }
+    }
+}
+
 /// Add `amount` to `counter` if the sum stays at most `limit`, atomically; whether it did.
 fn reserve(counter: &AtomicUsize, amount: usize, limit: usize) -> bool {
     let mut current = counter.load(Ordering::Acquire);
@@ -2359,19 +2404,11 @@ impl EwEngine {
         }
         // Reserve the record and its bytes atomically before inserting, so that concurrent
         // transports never write more than the limits allow (the check above is only the
-        // fast path); a reservation that is not used is released.
-        if !reserve(&self.written_records, 1, policy.max_records) {
+        // fast path). The guard gives the reservation back unless the record is stored,
+        // also when building or inserting it panics.
+        let Some(reservation) = Reservation::take(&self.written_records, &self.written_bytes, bytes, &policy) else {
             limit_reached(transported);
             return;
-        }
-        if !reserve(&self.written_bytes, bytes, policy.max_bytes) {
-            self.written_records.fetch_sub(1, Ordering::AcqRel);
-            limit_reached(transported);
-            return;
-        }
-        let release = || {
-            self.written_records.fetch_sub(1, Ordering::AcqRel);
-            self.written_bytes.fetch_sub(bytes, Ordering::AcqRel);
         };
         let system = self.system(target.family);
         let outcome = boundary_record(system, &transported.boundary).and_then(|mut record| {
@@ -2388,8 +2425,10 @@ impl EwEngine {
             self.bank.insert_record(&record)
         });
         match outcome {
-            Ok(crate::cache::InsertOutcome::Kept) => release(),
+            // not stored: the guard gives the reservation back
+            Ok(crate::cache::InsertOutcome::Kept) => {}
             Ok(_) => {
+                reservation.keep();
                 transported.report.inserted = true;
                 let info = self
                     .bank
@@ -2417,10 +2456,7 @@ impl EwEngine {
                     }
                 }
             }
-            Err(error) => {
-                release();
-                transported.report.write_back_error = Some(error.to_string());
-            }
+            Err(error) => transported.report.write_back_error = Some(error.to_string()),
         }
     }
 
@@ -3200,6 +3236,37 @@ fn error_with_history(error: Error, history: &[String]) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The write-back reservation: within the limits, given back when dropped or when the
+    /// insertion panics, kept once the record is stored.
+    #[test]
+    fn write_back_reservations_are_given_back_unless_kept() {
+        let (records, bytes) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let policy = WriteBack {
+            max_records: 2,
+            max_bytes: 100,
+            ..WriteBack::default()
+        };
+        let counts = || (records.load(Ordering::Acquire), bytes.load(Ordering::Acquire));
+        // dropped unused
+        drop(Reservation::take(&records, &bytes, 30, &policy).unwrap());
+        assert_eq!(counts(), (0, 0));
+        // a panic between reservation and insertion gives it back too
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _reservation = Reservation::take(&records, &bytes, 30, &policy).unwrap();
+            panic!("building the record failed");
+        }));
+        assert!(unwound.is_err());
+        assert_eq!(counts(), (0, 0));
+        // kept: counted; the limits refuse what does not fit, without counting it
+        Reservation::take(&records, &bytes, 60, &policy).unwrap().keep();
+        assert_eq!(counts(), (1, 60));
+        assert!(Reservation::take(&records, &bytes, 50, &policy).is_none(), "bytes over the limit");
+        assert_eq!(counts(), (1, 60));
+        Reservation::take(&records, &bytes, 40, &policy).unwrap().keep();
+        assert!(Reservation::take(&records, &bytes, 0, &policy).is_none(), "records at the limit");
+        assert_eq!(counts(), (2, 100));
+    }
 
     /// The collinear bounds interpolate their nodes in `(log e, log y)` and are constant
     /// beyond them; the work of a chart grows with its order and precision.
