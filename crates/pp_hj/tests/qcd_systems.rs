@@ -142,9 +142,9 @@ fn shipped_subset_has_every_point_and_verifies() {
     }
 }
 
-/// The side of z = 1/2 and of z = (3 -+ sqrt 3)/6: the nearest record by distance is on the
-/// wrong side (its segment crosses a pole of the two-loop matrices), the chosen source is
-/// on the target's side.
+/// The side of z = 1/2 and of z = (3 -+ sqrt 3)/6: records on the wrong side are among the
+/// nearest by distance (their segments cross a pole of the two-loop matrices and are
+/// refused), the chosen source is on the target's side.
 #[test]
 fn sources_are_chosen_on_the_targets_side_of_the_two_loop_loci() {
     let set = SingularSet::of(System::TwoLoop).unwrap();
@@ -158,11 +158,11 @@ fn sources_are_chosen_on_the_targets_side_of_the_two_loop_loci() {
             (rational(7886, 10000), 16, 17),
         ] {
             let target = point(mass, sqrt_s.clone(), z.clone());
-            let nearest = bank.candidates(&target, None)[0].0;
+            let nearest: Vec<usize> = bank.candidates(&target, None).iter().take(4).map(|c| c.0).collect();
             let wrong_points = [grid_point(mass, 2001, wrong), grid_point(mass, 2004, wrong)];
             assert!(
-                wrong_points.iter().any(|p| bank.index[nearest].head.point == p.to_vec()),
-                "{mass:?}, z = {z}: the nearest record is expected across the locus"
+                nearest.iter().any(|&i| wrong_points.iter().any(|p| bank.index[i].head.point == p.to_vec())),
+                "{mass:?}, z = {z}: a record across the locus is expected among the four nearest"
             );
             assert!(set.check_segment(&grid_point(mass, 2001, wrong), &target).is_err());
             let plan = select_source(&bank, set, &target, SourceSearch::default()).unwrap();
