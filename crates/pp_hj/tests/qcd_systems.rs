@@ -505,6 +505,16 @@ fn a_qcd_bank_in_the_cache_directory_does_not_break_the_electroweak_defaults() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("qcd-1l-top.pphj skipped"));
     assert!(merged.join("planar.pphj").is_file());
     std::fs::remove_file(directory.join("planar.pphj")).unwrap();
+    // a directory with nothing but the QCD bank: an error, not a success with no output
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pp_hj_cache"))
+        .args(["merge"])
+        .arg(&directory)
+        .arg("--output-dir")
+        .arg(directory.join("merged_nothing"))
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no electroweak point bank"), "{}", String::from_utf8_lossy(&output.stderr));
     // In the qcd/ subdirectory the bank is found by the QCD lookup.
     let qcd = directory.join("qcd");
     std::fs::create_dir_all(&qcd).unwrap();

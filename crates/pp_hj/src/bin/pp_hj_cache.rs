@@ -861,9 +861,11 @@ fn print_json(value: &serde_json::Value) -> Result<()> {
 
 /// The bank files named by `inputs`: files as given, directories replaced by their
 /// `*.pphj` files in name order (without point banks of another schema version, which
-/// are skipped with a note).
+/// are skipped with a note). Inputs that hold only such banks are an error, so that a
+/// command pointed at the QCD banks does not succeed with nothing done.
 fn expand_inputs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
+    let mut skipped = 0usize;
     for input in inputs {
         if input.is_dir() {
             let mut found: Vec<PathBuf> = Vec::new();
@@ -878,6 +880,7 @@ fn expand_inputs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
                             "note: {} skipped: {what}, not an electroweak bank (QCD banks: pp_hj_cache qcd ...)",
                             path.display()
                         );
+                        skipped += 1;
                         continue;
                     }
                     found.push(path);
@@ -888,6 +891,12 @@ fn expand_inputs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
         } else {
             files.push(input.clone());
         }
+    }
+    if files.is_empty() && skipped > 0 {
+        return Err(Error::InvalidInput(format!(
+            "the inputs hold no electroweak point bank, only {skipped} point bank(s) of another schema \
+             version (skipped above); QCD banks are handled by pp_hj_cache qcd ..."
+        )));
     }
     Ok(files)
 }
