@@ -60,7 +60,9 @@
 //! * The region policy ([`RegionPolicy`]) decides about points outside the grid's range.
 //! * Where no record of a system shares the target's cell of its singular set, the
 //!   pieces that need that system fail with [`Error::Cache`] naming the loci in the way:
-//!   below `sqrt(s) = 127.6 GeV` at large angles, and, for the two-loop top system, in two
+//!   below the grid's lowest energy at large angles (two-loop top: where `z > 0.79` and
+//!   `t > -545 GeV^2`, or `z < 0.21` and `u > -545 GeV^2`, i.e. below `sqrt(s)` =
+//!   127.2-127.7 GeV depending on `z`), and, for the two-loop top system, in two
 //!   slivers inside the grid's range (`sqrt(s)` = 346.11..346.90 GeV at `z < 0.00524` and
 //!   `z > 0.99476`, [`crate::masters::singular`]), where `ytqcd` and `ytmt` fail and the
 //!   other pieces are served.
@@ -580,6 +582,8 @@ impl GridProvider {
     /// Obtain the vectors of `pieces` at every point (in parallel), keeping them for the
     /// form factors that follow; returns per point the failure of its vectors, if any.
     fn gather(&self, pieces: &[QcdPiece], points: &[Result<ExactPoint>]) -> Result<Vec<Option<Failure>>> {
+        // an invalid budget is the caller's error, for the whole call, before any work
+        self.engine.options().budget.validate()?;
         let mut requests: Vec<VectorRequest> = Vec::new();
         let mut seen: HashSet<VectorRequest> = HashSet::new();
         // binary64 coordinates of the requests so far, to skip a target within the snap of
@@ -638,7 +642,16 @@ impl GridProvider {
                     .flat_map(|&piece| Self::requests(piece, point))
                     .find_map(|request| failed.get(&request).cloned())
                     .map(|failure| Failure {
-                        message: format!("at {}: {}", point.describe(), failure.message),
+                        message: format!(
+                            "at {}{}: {}",
+                            point.describe(),
+                            if point.t_side() {
+                                ""
+                            } else {
+                                " (its masters are taken at the exchanged orientation t <-> u, i.e. z -> 1 - z)"
+                            },
+                            failure.message
+                        ),
                         ..failure
                     })
             })
@@ -771,6 +784,8 @@ impl GridProvider {
         points: &KinematicsBatch<f64>,
         inputs: &TwoLoopInputs,
     ) -> Result<Vec<Result<LaurentFormFactors>>> {
+        // an invalid budget is the caller's error, for the whole call, before any work
+        self.engine.options().budget.validate()?;
         let settings = CounterTermSettings {
             nf: u32::from(inputs.nf),
             mass_on_shell: inputs.mass_scheme == Scheme::OnShell,

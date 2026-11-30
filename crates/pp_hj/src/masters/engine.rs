@@ -31,8 +31,10 @@
 //!
 //! Where no record shares the target's cell, the error ([`Error::Cache`]) names the loci
 //! that separate the target from the nearest records: reaching it needs a path through
-//! complex kinematics, which the general route does not provide. Such cells lie below
-//! `sqrt(s) = 129 GeV` and in thin slivers just above the top threshold at the edge angles;
+//! complex kinematics, which the general route does not provide. Such cells lie below the
+//! grid's lowest energy, `sqrt(s) = 129 GeV` (for the two-loop top system where `z > 0.79`
+//! and `t > -545 GeV^2`, or `z < 0.21` and `u > -545 GeV^2`: below `sqrt(s)` = 127.2-127.7
+//! GeV, depending on `z`), and in thin slivers just above the top threshold at the edge angles;
 //! two of the slivers reach into the grid's range, for the two-loop top system:
 //! `sqrt(s)` = 346.11..346.90 GeV at `z < 0.00524` and at `z > 0.99476` (see
 //! [`super::singular`]). The one-loop systems and the bottom mass have no such cells
@@ -73,7 +75,9 @@
 //! each chart before building it; the transport cancels the run when the count would
 //! exceed the budget), and a wall-clock cap as a safety net (a deadline thread cancels the
 //! RustFlow run; RustFlow checks the cancellation before every chart and in the exact
-//! preparation, the transport between the stages of a segment). Building a two-loop chart
+//! preparation, the transport between the stages of a segment). A stage that cannot be
+//! interrupted, the exact pullback of a segment (2-10 minutes), can overrun the cap by its
+//! length: a 60 s cap has fired about 175 s into a two-loop transport. Building a two-loop chart
 //! costs about a minute of one core, a one-loop chart a fraction of a second, and the
 //! exact preparation of a segment four to six minutes. The defaults
 //! ([`DEFAULT_TRANSPORT_CHARTS`] two-loop charts, [`ONE_LOOP_CHART_FACTOR`] times as many
@@ -86,6 +90,8 @@
 //! fails after the budget's 20 charts, about three times the cost of a typical bulk
 //! transport, with [`Error::Budget`]. The failure is per point and
 //! remembered (a repeated request fails at once), the other points of a batch are served;
+//! the budget bounds each transport, not a batch: on one thread a batch with `k` such points
+//! takes up to `k` budgets longer, on several threads the other transports run meanwhile;
 //! its message names the point, the system, the plan and how to raise the budget. Every
 //! other failure of a transport is an [`Error::Transport`] with the same description. The
 //! counts of every transport are reported ([`VectorOrigin::Transported`]).
@@ -183,7 +189,8 @@ pub struct TransportBudget {
     /// The wall-clock cap of a transport in seconds, counted from its first segment
     /// (building the route, once per process, is not included) and checked between the
     /// stages of a segment and before every chart ([`DEFAULT_TRANSPORT_SECONDS`]; `inf`:
-    /// no cap). Positive.
+    /// no cap): an exact pullback in progress (2-10 minutes) is not interrupted, so the
+    /// cap can be overrun by one. It bounds one transport, not a batch. Positive.
     pub seconds: f64,
 }
 
@@ -729,13 +736,15 @@ impl MasterTransport for GeneralRouteTransport {
             let elapsed = clock.elapsed().as_secs_f64();
             if over.load(Ordering::Relaxed) || error.is_some_and(step_budget_exhausted) {
                 Some(Error::Budget(format!(
-                    "the transport built its {limit} Taylor charts in {elapsed:.0} s without reaching the end of \
-                     the path"
+                    "the transport built its {limit} Taylor chart{} in {elapsed:.0} s without reaching the end of \
+                     the path",
+                    if limit == 1 { "" } else { "s" }
                 )))
             } else if Deadline::fired(&deadline) {
                 Some(Error::Budget(format!(
-                    "the transport reached its wall-clock cap of {} s after {charts} Taylor charts",
-                    job.budget.seconds_text()
+                    "the transport reached its wall-clock cap of {} s after {charts} Taylor chart{}",
+                    job.budget.seconds_text(),
+                    if charts == 1 { "" } else { "s" }
                 )))
             } else {
                 None
@@ -1695,8 +1704,11 @@ impl MasterEngine {
     /// [`Error::Kinematics`] for an unphysical target or one on the singular set;
     /// [`Error::MissingBank`] without banks; [`Error::Cache`] without an admissible source;
     /// [`Error::Unsupported`] when the region policy refuses the target; [`Error::Budget`]
-    /// when the transport uses up its budget, [`Error::Transport`] when it fails otherwise.
+    /// when the transport uses up its budget, [`Error::Transport`] when it fails otherwise;
+    /// [`Error::InvalidInput`] at once (not remembered) for an invalid
+    /// [`EngineOptions::budget`].
     pub fn vector(&self, request: &VectorRequest) -> Result<Arc<MasterVector>> {
+        self.options.budget.validate()?;
         if let Some(hit) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(request) {
             self.statistics.lock().unwrap_or_else(|e| e.into_inner()).cached += 1;
             return Ok(hit);
@@ -1894,8 +1906,9 @@ impl MasterEngine {
     }
 
     /// The error of a failed transport with what a user needs to know: the point, the
-    /// system and loop, the plan, and for a budget how to raise it. A missing licence is
-    /// passed on as it is; every other failure becomes [`Error::Transport`].
+    /// system and loop, the plan, and for a budget how to raise it. A missing licence and
+    /// invalid input are passed on as they are; every other failure becomes
+    /// [`Error::Transport`].
     #[allow(clippy::too_many_arguments)]
     fn transport_failure(
         &self,
@@ -1907,7 +1920,7 @@ impl MasterEngine {
         crossed: bool,
         error: Error,
     ) -> Error {
-        if crate::symbolic_guard::is_licence_error(&error) {
+        if crate::symbolic_guard::is_licence_error(&error) || matches!(error, Error::InvalidInput(_)) {
             return error;
         }
         let (root_s, z) = physical(&request.point);
@@ -1933,12 +1946,26 @@ impl MasterEngine {
             self.transport.name()
         );
         match error {
-            Error::Budget(detail) => Error::Budget(format!(
-                "{what} were not reached within the transport budget: {detail}; {route}. Points next to \
-                 the grid's collinear edges (z near 0.005 or 0.995) and outside its range need far more \
-                 Taylor charts on the general route; to try anyway, {}",
-                self.options.budget.how_to_raise()
-            )),
+            Error::Budget(detail) => {
+                // why the budget may have run out: the wall-clock cap (a safety net that the
+                // machine's load and an uninterruptible exact stage can reach), a chart limit
+                // below the default, or a point that needs many charts
+                let why = if detail.contains("wall-clock cap") {
+                    "The wall-clock cap is a safety net, checked between the stages of a segment and before \
+                     every chart (an exact stage of a segment, minutes long, is not interrupted, so the cap can \
+                     be overrun by one); on a loaded machine raise it"
+                } else if self.options.budget.charts < DEFAULT_TRANSPORT_CHARTS {
+                    "The chart limit is below the default"
+                } else {
+                    "Points next to the grid's collinear edges (z near 0.005 or 0.995) and outside its range \
+                     need far more Taylor charts on the general route"
+                };
+                Error::Budget(format!(
+                    "{what} were not reached within the transport budget: {detail}; {route}. {why}; to try \
+                     anyway, {}",
+                    self.options.budget.how_to_raise()
+                ))
+            }
             other => Error::Transport(format!("{what} could not be transported: {other}; {route}")),
         }
     }

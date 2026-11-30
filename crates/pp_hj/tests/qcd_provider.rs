@@ -333,7 +333,7 @@ fn the_engine_refuses_singular_targets_and_names_the_loci_of_empty_cells() {
             ..threshold.clone()
         };
         assert_eq!(engine.vector(&unphysical).unwrap_err().kind(), ErrorKind::Kinematics);
-        // below sqrt(s) = 127.6 GeV at z = 0.9 the two-loop top cell has no record: the error
+        // at z = 0.9 below sqrt(s) = 127.4 GeV (t > -545 GeV^2) the two-loop top cell has no record: the error
         // names the loci in between
         let m2 = Mass::Top.mass_squared();
         let s = &Rational::from(127 * 127) / &m2;
@@ -1052,6 +1052,35 @@ fn a_budget_failure_is_per_point() {
         assert_eq!(error.kind(), ErrorKind::Budget, "{error}");
         assert!(error.to_string().contains("at sqrt(s) = 1000.000000 GeV"), "{error}");
         assert!(error.to_string().contains("wall-clock cap of 0.001 s"), "{error}");
+        assert!(error.to_string().contains("safety net"), "{error}");
+        assert!(!error.to_string().contains("collinear edges"), "{error}");
+        // an invalid budget given to the provider or engine directly is invalid input, for
+        // the whole call and before any work (not a per-point transport failure)
+        let invalid = EngineOptions {
+            budget: TransportBudget {
+                charts: 0,
+                ..TransportBudget::default()
+            },
+            ..subset_engine(RegionPolicy::Anywhere)
+        };
+        let provider = GridProvider::new(GridProviderOptions {
+            engine: invalid.clone(),
+            ..GridProviderOptions::default()
+        });
+        let error = provider
+            .one_loop(Contribution::TopLoop, Subprocess::GgHg, &batch(&points), &grid_inputs())
+            .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput, "{error}");
+        let engine = MasterEngine::new(invalid, Arc::new(GeneralRouteTransport::new()));
+        let request = VectorRequest {
+            system: System::OneLoop,
+            mass: Mass::Top,
+            point: grid_point(Mass::Top, 999, 6),
+        };
+        for _ in 0..2 {
+            let error = engine.vector(&request).unwrap_err();
+            assert!(matches!(error, Error::InvalidInput(_)), "{error}");
+        }
     });
 }
 
