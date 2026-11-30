@@ -1079,18 +1079,15 @@ requires one source per crate.
 
 ## Licence, acknowledgements and citation
 
-The code of `pp_hj` is released under the [BSD Zero Clause License](LICENSE) (0BSD).
-Symbolica, a dependency, has its own licence terms (see [above](#the-symbolica-licence)).
-The QCD data derived from the plugin `linlo_pp_hj` (the amplitude, master-integral and
+The code of `pp_hj` and everything it ships or fetches are released under the
+[BSD Zero Clause License](LICENSE) (0BSD): the electroweak point banks, and the QCD data
+derived from the plugin `linlo_pp_hj` (the amplitude, master-integral and
 differential-equation data in `data/qcd`, the QCD point banks in `data/cache/qcd` and the
-release `qcd-grid-v1` with its manifest) are distributed separately from the code, under
-the [Creative Commons Attribution-ShareAlike 4.0 licence](https://creativecommons.org/licenses/by-sa/4.0/)
-(CC BY-SA 4.0), as the boundary conditions they are derived from: "LINLO_pp_hj_boundary_conditions",
-V. Hirschi, v1.0 (2022), UCLouvain Dataverse,
-[doi:10.14428/DVN/046TAO](https://doi.org/10.14428/DVN/046TAO). See
-[LICENSE-DATA](LICENSE-DATA); `pp_hj licence` prints both licences. Since the library embeds
-`data/qcd`, its builds and the Python wheel contain CC BY-SA 4.0 data (package licence
-`0BSD AND CC-BY-SA-4.0`).
+release `qcd-grid-v1` with its manifest). As a courtesy, please cite the boundary conditions
+the QCD data are derived from, "LINLO_pp_hj_boundary_conditions", V. Hirschi, v1.0 (2022),
+UCLouvain Dataverse, [doi:10.14428/DVN/046TAO](https://doi.org/10.14428/DVN/046TAO), and
+the work below. `pp_hj licence` prints the licence. Symbolica, a dependency, has its own
+licence terms (see [above](#the-symbolica-licence)).
 
 `pp_hj` re-implements the MadGraph plugin `higgsew` (the tensor structures and coupling
 orders of its UFO model `UFO_model_gggH`, its form-factor normalisations and its

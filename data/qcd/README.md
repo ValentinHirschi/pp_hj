@@ -45,12 +45,12 @@ The generator `crates/pp_hj_qcd_data` (Rust, Symbolica) checks while it writes t
 
 ## Licence
 
-These data are licensed under CC BY-SA 4.0
-(<https://creativecommons.org/licenses/by-sa/4.0/>), separately from the code's 0BSD, like
-the rest of pp_hj's QCD data: they are derived from the plugin `linlo_pp_hj` and its
-boundary conditions, "LINLO_pp_hj_boundary_conditions" (V. Hirschi, v1.0, 2022, UCLouvain
-Dataverse, doi:10.14428/DVN/046TAO), which are licensed CC BY-SA 4.0. Please cite
-arXiv:2206.10490. See `LICENSE-DATA` at the repository root.
+These data, like the rest of pp_hj's QCD data and its code, are released under the BSD Zero
+Clause License (0BSD, `LICENSE` at the repository root). They are derived from the plugin
+`linlo_pp_hj` and its boundary conditions; as a courtesy, please cite those,
+"LINLO_pp_hj_boundary_conditions" (V. Hirschi, v1.0, 2022, UCLouvain Dataverse,
+doi:10.14428/DVN/046TAO), and the work for which the plugin was written, R. Bonciani et al.,
+arXiv:2206.10490.
 
 ## Regenerating
 

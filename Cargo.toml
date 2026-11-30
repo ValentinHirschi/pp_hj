@@ -7,9 +7,8 @@ default-members = ["crates/pp_hj"]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.96"
-# The code is 0BSD; the library embeds the QCD data of data/qcd, which are CC BY-SA 4.0
-# (LICENSE-DATA).
-license = "0BSD AND CC-BY-SA-4.0"
+# The code and the data it ships or fetches (data/qcd, data/cache, the QCD grid) are 0BSD.
+license = "0BSD"
 repository = "https://github.com/valentinHirschi/pp_hj"
 description = "Two-loop mixed QCD-EW, finite-top one-loop and HEFT amplitudes for p p > h j, built on HEPKit and RustFlow"
 

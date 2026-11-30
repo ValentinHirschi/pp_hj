@@ -261,8 +261,7 @@ enum Command {
     FormFactors(FormFactorArgs),
     /// List the named quantities with their identifiers and old coupling orders
     Terms,
-    /// Show whether Symbolica runs licensed, and the licences of pp_hj's code (0BSD) and of
-    /// its QCD data (CC BY-SA 4.0)
+    /// Show whether Symbolica runs licensed, and the licence of pp_hj's code and data (0BSD)
     Licence,
     /// Show the point bank: sources and record counts
     Bank,
@@ -1343,7 +1342,7 @@ fn licence() -> Outcome<()> {
     emit(&format!(
         "licensed: {}\nelectroweak threads: {}\n{}\n\
          code: 0BSD (LICENSE)\n\
-         QCD data (data/qcd, data/cache/qcd, the release {}; LICENSE-DATA): {}\n",
+         QCD data (data/qcd, data/cache/qcd, the release {}): {}\n",
         status.licensed,
         status
             .max_threads
