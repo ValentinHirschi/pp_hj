@@ -8,8 +8,14 @@
 //! cargo run --release -p pp_hj --example qcd_points -- \
 //!     --points points.json [--mt 173.0547|grid] [--mb 4.2|grid|0] [--process "g g > h g"]... \
 //!     [--piece ytqcd]... [--mu 125]... [--nf 5] [--qcd-bank DIR]... [--region anywhere] \
-//!     [--threads 8] [--charts 20|unlimited] [--seconds 3600|inf] [--output out.jsonl]
+//!     [--threads 8] [--transport kernel|general] [--digits 16] [--transport-target 1e-16] \
+//!     [--charts 64|unlimited] [--seconds 600|inf] [--output out.jsonl]
 //! ```
+//!
+//! `--transport` selects the transport of the masters (default the kernel), `--digits`
+//! fixes the kernel's digits (default: from the transport target and the source's errors),
+//! `--transport-target` sets the engine's transport target. The budget defaults to the
+//! transport's.
 //!
 //! `points.json` is a list of `{"id": ..., "s": "...", "t": "..."}` (exact rationals or
 //! decimals, GeV^2, pp_hj's `t = (p1 - p4)^2`). All points of one subprocess and piece are
@@ -22,7 +28,8 @@ use std::time::Instant;
 
 use pp_hj::Contribution;
 use pp_hj::kinematics::KinematicsBatch;
-use pp_hj::masters::engine::{EngineOptions, RegionPolicy, TransportBudget};
+use pp_hj::masters::engine::{EngineOptions, QcdTransport, RegionPolicy};
+use pp_hj::masters::kernel::{KernelSettings, KernelTransport};
 use pp_hj::qcd::grid_provider::{GridProvider, GridProviderOptions};
 use pp_hj::qcd::one_loop;
 use pp_hj::qcd::provider::{QcdFormFactorProvider, TwoLoopInputs};
@@ -63,7 +70,11 @@ fn main() {
     let mut banks: Vec<PathBuf> = Vec::new();
     let mut region = RegionPolicy::Anywhere;
     let mut threads = None;
-    let mut budget = TransportBudget::default();
+    let mut charts: Option<usize> = None;
+    let mut seconds: Option<f64> = None;
+    let mut transport = QcdTransport::Kernel;
+    let mut digits: Option<u32> = None;
+    let mut target: Option<f64> = None;
     let mut output = None;
     let mut mass_on_shell = false;
     let mut yukawa_on_shell = false;
@@ -83,9 +94,12 @@ fn main() {
             "--threads" => threads = Some(value().parse::<usize>().unwrap()),
             "--charts" => {
                 let text = value();
-                budget.charts = if text == "unlimited" { usize::MAX } else { text.parse().unwrap() };
+                charts = Some(if text == "unlimited" { usize::MAX } else { text.parse().unwrap() });
             }
-            "--seconds" => budget.seconds = value().parse::<f64>().unwrap(),
+            "--seconds" => seconds = Some(value().parse::<f64>().unwrap()),
+            "--transport" => transport = QcdTransport::parse(&value()).unwrap(),
+            "--digits" => digits = Some(value().parse::<u32>().unwrap()),
+            "--transport-target" => target = Some(value().parse::<f64>().unwrap()),
             "--output" => output = Some(value()),
             "--on-shell-mass" => {
                 mass_on_shell = true;
@@ -128,19 +142,44 @@ fn main() {
         top_on_grid,
         bottom_on_grid,
     };
+    let mut budget = transport.default_budget();
+    if let Some(charts) = charts {
+        budget.charts = charts;
+    }
+    if let Some(seconds) = seconds {
+        budget.seconds = seconds;
+    }
     let mut engine = EngineOptions {
         region,
         budget,
         ..EngineOptions::default()
     };
+    if let Some(target) = target {
+        engine.transport_target = target;
+    }
     if !banks.is_empty() {
         engine.directories = banks.iter().cloned().chain(engine.directories).collect();
     }
-    let provider = Arc::new(GridProvider::new(GridProviderOptions {
+    let options = GridProviderOptions {
         engine,
         threads,
+        transport,
         ..GridProviderOptions::default()
-    }));
+    };
+    let provider = Arc::new(match (transport, digits) {
+        (QcdTransport::Kernel, Some(digits)) => {
+            GridProvider::with_transport(options, Arc::new(KernelTransport::new(KernelSettings::with_digits(digits))))
+        }
+        _ => GridProvider::new(options),
+    });
+    eprintln!(
+        "transport {} (digits {}), budget {} charts, {} s, transport target {:e}",
+        transport.name(),
+        digits.map_or("auto".to_string(), |d| d.to_string()),
+        budget.charts,
+        budget.seconds,
+        provider.engine().transport_target()
+    );
     let s: Vec<f64> = points.iter().map(|p| rational(p["s"].as_str().unwrap())).collect();
     let t: Vec<f64> = points.iter().map(|p| rational(p["t"].as_str().unwrap())).collect();
     let batch = KinematicsBatch::from_s_t(s.clone(), t.clone(), mh2).unwrap();

@@ -35,8 +35,10 @@
 //! only after [`SingularSet::check_segment`]: for every factor, the restriction to the
 //! segment `x(lambda) = a + lambda (b - a)` is a univariate polynomial with rational
 //! coefficients, and it must not vanish at either end nor have a real root in
-//! `0 < lambda < 1` (Sturm sequences in exact arithmetic). This takes milliseconds;
-//! [`super::transport::GeneralRoute`] runs it before any exact work on a segment.
+//! `0 < lambda < 1` (Sturm sequences in exact arithmetic). This takes milliseconds; the
+//! engine runs it on every segment of a plan before any transport
+//! ([`super::engine::MasterEngine`]; [`super::transport::GeneralRoute`] runs it again
+//! before its exact work).
 //!
 //! # Sources
 //!
@@ -45,9 +47,9 @@
 //! test. If none does, it looks for a two-segment path through a waypoint of the same
 //! cell (at the energy of one end and the angle of the other); if there is no record in
 //! the target's cell at all, the target can be reached only along a path through complex
-//! kinematics (a prescribed `+i0` contour around the locus), which the general route does
-//! not provide yet, and the error names the loci that separate the target from the
-//! nearest records.
+//! kinematics (a prescribed `+i0` contour around the locus), which neither transport (the
+//! kernel, the general route) provides, and the error names the loci that separate the
+//! target from the nearest records.
 //!
 //! # Loci inside the grid
 //!
@@ -868,7 +870,7 @@ pub fn select_source(
         return Err(Error::Cache(format!(
             "no record of the {} bank in the target's cell reaches it by one or two straight \
              segments ({} candidates tried); reaching it needs a longer real path or one through \
-             complex kinematics, which the general route does not provide",
+             complex kinematics, which the transports do not provide",
             set.system(),
             candidates.len().min(search.direct)
         )));
@@ -893,7 +895,7 @@ pub fn select_source(
         "no record of the {} bank lies in the cell of the target (s, t) = ({:.6}, {:.6}) m^2; the \
          nearby record closest in cell, at (s, t) = ({:.6}, {:.6}) m^2, is on the other side of {}. \
          Reaching the target needs a path around these loci through complex kinematics (a \
-         prescribed +i0 contour), which the general route does not provide yet",
+         prescribed +i0 contour), which the transports do not provide",
         set.system(),
         target[1].to_f64(),
         target[2].to_f64(),

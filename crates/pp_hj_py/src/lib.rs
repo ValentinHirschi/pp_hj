@@ -767,12 +767,19 @@ fn verify_report<'py>(py: Python<'py>, report: &VerifyReport) -> PyResult<Bound<
 /// The electroweak engine (about 7 s to build once per process) and the point bank are
 /// created on the first evaluation that needs an electroweak amplitude.
 ///
+/// ``qcd_transport``: the transport of the QCD master integrals, ``"kernel"`` (None, the
+/// default: RustFlow's single-pass kernel, about half a second for a two-loop transport in
+/// the bulk of the grid, a few seconds in its corners) or ``"general"`` (RustFlow's general
+/// route, minutes per two-loop transport; for validation).
+///
 /// ``qcd_transport_charts``, ``qcd_transport_seconds``: the budget of every transport of
-/// the QCD master integrals (None: 20 Taylor charts per two-loop transport, ten times as
-/// many per one-loop transport, deterministic, and a wall-clock cap of 3600 s). A two-loop
-/// transport in the bulk of the grid builds 1-13 charts (6-18 minutes of one core); one
-/// that uses up the budget raises ``BudgetError`` for its point (with ``detailed=True``
-/// the failure is reported per point and the others are served).
+/// the QCD master integrals (None: the transport's default; for the kernel 64 Taylor charts
+/// per two-loop transport, ten times as many per one-loop transport, deterministic, and a
+/// wall-clock cap of 600 s; for the general route 20 charts and 3600 s). A two-loop kernel
+/// transport builds one chart next to a node, 1-9 between the nodes and at most 16 in the
+/// grid's corners and outside it (0.3 s each); one that uses up the budget raises
+/// ``BudgetError`` for its point (with ``detailed=True`` the failure is reported per point
+/// and the others are served).
 /// ``threads`` also bounds the transports (1: one after the other).
 ///
 /// ``work_budget``: the deterministic work budget of every electroweak point in
@@ -802,7 +809,7 @@ impl PyCalculator {
 #[pymethods]
 impl PyCalculator {
     #[new]
-    #[pyo3(signature = (parameters=None, *, precision_target=1e-5, threads=1, banks=None, default_banks=true, grow_bank=false, momentum_tolerance=1e-6, work_budget=None, qcd=None, qcd_banks=None, qcd_region=None, qcd_transport_charts=None, qcd_transport_seconds=None))]
+    #[pyo3(signature = (parameters=None, *, precision_target=1e-5, threads=1, banks=None, default_banks=true, grow_bank=false, momentum_tolerance=1e-6, work_budget=None, qcd=None, qcd_banks=None, qcd_region=None, qcd_transport=None, qcd_transport_charts=None, qcd_transport_seconds=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         parameters: Option<&PyParameters>,
@@ -816,6 +823,7 @@ impl PyCalculator {
         qcd: Option<&PyQcdOptions>,
         qcd_banks: Option<Vec<PathBuf>>,
         qcd_region: Option<String>,
+        qcd_transport: Option<String>,
         qcd_transport_charts: Option<usize>,
         qcd_transport_seconds: Option<f64>,
     ) -> PyResult<Self> {
@@ -847,10 +855,15 @@ impl PyCalculator {
         if let Some(region) = qcd_region {
             builder = builder.qcd_region(pp_hj::masters::engine::RegionPolicy::parse(&region).py_err()?);
         }
+        // The transport of the QCD masters: the kernel (default) or the general route.
+        if let Some(transport) = qcd_transport {
+            builder = builder.qcd_transport(pp_hj::masters::engine::QcdTransport::parse(&transport).py_err()?);
+        }
         // The budget of every QCD master transport: Taylor charts (deterministic) and a
-        // wall-clock cap; a transport that uses it up raises BudgetError for its point.
+        // wall-clock cap, from the transport's default; a transport that uses it up raises
+        // BudgetError for its point.
         if qcd_transport_charts.is_some() || qcd_transport_seconds.is_some() {
-            let mut budget = pp_hj::masters::engine::TransportBudget::default();
+            let mut budget = builder.qcd_transport_budget_or_default();
             if let Some(charts) = qcd_transport_charts {
                 budget.charts = charts;
             }

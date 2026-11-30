@@ -3,8 +3,10 @@
 //! `g g > H g`, `q q~ > H g` and `q g > H q` with all their orientations and antiquarks.
 //!
 //! **Status.** Every piece is available at any physical point; off the nodes of the QCD
-//! boundary grid the two-loop master integrals are transported on RustFlow's general
-//! route, which takes minutes per point (a faster kernel is in progress). The one-loop pieces ([`Contribution::TopLoop`],
+//! boundary grid the master integrals are transported with RustFlow's single-pass kernel
+//! (about half a second per two-loop transport in the bulk of the grid, a few seconds in
+//! its corners; RustFlow's general route, minutes per transport, can be selected for
+//! validation, [`crate::masters::engine::QcdTransport`]). The one-loop pieces ([`Contribution::TopLoop`],
 //! [`Contribution::BottomLoop`]) are available for every subprocess at `eps^0`, and for
 //! the quark channels also at `eps^1` and `eps^2`; HEFT is available for every subprocess.
 //! The six two-loop pieces (and the one-loop amplitudes to `eps^2`, which `g g > H g`

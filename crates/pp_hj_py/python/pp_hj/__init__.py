@@ -7,8 +7,10 @@ interface of the Rust crate pp_hj; it reproduces the old MadGraph plugin ``higgs
 It also has the pure-QCD one- and two-loop pieces with exact top and bottom masses of
 the plugin ``linlo_pp_hj`` for every partonic subprocess (``QcdOptions``,
 ``evaluate(process=...)``, ``Calculator.qcd_form_factors``); off the nodes of the QCD
-boundary grid the two-loop pieces need transports of their master integrals on
-RustFlow's general route, minutes per point (a faster kernel is in progress).
+boundary grid the two-loop pieces need transports of their master integrals, with
+RustFlow's single-pass kernel (about half a second per two-loop transport in the bulk
+of the grid; ``Calculator(qcd_transport="general")`` selects RustFlow's general route,
+minutes per transport, for validation).
 
 >>> import pp_hj
 >>> calc = pp_hj.Calculator()
