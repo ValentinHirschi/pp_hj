@@ -715,6 +715,21 @@ impl QcdEvaluator {
         let points = points.as_ref();
         let n = points.len();
         let needed = self.needed_orders(terms)?;
+        // Announce the pieces whose master integrals the source computes (every two-loop
+        // piece; the one-loop g g > H g beyond eps^0), so that it obtains them all at once.
+        let announced: Vec<Contribution> = needed
+            .iter()
+            .filter(|(c, _, high)| {
+                c.is_qcd_two_loop()
+                    || (!subprocess.has_quarks()
+                        && matches!(c, Contribution::TopLoop | Contribution::BottomLoop)
+                        && *high > 0)
+            })
+            .map(|(c, _, _)| *c)
+            .collect();
+        if !announced.is_empty() {
+            self.two_loop.prepare(&announced, subprocess, points, &self.two_loop_inputs())?;
+        }
         // amplitude[contribution] = (low, table[order - low][point]).
         let mut tables = Vec::with_capacity(needed.len());
         for &(contribution, low, high) in &needed {

@@ -18,13 +18,26 @@ _Helicity = None | int | tuple[int, int, int] | str
 _Contribution = Literal["heft", "top", "w", "z"]
 
 class PpHjError(Exception):
-    """A computation of pp_hj failed (base of CacheError, AccuracyError, UnsupportedError)."""
+    """A computation of pp_hj failed (base of CacheError, AccuracyError, UnsupportedError;
+    BudgetError, TransportError and MissingBankError derive from CacheError)."""
 
 class KinematicsError(ValueError):
     """A phase-space point is outside the physical region or numerically degenerate."""
 
 class CacheError(PpHjError):
     """No stored boundary value can reach the point, or a bank file is damaged."""
+
+class MissingBankError(CacheError):
+    """A bank of master integrals the request needs is not installed (for the two-loop
+    QCD pieces: install the QCD grid with ``pp_hj_cache qcd fetch``)."""
+
+class TransportError(CacheError):
+    """A transport of master integrals could not carry the boundary values to the point."""
+
+class BudgetError(TransportError):
+    """A transport used up its budget (Taylor charts or wall-clock seconds) before it
+    reached the point; the message names the point, the plan and how to raise the budget
+    (``qcd_transport_charts=``, ``qcd_transport_seconds=``)."""
 
 class AccuracyError(PpHjError):
     """The requested accuracy could not be reached."""
@@ -238,12 +251,26 @@ class Calculator:
         work_budget: int | None = None,
         qcd: QcdOptions | None = None,
         qcd_banks: Sequence[_Path] | None = None,
+        qcd_region: str | None = None,
+        qcd_transport_charts: int | None = None,
+        qcd_transport_seconds: float | None = None,
     ) -> None:
         """``parameters``: None gives ``Parameters()``, the one default set; ``qcd``:
         options of the QCD pieces (they do not change the masses); ``qcd_banks``: QCD
-        master banks (``qcd-*.pphj`` files or directories, e.g. the shipped subset
-        ``data/cache/qcd``) whose exact nodes give the two-loop pieces (and the one-loop
-        ``g g > h g`` beyond eps^0) without a transport."""
+        master banks (``qcd-*.pphj`` files or directories), searched before
+        ``$PP_HJ_CACHE_DIR/qcd`` (where ``pp_hj_cache qcd fetch`` installs the full grid) and
+        the shipped subset ``data/cache/qcd``: the two-loop pieces (and the one-loop
+        ``g g > h g`` beyond eps^0) come from their nodes without a transport, and from a
+        transport of the masters elsewhere (minutes per two-loop point); ``qcd_region``:
+        ``"anywhere"`` (default: transport from the nearest admissible record), ``"grid"``
+        (refuse points outside the grid's range, sqrt(s) = 129..30099 GeV, z = 0.005..0.995)
+        or ``"nodes"`` (bank nodes only, no transport); ``qcd_transport_charts``,
+        ``qcd_transport_seconds``: the budget of every transport of the masters (None: 20
+        Taylor charts per two-loop transport, ten times as many at one loop, deterministic,
+        and a wall-clock cap of 3600 s; a two-loop transport in the bulk of the grid builds
+        1-13 charts): a transport that uses it up raises ``BudgetError`` for its point
+        (``detailed=True`` reports it per point). ``threads`` also bounds the transports
+        (1: one after the other)."""
     def evaluate(
         self,
         momenta: _ArrayLike | None = None,

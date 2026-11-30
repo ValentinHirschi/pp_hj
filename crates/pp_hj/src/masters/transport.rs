@@ -19,9 +19,9 @@
 //! of exact work. [`GeneralRoute::transport_path`] runs a path of several segments (the
 //! plans of [`super::singular::select_source`]).
 //!
-//! This module is the measurement harness of the feasibility spike (design critic P1-4)
-//! and the reference route against which a faster kernel can be checked; it is not yet
-//! wired into an engine.
+//! [`super::engine::GeneralRouteTransport`] wires it into the master engine (with the
+//! transport budget of [`super::engine::TransportBudget`]); it is also the reference route
+//! against which a faster kernel can be checked.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -71,6 +71,42 @@ impl StageSeconds {
     }
 }
 
+/// The Taylor charts of a transport (RustFlow's [`FlowDiagnostics`], summed over the
+/// segments of a path): the deterministic measure of its work. Building a chart (the
+/// Taylor coefficients of every master at a new centre) is the expensive part, about a
+/// minute of one core for the two-loop systems and a fraction of a second at one loop;
+/// checking a proposed step in a chart is cheap.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ChartCounts {
+    /// Charts built: the accepted steps (each step builds the chart at its start).
+    pub charts: usize,
+    /// Proposed steps checked, accepted or rejected (RustFlow's predicate evaluations,
+    /// which [`FlowOptions::max_steps`] bounds).
+    pub proposals: usize,
+    /// Rejected proposals (the step halved and tried again in the same chart).
+    pub rejected: usize,
+}
+
+impl ChartCounts {
+    /// The counts of one continuation.
+    pub fn of(diagnostics: &FlowDiagnostics) -> ChartCounts {
+        ChartCounts {
+            charts: diagnostics.steps,
+            proposals: diagnostics.predicate_evaluations,
+            rejected: diagnostics.rejected_steps,
+        }
+    }
+
+    /// The sum of two counts.
+    pub fn plus(self, other: ChartCounts) -> ChartCounts {
+        ChartCounts {
+            charts: self.charts + other.charts,
+            proposals: self.proposals + other.proposals,
+            rejected: self.rejected + other.rejected,
+        }
+    }
+}
+
 /// The result of one transport.
 #[derive(Clone, Debug)]
 pub struct Transported {
@@ -78,8 +114,10 @@ pub struct Transported {
     pub values: Vec<Vec<ComplexFloat>>,
     /// Stage timings.
     pub seconds: StageSeconds,
-    /// RustFlow's diagnostics of the continuation.
+    /// RustFlow's diagnostics of the continuation (of the last segment).
     pub diagnostics: FlowDiagnostics,
+    /// The Taylor charts of all segments.
+    pub charts: ChartCounts,
     /// Working precision in bits.
     pub bits: u32,
 }
@@ -186,6 +224,9 @@ impl GeneralRoute {
         let pulled = self.kinematic.pullback(&path, self.parsed.orders - 1)?;
         seconds.pullback = clock.elapsed().as_secs_f64();
         progress("pullback", seconds.pullback);
+        // the pullback cannot be interrupted: a cancellation (a deadline) that came during
+        // it stops the segment here
+        context.cancellation.check()?;
         let clock = Instant::now();
         let prepared = pulled.prepare_with_context(context)?;
         seconds.prepare = clock.elapsed().as_secs_f64();
@@ -257,6 +298,7 @@ impl GeneralRoute {
         Ok(Transported {
             values: result.solution.coefficients,
             seconds,
+            charts: ChartCounts::of(&result.solution.diagnostics),
             diagnostics: result.solution.diagnostics,
             bits: precision.bits,
         })
@@ -284,8 +326,12 @@ impl GeneralRoute {
 
     /// Transport `values` from `source` along the straight segments through `path`
     /// (waypoints, then the destination), one [`GeneralRoute::transport`] per segment. The
-    /// whole path is checked before the first segment is prepared. The stage timings are
-    /// summed; the diagnostics are those of the last segment.
+    /// whole path is checked before the first segment is prepared. The stage timings and
+    /// the chart counts are summed; the diagnostics are those of the last segment.
+    /// `flow.max_steps` bounds the proposals of the whole path: each segment gets what the
+    /// earlier ones left, and a path that uses it up fails with RustFlow's
+    /// [`symbolica_amflow::Error::Limit`] "Taylor continuation step budget exhausted". (The
+    /// engine's budget counts the charts built, through `context`'s progress events.)
     pub fn transport_path(
         &self,
         source: &[Rational; 3],
@@ -304,19 +350,31 @@ impl GeneralRoute {
         }
         let mut current = values.to_vec();
         let mut seconds = StageSeconds::default();
+        let mut charts = ChartCounts::default();
         let mut result = None;
+        let mut segment_flow = flow.clone();
         for pair in points.windows(2) {
-            let step = self.transport(&pair[0], &current, &pair[1], flow, context)?;
+            let left = flow.max_steps.saturating_sub(charts.proposals);
+            if left == 0 {
+                return Err(Error::RustFlow(symbolica_amflow::Error::Limit(format!(
+                    "Taylor continuation step budget exhausted ({} proposals over the earlier segments)",
+                    charts.proposals
+                ))));
+            }
+            segment_flow.max_steps = left;
+            let step = self.transport(&pair[0], &current, &pair[1], &segment_flow, context)?;
             seconds.pullback += step.seconds.pullback;
             seconds.prepare += step.seconds.prepare;
             seconds.compile += step.seconds.compile;
             seconds.transport += step.seconds.transport;
+            charts = charts.plus(step.charts);
             current = step.values.clone();
             result = Some(step);
         }
         let mut result = result.expect("at least one segment");
         debug_assert!(points.last() == Some(last));
         result.seconds = seconds;
+        result.charts = charts;
         Ok(result)
     }
 }

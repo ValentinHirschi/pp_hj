@@ -1,8 +1,8 @@
 //! The QCD pieces through the public API: subprocess routing, crossing and charge
 //! conjugation of the one-loop amplitudes, the output modes, the one default parameter
 //! set, the term names, the renormalisation scale per point, a massless bottom loop, the
-//! flavour-counting warning, the kinds of per-point failures and the "not yet available"
-//! errors of the two-loop pieces.
+//! flavour-counting warning, the kinds of per-point failures and the refusal of the
+//! two-loop pieces off the stored nodes when transports are switched off.
 //!
 //! The tests pass with and without `SYMBOLICA_LICENSE`: without a licence only one
 //! thread may use Symbolica (deriving the parameters of a calculator uses it), so every
@@ -59,6 +59,9 @@ fn calculator(output: QcdOutput) -> Calculator {
     Calculator::builder()
         .qcd_options(QcdOptions { output, ..QcdOptions::default() })
         .default_banks(false)
+        // the two-loop pieces (and g g > H g beyond eps^0) at the nodes of the QCD banks
+        // only: the points below need transports, which these tests do not run
+        .qcd_region(pp_hj::masters::engine::RegionPolicy::NodesOnly)
         .build()
         .unwrap()
 }
@@ -208,8 +211,8 @@ fn output_modes_body() {
         // [|A|^2]_2 = 2 Re(A0 A2*) + |A1|^2 contains |A1|^2 = the plugin's eps^1 output.
         assert!(a1[i] > 0.0 && l1[i].is_finite() && l2[i].is_finite());
     }
-    // g g > H g beyond eps^0 needs the transported masters; two-loop pieces are not yet
-    // available in any mode.
+    // g g > H g beyond eps^0 and the two-loop pieces need the masters at the points: not
+    // stored nodes, and transports are switched off here, in every mode.
     let gg = laurent(1).evaluate_subprocess(
         Subprocess::GgHg,
         &[NamedTerm::parse("|top|^2").unwrap()],
@@ -218,7 +221,7 @@ fn output_modes_body() {
         RenormalisationScale::Reference,
         HelicitySelection::Summed,
     );
-    assert!(matches!(gg, Err(Error::Unsupported(message)) if message.contains("not yet available")));
+    assert!(matches!(gg, Err(Error::Unsupported(message)) if message.contains("not a stored node")));
     for output in [QcdOutput::default(), QcdOutput::Laurent { order: 0 }, QcdOutput::FiniteRemainder] {
         let c = calculator(output);
         for subprocess in Subprocess::ALL {
@@ -231,7 +234,7 @@ fn output_modes_body() {
                 HelicitySelection::Summed,
             );
             assert!(
-                matches!(&result, Err(Error::Unsupported(message)) if message.contains("not yet available")),
+                matches!(&result, Err(Error::Unsupported(message)) if message.contains("not a stored node")),
                 "{subprocess} {output:?}: {result:?}"
             );
         }
@@ -255,8 +258,13 @@ fn form_factors_and_prefactors_body() {
                 assert!(plugin.values.iter().all(|row| row.iter().all(|z| z.re.is_finite())));
             }
         }
-        let two_loop = calculator.qcd_form_factors(Contribution::TopTwoLoopQcd, subprocess, &p, 0, false);
-        assert!(matches!(two_loop, Err(Error::Unsupported(_))));
+        // off the stored nodes, with transports switched off: every point fails, saying so
+        let two_loop = calculator.qcd_form_factors(Contribution::TopTwoLoopQcd, subprocess, &p, 0, false).unwrap();
+        assert!(
+            two_loop.failures.iter().all(|f| f.as_ref().is_some_and(|m| m.contains("not a stored node"))),
+            "{subprocess}: {:?}",
+            two_loop.failures
+        );
     }
     // The two-loop pieces scale with aS^(5/2), the one-loop ones with aS^(3/2).
     let parameters = calculator.parameters();

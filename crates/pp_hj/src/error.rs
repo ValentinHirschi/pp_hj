@@ -12,6 +12,19 @@ pub enum Error {
     /// No cached boundary can reach the requested point, or the cache is incompatible.
     #[error("cache: {0}")]
     Cache(String),
+    /// A bank of master integrals that the request needs is not installed (for example the
+    /// QCD grid before `pp_hj_cache qcd fetch`). It concerns every point of a request.
+    #[error("missing bank: {0}")]
+    MissingBank(String),
+    /// A transport of master integrals could not carry the boundary values to the point
+    /// (RustFlow refused or failed a segment).
+    #[error("transport: {0}")]
+    Transport(String),
+    /// A computation used up its budget (a deterministic work limit, or the wall-clock cap
+    /// behind it) before it reached the point; the message names the budget and how to
+    /// raise it.
+    #[error("budget: {0}")]
+    Budget(String),
     /// The requested accuracy could not be reached.
     #[error("accuracy: {0}")]
     Accuracy(String),
@@ -39,6 +52,12 @@ pub enum ErrorKind {
     Kinematics,
     /// [`Error::Cache`].
     Cache,
+    /// [`Error::MissingBank`].
+    MissingBank,
+    /// [`Error::Transport`].
+    Transport,
+    /// [`Error::Budget`].
+    Budget,
     /// [`Error::Accuracy`].
     Accuracy,
     /// [`Error::Unsupported`].
@@ -57,6 +76,9 @@ impl Error {
             Error::InvalidInput(_) => ErrorKind::InvalidInput,
             Error::Kinematics(_) => ErrorKind::Kinematics,
             Error::Cache(_) => ErrorKind::Cache,
+            Error::MissingBank(_) => ErrorKind::MissingBank,
+            Error::Transport(_) => ErrorKind::Transport,
+            Error::Budget(_) => ErrorKind::Budget,
             Error::Accuracy(_) => ErrorKind::Accuracy,
             Error::Unsupported(_) => ErrorKind::Unsupported,
             Error::RustFlow(_) => ErrorKind::RustFlow,
@@ -70,6 +92,9 @@ impl Error {
             Error::InvalidInput(m)
             | Error::Kinematics(m)
             | Error::Cache(m)
+            | Error::MissingBank(m)
+            | Error::Transport(m)
+            | Error::Budget(m)
             | Error::Accuracy(m)
             | Error::Unsupported(m) => m.clone(),
             other => other.to_string(),
@@ -84,6 +109,9 @@ impl ErrorKind {
         match self {
             ErrorKind::InvalidInput => Error::InvalidInput(message),
             ErrorKind::Kinematics => Error::Kinematics(message),
+            ErrorKind::MissingBank => Error::MissingBank(message),
+            ErrorKind::Transport => Error::Transport(message),
+            ErrorKind::Budget => Error::Budget(message),
             ErrorKind::Accuracy => Error::Accuracy(message),
             ErrorKind::Unsupported => Error::Unsupported(message),
             ErrorKind::Cache | ErrorKind::RustFlow | ErrorKind::Io => Error::Cache(message),

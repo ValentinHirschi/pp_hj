@@ -29,9 +29,15 @@
 //! coefficients of the squared terms, or the IR-subtracted finite remainder); a card's
 //! `MU_R` (`Block LOOP`) and `PPHJ_nf` (`Block PPHJ`) set the defaults of `--qcd-mu-r` and
 //! `--nf`, and a `mu_r` column of `eval` gives the scale point by point. The two-loop pieces
-//! (and the one-loop `g g > H g` beyond `eps^0`) are available at the nodes of the QCD
-//! master banks given with `--qcd-bank` (e.g. the shipped subset `data/cache/qcd`); other
-//! points need the transport of the masters, which is not part of this version.
+//! (and the one-loop `g g > H g` beyond `eps^0`) come from the master integrals of the QCD
+//! boundary grid: bank nodes, or transports from the nearest record (minutes per two-loop
+//! point on RustFlow's general route); `pp_hj_cache qcd fetch` installs the full grid,
+//! `--qcd-bank` adds banks (searched first), `--qcd-region` decides about points
+//! outside the grid's range (`nodes`: bank nodes only), and `--qcd-transport-charts`,
+//! `--qcd-transport-seconds` set the budget of every transport (a point whose transport
+//! uses it up fails with a budget error; the default lets every transport in the bulk of
+//! the grid through and stops the pathological ones next to the collinear edges and far
+//! outside the grid after about three times the cost of a typical one).
 //!
 //! Run `pp_hj help <command>` for the options. Errors go to standard error with exit
 //! status 1; a closed output pipe ends the program with status 0. Input is checked before
@@ -185,10 +191,27 @@ struct Global {
     #[arg(long, global = true, value_name = "MODE")]
     qcd_output: Option<String>,
     /// QCD: bank of the QCD master integrals (a qcd-*.pphj file or a directory of them;
-    /// repeatable): the two-loop pieces, and g g > H g at one loop beyond eps^0, at its
-    /// exact nodes (no transport)
+    /// repeatable), searched before $PP_HJ_CACHE_DIR/qcd (where `pp_hj_cache qcd fetch`
+    /// installs the full grid) and the shipped subset: the two-loop pieces, and g g > H g
+    /// at one loop beyond eps^0, at its nodes without a transport, elsewhere transported
+    /// from its records
     #[arg(long = "qcd-bank", global = true, value_name = "PATH")]
     qcd_banks: Vec<PathBuf>,
+    /// QCD: points outside the grid's range (sqrt(s) 129..30099 GeV at MH = 125,
+    /// z = 0.005..0.995): anywhere (default: transport from the nearest admissible record),
+    /// grid (refuse them) or nodes (bank nodes only, no transport)
+    #[arg(long, global = true, value_name = "POLICY")]
+    qcd_region: Option<String>,
+    /// QCD: the most Taylor charts one two-loop master transport may build (deterministic;
+    /// one-loop transports may build ten times as many; a two-loop transport in the bulk of
+    /// the grid builds 1-13, about a minute of one core each) [default: 20]; a transport
+    /// that uses it up fails for its point with a budget error
+    #[arg(long, global = true, value_name = "CHARTS")]
+    qcd_transport_charts: Option<usize>,
+    /// QCD: wall-clock cap of one master transport in seconds (a safety net behind
+    /// --qcd-transport-charts; `inf`: none) [default: 3600]
+    #[arg(long, global = true, value_name = "SECONDS")]
+    qcd_transport_seconds: Option<f64>,
     /// Relative precision target on every quantity [default: 1e-5]
     #[arg(long, global = true, value_name = "TARGET", allow_hyphen_values = true)]
     precision: Option<f64>,
@@ -236,8 +259,9 @@ enum Command {
     Bank,
     /// Print the form factors of a QCD piece for a subprocess at one point
     QcdFormFactors(QcdFormFactorArgs),
-    /// Print the QCD plugin's validation numbers next to pp_hj's (one loop; the two-loop
-    /// pieces are not yet available)
+    /// Print the QCD plugin's validation numbers next to pp_hj's (the two-loop rows
+    /// transport the master integrals to the validation card's top mass, off the grid:
+    /// several minutes on RustFlow's general route)
     QcdCheck,
 }
 
@@ -502,16 +526,21 @@ impl Global {
         for path in &self.banks {
             builder = builder.bank(path.clone());
         }
-        if !self.qcd_banks.is_empty() {
-            let mut provider = pp_hj::qcd::nodes::NodeProvider::new();
-            for path in &self.qcd_banks {
-                if path.is_dir() {
-                    provider.add_bank_dir(path)?;
-                } else {
-                    provider.add_bank(path)?;
-                }
+        for path in &self.qcd_banks {
+            builder = builder.qcd_bank(path.clone());
+        }
+        if let Some(text) = &self.qcd_region {
+            builder = builder.qcd_region(pp_hj::masters::engine::RegionPolicy::parse(text)?);
+        }
+        if self.qcd_transport_charts.is_some() || self.qcd_transport_seconds.is_some() {
+            let mut budget = pp_hj::masters::engine::TransportBudget::default();
+            if let Some(charts) = self.qcd_transport_charts {
+                budget.charts = charts;
             }
-            builder = builder.qcd_two_loop(std::sync::Arc::new(provider));
+            if let Some(seconds) = self.qcd_transport_seconds {
+                budget.seconds = seconds;
+            }
+            builder = builder.qcd_transport_budget(budget);
         }
         if let Some(tolerance) = self.momentum_tolerance {
             builder = builder.momentum_tolerance(tolerance);

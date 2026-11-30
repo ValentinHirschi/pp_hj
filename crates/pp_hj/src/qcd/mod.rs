@@ -5,12 +5,15 @@
 //! **Status: in development.** The one-loop pieces ([`Contribution::TopLoop`],
 //! [`Contribution::BottomLoop`]) are available for every subprocess at `eps^0`, and for
 //! the quark channels also at `eps^1` and `eps^2`; HEFT is available for every subprocess.
-//! The six two-loop pieces (and the one-loop `g g > H g` beyond `eps^0`) come from a
-//! [`provider::QcdFormFactorProvider`]: [`nodes::NodeProvider`] gives them at the exact
-//! nodes of the QCD master banks (and at points whose master integrals are given); the
-//! transport of the masters to other points is not part of this version, and without a
-//! provider requests fail with [`crate::Error::Unsupported`] saying so. The output modes,
-//! the infrared structure and the finite remainder ([`ir`]) and the schemes
+//! The six two-loop pieces (and the one-loop amplitudes to `eps^2`, which `g g > H g`
+//! needs beyond `eps^0`) come from a [`provider::QcdFormFactorProvider`]; pp_hj registers
+//! [`grid_provider::GridProvider`] by default: the master integrals of the QCD boundary
+//! grid at its nodes, transported from the nearest admissible record elsewhere
+//! ([`crate::masters::engine`]), turned into the plugin's form factors and pp_hj's
+//! normalisation. Without the full grid (`pp_hj_cache qcd fetch`) only the points near
+//! the shipped test subset are cheap. [`nodes::NodeProvider`] is the same provider
+//! restricted to stored points (bank nodes and given master integrals, no transport). The
+//! output modes, the infrared structure and the finite remainder ([`ir`]) and the schemes
 //! ([`options`]) work with any provider.
 //!
 //! # Pieces
@@ -62,6 +65,7 @@ use crate::Contribution;
 
 pub mod evaluator;
 pub mod gg_basis;
+pub mod grid_provider;
 pub mod integrals;
 pub mod ir;
 pub mod nodes;

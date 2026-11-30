@@ -443,8 +443,11 @@ def test_qcd_options_defaults_and_unavailable_two_loop():
         assert np.array_equal(alone, calculator.evaluate(s=s, t=t, terms=["top2"], process=process)["top2"])
     values = calculator.evaluate(s=s, t=t, terms=["|qcd1l|^2", "2Re(top HEFT*)"], process="u~ g > h u~")
     assert values["|qcd1l|^2"][0] > 0.0
-    with pytest.raises(pp_hj.UnsupportedError, match="not yet available"):
-        calculator.evaluate(s=s, t=t, terms=["2Re((ytqcd+ytmt) top*)"], process="d g > h d")
+    # off the nodes of the QCD banks the two-loop pieces need a transport (minutes on
+    # RustFlow's general route): with transports switched off they are refused
+    nodes_only = pp_hj.Calculator(qcd=pp_hj.QcdOptions(), qcd_region="nodes")
+    with pytest.raises(pp_hj.UnsupportedError, match="not a stored node"):
+        nodes_only.evaluate(s=s, t=t, terms=["2Re((ytqcd+ytmt) top*)"], process="d g > h d")
     plugin = calculator.qcd_form_factors("bottom", s=s, t=t, process="d d~ > h g", eps_order=2, plugin=True)
     assert plugin["values"].shape == (1, 2) and plugin["values"][0, 0] == plugin["values"][0, 1]
     assert plugin["errors"][0, 0] < 1e-10 * abs(plugin["values"][0, 0])
@@ -514,5 +517,33 @@ def test_qcd_two_loop_at_grid_nodes_and_the_output_setting():
     assert form_factors["values"].shape == (2, 2) and all(f is None for f in form_factors["failures"])
     with pytest.raises(pp_hj.UnsupportedError, match="not defined"):
         calculator.evaluate(s=s, t=t, terms=["|ytqcd|^2"], process="d g > h d")
+    nodes_only = pp_hj.Calculator(qcd=options, qcd_banks=banks, qcd_region="nodes")
     with pytest.raises(pp_hj.UnsupportedError, match="not a stored node"):
-        calculator.evaluate(s=[1.0e6], t=[-3.0e5], terms=[term], process="d g > h d")
+        nodes_only.evaluate(s=[1.0e6], t=[-3.0e5], terms=[term], process="d g > h d")
+
+
+def test_qcd_transport_budget_and_error_classes():
+    assert issubclass(pp_hj.BudgetError, pp_hj.TransportError)
+    assert issubclass(pp_hj.TransportError, pp_hj.CacheError)
+    assert issubclass(pp_hj.MissingBankError, pp_hj.CacheError)
+    banks = [str(REPOSITORY / "data" / "cache" / "qcd")]
+    # g g > H g at one loop beyond eps^0 needs the one-loop masters: off the grid's nodes a
+    # transport (about a second), which a millisecond's wall-clock cap stops for that point
+    s = np.array([998001.0, 1.0e6])
+    t = np.array([-(998001.0 - 15625.0) * 403.0 / 1400.0, -3.0e5])
+    eps1 = pp_hj.QcdOptions(output="orders:1,0")
+    tight = pp_hj.Calculator(qcd=eps1, qcd_banks=banks, qcd_transport_seconds=1e-3)
+    with pytest.raises(pp_hj.BudgetError, match="qcd_transport_seconds"):
+        tight.evaluate(s=s, t=t, terms=["top2"], process="g g > h g")
+    detailed = tight.evaluate(s=s, t=t, terms=["top2"], process="g g > h g", detailed=True)
+    assert detailed["failures"][0] is None and np.isfinite(detailed["values"]["top2"][0])
+    assert "budget" in detailed["failures"][1] and "sqrt(s) = 1000.000000 GeV" in detailed["failures"][1]
+    # the default budget lets it through; the charts are deterministic
+    default = pp_hj.Calculator(qcd=eps1, qcd_banks=banks)
+    values = default.evaluate(s=s, t=t, terms=["top2"], process="g g > h g")["top2"]
+    assert np.all(np.isfinite(values))
+    charted = pp_hj.Calculator(qcd=eps1, qcd_banks=banks, qcd_transport_charts=20, qcd_transport_seconds=600.0)
+    assert np.array_equal(charted.evaluate(s=s, t=t, terms=["top2"], process="g g > h g")["top2"], values)
+    for bad in ({"qcd_transport_charts": 0}, {"qcd_transport_seconds": 0.0}):
+        with pytest.raises(ValueError):
+            pp_hj.Calculator(**bad)

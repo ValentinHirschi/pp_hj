@@ -439,13 +439,41 @@ enum QcdCommand {
         #[arg(long)]
         z: String,
     },
+    /// Install the full QCD grid: download the four banks of the release qcd-grid-v1,
+    /// check their size and SHA-256 against the manifest shipped with pp_hj
+    /// (data/cache/QCD_GRID_MANIFEST.json) and install them into $PP_HJ_CACHE_DIR/qcd/,
+    /// where pp_hj looks for them first. Installed files that check out are kept; an
+    /// interrupted download resumes. Needs curl (or --from).
+    Fetch {
+        /// Installation directory [default: $PP_HJ_CACHE_DIR/qcd].
+        #[arg(long)]
+        dir: Option<PathBuf>,
+        /// Copy the assets from this local directory instead of downloading them.
+        #[arg(long, conflicts_with = "base_url")]
+        from: Option<PathBuf>,
+        /// Download from this base URL instead of the release's.
+        #[arg(long)]
+        base_url: Option<String>,
+        /// Only these assets (repeatable), e.g. qcd-1l-top.pphj.
+        #[arg(long = "only", value_name = "NAME")]
+        only: Vec<String>,
+        /// Another manifest (a QCD_MANIFEST.json of the same schema).
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+        /// Retries of a failed download.
+        #[arg(long, default_value_t = 5)]
+        retries: u32,
+        /// Print what would be done and do nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
     /// Write QCD_MANIFEST.json and SHA256SUMS for the bank files of a directory.
     Package {
         /// Directory of the assets.
         #[arg(long)]
         dir: PathBuf,
         /// Release tag.
-        #[arg(long, default_value = "qcd-banks-v1")]
+        #[arg(long, default_value = "qcd-grid-v1")]
         release: String,
     },
 }
@@ -755,6 +783,43 @@ fn run_qcd(command: QcdCommand) -> Result<()> {
                 }),
             };
             print_json(&value)?;
+        }
+        QcdCommand::Fetch {
+            dir,
+            from,
+            base_url,
+            only,
+            manifest,
+            retries,
+            dry_run,
+        } => {
+            use pp_hj::masters::fetch::{self, FetchOptions, FetchSource};
+            let manifest = match manifest {
+                Some(path) => fetch::parse_manifest(&std::fs::read_to_string(&path)?)?,
+                None => fetch::shipped_manifest()?,
+            };
+            let directory = match dir {
+                Some(dir) => dir,
+                None => fetch::default_directory()?,
+            };
+            let mut options = FetchOptions::new(directory);
+            options.only = only;
+            options.dry_run = dry_run;
+            options.retries = retries;
+            if let Some(from) = from {
+                options.source = FetchSource::Directory(from);
+            } else if let Some(base) = base_url {
+                options.source = FetchSource::Url(base);
+            }
+            let clock = Instant::now();
+            let fetched = fetch::fetch(&manifest, &options, &|line| eprintln!("{line}"))?;
+            print_json(&serde_json::json!({
+                "release": manifest.release,
+                "directory": options.directory,
+                "dry_run": dry_run,
+                "assets": fetched,
+                "seconds": clock.elapsed().as_secs_f64(),
+            }))?;
         }
         QcdCommand::Package { dir, release: tag } => {
             let manifest = release::write_manifest(&dir, &tag)?;

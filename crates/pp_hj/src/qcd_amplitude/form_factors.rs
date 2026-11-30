@@ -32,14 +32,17 @@
 //! returned with their honest estimate and `target_met = false`, as the electroweak engine
 //! does. Values are never non-finite (an evaluation that stays non-finite up to
 //! `max_bits` is an [`Error::Accuracy`]); an error estimate is infinite where no
-//! estimate could be formed.
+//! estimate could be formed. Every estimate includes the rounding of the returned binary64
+//! values ([`OUTPUT_FLOOR`] times each value), so a target below `2^-53` is never met and
+//! the ladder does not escalate to chase it.
 //!
 //! In units of `mH^2` the coefficients stay inside the exponent range of binary64 and
 //! double-double from `sqrt(s)` = 130 GeV to 100 TeV and `z` = 1e-4 to 1 - 1e-4 (tests
 //! `qcd_grid_points`). The two-loop `g g > H g` and `q q~ > H g` coefficients of `ytqcd`
-//! and `ybqcd` have a spurious singularity at `t = u` (`z = 1/2`): infinite in every
-//! arithmetic there, so the ladder reports [`Error::Accuracy`]; near it the cancellations
-//! grow and the ladder escalates. The boundary grid has no point on that surface.
+//! and `ybqcd` have a spurious singularity at `t = u` (`z = 1/2`): the point is refused
+//! with [`Error::Accuracy`] before any evaluation (the test is exact, on the rational
+//! invariants); near it the cancellations grow and the ladder escalates. The boundary grid
+//! has no point on that surface.
 
 use symbolica::domains::float::{Complex, DoubleFloat, Float};
 use symbolica::domains::rational::Rational;
@@ -57,6 +60,11 @@ pub const ROUNDING_SAFETY: f64 = 32.0;
 /// Largest relative disagreement (on a form factor's scale) of two arithmetics for which
 /// the more precise one's rounding is estimated from their difference.
 pub const AGREEMENT: f64 = 1e-2;
+
+/// The rounding of the returned binary64 values relative to each value, `2^-53`: every
+/// estimate includes it, so a target below it is never met, and the ladder does not
+/// escalate to reach below it (as the top loop's precision control).
+pub const OUTPUT_FLOOR: f64 = f64::EPSILON / 2.0;
 
 /// The arithmetic that produced a result.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,6 +121,10 @@ impl QcdFormFactors {
         let mut errors = vec![0.0; n_ff];
         for (n, (row, err)) in rows.iter().zip(&self.errors[k]).enumerate() {
             let w = log.powi(n as i32);
+            if w == 0.0 {
+                // L = 0: only L^0 contributes (an infinite estimate times 0 is no error)
+                continue;
+            }
             for i in 0..n_ff {
                 values[i] = values[i] + Complex::new(row[i].re * w, row[i].im * w);
                 errors[i] += err[i] * w.abs();
@@ -297,8 +309,23 @@ impl QcdFormFactorEvaluator {
         masters: &MasterValues<Float>,
         request: &QcdRequest,
     ) -> Result<QcdFormFactors> {
+        if piece.loops() == 2
+            && matches!(set, AmplitudeSet::Gghg | AmplitudeSet::Qqhg1)
+            && matches!(piece, QcdPiece::TopQcd | QcdPiece::BottomQcd)
+            && point.t == point.u()
+        {
+            return Err(Error::Accuracy(format!(
+                "the two-loop {} {} coefficients are singular at t = u (a spurious singularity of the \
+                 amplitude files): the point t = u = {} is refused",
+                set.name(),
+                piece.plugin_name(),
+                point.t
+            )));
+        }
         let amp = CompiledAmplitude::shared(set, piece.loops())?;
         let lo_out = if piece.loops() == 1 { 0 } else { -3 };
+        // escalate only down to the rounding of the returned binary64 values
+        let escalation_target = request.target.max(OUTPUT_FLOOR);
         // evaluation in units of mH^2; He masters converted at the masters' precision
         let unit2 = point.mh2.clone();
         let he = uses_he(piece).then(|| masters.he_in_units(&unit2));
@@ -339,7 +366,7 @@ impl QcdFormFactorEvaluator {
                 // the difference itself (infinite where it is not finite)
                 estimate(&values, &previous.0, 1.0)
             };
-            if reliable && meets(&values, &rounding, request.target) {
+            if reliable && meets(&values, &rounding, escalation_target) {
                 break (rounding, true);
             }
             let bits = match arithmetic {
@@ -371,20 +398,37 @@ impl QcdFormFactorEvaluator {
         }
         if !all_finite(&values) {
             return Err(Error::Accuracy(format!(
-                "the {} {} form factors are not finite in any arithmetic up to {} bits (a singular \
-                 surface of the coefficients, such as t = u for the two-loop g g > H g and q q~ > H g)",
+                "the {} {} form factors are not finite in any arithmetic up to {} bits: the point is on \
+                 or next to a singular surface of the coefficients (such as t = u for the two-loop \
+                 g g > H g and q q~ > H g), or the coefficients leave the exponent range of the \
+                 fixed-precision arithmetics (far beyond the grid's energies or angles)",
                 set.name(),
                 piece.plugin_name(),
                 request.max_bits.max(106)
             )));
         }
+        let finite_or_infinite = |x: f64| if x.is_finite() { x } else { f64::INFINITY };
+        let master_errors: Bounds = master_errors
+            .into_iter()
+            .map(|rows| rows.into_iter().map(|row| row.into_iter().map(finite_or_infinite).collect()).collect())
+            .collect();
+        // rounding of the internal arithmetic, master errors, and the rounding of the
+        // returned binary64 values
         let errors: Bounds = rounding
             .iter()
             .zip(&master_errors)
-            .map(|(r, m)| {
+            .zip(&values)
+            .map(|((r, m), v)| {
                 r.iter()
                     .zip(m)
-                    .map(|(a, b)| a.iter().zip(b).map(|(x, y)| if x.is_nan() { f64::INFINITY } else { x + y }).collect())
+                    .zip(v)
+                    .map(|((a, b), c)| {
+                        a.iter()
+                            .zip(b)
+                            .zip(c)
+                            .map(|((x, y), z)| finite_or_infinite(x + y + OUTPUT_FLOOR * z.re.hypot(z.im)))
+                            .collect()
+                    })
                     .collect()
             })
             .collect();

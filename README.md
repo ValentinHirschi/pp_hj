@@ -369,13 +369,14 @@ bank` the point bank; `pp_hj help <command>` documents the rest.
 
 > **Status: in development.** This part extends `pp_hj` with the pure-QCD one- and
 > two-loop amplitudes with exact top- and bottom-mass dependence of the MadGraph plugin
-> `linlo_pp_hj` ([arXiv:2206.10490](https://arxiv.org/abs/2206.10490)). Available today:
-> the subprocesses, the one-loop amplitudes and HEFT for every subprocess, the steering
-> and the interfaces, and the two-loop pieces (with every output mode, the infrared
-> subtraction and the schemes) at the exact nodes of the QCD master banks (`--qcd-bank`,
-> Python `qcd_banks=`, Rust `qcd::nodes::NodeProvider`). Elsewhere the two-loop pieces need
-> the transport of the master integrals, which is not part of this version: requesting
-> them returns an "unsupported: ... not yet available" error.
+> `linlo_pp_hj` ([arXiv:2206.10490](https://arxiv.org/abs/2206.10490)): the subprocesses,
+> the one-loop amplitudes and HEFT for every subprocess, the two-loop pieces with every
+> output mode, the infrared subtraction and the schemes, at any physical point and masses.
+> The two-loop master integrals come from the boundary grid of the plugin
+> ([The QCD grid](#the-qcd-grid-and-the-cost-of-a-two-loop-point)): at its nodes in
+> milliseconds, elsewhere transported with RustFlow's general route, which takes minutes
+> per two-loop point (next to the grid's collinear edges and far outside it a budget stops
+> the transport, see below; a faster transport kernel is in preparation).
 
 **Subprocesses.** `g g > h g`, `q q~ > h g`, `q~ q > h g`, `q g > h q`, `g q > h q`,
 `q~ g > h q~` and `g q~ > h q~`, with `q` any massless quark (`d u s c b`; one amplitude
@@ -387,8 +388,8 @@ MadGraph order `p1 p2 > H j`, `s = (p1+p2)^2`, `t = (p1-p4)^2`.
 
 | name | loops | status |
 |---|---|---|
-| `top` (`yt`), `bottom` (`yb`) | 1 | `eps^0` for every subprocess; `eps^1`, `eps^2` for the quark channels; for `g g > h g` at the nodes of the QCD master banks (elsewhere they need the transported one-loop masters) |
-| `ytqcd`, `ytmt`, `ytmb`, `ybqcd`, `ybmb`, `ybmt` | 2 | at the nodes of the QCD master banks |
+| `top` (`yt`), `bottom` (`yb`) | 1 | `eps^0` for every subprocess (closed forms); `eps^1`, `eps^2` for the quark channels (closed forms) and for `g g > h g` (from the one-loop master integrals: a second at most) |
+| `ytqcd`, `ytmt`, `ytmb`, `ybqcd`, `ybmb`, `ybmt` | 2 | everywhere: at the grid's nodes at once, elsewhere after transporting the two-loop masters (minutes) |
 
 Groups: `qcd1l = top + bottom`, `qcd2l` (all six two-loop pieces), `qcd2lt`, `qcd2lb`. So
 `2Re((ytqcd+ytmt) top*)` is the plugin's validation card and `2Re(qcd2l qcd1l*)` its
@@ -447,12 +448,14 @@ of `(s12 - mH^2)/mH^2`). Next to the threshold `s12 = 4 m^2` the amplitudes vary
 ```sh
 pp_hj eval points.json --process "d g > h d" --term top2 --term "2Re(top HEFT*)"
 pp_hj --qcd-output laurent:1 eval points.json --process "u u~ > h g" --term qcd1l2
-# two loops at exact grid nodes (here the shipped subset), as the plugin or IR-subtracted
-pp_hj --qcd-bank data/cache/qcd eval nodes.json --process "d g > h d" --term "2Re((ytqcd+ytmt) top*)"
-pp_hj --qcd-bank data/cache/qcd --qcd-output remainder --nf 4 eval nodes.json --term "2Re(qcd2l qcd1l*)"
-pp_hj --qcd-bank data/cache/qcd qcd-form-factors --s 998001 --t -6.5328004e5 --contribution ytqcd --remainder
+# two loops, as the plugin or IR-subtracted (minutes per point off the grid's nodes)
+pp_hj --threads 8 eval points.json --process "d g > h d" --term "2Re((ytqcd+ytmt) top*)"
+pp_hj --qcd-output remainder --nf 4 eval nodes.json --term "2Re(qcd2l qcd1l*)"
+pp_hj qcd-form-factors --s 998001 --t -6.5328004e5 --contribution ytqcd --remainder
+pp_hj --qcd-region nodes eval nodes.json --term "2Re(qcd2l qcd1l*)"   # grid nodes only, no transport
+pp_hj --qcd-transport-charts 200 eval edge.json --term "2Re(ytqcd top*)"   # a larger transport budget
 pp_hj qcd-form-factors --process "g d > h d" --s 1e6 --t -2.9575e5 --contribution bottom --eps-order 2 --plugin
-pp_hj qcd-check        # the plugin's validation numbers next to pp_hj's
+pp_hj qcd-check        # the plugin's validation numbers next to pp_hj's (two-loop rows: minutes)
 ```
 
 ```python
@@ -460,8 +463,9 @@ import pp_hj
 calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4))     # the defaults: grid masses
 calc.evaluate(momenta, terms=["top2", "|qcd1l|^2"], process="d g > h d", mu_r=250.0)
 calc.qcd_form_factors("bottom", momenta, process="d d~ > h g", eps_order=2, plugin=True)
-nodes = pp_hj.Calculator(qcd=pp_hj.QcdOptions(output="remainder"), qcd_banks=["data/cache/qcd"])
+nodes = pp_hj.Calculator(qcd=pp_hj.QcdOptions(output="remainder"), qcd_region="nodes")
 nodes.evaluate(s=[998001.0], t=[-653280.04], terms=["2Re(qcd2l qcd1l*)"], process="g g > h g")
+calc = pp_hj.Calculator(threads=8, qcd_transport_charts=40)  # transports on 8 threads, twice the budget
 calc.inputs()                                           # the masses and options in use
 calc = pp_hj.Calculator(pp_hj.Parameters(mt=173))       # one mass changed, the rest default
 ```
@@ -478,6 +482,94 @@ let values = calc.evaluate_subprocess(Subprocess::QgHq, &[NamedTerm::parse("top2
     &points, AlphaS::Reference, RenormalisationScale::Reference, HelicitySelection::Summed)?;
 ```
 
+### The QCD grid and the cost of a two-loop point
+
+The two-loop pieces need the master integrals of the two-loop basis (447 masters) at the
+loop mass of the piece, and the one-loop basis (14 masters) at both masses for the two-mass
+pieces `ytmb`, `ybmt`; `pp_hj::qcd::grid_provider::GridProvider` (registered by default)
+obtains them from the boundary grid of the plugin, 41,800 points per system and mass
+(`sqrt(s)` = 129..30099 GeV at `MH = 125`, `-t/(s - MH^2)` = 0.005..0.995), stored as point
+banks:
+
+* **Install the full grid** (3.5 GB, four files of the release
+  [`qcd-grid-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/qcd-grid-v1), checked
+  against `data/cache/QCD_GRID_MANIFEST.json`):
+
+  ```sh
+  export PP_HJ_CACHE_DIR=/a/directory/with/4GB/free
+  pp_hj_cache qcd fetch                  # downloads (curl), checks, installs into $PP_HJ_CACHE_DIR/qcd/
+  pp_hj_cache qcd fetch --dry-run        # what it would do; --from DIR copies local files instead
+  ```
+
+  An interrupted download resumes; installed files that check out are kept. Without the
+  full grid pp_hj uses the test subset shipped in `data/cache/qcd` (44 points per system and
+  mass), from which other points are far away and slow to reach. `--qcd-bank PATH` (Python
+  `qcd_banks=`, Rust `CalculatorBuilder::qcd_bank`) adds banks, searched first.
+* **At a node of the grid** (exactly, or within `1e-13` relative in `s` and `t` for
+  binary64 inputs; either orientation `t <-> u`) the masters are read from the bank: a
+  piece costs about 2 ms (one loop) to 0.15 s (two loops) for the quark channels and up to
+  0.6 s for `g g > h g` (`ytqcd`: its coefficients in double-double, MPFR where they
+  cancel); every piece of every subprocess at a point, about 5 s of one core.
+* **Elsewhere** the masters are transported from the nearest record of the target's cell
+  of the differential equations' singular set (or of the crossed target's, `t <-> u`) whose
+  straight segment avoids every singular locus (exact test), else along two segments; at
+  another mass ratio than the grid's (`MT`, `MB` off the grid) the segment also moves in
+  `mH^2/m^2`. RustFlow's general route takes 6-10 minutes of one core per two-loop
+  transport in the bulk of the grid (up to 18 minutes between the nodes at high energy;
+  0.6-1 GB; 15 minutes when the mass ratio changes): four to six minutes of exact
+  preparation per segment, then about one minute per Taylor chart, of which a target next
+  to a node needs one and a target between the nodes 2-13. A one-loop transport takes
+  about a second (one chart in the bulk, at most 23 outside the grid). Next to the
+  collinear edges (`z` near 0.005 or 0.995) and far outside the grid the two-loop top
+  system needs far more charts (C4, 450.1 GeV at `z = 0.0052`: 59 charts, 65-69 minutes;
+  at 9 TeV more than two hours): the budget below stops such transports. A point needs at
+  most two two-loop transports (top and bottom loop), only those of the pieces asked for
+  (top pieces never touch the bottom banks), shared by every piece and orientation at that
+  point; with a Symbolica licence the transports of a batch run in parallel on `--threads`
+  threads (Python `threads=`, Rust `CalculatorBuilder::threads`; the default, one thread,
+  runs them one after the other). Every transported vector carries an error estimate (the
+  source record's, a factor 4 per segment, and the transport's own digits).
+* **Budget** (`--qcd-transport-charts N`, `--qcd-transport-seconds S`; Python
+  `qcd_transport_charts=`, `qcd_transport_seconds=`; Rust
+  `CalculatorBuilder::qcd_transport_budget`): a two-loop transport may build at most 20
+  Taylor charts (one-loop transports 200), counted over all its segments, and run at most
+  3600 s. The chart count is deterministic (independent of the machine, its load and the
+  threads) and is the limit that binds; the wall-clock cap is a safety net (checked before
+  every chart and between the stages of a segment). Every transport measured in the bulk
+  of the grid stays below it (at most 13 charts), while a pathological one stops after 20
+  charts, about 25-30 minutes of one core (three times a typical transport) instead of
+  running for hours: that point fails with a budget error (Rust `Error::Budget`, Python
+  `BudgetError`) naming the point, the system, the plan and how to raise the budget; the
+  other points of the batch are served, and the same point fails at once when asked again.
+  Raise the budget to try such a point anyway. Other transport failures are
+  `Error::Transport` (`TransportError`), a missing bank `Error::MissingBank`
+  (`MissingBankError`, which fails the whole call; both, like `BudgetError`, are
+  `CacheError`s in Python). The reports of `Calculator::qcd_grid()` list the charts of
+  every transport.
+* **Region** (`--qcd-region`, Python `qcd_region=`, Rust `CalculatorBuilder::qcd_region`):
+  `anywhere` (default) transports from the nearest admissible record also outside the
+  grid's range, as the plugin did, within the budget: one-loop transports there take
+  seconds, two-loop ones next to the soft and collinear edges (the targets we tried at
+  127 GeV, 40 TeV and `z = 0.001`) use it up; `grid` refuses points outside the range at
+  once; `nodes` serves the grid's nodes only. Points on a singular locus (`t = u` exactly,
+  `s = 4 MT^2`, ...) are refused. Where no record shares the target's cell the error
+  (`Error::Cache`) names the loci in the way: below `sqrt(s)` = 127.6 GeV at large angles,
+  and in thin slivers next to the top threshold at the angular edges, two of which reach
+  into the grid's range for the two-loop top system: `sqrt(s)` = 346.11-346.90 GeV at
+  `z < 0.00524` and at `z > 0.99476`. There the two-loop top pieces (`ytqcd`, `ytmt`) are
+  refused with that error, under every region policy, and the one-loop and bottom pieces
+  (`ytmb`, `ybqcd`, `ybmb`, `ybmt` and the one-loop amplitudes) are served.
+* **Errors.** The estimates propagate the error claims of the banks, which are
+  conservative: the two-loop bottom bank claims a relative error of about `3e-20` of each
+  master's largest coefficient, which dominates the estimates of the bottom pieces. At the
+  grid's nodes `ybqcd` is estimated to `2e-12..1e-9` of its scale for `g g > h g` and
+  below `5e-12` for the quark channels, and `3e-12..3e-8` after a transport in the bulk
+  (`4e-7` at 3.5 TeV between the nodes), while its actual deviation from the old code is
+  at most `2e-13` (mostly below `5e-14`); the terms `2Re(ybqcd bottom*)` are estimated to
+  `1e-11..2e-7` (`g g > h g`) and below `1e-11` (quark channels), `2Re(qcd2l qcd1l*)`
+  below `1e-10`, the top pieces to `3e-11` and better: every term meets the default
+  target `1e-5`.
+
 **Validation of the two-loop pieces at grid nodes** (`tests/qcd_ir.rs`). The poles of
 `ytqcd` and `ybqcd` equal Catani's operator on the one-loop amplitude (to `2e-13` of the form
 factors' scale, mostly `1e-15`) and those of the closed-loop pieces vanish, for every
@@ -490,6 +582,22 @@ coefficients of `2Re(A2 A1*)` too; the one-loop `g g > h g` at `eps^1, eps^2` to
 scale dependence follows the renormalisation group (`alpha_s`, and the masses and Yukawa
 couplings in MSbar; the on-shell counterterms are `-C_F (4 + 3 ln(mu^2/m^2))` times the
 one-loop amplitude and times its mass derivative).
+
+**Validation of the grid provider** (transported master integrals included;
+`tests/qcd_provider.rs`). At all 22,000 nodes of the plugin's interpolation tables
+(`sqrt(s)` = 129..3126 GeV, top loop, `MB = 0`, every order and power of `ln(mu)`: 1.76
+million coefficients) the form factors agree with the tables to `2.3e-14` (`g g > h g`)
+and `1e-15` (quark channels) of their scale, within pp_hj's estimates. They agree with the
+old worker at the validation point (every subprocess, orientation, piece and order) to
+`4.6e-14`, also at `MT = 173.0547`, off the grid (the masters are transported in the mass
+ratio), and at four grid nodes and twelve points near and between the nodes
+(`sqrt(s)` = 150..9009 GeV; at 9009 GeV without the two-loop top pieces, see above) to
+`2e-14` (one loop), `9e-14` (top pieces) and `2e-13` (bottom pieces, within their
+estimates): the old worker's own precision is the limit there (its `g g > h g` form
+factors violate Bose symmetry by `7e-15..7e-14` at the same points). `pp_hj qcd-check`
+reproduces the printed two-loop numbers to `2.3e-14` with pp_hj's own transported masters,
+and transports between stored neighbours reproduce the banks to 28.6-29.5 digits, within
+their estimates.
 
 **Validation so far.** The one-loop form factors reproduce the plugin's own (its final
 amplitude files with its processed master integrals at exact grid points) to `2.3e-13`
@@ -700,10 +808,12 @@ bounds, and points can exist where they are too small. Known limits, all flagged
 
 `threads = n` (`--threads n`) gives the calculator a private pool of `n` threads for the
 HEFT and top-loop evaluation and gives the electroweak engine `n` threads of its own;
-the default is one thread and the global rayon pool is never touched. Results do not
-depend on the number of threads (tested bit for bit). Without a Symbolica licence the
-electroweak engine uses one thread, and only the owner thread may build calculators and
-evaluate electroweak amplitudes (see [The Symbolica licence](#the-symbolica-licence)).
+the default is one thread and the global rayon pool is never touched. The transports of
+the QCD master integrals use the same `n` threads (one after the other for `n = 1`).
+Results do not depend on the number of threads (tested bit for bit). Without a Symbolica
+licence the electroweak engine and the QCD transports use one thread, and only the owner
+thread may build calculators and evaluate electroweak amplitudes (see
+[The Symbolica licence](#the-symbolica-licence)).
 The primary cost measure is core-seconds per phase-space point: threads shorten the wall
 time of a batch, not its cost.
 
