@@ -16,19 +16,21 @@ description = "Two-loop mixed QCD-EW, finite-top one-loop and HEFT amplitudes fo
 [workspace.dependencies]
 # One Symbolica kernel for the whole graph: see [patch.crates-io] below.
 symbolica = { version = "3.0.2", default-features = false }
-# RustFlow: series transport of the canonical master integrals, boundary cache, Higgs+jet systems.
-# Until alphal00p/RustFlow#33-#35 are merged, the rev is the head of that pull-request stack.
-symbolica-amflow = { git = "https://github.com/alphal00p/RustFlow", rev = "9876c573fdc6de319aa2e91f2e22e8f6843d14e2", default-features = false }
-# HEPKit / FeynKIT. These must use the same source identity as RustFlow's own declarations
-# (branch, not rev); the exact commit is pinned by Cargo.lock.
-feynkit-model = { git = "https://github.com/alphal00p/gammaloop", branch = "feynkit", default-features = false }
-feynkit-amplitude = { git = "https://github.com/alphal00p/gammaloop", branch = "feynkit", default-features = false }
-feynkit-generator = { git = "https://github.com/alphal00p/gammaloop", branch = "feynkit", default-features = false }
-feynkit-graph = { git = "https://github.com/alphal00p/gammaloop", branch = "feynkit", default-features = false }
-feynkit-kinematics = { git = "https://github.com/alphal00p/gammaloop", branch = "feynkit", default-features = false }
-feynkit-tensor = { git = "https://github.com/alphal00p/gammaloop", branch = "feynkit", default-features = false }
-spenso = { git = "https://github.com/alphal00p/gammaloop", branch = "feynkit", default-features = false }
-idenso = { git = "https://github.com/alphal00p/gammaloop", branch = "feynkit", default-features = false }
+# RustFlow: the canonical kernel of the electroweak masters, the AlgebraicKernel of the QCD
+# masters, the general route, the boundary cache, Higgs+jet systems. The rev is the head of
+# pp-hj/pin-candidate: main 6906fdbf with alphal00p/RustFlow#38 (AlgebraicKernel) and #37
+# (whole-step truncation bound of the canonical kernel); it moves to their merge commit on main.
+symbolica-amflow = { git = "https://github.com/alphal00p/RustFlow", rev = "d68b338a623c79177d9e39d5d436f25da261a5bf", default-features = false }
+# HEPKit / FeynKIT from GammaLoop main. These must use the same source identity as RustFlow's
+# own declarations, which pin this revision (a `branch` would be another source).
+feynkit-model = { git = "https://github.com/alphal00p/gammaloop", rev = "cd79757a5285b44dbe29feed37040a731ace795e", default-features = false }
+feynkit-amplitude = { git = "https://github.com/alphal00p/gammaloop", rev = "cd79757a5285b44dbe29feed37040a731ace795e", default-features = false }
+feynkit-generator = { git = "https://github.com/alphal00p/gammaloop", rev = "cd79757a5285b44dbe29feed37040a731ace795e", default-features = false }
+feynkit-graph = { git = "https://github.com/alphal00p/gammaloop", rev = "cd79757a5285b44dbe29feed37040a731ace795e", default-features = false }
+feynkit-kinematics = { git = "https://github.com/alphal00p/gammaloop", rev = "cd79757a5285b44dbe29feed37040a731ace795e", default-features = false }
+feynkit-tensor = { git = "https://github.com/alphal00p/gammaloop", rev = "cd79757a5285b44dbe29feed37040a731ace795e", default-features = false }
+spenso = { git = "https://github.com/alphal00p/gammaloop", rev = "cd79757a5285b44dbe29feed37040a731ace795e", default-features = false }
+idenso = { git = "https://github.com/alphal00p/gammaloop", rev = "cd79757a5285b44dbe29feed37040a731ace795e", default-features = false }
 # OneLoopMaster (HEPKit): scalar one-loop integrals A0..D0 in f64, double-double and MPFR, used by the
 # finite-top one-loop form factors. `generated-evaluators` selects the ahead-of-time Rust kernels.
 oneloop = { git = "https://github.com/alphal00p/oneloopmaster", rev = "a4b16f70f113202b491761a7c3da0b8f1e09ac60", default-features = false, features = ["generated-evaluators"] }
@@ -43,11 +45,14 @@ bincode = { version = "2.0.1", features = ["serde"] }
 clap = { version = "4.6", features = ["derive"] }
 
 # Cargo ignores the patch tables of dependencies: every crate of the graph must resolve
-# symbolica / numerica / graphica from the community branch that HEPKit and RustFlow share.
+# symbolica / numerica / graphica from the same Symbolica community commit as RustFlow
+# (RustFlow's docs/dependency-embedding.md). It is pinned by revision because the community
+# branch was rewritten after it; the tag rustflow-4b15efef of github.com/ValentinHirschi/symbolica
+# keeps it reachable.
 [patch.crates-io]
-symbolica = { git = "https://github.com/symbolica-dev/symbolica", branch = "community" }
-numerica = { git = "https://github.com/symbolica-dev/symbolica", branch = "community" }
-graphica = { git = "https://github.com/symbolica-dev/symbolica", branch = "community" }
+symbolica = { git = "https://github.com/symbolica-dev/symbolica", rev = "4b15efef7baa286e41eddf02f72b1088eed0a26b" }
+numerica = { git = "https://github.com/symbolica-dev/symbolica", rev = "4b15efef7baa286e41eddf02f72b1088eed0a26b" }
+graphica = { git = "https://github.com/symbolica-dev/symbolica", rev = "4b15efef7baa286e41eddf02f72b1088eed0a26b" }
 symbolica-typst-plugin = { git = "https://github.com/symbolica-dev/symbolica-typst-plugin", rev = "57b7455b37c30f4f87353c0073e49f5225e937ab" }
 
 # Dependencies carry the numerics; keep them optimised in debug and test builds too.

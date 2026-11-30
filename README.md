@@ -139,11 +139,11 @@ To use the crate from another project, depend on it by git:
 pp_hj = { git = "https://github.com/valentinHirschi/pp_hj" }
 
 # Cargo ignores the patch tables of dependencies, and every crate of the graph must
-# resolve Symbolica from the community branch that HEPKit and RustFlow share: copy this.
+# resolve Symbolica from the community commit that HEPKit and RustFlow share: copy this.
 [patch.crates-io]
-symbolica = { git = "https://github.com/symbolica-dev/symbolica", branch = "community" }
-numerica = { git = "https://github.com/symbolica-dev/symbolica", branch = "community" }
-graphica = { git = "https://github.com/symbolica-dev/symbolica", branch = "community" }
+symbolica = { git = "https://github.com/symbolica-dev/symbolica", rev = "4b15efef7baa286e41eddf02f72b1088eed0a26b" }
+numerica = { git = "https://github.com/symbolica-dev/symbolica", rev = "4b15efef7baa286e41eddf02f72b1088eed0a26b" }
+graphica = { git = "https://github.com/symbolica-dev/symbolica", rev = "4b15efef7baa286e41eddf02f72b1088eed0a26b" }
 symbolica-typst-plugin = { git = "https://github.com/symbolica-dev/symbolica-typst-plugin", rev = "57b7455b37c30f4f87353c0073e49f5225e937ab" }
 ```
 
@@ -1051,21 +1051,31 @@ and, for the electroweak amplitudes, its points at the grid's mass ratios (see
 
 All from public git repositories (versions pinned in `Cargo.lock`):
 
-- [HEPKit / FeynKIT](https://github.com/alphal00p/gammaloop) (branch `feynkit`): the
-  Standard Model, the effective vertices, tensor algebra and polarisation vectors.
-- [Symbolica](https://github.com/symbolica-dev/symbolica) (branch `community`): exact
+- [HEPKit / FeynKIT](https://github.com/alphal00p/gammaloop) (`main` at commit
+  `cd79757a`, pinned by revision as RustFlow pins it): the Standard Model, the effective
+  vertices, tensor algebra and polarisation vectors.
+- [Symbolica](https://github.com/symbolica-dev/symbolica) (community commit `4b15efef`,
+  pinned by revision because the `community` branch was rewritten after it; the tag
+  `rustflow-4b15efef` of github.com/ValentinHirschi/symbolica keeps it reachable): exact
   algebra, multi-precision arithmetic, compiled evaluators. **Needs a licence for more
   than one core**, see [The Symbolica licence](#the-symbolica-licence).
 - [RustFlow](https://github.com/alphal00p/RustFlow) (`symbolica-amflow`): the canonical
-  differential equations of the two-loop master integrals and their series transport.
+  differential equations of the electroweak master integrals and their series
+  transport, the single-pass kernel of the QCD masters' algebraic systems, and the
+  general route. RustRed comes in through it (commit `7142e80e`, pinned by revision).
 - [OneLoopMaster](https://github.com/alphal00p/oneloopmaster): scalar one-loop integrals
   in binary64, double-double and MPFR for the top loop.
 - rayon, serde, serde_json, clap, flate2, blake3, sha2, bincode, thiserror; pyo3 and
   numpy for the Python module.
 
-The workspace `Cargo.toml` pins RustFlow to a GitHub revision: until
-[alphal00p/RustFlow#33](https://github.com/alphal00p/RustFlow/pull/33)–#35 are merged,
-the head of that pull-request stack.
+The workspace `Cargo.toml` pins RustFlow to a GitHub revision, `d68b338a`: RustFlow `main`
+(`6906fdbf`) with
+[alphal00p/RustFlow#38](https://github.com/alphal00p/RustFlow/pull/38) (the single-pass
+kernel of general algebraic systems, which transports the QCD masters) and
+[#37](https://github.com/alphal00p/RustFlow/pull/37) (a whole-step bound of the canonical
+kernel's truncation), until both are merged into `main`. Every GammaLoop crate, Symbolica
+and RustRed follow RustFlow's own pins (its `docs/dependency-embedding.md`), as Cargo
+requires one source per crate.
 
 ## Licence, acknowledgements and citation
 
