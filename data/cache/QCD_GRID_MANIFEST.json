@@ -26,7 +26,7 @@
     "pp4 top": "12/23"
   },
   "provenance": "Converted without loss beyond the assigned errors from the boundary grid of linlo_pp_hj (UCLouvain dataverse, files 11624-11629; arXiv:2206.10490) by pp_hj_cache qcd import-grid; error model in pp_hj::masters::banks; cells = signs of the singular set of pp_hj::masters::singular. Install into $PP_HJ_CACHE_DIR/qcd/.",
-  "licence": "CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/); derived from LINLO_pp_hj_boundary_conditions (V. Hirschi, v1.0, 2022, UCLouvain Dataverse, doi:10.14428/DVN/046TAO); cite arXiv:2206.10490",
+  "licence": "0BSD (BSD Zero Clause License, as pp_hj's code); as a courtesy, please cite the boundary conditions they are derived from, LINLO_pp_hj_boundary_conditions (V. Hirschi, v1.0, 2022, UCLouvain Dataverse, doi:10.14428/DVN/046TAO), and R. Bonciani et al., arXiv:2206.10490",
   "assets": [
     {
       "name": "qcd-1l-bottom.pphj",

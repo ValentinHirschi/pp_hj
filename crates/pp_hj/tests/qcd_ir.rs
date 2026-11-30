@@ -2,11 +2,14 @@
 //! two-loop QCD pieces at points where the master integrals are known without a transport:
 //! exact nodes of the boundary grid (the shipped bank subset `data/cache/qcd`, and the
 //! oracle's nodes N1-N4 as DiffExp vectors in `tests/qcd_data`) and the validation point of
-//! `pphj_validation_results.txt` (the old worker's transported masters, shipped).
+//! `pphj_validation_results.txt` (the old worker's transported masters, shipped); and the
+//! pole cancellation at points whose masters the default transport (the kernel) brings
+//! from the shipped records.
 //!
 //! * Pole cancellation: the `eps^-2`, `eps^-1` coefficients of `ytqcd`, `ybqcd` equal
 //!   Catani's operator on the one-loop amplitude, those of the closed-loop pieces vanish,
-//!   for every subprocess, several scales, `nf` and schemes.
+//!   for every subprocess, several scales, `nf` and schemes, at nodes and at transported
+//!   points.
 //! * The old worker's form factors at N1-N4 and at the validation point, every output mode,
 //!   the printed validation numbers (one and two loops).
 //! * The renormalisation-group structure of the scale dependence, the on-shell
@@ -26,6 +29,8 @@ use pp_hj::kinematics::KinematicsBatch;
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
 use pp_hj::params::SmInputs;
 use pp_hj::qcd::ir::{self, CataniOperator};
+use pp_hj::masters::engine::EngineOptions;
+use pp_hj::qcd::grid_provider::{GridProvider, GridProviderOptions};
 use pp_hj::qcd::nodes::NodeProvider;
 use pp_hj::qcd::one_loop::{self, OneLoopInputs};
 use pp_hj::qcd::provider::{LaurentFormFactors, QcdFormFactorProvider, TwoLoopInputs};
@@ -194,6 +199,154 @@ fn poles_cancel_at_grid_nodes() {
     for (line, f) in lines {
         eprintln!("{line}");
         failures.extend(f);
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The pole check at points `(s, t)` (GeV^2) whose masters a provider transports (or reads):
+/// every subprocess and two-loop piece, `nf = 4, 5`, `mu = 62.5, 125, 500` GeV; one thread
+/// per point with a Symbolica licence, else one point after the other on the calling thread
+/// (the transports need Symbolica's symbolic kernel, which without a licence serves one
+/// thread). Returns the worst relative pole residues and the failures beyond `limit`.
+fn poles_at(provider: Arc<GridProvider>, points: &[(&'static str, f64, f64)], limit: f64) -> (Vec<String>, Vec<String>) {
+    let check = |name: &'static str, s: f64, t: f64| -> (String, Vec<String>) {
+        let u = MH2 - s - t;
+        let points = batch(s, t);
+        let mut worst = [0.0f64; 2];
+        let mut failures = Vec::new();
+        for subprocess in Subprocess::ALL {
+            for nf in [4u8, 5] {
+                let inputs = grid_inputs(nf, Scheme::MsBar, Scheme::MsBar);
+                for contribution in TWO_LOOP {
+                    let two = laurent(provider.as_ref(), contribution, subprocess, &points, &inputs);
+                    let partner = ir::infrared_partner(contribution)
+                        .map(|p| laurent(provider.as_ref(), p, subprocess, &points, &inputs));
+                    for mu in [62.5, 125.0, 500.0] {
+                        let log = (mu * mu / MH2).ln();
+                        let op = CataniOperator::new(subprocess, s, t, u, mu, nf).unwrap();
+                        let one = partner.as_ref().map(|p| orders(p, 0, 1, log));
+                        let poles = ir::check_poles(&orders(&two, -2, 0, log), one.as_deref(), &op);
+                        for (w, &r) in worst.iter_mut().zip(&poles.relative) {
+                            *w = w.max(r);
+                        }
+                        if poles.relative.iter().any(|&r| r.is_nan() || r > limit) {
+                            failures.push(format!("{name} {subprocess:?} {contribution:?} nf {nf} mu {mu}: {:?}", poles.relative));
+                        }
+                    }
+                }
+            }
+        }
+        (
+            format!(
+                "{name} (sqrt(s) = {:.2} GeV, z = {:.4}): worst eps^-2 {:.1e}, eps^-1 {:.1e}",
+                s.sqrt(),
+                -t / (s - MH2),
+                worst[0],
+                worst[1]
+            ),
+            failures,
+        )
+    };
+    let lines: Vec<(String, Vec<String>)> = if pp_hj::symbolic_guard::is_licensed() {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = points
+                .iter()
+                .map(|&(name, s, t)| {
+                    let check = &check;
+                    scope.spawn(move || check(name, s, t))
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        })
+    } else {
+        points.iter().map(|&(name, s, t)| check(name, s, t)).collect()
+    };
+    let mut out = Vec::new();
+    let mut failures = Vec::new();
+    for (line, f) in lines {
+        out.push(line);
+        failures.extend(f);
+    }
+    (out, failures)
+}
+
+/// `(s, t)` in GeV^2 of `sqrt(s)` in GeV and `z = -t/(s - mH^2)`.
+fn at(sqrt_s: f64, z: f64) -> (f64, f64) {
+    let s = sqrt_s * sqrt_s;
+    (s, -z * (s - MH2))
+}
+
+#[test]
+fn poles_cancel_at_transported_points() {
+    warm_up();
+    // the default provider (the kernel) on the shipped subset; points next to its records,
+    // none of them a node: every two-loop vector is transported
+    let provider = Arc::new(GridProvider::new(GridProviderOptions {
+        engine: EngineOptions {
+            directories: vec![subset_dir()],
+            ..EngineOptions::default()
+        },
+        threads: Some(1),
+        ..GridProviderOptions::default()
+    }));
+    let points: Vec<(&'static str, f64, f64)> = [("validation", 1000.7, 0.2899), ("high", 3010.3, 0.4801), ("end", 30080.5, 0.0091), ("threshold", 346.9, 0.33)]
+        .into_iter()
+        .map(|(name, root, z)| {
+            let (s, t) = at(root, z);
+            (name, s, t)
+        })
+        .collect();
+    let (lines, failures) = poles_at(provider.clone(), &points, 1e-10);
+    for line in &lines {
+        eprintln!("{line}");
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+    // every two-loop vector came from a transport
+    let reports = provider.reports();
+    assert!(reports.iter().filter(|r| r.piece.contains("qcd")).all(|r| r.vectors.iter().all(|v| v.system == "qcd-1l" || v.origin.is_transported())));
+}
+
+/// The campaign's near- and off-node points with the full grid: `PP_HJ_QCD_BANK_DIR`, the
+/// directory of the full banks.
+#[test]
+#[ignore = "needs the full QCD banks (PP_HJ_QCD_BANK_DIR); about a minute"]
+fn poles_cancel_at_transported_points_of_the_full_grid() {
+    let Some(dir) = std::env::var_os("PP_HJ_QCD_BANK_DIR") else {
+        panic!("PP_HJ_QCD_BANK_DIR is not set");
+    };
+    warm_up();
+    let provider = Arc::new(GridProvider::new(GridProviderOptions {
+        engine: EngineOptions {
+            directories: vec![PathBuf::from(dir)],
+            ..EngineOptions::default()
+        },
+        threads: Some(1),
+        ..GridProviderOptions::default()
+    }));
+    let exact = |s: &str, t: &str| (qcd_support::rational(s).to_f64(), qcd_support::rational(t).to_f64());
+    let points: Vec<(&'static str, f64, f64)> = [
+        ("C1", "2253001/100", "-185350197/62500"),
+        ("C2", "9006001/100", "-12959135241/1750000"),
+        ("C3", "12327121/100", "-17901564723/250000"),
+        ("C4", "20259001/100", "-243054513/250000"),
+        ("C5", "64176121/100", "-70511882049/125000"),
+        ("C6", "144024001/100", "-102592632363/250000"),
+        ("C7", "576048001/100", "-5739684640491/1750000"),
+        ("C8", "8116388281/100", "-20181571717347/250000"),
+        ("F1", "251001/4", "-47313751/2800"),
+        ("F2", "1000000", "-590625"),
+        ("F3", "15992001/4", "-234391229/80"),
+        ("F4", "12278016", "-208460647/100"),
+    ]
+    .into_iter()
+    .map(|(name, s, t)| {
+        let (s, t) = exact(s, t);
+        (name, s, t)
+    })
+    .collect();
+    let (lines, failures) = poles_at(provider, &points, 1e-10);
+    for line in &lines {
+        eprintln!("{line}");
     }
     assert!(failures.is_empty(), "{failures:#?}");
 }

@@ -377,14 +377,15 @@ mod tests {
         }
     }
 
-    /// The data licence is in the manifest (CC BY-SA 4.0, as `release::LICENCE`), and a
+    /// The data licence is in the manifest (0BSD, as `release::LICENCE`), and a
     /// manifest with another licence text or release name (the first upload of the release)
     /// gives the same assets: the licence does not enter the checks.
     #[test]
     fn the_licence_field_does_not_enter_the_checks() {
         let shipped: serde_json::Value = serde_json::from_str(SHIPPED_MANIFEST).unwrap();
         assert_eq!(shipped["licence"], super::super::release::LICENCE);
-        assert!(super::super::release::LICENCE.contains("CC BY-SA 4.0") && super::super::release::LICENCE.contains("doi:10.14428/DVN/046TAO"));
+        let licence = super::super::release::LICENCE;
+        assert!(licence.starts_with("0BSD") && licence.contains("doi:10.14428/DVN/046TAO") && licence.contains("arXiv:2206.10490"));
         let mut first_upload = shipped.clone();
         first_upload["licence"] = "licence to be confirmed by the owner; cite arXiv:2206.10490".into();
         first_upload["release"] = "qcd-banks-v1".into();

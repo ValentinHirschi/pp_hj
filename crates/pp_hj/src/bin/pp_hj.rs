@@ -30,14 +30,15 @@
 //! `MU_R` (`Block LOOP`) and `PPHJ_nf` (`Block PPHJ`) set the defaults of `--qcd-mu-r` and
 //! `--nf`, and a `mu_r` column of `eval` gives the scale point by point. The two-loop pieces
 //! (and the one-loop `g g > H g` beyond `eps^0`) come from the master integrals of the QCD
-//! boundary grid: bank nodes, or transports from the nearest record (minutes per two-loop
-//! point on RustFlow's general route); `pp_hj_cache qcd fetch` installs the full grid,
-//! `--qcd-bank` adds banks (searched first), `--qcd-region` decides about points
-//! outside the grid's range (`nodes`: bank nodes only), and `--qcd-transport-charts`,
-//! `--qcd-transport-seconds` set the budget of every transport (a point whose transport
-//! uses it up fails with a budget error; the default lets every transport in the bulk of
-//! the grid through and stops the pathological ones next to the collinear edges and far
-//! outside the grid after about three times the cost of a typical one).
+//! boundary grid: bank nodes, or transports from the nearest record (RustFlow's single-pass
+//! kernel, about half a second per two-loop transport in the bulk of the grid;
+//! `--qcd-transport general` selects RustFlow's general route, minutes per transport, for
+//! validation); `pp_hj_cache qcd fetch` installs the full grid, `--qcd-bank` adds banks
+//! (searched first), `--qcd-region` decides about points outside the grid's range (`nodes`:
+//! bank nodes only), and `--qcd-transport-charts`, `--qcd-transport-seconds` set the budget
+//! of every transport (a point whose transport uses it up fails with a budget error; the
+//! kernel's default lets every transport of the grid's range and of its surroundings
+//! through, with room for a repetition at more digits).
 //!
 //! Run `pp_hj help <command>` for the options. Errors go to standard error with exit
 //! status 1; a closed output pipe ends the program with status 0. Input is checked before
@@ -202,14 +203,21 @@ struct Global {
     /// grid (refuse them) or nodes (bank nodes only, no transport)
     #[arg(long, global = true, value_name = "POLICY")]
     qcd_region: Option<String>,
+    /// QCD: the transport of the master integrals: kernel (default: RustFlow's single-pass
+    /// kernel, about half a second per two-loop transport in the bulk of the grid) or
+    /// general (RustFlow's general route, minutes per transport; for validation)
+    #[arg(long, global = true, value_name = "TRANSPORT")]
+    qcd_transport: Option<String>,
     /// QCD: the most Taylor charts one two-loop master transport may build (deterministic;
-    /// one-loop transports may build ten times as many; a two-loop transport in the bulk of
-    /// the grid builds 1-13, about a minute of one core each) [default: 20]; a transport
-    /// that uses it up fails for its point with a budget error
+    /// one-loop transports may build ten times as many; a two-loop kernel transport builds
+    /// 1-21, about 0.3-0.7 s each, a general-route one 1-13 in the bulk of the grid, about a
+    /// minute of one core each) [default: 64 with the kernel, 20 on the general route]; a
+    /// transport that uses it up fails for its point with a budget error
     #[arg(long, global = true, value_name = "CHARTS")]
     qcd_transport_charts: Option<usize>,
     /// QCD: wall-clock cap of one master transport in seconds (a safety net behind
-    /// --qcd-transport-charts; `inf`: none) [default: 3600]
+    /// --qcd-transport-charts; `inf`: none) [default: 600 with the kernel, 3600 on the
+    /// general route]
     #[arg(long, global = true, value_name = "SECONDS")]
     qcd_transport_seconds: Option<f64>,
     /// Relative precision target on every quantity [default: 1e-5]
@@ -253,16 +261,15 @@ enum Command {
     FormFactors(FormFactorArgs),
     /// List the named quantities with their identifiers and old coupling orders
     Terms,
-    /// Show whether Symbolica runs licensed, and the licences of pp_hj's code (0BSD) and of
-    /// its QCD data (CC BY-SA 4.0)
+    /// Show whether Symbolica runs licensed, and the licence of pp_hj's code and data (0BSD)
     Licence,
     /// Show the point bank: sources and record counts
     Bank,
     /// Print the form factors of a QCD piece for a subprocess at one point
     QcdFormFactors(QcdFormFactorArgs),
     /// Print the QCD plugin's validation numbers next to pp_hj's (the two-loop rows
-    /// transport the master integrals to the validation card's top mass, off the grid:
-    /// several minutes on RustFlow's general route)
+    /// transport the master integrals to the validation card's top mass, off the grid: a
+    /// few seconds with the kernel, several minutes on RustFlow's general route)
     QcdCheck,
 }
 
@@ -533,8 +540,11 @@ impl Global {
         if let Some(text) = &self.qcd_region {
             builder = builder.qcd_region(pp_hj::masters::engine::RegionPolicy::parse(text)?);
         }
+        if let Some(text) = &self.qcd_transport {
+            builder = builder.qcd_transport(pp_hj::masters::engine::QcdTransport::parse(text)?);
+        }
         if self.qcd_transport_charts.is_some() || self.qcd_transport_seconds.is_some() {
-            let mut budget = pp_hj::masters::engine::TransportBudget::default();
+            let mut budget = builder.qcd_transport_budget_or_default();
             if let Some(charts) = self.qcd_transport_charts {
                 budget.charts = charts;
             }
@@ -1332,7 +1342,7 @@ fn licence() -> Outcome<()> {
     emit(&format!(
         "licensed: {}\nelectroweak threads: {}\n{}\n\
          code: 0BSD (LICENSE)\n\
-         QCD data (data/qcd, data/cache/qcd, the release {}; LICENSE-DATA): {}\n",
+         QCD data (data/qcd, data/cache/qcd, the release {}): {}\n",
         status.licensed,
         status
             .max_threads

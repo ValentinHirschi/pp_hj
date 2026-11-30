@@ -93,7 +93,7 @@ use crate::matrix_element::{
     AlphaS, DEFAULT_PRECISION_TARGET, DetailedEvaluation, HelicitySelection, MatrixElement, Term,
 };
 use crate::params::{Parameters, SmInputs, decimal_from_f64};
-use crate::masters::engine::{RegionPolicy, TransportBudget};
+use crate::masters::engine::{QcdTransport, RegionPolicy, TransportBudget};
 use crate::qcd::grid_provider::{GridProvider, GridProviderOptions};
 use crate::qcd::provider::QcdFormFactorProvider;
 use crate::qcd::{QcdEvaluator, QcdOptions, RenormalisationScale, Subprocess};
@@ -314,7 +314,8 @@ pub struct CalculatorBuilder {
     two_loop: Option<Arc<dyn QcdFormFactorProvider>>,
     qcd_banks: Vec<PathBuf>,
     qcd_region: RegionPolicy,
-    qcd_budget: TransportBudget,
+    qcd_transport: QcdTransport,
+    qcd_budget: Option<TransportBudget>,
     parameters: Option<Parameters>,
     precision_target: f64,
     threads: usize,
@@ -332,7 +333,8 @@ impl Default for CalculatorBuilder {
             two_loop: None,
             qcd_banks: Vec::new(),
             qcd_region: RegionPolicy::default(),
-            qcd_budget: TransportBudget::default(),
+            qcd_transport: QcdTransport::default(),
+            qcd_budget: None,
             parameters: None,
             precision_target: DEFAULT_PRECISION_TARGET,
             threads: 1,
@@ -451,14 +453,30 @@ impl CalculatorBuilder {
         self
     }
 
+    /// The transport of the master integrals of the default two-loop source
+    /// ([`QcdTransport`]): RustFlow's single-pass kernel (the default; about half a second
+    /// for a two-loop transport in the bulk of the grid) or its general route (minutes per
+    /// transport; for validation).
+    pub fn qcd_transport(mut self, transport: QcdTransport) -> Self {
+        self.qcd_transport = transport;
+        self
+    }
+
     /// The budget of every master transport of the default two-loop source
     /// ([`TransportBudget`]: Taylor charts, deterministic, and a wall-clock cap; default
+    /// that of the transport, [`QcdTransport::default_budget`]: for the kernel
     /// [`crate::masters::engine::DEFAULT_TRANSPORT_CHARTS`] charts per two-loop transport and
     /// [`crate::masters::engine::DEFAULT_TRANSPORT_SECONDS`] s). A transport that uses it
     /// up fails for its point with [`Error::Budget`]; the other points are served.
     pub fn qcd_transport_budget(mut self, budget: TransportBudget) -> Self {
-        self.qcd_budget = budget;
+        self.qcd_budget = Some(budget);
         self
+    }
+
+    /// The budget that [`Self::build`] gives the transports: the one set, else the
+    /// transport's default.
+    pub fn qcd_transport_budget_or_default(&self) -> TransportBudget {
+        self.qcd_budget.unwrap_or_else(|| self.qcd_transport.default_budget())
     }
 
     /// The reference strong coupling (used where no per-point value is given).
@@ -616,15 +634,16 @@ impl CalculatorBuilder {
                 missing.display()
             )));
         }
-        self.qcd_budget.validate()?;
+        let qcd_budget = self.qcd_budget.unwrap_or_else(|| self.qcd_transport.default_budget());
+        qcd_budget.validate()?;
         let grid = if self.two_loop.is_none() {
-            let mut options = GridProviderOptions::default();
+            let mut options = GridProviderOptions::with_transport(self.qcd_transport);
             let (directories, files): (Vec<PathBuf>, Vec<PathBuf>) =
                 self.qcd_banks.iter().cloned().partition(|path| path.is_dir());
             options.engine.files = files;
             options.engine.directories = directories.into_iter().chain(options.engine.directories).collect();
             options.engine.region = self.qcd_region;
-            options.engine.budget = self.qcd_budget;
+            options.engine.budget = qcd_budget;
             // the calculator's threads bound the transports too (one thread: one after
             // the other)
             options.threads = Some(self.threads);

@@ -252,6 +252,7 @@ class Calculator:
         qcd: QcdOptions | None = None,
         qcd_banks: Sequence[_Path] | None = None,
         qcd_region: str | None = None,
+        qcd_transport: str | None = None,
         qcd_transport_charts: int | None = None,
         qcd_transport_seconds: float | None = None,
     ) -> None:
@@ -261,16 +262,22 @@ class Calculator:
         ``$PP_HJ_CACHE_DIR/qcd`` (where ``pp_hj_cache qcd fetch`` installs the full grid) and
         the shipped subset ``data/cache/qcd``: the two-loop pieces (and the one-loop
         ``g g > h g`` beyond eps^0) come from their nodes without a transport, and from a
-        transport of the masters elsewhere (minutes per two-loop point); ``qcd_region``:
+        transport of the masters elsewhere; ``qcd_region``:
         ``"anywhere"`` (default: transport from the nearest admissible record), ``"grid"``
         (refuse points outside the grid's range, sqrt(s) = 129..30099 GeV, z = 0.005..0.995)
-        or ``"nodes"`` (bank nodes only, no transport); ``qcd_transport_charts``,
-        ``qcd_transport_seconds``: the budget of every transport of the masters (None: 20
-        Taylor charts per two-loop transport, ten times as many at one loop, deterministic,
-        and a wall-clock cap of 3600 s; a two-loop transport in the bulk of the grid builds
-        1-13 charts): a transport that uses it up raises ``BudgetError`` for its point
-        (``detailed=True`` reports it per point). ``threads`` also bounds the transports
-        (1: one after the other)."""
+        or ``"nodes"`` (bank nodes only, no transport); ``qcd_transport``: ``"kernel"``
+        (None, the default: RustFlow's single-pass kernel, about half a second per two-loop
+        transport in the bulk of the grid, a few seconds in its corners) or ``"general"``
+        (RustFlow's general route, minutes per two-loop transport; for validation);
+        ``qcd_transport_charts``, ``qcd_transport_seconds``: the budget of every transport
+        of the masters (None: the transport's default; for the kernel 64 Taylor charts per
+        two-loop transport, ten times as many at one loop, deterministic, and a wall-clock
+        cap of 600 s, for the general route 20 charts and 3600 s; a two-loop kernel
+        transport builds 1-21 charts): a transport that uses it up raises ``BudgetError``
+        for its point (``detailed=True`` reports it per point). ``threads`` also bounds the
+        transports (1: one after the other). The errors of transported masters are those of
+        their source record carried along the path, coefficient by coefficient, plus the
+        transport's own."""
     def evaluate(
         self,
         momenta: _ArrayLike | None = None,

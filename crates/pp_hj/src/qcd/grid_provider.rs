@@ -30,7 +30,10 @@
 //!    `ybmt` (the two-mass masters factorise). A request with top pieces only never touches
 //!    the bottom banks.
 //! 4. **Masters.** The vectors come from the [`MasterEngine`]: bank nodes, or transports
-//!    from the nearest admissible record ([`crate::masters::engine`]). They are obtained at
+//!    from the nearest admissible record ([`crate::masters::engine`]) with RustFlow's
+//!    single-pass kernel ([`GridProviderOptions::transport`]: about half a second for a
+//!    two-loop transport in the bulk of the grid, a few seconds in its corners; the general
+//!    route, minutes per transport, for validation). They are obtained at
 //!    one orientation per point (the side `|t| <= |u|`) and relabelled `t <-> u` where
 //!    the set is evaluated at the other ([`crate::qcd_amplitude::masters::MasterValues::swap_tu`]),
 //!    so every orientation and piece at a point pays the transports once. Batches run their
@@ -41,8 +44,11 @@
 //!    normalisation ([`super::one_loop::from_plugin`]).
 //!
 //! Errors: the estimates of the ladder (rounding, binary64 output and the propagated master
-//! errors, which include those of the transports) and what is dropped beyond `eps^-2` and
-//! `L^2`. A point that cannot be served is an error in its slot (its message starts with
+//! errors) and what is dropped beyond `eps^-2` and `L^2`. The master errors are those of
+//! the bank records, and for a transported vector those of its source carried along the
+//! path coefficient by coefficient plus the transport's own
+//! ([`crate::masters::engine`], "Errors of transported vectors"); the transports aim at
+//! [`TRANSPORT_TARGET_MARGIN`] times the ladder's target for their own error. A point that cannot be served is an error in its slot (its message starts with
 //! the point's `sqrt(s)` and `z`): [`Error::Budget`] when a transport uses up its budget
 //! ([`crate::masters::engine::TransportBudget`], [`GridProviderOptions::engine`]),
 //! [`Error::Transport`] when a transport fails otherwise, [`Error::Cache`] when no record
@@ -54,7 +60,12 @@
 //! * `t = u` exactly (checked on the exact rationals): the two-loop `gghg` and `qqhg1`
 //!   coefficients of `ytqcd` and `ybqcd` have a spurious singularity there and the
 //!   two-loop differential equations a singular locus; every two-loop piece is refused with
-//!   [`Error::Accuracy`]. Points next to it are served (with growing cancellations).
+//!   [`Error::Accuracy`]. Points next to it are served with errors growing like
+//!   `(z - 1/2)^-2` (the coefficients' cancellations and the transported errors), as long
+//!   as the transports reach them: at `sqrt(s)` = 1 TeV the default budget serves
+//!   `|z - 1/2|` = 1e-5 (two-loop bottom form factors to 2e-6 of their scale) but not 1e-6
+//!   ([`Error::Budget`]); from about 1e-8 the transport is refused for its error
+//!   ([`Error::Transport`]).
 //! * Points on another singular locus of the masters' differential equations (for example
 //!   `s = 4 mt^2`) are refused with [`Error::Kinematics`] by the engine.
 //! * The region policy ([`RegionPolicy`]) decides about points outside the grid's range.
@@ -65,17 +76,20 @@
 //!   127.2-127.7 GeV depending on `z`), and, for the two-loop top system, in two
 //!   slivers inside the grid's range (`sqrt(s)` = 346.11..346.90 GeV at `z < 0.00524` and
 //!   `z > 0.99476`, [`crate::masters::singular`]), where `ytqcd` and `ytmt` fail and the
-//!   other pieces are served.
+//!   other pieces are served; beyond the grid's angles also for the two-loop bottom system
+//!   (at 1 TeV, for example, at `z = 0.001` and `z = 0.999`).
 //! * A transport that uses up its budget fails with [`Error::Budget`] for its point
-//!   ([`crate::masters::engine::TransportBudget`]): next to the grid's collinear edges and
-//!   far outside its range the two-loop top transports of the general route need far more
-//!   Taylor charts than in the bulk.
+//!   ([`crate::masters::engine::TransportBudget`]). The kernel serves every point of the
+//!   grid's range and outside it within its default budget; on the general route the
+//!   two-loop top transports next to the grid's collinear edges and far outside its range
+//!   need far more Taylor charts than in the bulk.
 //!
 //! # Threads and the licence
 //!
 //! With a Symbolica licence the transports and the coefficient evaluations of a batch run
 //! on a private pool of [`GridProviderOptions::threads`] threads; without one, on the
-//! calling thread (the general route uses the symbolic kernel for every segment, see
+//! calling thread (both transports use Symbolica: the kernel for its construction and the
+//! coordinates of every transport, the general route for every segment, see
 //! [`crate::symbolic_guard`]). The `Calculator` passes its own thread count
 //! (`--threads`, Python `threads=`, default 1: the transports one after the other).
 
@@ -95,7 +109,7 @@ use super::subprocess::{Channel, Subprocess};
 use crate::kinematics::{KinematicsBatch, Mandelstam};
 use crate::masters::System;
 use crate::masters::banks::Mass;
-use crate::masters::engine::{EngineOptions, GeneralRouteTransport, MasterEngine, MasterTransport, MasterVector, RegionPolicy, VectorOrigin, VectorRequest};
+use crate::masters::engine::{EngineOptions, MasterEngine, MasterTransport, MasterVector, QcdTransport, RegionPolicy, VectorOrigin, VectorRequest};
 use crate::params::decimal_from_f64;
 use crate::qcd_amplitude::coefficients::{AmplitudeSet, CounterTermSettings, QcdPiece, QcdPoint};
 use crate::qcd_amplitude::form_factors::{Arithmetic, QcdFormFactorEvaluator, QcdFormFactors, QcdRequest};
@@ -120,6 +134,13 @@ pub const REPORT_ENTRIES: usize = 4096;
 
 /// The largest number of transports run at once by default with a licence.
 pub const DEFAULT_MAX_THREADS: usize = 8;
+
+/// The transports aim at this times the ladder's target ([`GridProviderOptions::target`])
+/// for their own error, relative to `max(1, |coefficient|)`, unless
+/// [`EngineOptions::transport_target`] is smaller: five digits for the cancellations of
+/// the coefficients. The default target, 1e-11, gives the engine's default transport
+/// target, 1e-16.
+pub const TRANSPORT_TARGET_MARGIN: f64 = 1e-5;
 
 /// The plugin's piece of a QCD contribution.
 pub fn piece(contribution: Contribution) -> Option<QcdPiece> {
@@ -151,8 +172,13 @@ pub fn amplitude_set(subprocess: Subprocess) -> (AmplitudeSet, bool, bool) {
 /// Options of a [`GridProvider`].
 #[derive(Clone, Debug)]
 pub struct GridProviderOptions {
-    /// The master engine: banks, snap, region policy, vector cache.
+    /// The master engine: banks, snap, region policy, vector cache, transport budget
+    /// (the kernel's by default: with the general route use
+    /// [`QcdTransport::default_budget`], or [`GridProviderOptions::with_transport`]).
     pub engine: EngineOptions,
+    /// The transport of the masters ([`GridProvider::new`]): the kernel (default) or the
+    /// general route.
+    pub transport: QcdTransport,
     /// Relative target of the coefficient ladder on each form factor's scale
     /// ([`DEFAULT_TARGET`]); the master errors are reported, not reduced.
     pub target: f64,
@@ -184,6 +210,7 @@ impl Default for GridProviderOptions {
     fn default() -> Self {
         GridProviderOptions {
             engine: EngineOptions::default(),
+            transport: QcdTransport::default(),
             target: DEFAULT_TARGET,
             max_bits: DEFAULT_MAX_BITS,
             threads: None,
@@ -191,6 +218,24 @@ impl Default for GridProviderOptions {
             bose_orientation: true,
             mass_snap: DEFAULT_MASS_SNAP,
         }
+    }
+}
+
+impl GridProviderOptions {
+    /// The default options with another transport and that transport's default budget.
+    pub fn with_transport(transport: QcdTransport) -> GridProviderOptions {
+        let mut options = GridProviderOptions {
+            transport,
+            ..GridProviderOptions::default()
+        };
+        options.engine.budget = transport.default_budget();
+        options
+    }
+
+    /// The transport target of the engine: [`EngineOptions::transport_target`], or
+    /// [`TRANSPORT_TARGET_MARGIN`] times the ladder's target if that is smaller.
+    pub fn transport_target(&self) -> f64 {
+        self.engine.transport_target.min(self.target * TRANSPORT_TARGET_MARGIN)
     }
 }
 
@@ -428,14 +473,18 @@ fn is_global(error: &Error) -> bool {
 }
 
 impl GridProvider {
-    /// A provider with RustFlow's general route as the transport.
+    /// A provider with the transport of [`GridProviderOptions::transport`] (RustFlow's
+    /// single-pass kernel by default).
     pub fn new(options: GridProviderOptions) -> GridProvider {
-        Self::with_transport(options, Arc::new(GeneralRouteTransport::new()))
+        let transport = options.transport.build();
+        Self::with_transport(options, transport)
     }
 
-    /// A provider with another transport of the masters.
+    /// A provider with another transport of the masters ([`GridProviderOptions::transport`]
+    /// is then not used).
     pub fn with_transport(options: GridProviderOptions, transport: Arc<dyn MasterTransport>) -> GridProvider {
         let engine = Arc::new(MasterEngine::new(options.engine.clone(), transport));
+        engine.set_transport_target(options.transport_target());
         let capacity = options.result_entries;
         GridProvider {
             options,
@@ -451,7 +500,7 @@ impl GridProvider {
     }
 
     /// The default provider: the banks of [`crate::masters::banks::default_bank_dirs`], the
-    /// general route, the default options.
+    /// kernel, the default options.
     pub fn shared_default() -> Arc<GridProvider> {
         Arc::new(GridProvider::default())
     }
@@ -571,7 +620,8 @@ impl GridProvider {
                 "the two-loop QCD piece {} is not evaluated at t = u exactly (t = u = {}): the \
                  two-loop g g > H g and q q~ > H g coefficients have a spurious singularity there and \
                  the two-loop differential equations a singular locus; move the point off t = u \
-                 (a relative 1e-12 suffices)",
+                 (near it the transports need many Taylor charts and the errors grow: at \
+                 sqrt(s) = 1 TeV the default budget serves |z - 1/2| >= 1e-5, not 1e-6)",
                 piece.plugin_name(),
                 point.t
             )));
@@ -1010,9 +1060,11 @@ impl GridProvider {
         self.engine.options().region
     }
 
-    /// Set the relative target of the coefficient ladder; the results kept are forgotten.
+    /// Set the relative target of the coefficient ladder (and with it the transport target,
+    /// [`GridProviderOptions::transport_target`]); the results kept are forgotten.
     pub fn set_target(&mut self, target: f64) {
         self.options.target = target;
+        self.engine.set_transport_target(self.options.transport_target());
         self.forget_results();
     }
 

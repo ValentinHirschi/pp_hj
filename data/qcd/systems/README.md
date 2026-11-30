@@ -105,10 +105,10 @@ factors, so its values follow from the one-loop system.
 
 ## Licence and citation
 
-These data, like the rest of pp_hj's QCD data, are licensed under CC BY-SA 4.0
-(<https://creativecommons.org/licenses/by-sa/4.0/>), separately from the code's 0BSD; they
-are derived from the boundary conditions of the MadGraph plugin `linlo_pp_hj`,
+These data, like the rest of pp_hj's QCD data and its code, are released under the BSD Zero
+Clause License (0BSD, `LICENSE` at the repository root). They are derived from the
+boundary conditions of the MadGraph plugin `linlo_pp_hj`; as a courtesy, please cite those,
 "LINLO_pp_hj_boundary_conditions" (V. Hirschi, v1.0, 2022, UCLouvain Dataverse,
-doi:10.14428/DVN/046TAO), which are licensed CC BY-SA 4.0 (`LICENSE-DATA` at the repository root). Please cite
-arXiv:2206.10490, the work for which `linlo_pp_hj` was written, and DiffExp (M. Hidding,
-Comput. Phys. Commun. 269 (2021) 108125, arXiv:2006.05510).
+doi:10.14428/DVN/046TAO), the work for which `linlo_pp_hj` was written, R. Bonciani et al.,
+arXiv:2206.10490, and DiffExp (M. Hidding, Comput. Phys. Commun. 269 (2021) 108125,
+arXiv:2006.05510).

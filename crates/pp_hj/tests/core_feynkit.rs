@@ -235,7 +235,9 @@ fn ufo_structures_contract_to_the_closed_forms_through_feynkit() {
 #[test]
 fn squared_matrix_elements_agree_with_feynkit_state_sums() {
     // RustFlow's kernel squares the same effective diagrams and lets FeynKIT sum over the
-    // spins (with -g for every gluon) and colours and average over the initial state. Its
+    // spins and colours and average over the initial state. HEPKit allows the covariant
+    // polarisation sum (-g) on at most one coloured massless vector, so the two incoming
+    // gluons use each other's momentum as axial reference and the outgoing one -g. Its
     // three expressions are |EW|^2, 2 Re(EW conj(HEFT)) and |HEFT|^2 as functions of the
     // invariants, the model inputs and the 16 real electroweak form-factor parameters.
     let model = extended_model();

@@ -29,7 +29,7 @@ feynkit-model = { workspace = true }
 feynkit-amplitude = { workspace = true }
 feynkit-kinematics = { workspace = true }
 feynkit-tensor = { workspace = true }
-spenso = { workspace = true, features = ["shadowing"] }
+spenso = { workspace = true, features = ["symbolica"] }
 idenso = { workspace = true }
 rayon = { workspace = true }
 flate2 = { workspace = true }

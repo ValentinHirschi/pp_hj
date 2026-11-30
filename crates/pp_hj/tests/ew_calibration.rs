@@ -78,8 +78,10 @@ fn full_grid() -> PointBank {
     bank
 }
 
-fn rows(count: usize) -> Vec<usize> {
-    let spec = std::env::var("PPHJ_CALIBRATION_ROWS").unwrap_or_else(|_| "random:200:11".into());
+/// The rows of `PPHJ_CALIBRATION_ROWS`, else of `default` (a test's own selection, never
+/// written into the environment: the tests of this binary share one process).
+fn rows(count: usize, default: &str) -> Vec<usize> {
+    let spec = std::env::var("PPHJ_CALIBRATION_ROWS").unwrap_or_else(|_| default.into());
     let parts: Vec<&str> = spec.split(':').collect();
     match parts.as_slice() {
         ["list", list] => list.split(',').map(|i| i.parse().unwrap()).collect(),
@@ -141,7 +143,7 @@ fn error_estimates_bound_the_true_error() {
         .skip(1)
         .filter(|l| !l.trim().is_empty())
         .collect();
-    let selected = rows(lines.len());
+    let selected = rows(lines.len(), "random:200:11");
     let threads = std::env::var("PPHJ_EW_THREADS")
         .ok()
         .map_or(16, |v| v.parse().unwrap());
@@ -350,11 +352,7 @@ fn displacement_bound_calibration() {
         .skip(1)
         .filter(|l| !l.trim().is_empty())
         .collect();
-    if std::env::var("PPHJ_CALIBRATION_ROWS").is_err() {
-        // SAFETY of the test harness: only this test reads the variable here.
-        unsafe { std::env::set_var("PPHJ_CALIBRATION_ROWS", "random:300:29") };
-    }
-    let selected = rows(lines.len());
+    let selected = rows(lines.len(), "random:300:29");
     let threads = std::env::var("PPHJ_EW_THREADS")
         .ok()
         .map_or(16, |v| v.parse().unwrap());

@@ -998,7 +998,10 @@ largest coefficient, many with 90-100-digit precision marks; none in the one-loo
 like every stored value it states `|value| <= error`, not that the value vanishes. Exact
 numbers of the grid (the exact zeros) stay exact with error zero.
 `pp_hj_cache qcd check-grid` compares records with their source files: every part within
-half a rounding step, every exact zero kept.
+half a rounding step, every exact zero kept. A transport carries these errors, coefficient
+by coefficient, through its propagators to the destination and adds its own
+(`pp_hj::masters::engine`, "Errors of transported vectors"): the transported vectors keep
+the errors of their sources, amplified as the differential equations amplify them.
 
 | file | records | size | `rho` | verified digits | cells (records per cell) |
 |---|---:|---:|---|---|---|
@@ -1015,14 +1018,16 @@ exist below the grid's lowest energy, `sqrt(s) = 129 GeV` (for the two-loop top 
 `z > 0.79` and `t > -545 GeV^2`, or `z < 0.21` and `u > -545 GeV^2`: below `sqrt(s)` =
 127.2-127.7 GeV, depending on `z`), and in thin slivers just above the top threshold at the edge
 angles; two of the slivers reach into the grid's range (`sqrt(s)` from 346.11 to 346.90 GeV
-at `z < 0.00524` and `z > 0.99476`; a 4000 x 400 scan is too coarse to see them), and a
-target there gets an error naming the locus instead of a source.
+at `z < 0.00524` and `z > 0.99476`; a 4000 x 400 scan is too coarse to see them), and beyond
+the grid's angles also for the two-loop bottom system (at 1 TeV, for example, at
+`z = 0.001` and `z = 0.999`); a target there gets an error naming the locus instead of a
+source.
 
 They are published as release assets (each under 2 GB) with `QCD_MANIFEST.json` and
 `SHA256SUMS`, to be installed into `$PP_HJ_CACHE_DIR/qcd/`; `data/cache/qcd/` ships a
 subset around the validation point, the corner `sqrt(s) = 129 GeV`, a high-energy line and
 both sides of the two-loop loci and of the top threshold, for the tests. The converted data
-are licensed under CC BY-SA 4.0, like the boundary conditions they are derived from
-("LINLO_pp_hj_boundary_conditions", V. Hirschi, v1.0, 2022, UCLouvain Dataverse,
-doi:10.14428/DVN/046TAO); the manifest's `licence` field says so; cite arXiv:2206.10490
-(`LICENSE-DATA` of the repository).
+are released under the BSD Zero Clause License (0BSD), like pp_hj's code; the manifest's
+`licence` field says so and asks, as a courtesy, to cite the boundary conditions they are
+derived from ("LINLO_pp_hj_boundary_conditions", V. Hirschi, v1.0, 2022, UCLouvain
+Dataverse, doi:10.14428/DVN/046TAO) and R. Bonciani et al., arXiv:2206.10490.

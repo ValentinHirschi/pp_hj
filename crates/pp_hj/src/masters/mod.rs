@@ -11,11 +11,14 @@
 //! * [`singular`]: the singular set of each system (the factors of the matrices'
 //!   denominators and of the radicands), the cells of points, the exact test of a straight
 //!   segment, and the choice of transport sources in a bank.
-//! * [`transport`]: straight-segment transports with RustFlow's general route.
+//! * [`kernel`]: straight-segment transports with RustFlow's single-pass kernel for general
+//!   algebraic systems (the default transport), with the source's errors carried along.
+//! * [`transport`]: straight-segment transports with RustFlow's general route (for
+//!   validation).
 //! * [`fetch`]: installing the full grid (the release assets) into `$PP_HJ_CACHE_DIR/qcd`.
 //! * [`engine`]: the DiffExp vectors at any physical point and loop mass: bank nodes, or
 //!   transports from the nearest admissible record behind the [`engine::MasterTransport`]
-//!   trait (the general route until a faster kernel implements it), with error estimates.
+//!   trait (the kernel, or the general route), with error estimates per coefficient.
 //!
 //! The coordinates of both systems are `pp4 = mH^2/m^2`, `s` and `t` in units of the loop
 //! mass squared, so one system serves the top and the bottom loop.
@@ -24,6 +27,7 @@ pub mod banks;
 pub mod engine;
 pub mod fetch;
 pub mod grid;
+pub mod kernel;
 pub mod release;
 pub mod singular;
 pub mod systems;

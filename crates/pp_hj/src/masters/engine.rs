@@ -25,38 +25,48 @@
 //!    crossed target are both planned and the plan with fewer segments, then the shorter
 //!    distance, is taken (the target's own on a tie): the grid holds both orientations of
 //!    every point, a subset or a reduced bank need not. The vector is then transported by
-//!    a [`MasterTransport`]: RustFlow's general route ([`GeneralRouteTransport`]) until a
-//!    faster kernel implements the same trait. If the bank of the requested grid mass
-//!    offers no path, the other grid mass's bank is tried.
+//!    a [`MasterTransport`]: RustFlow's single-pass kernel ([`KernelTransport`], the
+//!    default; about half a second for a two-loop transport in the bulk of the grid) or,
+//!    for validation, RustFlow's general route ([`GeneralRouteTransport`]; minutes)
+//!    ([`QcdTransport`]). If the bank of the requested grid mass offers no path, the other
+//!    grid mass's bank is tried.
 //!
 //! Where no record shares the target's cell, the error ([`Error::Cache`]) names the loci
 //! that separate the target from the nearest records: reaching it needs a path through
-//! complex kinematics, which the general route does not provide. Such cells lie below the
+//! complex kinematics, which neither transport provides. Such cells lie below the
 //! grid's lowest energy, `sqrt(s) = 129 GeV` (for the two-loop top system where `z > 0.79`
 //! and `t > -545 GeV^2`, or `z < 0.21` and `u > -545 GeV^2`: below `sqrt(s)` = 127.2-127.7
 //! GeV, depending on `z`), and in thin slivers just above the top threshold at the edge angles;
 //! two of the slivers reach into the grid's range, for the two-loop top system:
 //! `sqrt(s)` = 346.11..346.90 GeV at `z < 0.00524` and at `z > 0.99476` (see
 //! [`super::singular`]). The one-loop systems and the bottom mass have no such cells
-//! there.
+//! there; beyond the grid's angles the two-loop bottom system has some too (at 1 TeV, for
+//! example, at `z = 0.001` and `z = 0.999`).
 //!
 //! # Errors of transported vectors
 //!
-//! A transport is linear in the boundary values, so the source's errors propagate through
-//! the (unknown) transport matrix. The banks assign every coefficient of a master the same
-//! relative error `rho` on the scale of that master's largest coefficient
-//! ([`super::banks`]); a transported vector gets the same kind of model:
+//! A transport is linear in the boundary values: an error of the source becomes an error
+//! at the destination through the transport's propagator. The source record carries an
+//! absolute error for every coefficient ([`super::banks`]), and the transport receives
+//! them ([`TransportJob::errors`]) and returns, for every coefficient at the destination,
+//! the source's errors carried along the path plus its own truncation and rounding
+//! ([`TransportOutcome::errors`]); these are the errors of the transported vector. Nothing
+//! is assumed about the amplification, which is far from uniform: small masters inherit
+//! the errors of large ones (by factors of 1e2-1e4 between neighbours in the bulk of the
+//! grid, up to 1e9 and more in the 129 GeV corners and for the bottom system at 9-30 TeV).
+//! [`KernelTransport`] carries the errors through its own propagators; the general route,
+//! which transports the values only, takes them from the same kernel along the same
+//! segments ([`GeneralRouteTransport`]). The errors are estimates of the kind of the
+//! source's: the banks' claims are far above the true errors of their values
+//! (transports between stored neighbours reproduce the stored values to 30-86 digits
+//! where the banks claim 11-22).
 //!
-//! ```text
-//! error(i, k) = (SEGMENT_SAFETY^segments * rho_source + tau) * max_k' |v(i, k')| + a_source
-//! ```
-//!
-//! with `rho_source` the largest relative error of the source record (over its masters),
-//! `a_source` the largest absolute error of its vanishing masters, and `tau` the
-//! transport's own relative error (RustFlow's target digits, with one digit of margin).
-//! The model is conservative: transports between stored neighbours reproduce the stored
-//! values to 30-86 digits where the banks claim 11-22 (`work/qcd/systems`), and the
-//! tests compare transported vectors with stored neighbours against these estimates.
+//! The transport's own error is held below [`EngineOptions::transport_target`] times
+//! `max(1, |coefficient|)` ([`TransportJob::target`]; 1e-16 by default, which leaves five
+//! digits for the cancellations of the form factors' coefficients under their default
+//! target 1e-11): the kernel chooses its working precision from it and from the source's
+//! errors and repeats a transport that misses it with more digits
+//! ([`super::kernel`], "Precision").
 //!
 //! # Region
 //!
@@ -64,52 +74,52 @@
 //! 0.995` ([`in_grid_range`]). [`RegionPolicy::Anywhere`] (the default) transports targets
 //! outside that range from the nearest admissible record like any other (the old code did
 //! the same); such transports are longer, the collinear edges `z -> 0, 1` and the soft edge
-//! `s -> mH^2` need many short charts, and the result reports the distance travelled.
+//! `s -> mH^2` need more charts, and the result reports the distance travelled.
 //! [`RegionPolicy::GridRange`] refuses them; [`RegionPolicy::NodesOnly`] refuses every
 //! target that is not a bank node.
 //!
 //! # Budget
 //!
 //! Every transport runs within a [`TransportBudget`] ([`EngineOptions::budget`]): a
-//! deterministic number of Taylor charts built over all its segments (RustFlow announces
-//! each chart before building it; the transport cancels the run when the count would
-//! exceed the budget), and a wall-clock cap as a safety net (a deadline thread cancels the
-//! RustFlow run; RustFlow checks the cancellation before every chart and in the exact
-//! preparation, the transport between the stages of a segment). A stage that cannot be
-//! interrupted, the exact pullback of a segment (2-10 minutes), can overrun the cap by its
-//! length: a 60 s cap has fired about 175 s into a two-loop transport. Building a two-loop chart
-//! costs about a minute of one core, a one-loop chart a fraction of a second, and the
-//! exact preparation of a segment four to six minutes. The defaults
-//! ([`DEFAULT_TRANSPORT_CHARTS`] two-loop charts, [`ONE_LOOP_CHART_FACTOR`] times as many
-//! one-loop ones, [`DEFAULT_TRANSPORT_SECONDS`]) are above what every transport we measured
-//! in the bulk of the grid needs (two loops: 1 chart next to a node, 2-13 between the
-//! nodes, 6-18 minutes in all; one loop: 1 chart in the bulk and at most 23 outside the
-//! grid), while a two-loop top transport next to the grid's collinear edges (`z` near
-//! 0.005 or 0.995) or far outside its range, which on the general route needs 60 charts
-//! and more (an hour and more: the campaign point C4 at 450.1 GeV, `z = 0.0052`, needs 59),
-//! fails after the budget's 20 charts, about three times the cost of a typical bulk
-//! transport, with [`Error::Budget`]. The failure is per point and
+//! deterministic number of Taylor charts built over all its segments and attempts
+//! (RustFlow announces each chart before building it; the transport cancels the run when
+//! the count would exceed the budget), and a wall-clock cap as a safety net (a deadline
+//! thread cancels the RustFlow run, which checks the cancellation before every chart).
+//! The defaults are those of the kernel ([`DEFAULT_TRANSPORT_CHARTS`] two-loop charts,
+//! [`ONE_LOOP_CHART_FACTOR`] times as many one-loop ones, [`DEFAULT_TRANSPORT_SECONDS`]):
+//! a two-loop kernel transport builds one chart next to a node, 1-9 between the nodes, up
+//! to 12 in the 129 GeV corners and up to 21 outside the grid in our measurements (with a
+//! repetition at more digits, up to about twice that), each in about 0.3-0.7 s in
+//! double-double arithmetic, about 1.5 s in multiprecision arithmetic. The general route
+//! needs far more: a two-loop chart costs about a minute of one core, the exact preparation
+//! of a segment four to six minutes, which cannot be interrupted (the cap can be overrun by
+//! one), and next to the grid's collinear edges (`z` near 0.005 or 0.995) and far outside
+//! its range it needs 60 charts and more; its defaults are
+//! [`GENERAL_ROUTE_TRANSPORT_CHARTS`] charts and
+//! [`GENERAL_ROUTE_TRANSPORT_SECONDS`] s ([`QcdTransport::default_budget`]). A transport
+//! that uses up its budget fails with [`Error::Budget`]. The failure is per point and
 //! remembered (a repeated request fails at once), the other points of a batch are served;
-//! the budget bounds each transport, not a batch: on one thread a batch with `k` such points
-//! takes up to `k` budgets longer, on several threads the other transports run meanwhile;
-//! its message names the point, the system, the plan and how to raise the budget. Every
-//! other failure of a transport is an [`Error::Transport`] with the same description. The
-//! counts of every transport are reported ([`VectorOrigin::Transported`]).
+//! the budget bounds each transport, not a batch: on one thread a batch with `k` such
+//! points takes up to `k` budgets longer, on several threads the other transports run
+//! meanwhile; its message names the point, the system, the plan and how to raise the
+//! budget. Every other failure of a transport is an [`Error::Transport`] with the same
+//! description. The counts of every transport are reported ([`VectorOrigin::Transported`]).
 //!
 //! # Another transport
 //!
-//! A faster kernel (RustFlow's single-pass kernel for non-canonical systems, in
-//! preparation) implements [`MasterTransport`] and is given to [`MasterEngine::new`] (or
-//! [`crate::qcd::grid_provider::GridProvider::with_transport`]); sources, paths, caches,
-//! error propagation and everything downstream stay as they are. The contract of
+//! Another transport implements [`MasterTransport`] and is given to [`MasterEngine::new`]
+//! (or [`crate::qcd::grid_provider::GridProvider::with_transport`]); sources, paths,
+//! caches and everything downstream stay as they are. The contract of
 //! [`MasterTransport::transport`]: carry `values[k][i]` (`eps^k` of master `i`, on the
-//! principal root sheets at the start, which is a bank record) along the straight segments
-//! from `start` through `path` (each already admitted by the exact singular-set test, the
-//! coordinates exact rationals `(pp4, s, t)`, `pp4` constant or not), return the values at
-//! the destination on its principal sheets, the transport's own relative error on each
-//! master's scale, and the seconds of its stages; refuse a segment it cannot do with an
-//! error rather than return an unverified value; and stop with [`Error::Budget`] once it
-//! would exceed [`TransportJob::budget`] (its own deterministic unit of work, at most
+//! principal root sheets at the start, which is a bank record) with their absolute errors
+//! `errors[k][i]` along the straight segments from `start` through `path` (each already
+//! admitted by the exact singular-set test, the coordinates exact rationals
+//! `(pp4, s, t)`, `pp4` constant or not), return the values at the destination on its
+//! principal sheets, the error of every value (the source's errors carried along the path
+//! plus the transport's own), the transport's own largest relative error and the seconds
+//! of its stages; refuse a segment it cannot do with an error rather than return an
+//! unverified value; and stop with [`Error::Budget`] once it would exceed
+//! [`TransportJob::budget`] (its own deterministic unit of work, at most
 //! [`TransportBudget::charts_for`] the system, and the wall-clock cap): the budget stays
 //! the safeguard against pathological targets with any transport.
 //! [`MasterTransport::uses_symbolic_kernel`] says whether the one-thread rule of an
@@ -117,11 +127,13 @@
 //!
 //! # Threads and the licence
 //!
-//! The general route uses Symbolica's symbolic kernel for every segment (and to build its
-//! systems, about half a minute for the two-loop system, once per process and route). With
-//! a licence [`MasterEngine::vectors`] runs the requests of a batch in parallel; without
-//! one they run one after the other on the calling thread, which must be (or become) the
-//! owner of the restricted state ([`crate::symbolic_guard`]). Bank lookups need no licence.
+//! Both transports use Symbolica: the kernel to build its exact data (8-44 s for the
+//! two-loop system, once per process) and for the coordinates of every transport, the
+//! general route for every segment (and to build its systems, about half a minute for the
+//! two-loop system, once per process and route). With a licence
+//! [`MasterEngine::vectors`] runs the requests of a batch in parallel; without one they
+//! run one after the other on the calling thread, which must be (or become) the owner of
+//! the restricted state ([`crate::symbolic_guard`]). Bank lookups need no licence.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
@@ -136,6 +148,7 @@ use symbolica::domains::rational::Rational;
 use symbolica_amflow::{FlowOptions, Progress, RunContext};
 
 use super::banks::{Mass, bank_files, default_bank_dirs};
+use super::kernel::{KernelSettings, KernelTransport};
 use super::singular::{SingularSet, SourcePlan, SourceSearch, select_source};
 use super::systems::System;
 use super::transport::{ChartCounts, GeneralRoute, StageSeconds};
@@ -155,42 +168,62 @@ pub const DEFAULT_SNAP: f64 = 1e-13;
 /// using the node's values there (the masters' logarithmic derivatives are moderate).
 pub const SNAP_SAFETY: f64 = 1e3;
 
-/// Amplification assumed per transport segment for the source's relative error.
-pub const SEGMENT_SAFETY: f64 = 4.0;
-
 /// The default number of vectors kept by an engine (two-loop vectors take about 0.3 MB).
 pub const DEFAULT_CACHE_CAPACITY: usize = 64;
 
-/// The default chart budget of a two-loop transport ([`TransportBudget::charts`]).
-pub const DEFAULT_TRANSPORT_CHARTS: usize = 20;
+/// The default accuracy of a transport's own error relative to `max(1, |coefficient|)`
+/// ([`EngineOptions::transport_target`]): 16 digits, which leave five digits for the
+/// cancellations of the form factors' coefficients under their default target 1e-11.
+pub const DEFAULT_TRANSPORT_TARGET: f64 = 1e-16;
+
+/// The default chart budget of a two-loop transport ([`TransportBudget::charts`]), sized for
+/// the kernel: it builds one chart next to a node, 1-9 between the nodes and at most 16 in
+/// the 129 GeV corners and outside the grid, about twice that with a repetition at more
+/// digits.
+pub const DEFAULT_TRANSPORT_CHARTS: usize = 64;
 
 /// One-loop transports may build this many times [`TransportBudget::charts`] (their charts
 /// cost about 1/200 of a two-loop chart).
 pub const ONE_LOOP_CHART_FACTOR: usize = 10;
 
-/// The default wall-clock cap of one transport in seconds ([`TransportBudget::seconds`]).
-pub const DEFAULT_TRANSPORT_SECONDS: f64 = 3600.0;
+/// The default wall-clock cap of one transport in seconds ([`TransportBudget::seconds`]),
+/// sized for the kernel: a two-loop kernel transport takes at most about 40 s (in
+/// multiprecision arithmetic in the 129 GeV corners), most take under a second.
+pub const DEFAULT_TRANSPORT_SECONDS: f64 = 600.0;
+
+/// The default chart budget of a two-loop transport on the general route
+/// ([`QcdTransport::default_budget`]): a two-loop chart there costs about a minute of one
+/// core; 1 chart next to a node and 2-13 between the nodes (6-18 minutes), while next to
+/// the grid's collinear edges and far outside its range it needs 60 and more.
+pub const GENERAL_ROUTE_TRANSPORT_CHARTS: usize = 20;
+
+/// The default wall-clock cap of one transport on the general route in seconds.
+pub const GENERAL_ROUTE_TRANSPORT_SECONDS: f64 = 3600.0;
 
 /// The budget of one transport of the masters (module documentation, "Budget").
 ///
 /// The deterministic limit is the number of Taylor charts the transport builds
-/// ([`TransportBudget::charts`], counted over all its segments), so that whether a point
-/// is served does not depend on the machine, its load or the number of threads; the
-/// wall-clock cap ([`TransportBudget::seconds`]) is a safety net. A transport that uses
-/// either up fails with [`Error::Budget`] (per point; the other points of a batch are
-/// not affected), naming the point, the system, the plan and how to raise the budget.
+/// ([`TransportBudget::charts`], counted over all its segments and attempts), so that
+/// whether a point is served does not depend on the machine, its load or the number of
+/// threads; the wall-clock cap ([`TransportBudget::seconds`]) is a safety net. A transport
+/// that uses either up fails with [`Error::Budget`] (per point; the other points of a
+/// batch are not affected), naming the point, the system, the plan and how to raise the
+/// budget. The default is the kernel's; [`QcdTransport::default_budget`] gives that of
+/// either transport.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct TransportBudget {
-    /// The most Taylor charts a two-loop transport may build over all its segments (the
-    /// accepted steps; building a chart is the expensive part of the series, about a
-    /// minute of one core; [`DEFAULT_TRANSPORT_CHARTS`]). One-loop transports may build
+    /// The most Taylor charts a two-loop transport may build over all its segments and
+    /// attempts ([`DEFAULT_TRANSPORT_CHARTS`] for the kernel, about 0.3 s each in
+    /// double-double arithmetic; [`GENERAL_ROUTE_TRANSPORT_CHARTS`] for the general route,
+    /// about a minute of one core each). One-loop transports may build
     /// [`ONE_LOOP_CHART_FACTOR`] times as many. At least 1.
     pub charts: usize,
     /// The wall-clock cap of a transport in seconds, counted from its first segment
-    /// (building the route, once per process, is not included) and checked between the
-    /// stages of a segment and before every chart ([`DEFAULT_TRANSPORT_SECONDS`]; `inf`:
-    /// no cap): an exact pullback in progress (2-10 minutes) is not interrupted, so the
-    /// cap can be overrun by one. It bounds one transport, not a batch. Positive.
+    /// (building the kernel or the route, once per process, is not included) and checked
+    /// before every chart (and on the general route between the stages of a segment: an
+    /// exact pullback in progress, 2-10 minutes, is not interrupted, so the cap can be
+    /// overrun by one) ([`DEFAULT_TRANSPORT_SECONDS`], [`GENERAL_ROUTE_TRANSPORT_SECONDS`];
+    /// `inf`: no cap). It bounds one transport, not a batch. Positive.
     pub seconds: f64,
 }
 
@@ -209,6 +242,15 @@ impl TransportBudget {
         TransportBudget {
             charts: usize::MAX,
             seconds: f64::INFINITY,
+        }
+    }
+
+    /// The default budget of the general route ([`GENERAL_ROUTE_TRANSPORT_CHARTS`],
+    /// [`GENERAL_ROUTE_TRANSPORT_SECONDS`]).
+    pub fn general_route() -> TransportBudget {
+        TransportBudget {
+            charts: GENERAL_ROUTE_TRANSPORT_CHARTS,
+            seconds: GENERAL_ROUTE_TRANSPORT_SECONDS,
         }
     }
 
@@ -242,7 +284,8 @@ impl TransportBudget {
         format!(
             "raise the transport budget (now {} Taylor chart{} per two-loop transport, {ONE_LOOP_CHART_FACTOR} \
              times as many at one loop, and {} s; defaults {DEFAULT_TRANSPORT_CHARTS} and \
-             {DEFAULT_TRANSPORT_SECONDS:.0} s) with `--qcd-transport-charts N` and \
+             {DEFAULT_TRANSPORT_SECONDS:.0} s with the kernel, {GENERAL_ROUTE_TRANSPORT_CHARTS} and \
+             {GENERAL_ROUTE_TRANSPORT_SECONDS:.0} s on the general route) with `--qcd-transport-charts N` and \
              `--qcd-transport-seconds S` (Python `qcd_transport_charts=`, `qcd_transport_seconds=`; \
              Rust `CalculatorBuilder::qcd_transport_budget`)",
             self.charts_text(),
@@ -255,14 +298,69 @@ impl TransportBudget {
         if self.charts == usize::MAX { "unlimited".into() } else { self.charts.to_string() }
     }
 
-    fn seconds_text(&self) -> String {
+    pub(super) fn seconds_text(&self) -> String {
         if self.seconds.is_finite() { self.seconds.to_string() } else { "inf".into() }
+    }
+}
+
+/// The transport of the QCD masters ([`MasterTransport`]): RustFlow's single-pass kernel
+/// (the default) or, for validation, its general route.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize)]
+pub enum QcdTransport {
+    /// [`KernelTransport`]: about half a second for a two-loop transport in the bulk of the
+    /// grid, a few seconds in its corners and outside it.
+    #[default]
+    Kernel,
+    /// [`GeneralRouteTransport`]: minutes for a two-loop transport in the bulk of the grid,
+    /// an hour and more next to its collinear edges (an independent check of the kernel's
+    /// values).
+    GeneralRoute,
+}
+
+impl QcdTransport {
+    /// Parse `kernel` or `general` (or `general-route`).
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] for another name.
+    pub fn parse(text: &str) -> Result<QcdTransport> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "kernel" | "default" => Ok(QcdTransport::Kernel),
+            "general" | "general-route" | "general_route" => Ok(QcdTransport::GeneralRoute),
+            other => Err(Error::InvalidInput(format!(
+                "unknown QCD transport '{other}' (kernel or general)"
+            ))),
+        }
+    }
+
+    /// The name of the transport (`kernel` or `general`).
+    pub fn name(self) -> &'static str {
+        match self {
+            QcdTransport::Kernel => "kernel",
+            QcdTransport::GeneralRoute => "general",
+        }
+    }
+
+    /// The default budget of the transport: [`TransportBudget::default`] for the kernel,
+    /// [`TransportBudget::general_route`] for the general route.
+    pub fn default_budget(self) -> TransportBudget {
+        match self {
+            QcdTransport::Kernel => TransportBudget::default(),
+            QcdTransport::GeneralRoute => TransportBudget::general_route(),
+        }
+    }
+
+    /// A new transport of this kind with its default settings.
+    pub fn build(self) -> Arc<dyn MasterTransport> {
+        match self {
+            QcdTransport::Kernel => Arc::new(KernelTransport::default()),
+            QcdTransport::GeneralRoute => Arc::new(GeneralRouteTransport::new()),
+        }
     }
 }
 
 /// A deadline that cancels a RustFlow run: a thread waits until the deadline or until
 /// the guard is dropped (the transport ended), whichever comes first.
-struct Deadline {
+pub(super) struct Deadline {
     _stop: std::sync::mpsc::Sender<()>,
     fired: Arc<AtomicBool>,
 }
@@ -270,7 +368,7 @@ struct Deadline {
 impl Deadline {
     /// Arm a deadline `seconds` from now on the run's cancellation flag; `None` without a
     /// cap.
-    fn arm(context: &RunContext, seconds: f64) -> Result<Option<Deadline>> {
+    pub(super) fn arm(context: &RunContext, seconds: f64) -> Result<Option<Deadline>> {
         if !seconds.is_finite() {
             return Ok(None);
         }
@@ -290,7 +388,7 @@ impl Deadline {
         Ok(Some(Deadline { _stop: stop, fired }))
     }
 
-    fn fired(deadline: &Option<Deadline>) -> bool {
+    pub(super) fn fired(deadline: &Option<Deadline>) -> bool {
         deadline.as_ref().is_some_and(|d| d.fired.load(Ordering::Relaxed))
     }
 }
@@ -382,8 +480,13 @@ pub struct EngineOptions {
     pub region: RegionPolicy,
     /// Vectors kept between requests ([`DEFAULT_CACHE_CAPACITY`]).
     pub cache_capacity: usize,
-    /// The budget of every transport ([`TransportBudget`]).
+    /// The budget of every transport ([`TransportBudget`]; the default is the kernel's,
+    /// [`QcdTransport::default_budget`] gives that of either transport).
     pub budget: TransportBudget,
+    /// The accuracy of every transport's own error relative to `max(1, |coefficient|)`
+    /// ([`DEFAULT_TRANSPORT_TARGET`], [`TransportJob::target`]); the kernel chooses its
+    /// working precision from it and from the source's errors.
+    pub transport_target: f64,
 }
 
 impl Default for EngineOptions {
@@ -396,6 +499,7 @@ impl Default for EngineOptions {
             region: RegionPolicy::default(),
             cache_capacity: DEFAULT_CACHE_CAPACITY,
             budget: TransportBudget::default(),
+            transport_target: DEFAULT_TRANSPORT_TARGET,
         }
     }
 }
@@ -459,9 +563,16 @@ pub enum VectorOrigin {
         distance: f64,
         /// Working precision in bits.
         bits: u32,
+        /// The digits that the transport's own error was held to
+        /// ([`TransportOutcome::digits`]).
+        digits: u32,
+        /// The transport's own largest error relative to `max(1, |coefficient|)`
+        /// ([`TransportOutcome::relative_error`]); the vector's errors also hold the
+        /// source's errors carried along the path.
+        own_error: f64,
         /// The Taylor charts of the transport (its deterministic work).
         charts: ChartCounts,
-        /// Notes of the transport (retries at a higher precision).
+        /// Notes of the transport (repetitions at a higher precision).
         notes: Vec<String>,
     },
 }
@@ -513,24 +624,49 @@ pub struct MasterVector {
     pub seconds: VectorSeconds,
 }
 
-/// One transport: boundary values at `start` carried along straight segments through
-/// `path` (waypoints, then the destination).
+/// One transport: boundary values at `start`, with their errors, carried along straight
+/// segments through `path` (waypoints, then the destination).
 pub struct TransportJob<'a> {
     /// The basis.
     pub system: System,
-    /// The grid mass of the source bank (sets the precision of the route).
+    /// The grid mass of the source bank (sets the precision of the general route).
     pub mass: Mass,
     /// The source point `(pp4, s, t)`.
     pub start: &'a [Rational; 3],
     /// `values[k][i]`: `eps^k` coefficient of master `i` at the start, on the physical
     /// (principal) root sheets.
     pub values: &'a [Vec<Complex<Float>>],
+    /// `errors[k][i]`: the absolute error of `values[k][i]` (the source record's per
+    /// coefficient; finite, not negative).
+    pub errors: &'a [Vec<f64>],
     /// The points after the start: waypoints, then the destination.
     pub path: &'a [[Rational; 3]],
     /// The budget of the transport: an implementation stops with [`Error::Budget`] when it
     /// would build more charts (or its own deterministic unit of work) than
     /// [`TransportBudget::charts_for`] the system, or run beyond `budget.seconds`.
     pub budget: TransportBudget,
+    /// The accuracy that the transport's own error should reach, relative to
+    /// `max(1, |coefficient|)` ([`EngineOptions::transport_target`]): the kernel chooses its
+    /// working precision from it and from `errors`; the general route has fixed digits.
+    pub target: f64,
+}
+
+impl TransportJob<'_> {
+    /// Check that the errors have the shape of the values and are finite and not negative.
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] otherwise.
+    pub fn check(&self) -> Result<()> {
+        let shape = self.errors.len() == self.values.len()
+            && self.errors.iter().zip(self.values).all(|(e, v)| e.len() == v.len());
+        if !shape {
+            return Err(Error::InvalidInput("a transport's source errors need the shape of its values".into()));
+        }
+        if self.errors.iter().flatten().any(|e| !(e.is_finite() && *e >= 0.0)) {
+            return Err(Error::InvalidInput("a transport's source errors must be finite and not negative".into()));
+        }
+        Ok(())
+    }
 }
 
 /// The result of a [`TransportJob`].
@@ -538,24 +674,29 @@ pub struct TransportJob<'a> {
 pub struct TransportOutcome {
     /// `values[k][i]` at the destination.
     pub values: Vec<Vec<Complex<Float>>>,
-    /// The transport's own relative error on each master's scale (boundary errors not
-    /// included).
+    /// `errors[k][i]`: the absolute error estimate of `values[k][i]`: the source's errors
+    /// carried along the path plus the transport's own error.
+    pub errors: Vec<Vec<f64>>,
+    /// The transport's own largest error (truncation and rounding, without the source's
+    /// errors) relative to `max(1, |coefficient|)`.
     pub relative_error: f64,
+    /// The digits that the transport's own error was held to (its target).
+    pub digits: u32,
     /// Stage timings, summed over the segments.
     pub seconds: StageSeconds,
-    /// Seconds spent building the route's system (zero once built).
+    /// Seconds spent building the transport's system or kernel (zero once built).
     pub route_seconds: f64,
     /// Working precision in bits.
     pub bits: u32,
     /// The Taylor charts built and the steps proposed (the deterministic measure of the
     /// work).
     pub charts: ChartCounts,
-    /// Notes (retries).
+    /// Notes (repetitions at a higher precision).
     pub notes: Vec<String>,
 }
 
 /// A transport of the QCD masters along straight segments. The engine chooses sources and
-/// paths and propagates the errors; an implementation only carries the values.
+/// paths; an implementation carries the values and their errors.
 pub trait MasterTransport: Send + Sync {
     /// A short name for reports.
     fn name(&self) -> &'static str;
@@ -564,7 +705,14 @@ pub trait MasterTransport: Send + Sync {
     /// subject to the one-thread rule without a licence, [`crate::symbolic_guard`]).
     fn uses_symbolic_kernel(&self) -> bool;
 
-    /// Carry `job.values` from `job.start` along `job.path` within `job.budget`.
+    /// The budget this transport is sized for ([`QcdTransport::default_budget`]; by default
+    /// the kernel's, [`TransportBudget::default`]): for messages.
+    fn default_budget(&self) -> TransportBudget {
+        TransportBudget::default()
+    }
+
+    /// Carry `job.values` with their errors `job.errors` from `job.start` along `job.path`
+    /// within `job.budget` (module documentation, "Another transport").
     ///
     /// # Errors
     /// [`Error::Budget`] when the budget is used up (a short statement of which limit, the
@@ -607,14 +755,23 @@ impl FlowSettings {
 /// Key of a route: the system and the fixed mass ratio (`None`: `pp4` is a coordinate).
 type RouteKey = (System, Option<Rational>);
 
-/// RustFlow's general route as a [`MasterTransport`] ([`GeneralRoute`]): a route per system
-/// and fixed mass ratio (built once, about half a minute for the two-loop system); segments
-/// at a fixed `pp4` use the route with `pp4` substituted, others the route in all three
-/// coordinates. A segment whose compilation fails in the pole-root finding is retried with
-/// 30 more guard digits (twice at most).
+/// RustFlow's general route as a [`MasterTransport`] ([`GeneralRoute`]), for validation: a
+/// route per system and fixed mass ratio (built once, about half a minute for the two-loop
+/// system); segments at a fixed `pp4` use the route with `pp4` substituted, others the
+/// route in all three coordinates. A segment whose compilation fails in the pole-root
+/// finding is retried with 30 more guard digits (twice at most).
+///
+/// The general route transports the values only. The source's errors are carried along
+/// the same segments by the kernel's propagators ([`KernelTransport`] at 30 + 10 digits:
+/// one to forty seconds, next to the general route's minutes), and the general route's own
+/// error, `10^(1 - digits)` of each master's scale, is added. The kernel's errors bound
+/// those of its own values, which differ from the general route's by the two transports'
+/// own errors; the kernel's own error is part of what is added.
 pub struct GeneralRouteTransport {
     routes: Mutex<HashMap<RouteKey, Arc<Mutex<Option<Arc<GeneralRoute>>>>>>,
     overrides: Mutex<HashMap<(System, Mass), FlowSettings>>,
+    /// The kernel that carries the source's errors along the segments.
+    errors: KernelTransport,
 }
 
 impl Default for GeneralRouteTransport {
@@ -636,6 +793,7 @@ impl GeneralRouteTransport {
         GeneralRouteTransport {
             routes: Mutex::new(HashMap::new()),
             overrides: Mutex::new(HashMap::new()),
+            errors: KernelTransport::new(KernelSettings::with_digits(30)),
         }
     }
 
@@ -703,8 +861,28 @@ impl MasterTransport for GeneralRouteTransport {
         true
     }
 
+    fn default_budget(&self) -> TransportBudget {
+        TransportBudget::general_route()
+    }
+
     fn transport(&self, job: &TransportJob<'_>) -> Result<TransportOutcome> {
         job.budget.validate()?;
+        job.check()?;
+        // the source's errors along the same segments, with the kernel's budget (its
+        // charts are not the general route's); before the general route's minutes
+        let carried = self
+            .errors
+            .transport(&TransportJob {
+                budget: TransportBudget::default(),
+                ..*job
+            })
+            .map_err(|error| match error {
+                Error::Budget(detail) => Error::Transport(format!(
+                    "the kernel that carries the source's errors along the general route's path did not reach its end: \
+                     {detail}"
+                )),
+                other => other,
+            })?;
         let fixed = job.path.iter().all(|p| p[0] == job.start[0]);
         let (route, route_seconds) = self.route(job.system, fixed.then(|| job.start[0].clone()))?;
         let mut settings = self.settings(job.system, job.mass);
@@ -762,11 +940,27 @@ impl MasterTransport for GeneralRouteTransport {
             };
             match route.transport_path(job.start, job.values, job.path, &flow, &context) {
                 Ok(done) => {
+                    // the general route's own error on each master's scale, and the
+                    // source's errors as the kernel carried them
+                    let tau = 10f64.powi(1 - settings.digits as i32);
+                    let masters = done.values.first().map_or(0, Vec::len);
+                    let scales: Vec<f64> = (0..masters)
+                        .map(|i| done.values.iter().map(|row| magnitude(&row[i])).fold(0.0, f64::max))
+                        .collect();
+                    let own: Vec<Vec<f64>> = done.values.iter().map(|row| (0..row.len()).map(|i| tau * scales[i]).collect()).collect();
+                    let errors = own
+                        .iter()
+                        .zip(&carried.errors)
+                        .map(|(own, carried)| own.iter().zip(carried).map(|(a, b)| a + b).collect())
+                        .collect();
+                    notes.extend(carried.notes.iter().map(|note| format!("the kernel that carries the errors: {note}")));
                     return Ok(TransportOutcome {
+                        relative_error: super::kernel::relative_to_unit(&done.values, &own),
+                        errors,
+                        digits: settings.digits,
                         values: done.values,
-                        relative_error: 10f64.powi(1 - settings.digits as i32),
                         seconds: done.seconds,
-                        route_seconds,
+                        route_seconds: route_seconds + carried.route_seconds,
                         bits: done.bits,
                         charts: done.charts,
                         notes,
@@ -947,36 +1141,26 @@ fn magnitude(z: &Complex<Float>) -> f64 {
     z.re.to_f64().hypot(z.im.to_f64())
 }
 
-/// `(rho, a)`: the largest error relative to its master's scale (masters with a non-zero
-/// scale) and the largest absolute error of a master that vanishes.
-fn error_profile(values: &[Vec<Complex<Float>>], errors: &[Vec<Float>]) -> (f64, f64) {
-    let masters = values.first().map_or(0, Vec::len);
-    let mut rho = 0.0f64;
-    let mut absolute = 0.0f64;
-    for i in 0..masters {
-        let scale = values.iter().map(|row| magnitude(&row[i])).fold(0.0, f64::max);
-        let error = errors.iter().map(|row| row[i].to_f64()).fold(0.0, f64::max);
-        if scale > 0.0 {
-            rho = rho.max(error / scale);
-        } else {
-            absolute = absolute.max(error);
-        }
-    }
-    (rho, absolute)
+/// The absolute errors `errors[k][i]` of a record's coefficients in binary64, rounded up.
+fn record_errors(record: &Record) -> Vec<Vec<f64>> {
+    record
+        .errors
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|e| {
+                    let x = e.to_f64();
+                    if x.is_finite() { x * (1.0 + 2.0 * f64::EPSILON) } else { f64::INFINITY }
+                })
+                .collect()
+        })
+        .collect()
 }
 
-/// The vector at the destination of a transport, with the error model of the module
-/// documentation.
-fn transported_vector(
-    point: [Rational; 3],
-    outcome: &TransportOutcome,
-    source_profile: (f64, f64),
-    segments: usize,
-) -> DiffExpVector<Float> {
+/// The vector at the destination of a transport: its values, and its errors as the
+/// transport gives them (the source's errors carried along the path plus its own).
+fn transported_vector(point: [Rational; 3], outcome: &TransportOutcome) -> DiffExpVector<Float> {
     let masters = outcome.values.first().map_or(0, Vec::len);
-    let amplification = SEGMENT_SAFETY.powi(segments as i32);
-    let (rho, absolute) = source_profile;
-    let relative = amplification * rho + outcome.relative_error;
     let values: Vec<[Complex<Float>; ORDERS]> = (0..masters)
         .map(|i| {
             std::array::from_fn(|k| {
@@ -985,13 +1169,8 @@ fn transported_vector(
             })
         })
         .collect();
-    let errors = values
-        .iter()
-        .map(|series| {
-            let scale = series.iter().map(magnitude).fold(0.0, f64::max);
-            let e = relative * scale + amplification * absolute;
-            [e; ORDERS]
-        })
+    let errors = (0..masters)
+        .map(|i| std::array::from_fn(|k| outcome.errors.get(k).and_then(|row| row.get(i)).copied().unwrap_or(f64::INFINITY)))
         .collect();
     DiffExpVector {
         point: [point[1].clone(), point[2].clone(), point[0].clone()],
@@ -1139,6 +1318,9 @@ pub struct MasterEngine {
     stored: Mutex<Vec<StoredVector>>,
     /// The snap ([`EngineOptions::snap`]) as binary64 bits ([`MasterEngine::set_snap`]).
     snap: AtomicU64,
+    /// The transport target ([`EngineOptions::transport_target`]) as binary64 bits
+    /// ([`MasterEngine::set_transport_target`]).
+    target: AtomicU64,
     cache: Mutex<VectorCache>,
     inflight: Mutex<HashMap<VectorRequest, Arc<Mutex<()>>>>,
     /// Requests that failed (not for a missing licence): repeated requests fail at once
@@ -1161,12 +1343,14 @@ impl MasterEngine {
     pub fn new(options: EngineOptions, transport: Arc<dyn MasterTransport>) -> MasterEngine {
         let capacity = options.cache_capacity.max(1);
         let snap_bits = options.snap.to_bits();
+        let target_bits = options.transport_target.to_bits();
         MasterEngine {
             options,
             transport,
             banks: Mutex::new(HashMap::new()),
             stored: Mutex::new(Vec::new()),
             snap: AtomicU64::new(snap_bits),
+            target: AtomicU64::new(target_bits),
             cache: Mutex::new(VectorCache {
                 entries: HashMap::new(),
                 order: VecDeque::new(),
@@ -1215,6 +1399,20 @@ impl MasterEngine {
     pub fn set_snap(&self, snap: f64) {
         self.snap.store(snap.to_bits(), Ordering::Relaxed);
         self.forget();
+    }
+
+    /// The accuracy of every transport's own error relative to `max(1, |coefficient|)`
+    /// ([`EngineOptions::transport_target`]).
+    pub fn transport_target(&self) -> f64 {
+        f64::from_bits(self.target.load(Ordering::Relaxed))
+    }
+
+    /// Set the transport target ([`EngineOptions::transport_target`]); when it changes, the
+    /// vectors and failures kept are forgotten.
+    pub fn set_transport_target(&self, target: f64) {
+        if self.target.swap(target.to_bits(), Ordering::Relaxed) != target.to_bits() {
+            self.forget();
+        }
     }
 
     /// Forget the vectors and failures kept.
@@ -1347,9 +1545,9 @@ impl MasterEngine {
         best
     }
 
-    /// An engine over the default bank directories with RustFlow's general route.
+    /// An engine over the default bank directories with RustFlow's single-pass kernel.
     pub fn with_defaults() -> MasterEngine {
-        MasterEngine::new(EngineOptions::default(), Arc::new(GeneralRouteTransport::new()))
+        MasterEngine::new(EngineOptions::default(), Arc::new(KernelTransport::default()))
     }
 
     /// The options.
@@ -1862,7 +2060,7 @@ impl MasterEngine {
         let values: Vec<Vec<Complex<Float>>> = (0..ORDERS)
             .map(|k| source.values.iter().map(|series| series[k].clone()).collect())
             .collect();
-        let profile = error_profile(&values, &record.errors);
+        let errors = record_errors(&record);
         seconds.convert = clock.elapsed().as_secs_f64();
         let outcome = self
             .transport
@@ -1871,8 +2069,10 @@ impl MasterEngine {
                 mass,
                 start: &plan.plan.start,
                 values: &values,
+                errors: &errors,
                 path: &plan.plan.path,
                 budget: self.options.budget,
+                target: self.transport_target(),
             })
             .map_err(|error| {
                 let destination = if crossed { &crossed_request.point } else { &request.point };
@@ -1882,7 +2082,7 @@ impl MasterEngine {
         seconds.route = outcome.route_seconds;
         let segments = plan.plan.path.len();
         let destination = if crossed { crossed_request.point.clone() } else { request.point.clone() };
-        let vector = transported_vector(destination, &outcome, profile, segments);
+        let vector = transported_vector(destination, &outcome);
         {
             let mut statistics = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
             statistics.transports += 1;
@@ -1899,6 +2099,8 @@ impl MasterEngine {
                 route: self.transport.name(),
                 distance: plan.plan.distance,
                 bits: outcome.bits,
+                digits: outcome.digits,
+                own_error: outcome.relative_error,
                 charts: outcome.charts,
                 notes: outcome.notes,
             },
@@ -1951,15 +2153,23 @@ impl MasterEngine {
                 // why the budget may have run out: the wall-clock cap (a safety net that the
                 // machine's load and an uninterruptible exact stage can reach), a chart limit
                 // below the default, or a point that needs many charts
+                let general = self.transport.default_budget() == TransportBudget::general_route();
                 let why = if detail.contains("wall-clock cap") {
-                    "The wall-clock cap is a safety net, checked between the stages of a segment and before \
-                     every chart (an exact stage of a segment, minutes long, is not interrupted, so the cap can \
-                     be overrun by one); on a loaded machine raise it"
-                } else if self.options.budget.charts < DEFAULT_TRANSPORT_CHARTS {
-                    "The chart limit is below the default"
-                } else {
+                    if general {
+                        "The wall-clock cap is a safety net, checked between the stages of a segment and before \
+                         every chart (an exact stage of a segment, minutes long, is not interrupted, so the cap \
+                         can be overrun by one); on a loaded machine raise it"
+                    } else {
+                        "The wall-clock cap is a safety net, checked before every chart; on a loaded machine \
+                         raise it"
+                    }
+                } else if self.options.budget.charts < self.transport.default_budget().charts {
+                    "The chart limit is below the transport's default"
+                } else if general {
                     "Points next to the grid's collinear edges (z near 0.005 or 0.995) and outside its range \
-                     need far more Taylor charts on the general route"
+                     need far more Taylor charts on the general route than on the kernel (the default transport)"
+                } else {
+                    "Points far outside the grid's range or next to the singular loci need many Taylor charts"
                 };
                 Error::Budget(format!(
                     "{what} were not reached within the transport budget: {detail}; {route}. {why}; to try \
@@ -2029,32 +2239,73 @@ mod tests {
     }
 
     #[test]
-    fn error_profile_and_model() {
+    fn transported_vectors_take_the_transports_errors() {
         let c = |x: f64| Complex::new(Float::with_val(64, x), Float::with_val(64, 0.0));
-        let values = vec![vec![c(2.0), c(0.0)], vec![c(-4.0), c(0.0)]];
-        let errors = vec![
-            vec![Float::with_val(64, 1e-20), Float::with_val(64, 3e-30)],
-            vec![Float::with_val(64, 4e-20), Float::with_val(64, 0.0)],
-        ];
-        let (rho, absolute) = error_profile(&values, &errors);
-        assert!((rho - 1e-20).abs() < 1e-35);
-        assert!((absolute - 3e-30).abs() < 1e-45);
         // six orders: eps^0 (1, 0.5), eps^1 (-8, 0), zeros above
-        let mut transported = vec![vec![c(1.0), c(0.5)], vec![c(-8.0), c(0.0)]];
-        transported.extend((2..ORDERS).map(|_| vec![c(0.0), c(0.0)]));
+        let mut values = vec![vec![c(1.0), c(0.5)], vec![c(-8.0), c(0.0)]];
+        values.extend((2..ORDERS).map(|_| vec![c(0.0), c(0.0)]));
+        let mut errors = vec![vec![1e-20, 3e-25], vec![4e-19, 2e-30]];
+        errors.extend((2..ORDERS).map(|k| vec![1e-22 * k as f64, 0.0]));
         let outcome = TransportOutcome {
-            values: transported,
+            values,
+            errors: errors.clone(),
             relative_error: 1e-29,
+            digits: 30,
             seconds: StageSeconds::default(),
             route_seconds: 0.0,
             bits: 149,
             charts: ChartCounts::default(),
             notes: Vec::new(),
         };
-        let v = transported_vector([r(12, 23), r(30, 1), r(-10, 1)], &outcome, (rho, absolute), 2);
-        assert_eq!(v.point[2], r(12, 23));
-        let expected = (16.0 * 1e-20 + 1e-29) * 8.0 + 16.0 * 3e-30;
-        assert!((v.errors[0][0] - expected).abs() <= 1e-12 * expected);
-        assert!(v.errors[0].iter().all(|e| *e == v.errors[0][0]));
+        let v = transported_vector([r(12, 23), r(30, 1), r(-10, 1)], &outcome);
+        assert_eq!(v.point, [r(30, 1), r(-10, 1), r(12, 23)]);
+        // per master and order, as the transport gives them
+        for (i, series) in v.errors.iter().enumerate() {
+            for (k, e) in series.iter().enumerate() {
+                assert_eq!(*e, errors[k][i]);
+            }
+        }
+    }
+
+    #[test]
+    fn transports_parse_and_have_their_budgets() {
+        assert_eq!(QcdTransport::parse("kernel").unwrap(), QcdTransport::Kernel);
+        assert_eq!(QcdTransport::parse("General").unwrap(), QcdTransport::GeneralRoute);
+        assert_eq!(QcdTransport::parse("general-route").unwrap(), QcdTransport::GeneralRoute);
+        assert!(QcdTransport::parse("fast").is_err());
+        assert_eq!(QcdTransport::default(), QcdTransport::Kernel);
+        assert_eq!(QcdTransport::Kernel.default_budget(), TransportBudget::default());
+        assert_eq!(QcdTransport::GeneralRoute.default_budget().charts, GENERAL_ROUTE_TRANSPORT_CHARTS);
+        assert_eq!(QcdTransport::GeneralRoute.default_budget().seconds, GENERAL_ROUTE_TRANSPORT_SECONDS);
+        assert_eq!(QcdTransport::GeneralRoute.name(), "general");
+        assert_eq!(GeneralRouteTransport::new().default_budget(), TransportBudget::general_route());
+        assert_eq!(KernelTransport::default().default_budget(), TransportBudget::default());
+    }
+
+    #[test]
+    fn source_errors_need_the_shape_of_the_values() {
+        let c = |x: f64| Complex::new(Float::with_val(64, x), Float::with_val(64, 0.0));
+        let values = vec![vec![c(1.0), c(2.0)]];
+        let point = [r(12, 23), r(30, 1), r(-10, 1)];
+        let path = [point.clone()];
+        let job = |errors: &[Vec<f64>]| {
+            TransportJob {
+                system: System::OneLoop,
+                mass: Mass::Top,
+                start: &point,
+                values: &values,
+                errors,
+                path: &path,
+                budget: TransportBudget::default(),
+                target: DEFAULT_TRANSPORT_TARGET,
+            }
+            .check()
+            .is_ok()
+        };
+        assert!(job(&[vec![1e-20, 0.0]]));
+        assert!(!job(&[vec![1e-20]]));
+        assert!(!job(&[vec![1e-20, -1.0]]));
+        assert!(!job(&[vec![f64::NAN, 0.0]]));
+        assert!(!job(&[vec![1e-20, 0.0], vec![0.0, 0.0]]));
     }
 }

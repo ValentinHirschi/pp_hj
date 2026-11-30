@@ -11,13 +11,16 @@
 //!   point, naming the plan), missing banks ([`Error::MissingBank`]), the calculator's
 //!   threads and budget;
 //! * plans for any mass ratio (the validation card's top mass is off the grid);
-//! * one-loop transports through the engine against stored neighbours, with the error
-//!   model;
+//! * one- and two-loop transports through the engine against stored neighbours, within
+//!   their error estimates, with the kernel (the default transport) and the general route;
 //! * the one-loop `g g > H g` to `eps^2` from transported one-loop masters at the
-//!   validation point, against the old worker (`validation_point_one_loop.json`).
+//!   validation point, against the old worker (`validation_point_one_loop.json`);
+//! * the plugin's printed validation numbers at the validation card's top mass (off the
+//!   grid) and a near-node point (C5) against the old worker, with the kernel;
+//! * the collinear edge: the kernel serves it within its default budget.
 //!
-//! Two-loop transports take minutes on RustFlow's general route; those tests are ignored
-//! and run with
+//! Two-loop transports take seconds with the kernel and minutes on RustFlow's general
+//! route; the general-route tests of two-loop transports are ignored and run with
 //! `cargo test --release -p pp_hj --test qcd_provider -- --ignored --test-threads 2`.
 //!
 //! Without a Symbolica licence the bodies run on one shared thread ([`symbolic`]).
@@ -32,9 +35,10 @@ use pp_hj::kinematics::KinematicsBatch;
 use pp_hj::masters::System;
 use pp_hj::masters::banks::Mass;
 use pp_hj::masters::engine::{
-    DEFAULT_TRANSPORT_CHARTS, EngineOptions, GeneralRouteTransport, MasterEngine, ONE_LOOP_CHART_FACTOR, RegionPolicy,
-    TransportBudget, VectorOrigin, VectorRequest,
+    EngineOptions, GENERAL_ROUTE_TRANSPORT_CHARTS, GeneralRouteTransport, MasterEngine, MasterTransport, ONE_LOOP_CHART_FACTOR,
+    QcdTransport, RegionPolicy, TransportBudget, VectorOrigin, VectorRequest,
 };
+use pp_hj::masters::kernel::KernelTransport;
 use pp_hj::masters::release::{grid_point, write_subset};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
 use pp_hj::qcd::grid_provider::{GridProvider, GridProviderOptions};
@@ -316,7 +320,7 @@ fn points_are_refused_where_they_must_be() {
 #[test]
 fn the_engine_refuses_singular_targets_and_names_the_loci_of_empty_cells() {
     symbolic(|| {
-        let engine = MasterEngine::new(subset_engine(RegionPolicy::Anywhere), Arc::new(pp_hj::masters::engine::GeneralRouteTransport::new()));
+        let engine = MasterEngine::new(subset_engine(RegionPolicy::Anywhere), Arc::new(KernelTransport::default()));
         let pp4 = Mass::Top.pp4();
         // on the threshold s = 4 mt^2
         let threshold = VectorRequest {
@@ -382,7 +386,7 @@ fn the_engine_refuses_singular_targets_and_names_the_loci_of_empty_cells() {
 #[test]
 fn plans_reach_any_mass_ratio() {
     symbolic(|| {
-        let engine = MasterEngine::new(subset_engine(RegionPolicy::Anywhere), Arc::new(pp_hj::masters::engine::GeneralRouteTransport::new()));
+        let engine = MasterEngine::new(subset_engine(RegionPolicy::Anywhere), Arc::new(KernelTransport::default()));
         // the validation point at the printed numbers' top mass 173.0547 (off the grid)
         let mt = pp_hj::params::decimal("173.0547").unwrap();
         let mt2 = &mt * &mt;
@@ -437,64 +441,78 @@ fn reduced_bank(system: System, mass: Mass, nodes: &[(u32, u32)], tag: &str) -> 
     output
 }
 
+/// The two transports with the digits that their transports between neighbouring records
+/// reach at least: the kernel its target (16 digits by default), the general route its 30
+/// digits with margin.
+fn transports() -> [(QcdTransport, Arc<dyn MasterTransport>, f64); 2] {
+    [
+        (QcdTransport::Kernel, Arc::new(KernelTransport::default()), 16.0),
+        (QcdTransport::GeneralRoute, Arc::new(GeneralRouteTransport::new()), 25.0),
+    ]
+}
+
 #[test]
 fn one_loop_transports_reproduce_stored_neighbours_within_their_estimates() {
     symbolic(|| {
-        for mass in Mass::ALL {
-            // the engine sees only the record at (999, 6) and must transport to (1002, 6),
-            // in the angle to (999, 7), and to (1002, 15), the mirror image of (1002, 6):
-            // no record shares its cell (t <-> u lies between), so the crossed target is
-            // transported, and the vector is that of (1002, 6)
-            let file = reduced_bank(System::OneLoop, mass, &[(999, 6)], mass.name());
-            let engine = MasterEngine::new(
-                EngineOptions {
-                    directories: Vec::new(),
-                    files: vec![file.clone()],
-                    ..EngineOptions::default()
-                },
-                Arc::new(pp_hj::masters::engine::GeneralRouteTransport::new()),
-            );
-            let full = MasterEngine::new(subset_engine(RegionPolicy::NodesOnly), Arc::new(pp_hj::masters::engine::GeneralRouteTransport::new()));
-            for (e, m, crossed) in [(1002, 6, false), (999, 7, false), (1002, 15, true)] {
-                let point = grid_point(mass, e, m);
-                let request = VectorRequest {
-                    system: System::OneLoop,
-                    mass,
-                    point: point.clone(),
-                };
-                let plan = engine.plan(&request).unwrap();
-                assert_eq!((plan.crossed, plan.path.len()), (crossed, 1), "{plan:?}");
-                let transported = engine.vector(&request).unwrap();
-                assert!(transported.origin.is_transported(), "{:?}", transported.origin);
-                assert_eq!(transported.crossed, crossed);
-                let at = if crossed { grid_point(mass, e, 21 - m) } else { point.clone() };
-                let stored = full.node_vector(System::OneLoop, mass, &at).unwrap();
-                let mut worst_ratio = 0.0f64;
-                let mut digits = f64::INFINITY;
-                for (i, (a, b)) in transported.vector.values.iter().zip(&stored.values).enumerate() {
-                    for k in 0..6 {
-                        // the difference in MPFR, then its size
-                        let re = a[k].re.clone() - &b[k].re;
-                        let im = a[k].im.clone() - &b[k].im;
-                        let d = re.to_f64().hypot(im.to_f64());
-                        let estimate = transported.vector.errors[i][k] + stored.errors[i][k];
-                        if d > 0.0 {
-                            worst_ratio = worst_ratio.max(d / estimate);
-                            let scale = b[k].re.to_f64().hypot(b[k].im.to_f64()).max(1.0);
-                            digits = digits.min(-(d / scale).log10());
-                        }
-                        assert!(d <= estimate, "{} {e} {m} master {i} eps^{k}: {d:e} > {estimate:e}", mass.name());
-                    }
-                }
-                println!(
-                    "1L {} (999, 6) -> ({e}, {m}){}: {digits:.1} digits, worst difference / estimate {worst_ratio:.2e}, {:.2} s",
-                    mass.name(),
-                    if crossed { " crossed" } else { "" },
-                    transported.seconds.total()
+        for (kind, transport, min_digits) in transports() {
+            for mass in Mass::ALL {
+                // the engine sees only the record at (999, 6) and must transport to (1002, 6),
+                // in the angle to (999, 7), and to (1002, 15), the mirror image of (1002, 6):
+                // no record shares its cell (t <-> u lies between), so the crossed target is
+                // transported, and the vector is that of (1002, 6)
+                let file = reduced_bank(System::OneLoop, mass, &[(999, 6)], &format!("{}_{}", kind.name(), mass.name()));
+                let engine = MasterEngine::new(
+                    EngineOptions {
+                        directories: Vec::new(),
+                        files: vec![file.clone()],
+                        budget: kind.default_budget(),
+                        ..EngineOptions::default()
+                    },
+                    transport.clone(),
                 );
-                assert!(digits > 25.0, "{digits}");
+                let full = MasterEngine::new(subset_engine(RegionPolicy::NodesOnly), transport.clone());
+                for (e, m, crossed) in [(1002, 6, false), (999, 7, false), (1002, 15, true)] {
+                    let point = grid_point(mass, e, m);
+                    let request = VectorRequest {
+                        system: System::OneLoop,
+                        mass,
+                        point: point.clone(),
+                    };
+                    let plan = engine.plan(&request).unwrap();
+                    assert_eq!((plan.crossed, plan.path.len()), (crossed, 1), "{plan:?}");
+                    let transported = engine.vector(&request).unwrap();
+                    assert!(transported.origin.is_transported(), "{:?}", transported.origin);
+                    assert_eq!(transported.crossed, crossed);
+                    let at = if crossed { grid_point(mass, e, 21 - m) } else { point.clone() };
+                    let stored = full.node_vector(System::OneLoop, mass, &at).unwrap();
+                    let mut worst_ratio = 0.0f64;
+                    let mut digits = f64::INFINITY;
+                    for (i, (a, b)) in transported.vector.values.iter().zip(&stored.values).enumerate() {
+                        for k in 0..6 {
+                            // the difference in MPFR, then its size
+                            let re = a[k].re.clone() - &b[k].re;
+                            let im = a[k].im.clone() - &b[k].im;
+                            let d = re.to_f64().hypot(im.to_f64());
+                            let estimate = transported.vector.errors[i][k] + stored.errors[i][k];
+                            if d > 0.0 {
+                                worst_ratio = worst_ratio.max(d / estimate);
+                                let scale = b[k].re.to_f64().hypot(b[k].im.to_f64()).max(1.0);
+                                digits = digits.min(-(d / scale).log10());
+                            }
+                            assert!(d <= estimate, "{} {e} {m} master {i} eps^{k}: {d:e} > {estimate:e}", mass.name());
+                        }
+                    }
+                    println!(
+                        "1L {} {} (999, 6) -> ({e}, {m}){}: {digits:.1} digits, worst difference / estimate {worst_ratio:.2e}, {:.3} s",
+                        kind.name(),
+                        mass.name(),
+                        if crossed { " crossed" } else { "" },
+                        transported.seconds.total()
+                    );
+                    assert!(digits > min_digits, "{digits}");
+                }
+                std::fs::remove_dir_all(file.parent().unwrap()).ok();
             }
-            std::fs::remove_dir_all(file.parent().unwrap()).ok();
         }
     });
 }
@@ -610,7 +628,8 @@ fn the_default_calculator_uses_the_grid_provider() {
 }
 
 // -------------------------------------------------------------------------------------
-// Two-loop transports (ignored: minutes each on RustFlow's general route)
+// Two-loop transports (seconds with the kernel; the general route's are ignored: minutes
+// each)
 // -------------------------------------------------------------------------------------
 
 /// The ignored tests run their transports in parallel with a licence.
@@ -618,29 +637,32 @@ fn threads() -> Option<usize> {
     Some(4)
 }
 
-#[test]
-#[ignore = "a two-loop transport: about 5-8 minutes on RustFlow's general route"]
-fn two_loop_transport_reproduces_a_stored_neighbour_within_its_estimate() {
-    symbolic(|| {
-        let file = reduced_bank(System::TwoLoop, Mass::Top, &[(999, 6)], "two_loop");
+/// A two-loop transport from the record at (999, 6) to its neighbour (1002, 6), against the
+/// stored neighbour, within the error estimates of both; at least `min_digits(mass)` digits
+/// (the two-loop bottom bank's values are good to about 21 digits, rounded 24 bits below
+/// its claim).
+fn two_loop_neighbour(kind: QcdTransport, transport: Arc<dyn MasterTransport>, min_digits: fn(Mass) -> f64) {
+    for mass in Mass::ALL {
+        let file = reduced_bank(System::TwoLoop, mass, &[(999, 6)], &format!("two_loop_{}_{}", kind.name(), mass.name()));
         let engine = MasterEngine::new(
             EngineOptions {
                 directories: Vec::new(),
                 files: vec![file.clone()],
+                budget: kind.default_budget(),
                 ..EngineOptions::default()
             },
-            Arc::new(pp_hj::masters::engine::GeneralRouteTransport::new()),
+            transport.clone(),
         );
-        let full = MasterEngine::new(subset_engine(RegionPolicy::NodesOnly), Arc::new(pp_hj::masters::engine::GeneralRouteTransport::new()));
-        let point = grid_point(Mass::Top, 1002, 6);
+        let full = MasterEngine::new(subset_engine(RegionPolicy::NodesOnly), transport.clone());
+        let point = grid_point(mass, 1002, 6);
         let request = VectorRequest {
             system: System::TwoLoop,
-            mass: Mass::Top,
+            mass,
             point: point.clone(),
         };
         let transported = engine.vector(&request).unwrap();
         assert!(transported.origin.is_transported());
-        let stored = full.node_vector(System::TwoLoop, Mass::Top, &point).unwrap();
+        let stored = full.node_vector(System::TwoLoop, mass, &point).unwrap();
         let mut digits = f64::INFINITY;
         let mut worst_ratio = 0.0f64;
         for (i, (a, b)) in transported.vector.values.iter().zip(&stored.values).enumerate() {
@@ -657,17 +679,34 @@ fn two_loop_transport_reproduces_a_stored_neighbour_within_its_estimate() {
             }
         }
         println!(
-            "2L top (999, 6) -> (1002, 6): {digits:.1} digits, worst difference / estimate {worst_ratio:.2e}, {:.0} s ({:?})",
+            "2L {} {} (999, 6) -> (1002, 6): {digits:.1} digits, worst difference / estimate {worst_ratio:.2e}, {:.2} s ({:?})",
+            kind.name(),
+            mass.name(),
             transported.seconds.total(),
-            transported.seconds
+            transported.origin
         );
-        assert!(digits > 25.0);
+        assert!(digits > min_digits(mass), "{} {digits}", mass.name());
         std::fs::remove_dir_all(file.parent().unwrap()).ok();
+    }
+}
+
+#[test]
+fn two_loop_kernel_transports_reproduce_a_stored_neighbour_within_their_estimates() {
+    symbolic(|| two_loop_neighbour(QcdTransport::Kernel, Arc::new(KernelTransport::default()), |_| 16.0));
+}
+
+#[test]
+#[ignore = "two-loop transports at both masses: about 10-15 minutes on RustFlow's general route"]
+fn two_loop_general_route_transports_reproduce_a_stored_neighbour_within_their_estimates() {
+    symbolic(|| {
+        two_loop_neighbour(QcdTransport::GeneralRoute, Arc::new(GeneralRouteTransport::new()), |mass| match mass {
+            Mass::Top => 25.0,
+            Mass::Bottom => 20.0,
+        })
     });
 }
 
 #[test]
-#[ignore = "two-loop transports to the validation card's top mass (off the grid): about 10 minutes"]
 fn the_printed_validation_numbers_with_transported_masters() {
     symbolic(|| {
         // pphj_validation_results.txt: MH = MU_R = 125, MT = ymt = 173.0547 (the printed
@@ -726,7 +765,6 @@ fn the_printed_validation_numbers_with_transported_masters() {
 }
 
 #[test]
-#[ignore = "two-loop transports at the top and bottom mass: about 10 minutes with a licence"]
 fn a_near_node_point_matches_the_old_worker() {
     symbolic(|| {
         let data: Value = {
@@ -944,9 +982,10 @@ fn the_grid_is_installed_only_with_the_manifests_checksums() {
 // The transport budget, missing banks, the calculator's threads
 // -------------------------------------------------------------------------------------
 
-/// An engine that sees only the one-loop record of the top bank at (999, 6).
-fn one_record_engine(budget: TransportBudget, tag: &str) -> (MasterEngine, PathBuf) {
-    let file = reduced_bank(System::OneLoop, Mass::Top, &[(999, 6)], tag);
+/// An engine that sees only the record of the top bank at (999, 6) of a system, with a
+/// transport.
+fn one_record_engine(system: System, transport: Arc<dyn MasterTransport>, budget: TransportBudget, tag: &str) -> (MasterEngine, PathBuf) {
+    let file = reduced_bank(system, Mass::Top, &[(999, 6)], tag);
     let engine = MasterEngine::new(
         EngineOptions {
             directories: Vec::new(),
@@ -954,14 +993,16 @@ fn one_record_engine(budget: TransportBudget, tag: &str) -> (MasterEngine, PathB
             budget,
             ..EngineOptions::default()
         },
-        Arc::new(GeneralRouteTransport::new()),
+        transport,
     );
     (engine, file)
 }
 
 #[test]
-fn transports_stay_within_their_budget() {
+fn general_route_transports_stay_within_their_budget() {
     symbolic(|| {
+        let general = || -> Arc<dyn MasterTransport> { Arc::new(GeneralRouteTransport::new()) };
+        let default = TransportBudget::general_route();
         // far enough from the record at (999, 6) to need several Taylor charts (a
         // neighbouring node needs one)
         let request = VectorRequest {
@@ -970,23 +1011,20 @@ fn transports_stay_within_their_budget() {
             point: grid_point(Mass::Top, 2001, 6),
         };
         // the default budget: the transport and its chart count
-        let (engine, file) = one_record_engine(TransportBudget::default(), "budget_default");
+        let (engine, file) = one_record_engine(System::OneLoop, general(), default, "budget_default");
         let vector = engine.vector(&request).unwrap();
         let VectorOrigin::Transported { charts, .. } = &vector.origin else {
             panic!("{:?}", vector.origin)
         };
         println!("1L top (999, 6) -> (2001, 6): {charts:?}");
         assert!(charts.proposals >= charts.charts && charts.charts > ONE_LOOP_CHART_FACTOR, "{charts:?}");
-        assert!(charts.charts <= DEFAULT_TRANSPORT_CHARTS * ONE_LOOP_CHART_FACTOR, "{charts:?}");
+        assert!(charts.charts <= GENERAL_ROUTE_TRANSPORT_CHARTS * ONE_LOOP_CHART_FACTOR, "{charts:?}");
         std::fs::remove_dir_all(file.parent().unwrap()).ok();
         // fewer charts than the transport needs (one-loop transports may build ten times
         // the budget): Error::Budget, naming the point, the system, the plan and how to
         // raise the budget
-        let tight = TransportBudget {
-            charts: 1,
-            ..TransportBudget::default()
-        };
-        let (engine, file) = one_record_engine(tight, "budget_charts");
+        let tight = TransportBudget { charts: 1, ..default };
+        let (engine, file) = one_record_engine(System::OneLoop, general(), tight, "budget_charts");
         let error = engine.vector(&request).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Budget, "{error}");
         let text = error.to_string();
@@ -1001,9 +1039,9 @@ fn transports_stay_within_their_budget() {
         // enough charts: served, with the same values (the counts are deterministic)
         let exact = TransportBudget {
             charts: charts.charts.div_ceil(ONE_LOOP_CHART_FACTOR),
-            ..TransportBudget::default()
+            ..default
         };
-        let (engine, exact_file) = one_record_engine(exact, "budget_exact");
+        let (engine, exact_file) = one_record_engine(System::OneLoop, general(), exact, "budget_exact");
         let again = engine.vector(&request).unwrap();
         assert_eq!(again.vector.values, vector.vector.values);
         let VectorOrigin::Transported { charts: again_charts, .. } = &again.origin else {
@@ -1013,11 +1051,8 @@ fn transports_stay_within_their_budget() {
         std::fs::remove_dir_all(file.parent().unwrap()).ok();
         std::fs::remove_dir_all(exact_file.parent().unwrap()).ok();
         // the wall-clock cap: a millisecond stops the transport between its stages
-        let capped = TransportBudget {
-            seconds: 1e-3,
-            ..TransportBudget::default()
-        };
-        let (engine, file) = one_record_engine(capped, "budget_seconds");
+        let capped = TransportBudget { seconds: 1e-3, ..default };
+        let (engine, file) = one_record_engine(System::OneLoop, general(), capped, "budget_seconds");
         let error = engine.vector(&request).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Budget, "{error}");
         assert!(error.to_string().contains("wall-clock cap"), "{error}");
@@ -1030,17 +1065,77 @@ fn transports_stay_within_their_budget() {
 }
 
 #[test]
+fn kernel_transports_stay_within_their_budget() {
+    symbolic(|| {
+        let kernel: Arc<dyn MasterTransport> = Arc::new(KernelTransport::default());
+        // two loops, the next angle: several Taylor charts (the next energy needs one)
+        let request = VectorRequest {
+            system: System::TwoLoop,
+            mass: Mass::Top,
+            point: grid_point(Mass::Top, 999, 7),
+        };
+        // the default budget: the transport and its chart count
+        let (engine, file) = one_record_engine(System::TwoLoop, kernel.clone(), TransportBudget::default(), "kernel_budget_default");
+        let vector = engine.vector(&request).unwrap();
+        let VectorOrigin::Transported { charts, digits, own_error, .. } = &vector.origin else {
+            panic!("{:?}", vector.origin)
+        };
+        println!("2L top kernel (999, 6) -> (999, 7): {charts:?}, {digits} digits, own error {own_error:.1e}");
+        assert!(charts.charts >= 2 && charts.proposals >= charts.charts, "{charts:?}");
+        assert!(*digits >= 16 && *own_error <= 1e-16, "{digits} {own_error:e}");
+        std::fs::remove_dir_all(file.parent().unwrap()).ok();
+        // one chart fewer than it needs: Error::Budget, naming the point, the plan and how to
+        // raise the budget
+        let tight = TransportBudget {
+            charts: charts.charts - 1,
+            ..TransportBudget::default()
+        };
+        let (engine, file) = one_record_engine(System::TwoLoop, kernel.clone(), tight, "kernel_budget_charts");
+        let error = engine.vector(&request).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Budget, "{error}");
+        let text = error.to_string();
+        let built = format!("built its {} Taylor chart", charts.charts - 1);
+        for needle in ["qcd-2l masters of the top loop", &built, "plan: 1 straight segment", "transport 'kernel'", "--qcd-transport-charts"] {
+            assert!(text.contains(needle), "{needle}: {text}");
+        }
+        std::fs::remove_dir_all(file.parent().unwrap()).ok();
+        // exactly enough: served, with the same values (the counts are deterministic)
+        let exact = TransportBudget {
+            charts: charts.charts,
+            ..TransportBudget::default()
+        };
+        let (engine, file) = one_record_engine(System::TwoLoop, kernel.clone(), exact, "kernel_budget_exact");
+        let again = engine.vector(&request).unwrap();
+        assert_eq!(again.vector.values, vector.vector.values);
+        assert_eq!(again.vector.errors, vector.vector.errors);
+        std::fs::remove_dir_all(file.parent().unwrap()).ok();
+        // the wall-clock cap: a millisecond stops the transport before its second chart
+        let capped = TransportBudget {
+            seconds: 1e-3,
+            ..TransportBudget::default()
+        };
+        let (engine, file) = one_record_engine(System::TwoLoop, kernel, capped, "kernel_budget_seconds");
+        let error = engine.vector(&request).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Budget, "{error}");
+        assert!(error.to_string().contains("wall-clock cap"), "{error}");
+        std::fs::remove_dir_all(file.parent().unwrap()).ok();
+    });
+}
+
+#[test]
 fn a_budget_failure_is_per_point() {
     symbolic(|| {
-        // a millisecond: no transport fits, nodes are served
+        // a millisecond: no transport fits, nodes are served (the general route, whose exact
+        // stages take longer than a millisecond whatever the point)
         let provider = GridProvider::new(GridProviderOptions {
             engine: EngineOptions {
                 budget: TransportBudget {
                     seconds: 1e-3,
-                    ..TransportBudget::default()
+                    ..TransportBudget::general_route()
                 },
                 ..subset_engine(RegionPolicy::Anywhere)
             },
+            transport: QcdTransport::GeneralRoute,
             ..GridProviderOptions::default()
         });
         // g g > H g at one loop beyond eps^0 needs the one-loop masters: at a node from the
@@ -1071,7 +1166,7 @@ fn a_budget_failure_is_per_point() {
             .one_loop(Contribution::TopLoop, Subprocess::GgHg, &batch(&points), &grid_inputs())
             .unwrap_err();
         assert_eq!(error.kind(), ErrorKind::InvalidInput, "{error}");
-        let engine = MasterEngine::new(invalid, Arc::new(GeneralRouteTransport::new()));
+        let engine = MasterEngine::new(invalid, Arc::new(KernelTransport::default()));
         let request = VectorRequest {
             system: System::OneLoop,
             mass: Mass::Top,
@@ -1093,7 +1188,7 @@ fn a_missing_bank_fails_the_whole_call() {
             directories: vec![empty.clone()],
             ..EngineOptions::default()
         };
-        let engine = MasterEngine::new(options.clone(), Arc::new(GeneralRouteTransport::new()));
+        let engine = MasterEngine::new(options.clone(), Arc::new(KernelTransport::default()));
         let request = VectorRequest {
             system: System::TwoLoop,
             mass: Mass::Top,
@@ -1121,6 +1216,13 @@ fn the_calculator_passes_its_threads_and_budget_to_the_grid_provider() {
         let grid = one.qcd_grid().unwrap();
         assert_eq!(grid.threads(), 1, "threads(1) bounds the transports too");
         assert_eq!(grid.engine().options().budget, TransportBudget::default());
+        assert_eq!(grid.engine().transport().name(), "kernel");
+        assert_eq!(grid.options().transport, QcdTransport::Kernel);
+        // the general route, with its default budget unless one is given
+        let general = Calculator::builder().qcd_bank(shipped()).qcd_transport(QcdTransport::GeneralRoute).build().unwrap();
+        let grid = general.qcd_grid().unwrap();
+        assert_eq!(grid.engine().transport().name(), "general-route");
+        assert_eq!(grid.engine().options().budget, TransportBudget::general_route());
         let budget = TransportBudget {
             charts: 50,
             seconds: 120.0,
@@ -1165,32 +1267,55 @@ fn the_generic_entry_points_follow_the_qcd_output_mode() {
     });
 }
 
+/// The grid's two-loop top record at (450 GeV, z = 0.005) (tests/qcd_data/provider_edge)
+/// and an engine over it with a transport and a budget, and the request at the campaign
+/// point C4 (450.1 GeV, z = 0.0052): one straight segment of log-distance 0.0013 next to
+/// the collinear edge.
+fn collinear_edge(transport: Arc<dyn MasterTransport>, budget: TransportBudget) -> (MasterEngine, VectorRequest) {
+    let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/qcd_data/provider_edge/qcd-2l-top.pphj");
+    let engine = MasterEngine::new(
+        EngineOptions {
+            directories: Vec::new(),
+            files: vec![file],
+            budget,
+            ..EngineOptions::default()
+        },
+        transport,
+    );
+    let m2 = Mass::Top.mass_squared();
+    let s = &Rational::from((20259001, 100)) / &m2;
+    let t = &Rational::from((-243054513, 250000)) / &m2;
+    let request = VectorRequest {
+        system: System::TwoLoop,
+        mass: Mass::Top,
+        point: [Mass::Top.pp4(), s, t],
+    };
+    (engine, request)
+}
+
 #[test]
-#[ignore = "a two-loop top transport at the grid's collinear edge, stopped by the default budget: about 25-35 minutes"]
-fn a_collinear_edge_two_loop_transport_stops_at_the_default_budget() {
+fn the_kernel_serves_the_collinear_edge_within_its_default_budget() {
     symbolic(|| {
-        // the grid's two-loop top record at (450 GeV, z = 0.005) (tests/qcd_data/provider_edge)
-        // and the campaign point C4 (450.1 GeV, z = 0.0052): one straight segment of
-        // log-distance 0.0013, for which RustFlow's general route needs far more Taylor
-        // charts than a transport in the bulk (69 minutes without a budget); the default
-        // budget stops it
-        let file = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/qcd_data/provider_edge/qcd-2l-top.pphj");
-        let engine = MasterEngine::new(
-            EngineOptions {
-                directories: Vec::new(),
-                files: vec![file],
-                ..EngineOptions::default()
-            },
-            Arc::new(GeneralRouteTransport::new()),
-        );
-        let m2 = Mass::Top.mass_squared();
-        let s = &Rational::from((20259001, 100)) / &m2;
-        let t = &Rational::from((-243054513, 250000)) / &m2;
-        let request = VectorRequest {
-            system: System::TwoLoop,
-            mass: Mass::Top,
-            point: [Mass::Top.pp4(), s, t],
+        let (engine, request) = collinear_edge(Arc::new(KernelTransport::default()), TransportBudget::default());
+        let plan = engine.plan(&request).unwrap();
+        assert_eq!((plan.path.len(), plan.crossed), (1, false), "{plan:?}");
+        let vector = engine.vector(&request).unwrap();
+        let VectorOrigin::Transported { charts, own_error, .. } = &vector.origin else {
+            panic!("{:?}", vector.origin)
         };
+        println!("C4, two-loop top, kernel: {charts:?}, own error {own_error:.1e}, {:.2} s", vector.seconds.total());
+        assert!(charts.charts <= 4, "{charts:?}");
+        assert!(vector.vector.errors.iter().flatten().all(|e| e.is_finite()));
+    });
+}
+
+#[test]
+#[ignore = "a two-loop top transport at the grid's collinear edge on the general route, stopped by its default budget: about 25-35 minutes"]
+fn a_collinear_edge_general_route_transport_stops_at_its_default_budget() {
+    symbolic(|| {
+        // RustFlow's general route needs far more Taylor charts there than in the bulk (69
+        // minutes without a budget); its default budget stops it
+        let (engine, request) = collinear_edge(Arc::new(GeneralRouteTransport::new()), TransportBudget::general_route());
         let plan = engine.plan(&request).unwrap();
         assert_eq!((plan.path.len(), plan.crossed), (1, false), "{plan:?}");
         assert!(plan.distance < 0.002, "{plan:?}");
@@ -1199,7 +1324,7 @@ fn a_collinear_edge_two_loop_transport_stops_at_the_default_budget() {
         let seconds = clock.elapsed().as_secs_f64();
         println!("C4, two-loop top, default budget: {:.1} minutes: {error}", seconds / 60.0);
         assert_eq!(error.kind(), ErrorKind::Budget, "{error}");
-        assert!(error.to_string().contains(&format!("built its {DEFAULT_TRANSPORT_CHARTS} Taylor charts")), "{error}");
+        assert!(error.to_string().contains(&format!("built its {GENERAL_ROUTE_TRANSPORT_CHARTS} Taylor charts")), "{error}");
         assert!(error.to_string().contains("(sqrt(s)/mH, z) = (3.600800, 0.005200)"), "{error}");
     });
 }

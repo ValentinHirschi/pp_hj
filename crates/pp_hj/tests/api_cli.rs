@@ -589,13 +589,17 @@ fn listing_commands_and_error_exits() {
     assert!(terms.contains("2Re(EW HEFT*)        ew_heft        GGGHEW^2==1 GGGHEFT^2==1"));
     let licence = stdout(&run(&["licence"]));
     assert!(licence.starts_with("licensed: "));
-    // the licences of the code and of the QCD data, with the data's attribution
+    // the licence of the code and of the QCD data (0BSD), with the courtesy citations
     assert!(licence.contains("code: 0BSD (LICENSE)"), "{licence}");
     let data = licence.lines().find(|line| line.starts_with("QCD data")).expect("the QCD data line");
-    for needle in ["qcd-grid-v1", "LICENSE-DATA", "CC BY-SA 4.0", "doi:10.14428/DVN/046TAO", "V. Hirschi", "arXiv:2206.10490"] {
+    assert!(data.ends_with(pp_hj::masters::release::LICENCE), "{data}");
+    assert!(data.contains("): 0BSD"), "{data}");
+    for needle in ["qcd-grid-v1", "doi:10.14428/DVN/046TAO", "V. Hirschi", "arXiv:2206.10490"] {
         assert!(data.contains(needle), "{needle}: {data}");
     }
-    assert!(!licence.contains("to be confirmed"), "{licence}");
+    for absent in ["to be confirmed", "LICENSE-DATA"] {
+        assert!(!licence.contains(absent), "{absent}: {licence}");
+    }
     let failures = [
         vec!["eval", "/nonexistent/points.json", "--term", "heft2"],
         vec!["check", "--process", "g g > H g g GGGHEW^2==2"],
