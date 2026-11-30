@@ -219,7 +219,9 @@ transports short everywhere: the electroweak full grid (two-loop mixed QCD-elect
 masters) and the full QCD grid (one- and two-loop QCD masters with exact top and bottom
 masses). Both come as one archive, **`pp_hj-grids-v1.tar.zst`** (1.64 GB; 4.2 GB
 unpacked; SHA-256
-`bf0c5ee8ac782e5cb9b3f592c536d4aa0f0533b8ae28b6dc1f1fffd0039a35af`). It holds the same
+`bf0c5ee8ac782e5cb9b3f592c536d4aa0f0533b8ae28b6dc1f1fffd0039a35af`), an asset of the release
+[`grids-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/grids-v1) (mirrors may
+host the same file). It holds the same
 files as the releases [`grid-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/grid-v1)
 and [`qcd-grid-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/qcd-grid-v1), in
 the layout pp_hj reads from `$PP_HJ_CACHE_DIR`:
@@ -234,10 +236,11 @@ pp_hj-grids-v1/
   README.txt, SHA256SUMS
 ```
 
-After downloading the archive (any directory with 4.3 GB free works; `/data/pp_hj` below
-is an example):
+Download it (from the release, or from any mirror) and install it; any directory with
+4.3 GB free works, `/data/pp_hj` below is an example:
 
 ```sh
+curl -fL -C - -O https://github.com/ValentinHirschi/pp_hj/releases/download/grids-v1/pp_hj-grids-v1.tar.zst
 sha256sum pp_hj-grids-v1.tar.zst          # must print bf0c5ee8...a35af (macOS: shasum -a 256)
 mkdir -p /data/pp_hj
 tar -I zstd -xf pp_hj-grids-v1.tar.zst -C /data/pp_hj          # about a minute
