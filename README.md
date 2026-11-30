@@ -168,8 +168,8 @@ thread at a time; four at a time,
 RAYON_NUM_THREADS=4 cargo test --release -p pp_hj -- --test-threads 4
 ```
 
-took about 5.5 minutes once built, with cold evaluator caches (on our loaded 384-thread
-host). Without a licence, run the integration tests and the tools' unit tests one at a
+took about 5 minutes and 19 CPU-minutes once built, with cold evaluator caches (on our
+loaded 384-thread host). Without a licence, run the integration tests and the tools' unit tests one at a
 time, and make sure no other process of yours uses Symbolica meanwhile (or give the tests
 a private `SYMBOLICA_LOCK_DIR`, see above):
 
@@ -177,7 +177,7 @@ a private `SYMBOLICA_LOCK_DIR`, see above):
 cargo test --release -p pp_hj --bins --test '*' -- --test-threads 1
 ```
 
-(about 10 minutes and 17 CPU-minutes). Tests that need several Symbolica threads then
+(about 9 minutes and 18 CPU-minutes). Tests that need several Symbolica threads then
 skip themselves or check that the licence error is returned. The library's own unit tests
 (`--lib`) need a licence: they share one process, in which some of them hold Symbolica's
 one thread while others use it on threads of their own.
