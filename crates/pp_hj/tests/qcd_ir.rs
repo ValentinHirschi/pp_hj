@@ -205,55 +205,62 @@ fn poles_cancel_at_grid_nodes() {
 
 /// The pole check at points `(s, t)` (GeV^2) whose masters a provider transports (or reads):
 /// every subprocess and two-loop piece, `nf = 4, 5`, `mu = 62.5, 125, 500` GeV; one thread
-/// per point. Returns the worst relative pole residues and the failures beyond `limit`.
+/// per point with a Symbolica licence, else one point after the other on the calling thread
+/// (the transports need Symbolica's symbolic kernel, which without a licence serves one
+/// thread). Returns the worst relative pole residues and the failures beyond `limit`.
 fn poles_at(provider: Arc<GridProvider>, points: &[(&'static str, f64, f64)], limit: f64) -> (Vec<String>, Vec<String>) {
-    let lines = std::thread::scope(|scope| {
-        let handles: Vec<_> = points
-            .iter()
-            .map(|&(name, s, t)| {
-                let provider = provider.clone();
-                scope.spawn(move || {
-                    let u = MH2 - s - t;
-                    let points = batch(s, t);
-                    let mut worst = [0.0f64; 2];
-                    let mut failures = Vec::new();
-                    for subprocess in Subprocess::ALL {
-                        for nf in [4u8, 5] {
-                            let inputs = grid_inputs(nf, Scheme::MsBar, Scheme::MsBar);
-                            for contribution in TWO_LOOP {
-                                let two = laurent(provider.as_ref(), contribution, subprocess, &points, &inputs);
-                                let partner = ir::infrared_partner(contribution)
-                                    .map(|p| laurent(provider.as_ref(), p, subprocess, &points, &inputs));
-                                for mu in [62.5, 125.0, 500.0] {
-                                    let log = (mu * mu / MH2).ln();
-                                    let op = CataniOperator::new(subprocess, s, t, u, mu, nf).unwrap();
-                                    let one = partner.as_ref().map(|p| orders(p, 0, 1, log));
-                                    let check = ir::check_poles(&orders(&two, -2, 0, log), one.as_deref(), &op);
-                                    for (w, &r) in worst.iter_mut().zip(&check.relative) {
-                                        *w = w.max(r);
-                                    }
-                                    if check.relative.iter().any(|&r| r.is_nan() || r > limit) {
-                                        failures.push(format!("{name} {subprocess:?} {contribution:?} nf {nf} mu {mu}: {:?}", check.relative));
-                                    }
-                                }
-                            }
+    let check = |name: &'static str, s: f64, t: f64| -> (String, Vec<String>) {
+        let u = MH2 - s - t;
+        let points = batch(s, t);
+        let mut worst = [0.0f64; 2];
+        let mut failures = Vec::new();
+        for subprocess in Subprocess::ALL {
+            for nf in [4u8, 5] {
+                let inputs = grid_inputs(nf, Scheme::MsBar, Scheme::MsBar);
+                for contribution in TWO_LOOP {
+                    let two = laurent(provider.as_ref(), contribution, subprocess, &points, &inputs);
+                    let partner = ir::infrared_partner(contribution)
+                        .map(|p| laurent(provider.as_ref(), p, subprocess, &points, &inputs));
+                    for mu in [62.5, 125.0, 500.0] {
+                        let log = (mu * mu / MH2).ln();
+                        let op = CataniOperator::new(subprocess, s, t, u, mu, nf).unwrap();
+                        let one = partner.as_ref().map(|p| orders(p, 0, 1, log));
+                        let poles = ir::check_poles(&orders(&two, -2, 0, log), one.as_deref(), &op);
+                        for (w, &r) in worst.iter_mut().zip(&poles.relative) {
+                            *w = w.max(r);
+                        }
+                        if poles.relative.iter().any(|&r| r.is_nan() || r > limit) {
+                            failures.push(format!("{name} {subprocess:?} {contribution:?} nf {nf} mu {mu}: {:?}", poles.relative));
                         }
                     }
-                    (
-                        format!(
-                            "{name} (sqrt(s) = {:.2} GeV, z = {:.4}): worst eps^-2 {:.1e}, eps^-1 {:.1e}",
-                            s.sqrt(),
-                            -t / (s - MH2),
-                            worst[0],
-                            worst[1]
-                        ),
-                        failures,
-                    )
+                }
+            }
+        }
+        (
+            format!(
+                "{name} (sqrt(s) = {:.2} GeV, z = {:.4}): worst eps^-2 {:.1e}, eps^-1 {:.1e}",
+                s.sqrt(),
+                -t / (s - MH2),
+                worst[0],
+                worst[1]
+            ),
+            failures,
+        )
+    };
+    let lines: Vec<(String, Vec<String>)> = if pp_hj::symbolic_guard::is_licensed() {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = points
+                .iter()
+                .map(|&(name, s, t)| {
+                    let check = &check;
+                    scope.spawn(move || check(name, s, t))
                 })
-            })
-            .collect();
-        handles.into_iter().map(|h| h.join().unwrap()).collect::<Vec<_>>()
-    });
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        })
+    } else {
+        points.iter().map(|&(name, s, t)| check(name, s, t)).collect()
+    };
     let mut out = Vec::new();
     let mut failures = Vec::new();
     for (line, f) in lines {
