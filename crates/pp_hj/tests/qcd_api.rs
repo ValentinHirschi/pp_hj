@@ -413,6 +413,32 @@ fn massless_bottom_and_vanishing_bottom_yukawa_body() {
     assert!(matches!(&result, Err(Error::InvalidInput(m)) if m.contains("positive bottom mass")), "{result:?}");
 }
 
+/// Finite amplitudes whose squares leave the range of binary64 (here |t| = 1e-200 GeV^2,
+/// unphysically close to the collinear limit): the point fails with the reason, at once.
+#[test]
+fn a_range_overflow_is_a_failure_with_its_reason() {
+    symbolic(|| {
+        let c = calculator(QcdOutput::default());
+        let p = c.invariants(vec![1.0e6, 1.0e6], vec![-1.0e-150, -1.0e-200]).unwrap();
+        let clock = std::time::Instant::now();
+        let evaluation = c
+            .evaluate_subprocess_detailed(
+                Subprocess::QgHq,
+                &[NamedTerm::parse("|top+bottom|^2").unwrap()],
+                &p,
+                AlphaS::Reference,
+                RenormalisationScale::Reference,
+                HelicitySelection::Summed,
+            )
+            .unwrap();
+        assert!(clock.elapsed().as_secs_f64() < 5.0, "no escalation: {:?}", clock.elapsed());
+        assert!(evaluation.values[0][0].is_finite() && evaluation.failures[0].is_none());
+        let failure = evaluation.failures[1].as_deref().expect("a failure at the second point");
+        assert!(failure.contains("overflows binary64"), "{failure}");
+        assert!(!evaluation.met[1]);
+    });
+}
+
 #[test]
 fn bottom_pieces_at_nf_5_warn() {
     symbolic(bottom_pieces_at_nf_5_warn_body);
@@ -435,6 +461,11 @@ fn bottom_pieces_at_nf_5_warn_body() {
         .unwrap();
     values(&four, Subprocess::QgHq, "|top+bottom|^2", &p);
     assert!(four.warnings().iter().all(|w| !w.contains("nf = 5")));
+    // A massless bottom quark (MB = 0) has no loop: nothing is counted twice.
+    let massless = Calculator::builder().mb("0").unwrap().default_banks(false).build().unwrap();
+    values(&massless, Subprocess::QgHq, "|top+bottom|^2", &p);
+    values(&massless, Subprocess::GgHg, "2Re(bottom top*)", &p);
+    assert!(massless.warnings().iter().all(|w| !w.contains("nf = 5")), "{:?}", massless.warnings());
 }
 
 /// A two-loop source that fails at the second point with a kinematics error.

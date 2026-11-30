@@ -68,7 +68,9 @@
 //!
 //! (all but `s - 4` are two-loop factors). The one-loop bottom bank is a single cell, the
 //! one-loop top bank has 2 cells, the two-loop bottom bank 4 and the two-loop top bank 50
-//! (from 1 to 9,362 records each). Cells without a record exist below `sqrt(s) = 129 GeV`
+//! (from 1 to 9,362 records each). Cells without a record exist below the grid's lowest
+//! energy, `sqrt(s) = 129 GeV` (two-loop top: where `z > 0.79` and `t > -545 GeV^2`, or
+//! `z < 0.21` and `u > -545 GeV^2`, i.e. below `sqrt(s)` = 127.2-127.7 GeV depending on `z`),
 //! and in thin slivers just above the top threshold at the edge angles; two of these
 //! slivers reach into the grid's range (`sqrt(s)` from 346.11 to 346.90 GeV at
 //! `z < 0.00524` and `z > 0.99476`), where source selection returns an error naming the
@@ -803,6 +805,11 @@ fn waypoints(source: &[Rational; 3], target: &[Rational; 3]) -> Vec<[Rational; 3
 /// the same cell; otherwise an [`Error::Cache`] that names the loci between the target
 /// and the nearest records (reaching the target then needs a path through complex
 /// kinematics). A target on the singular set is an [`Error::Kinematics`].
+///
+/// The two-segment branch is a safeguard: in the grid's physical range, at a fixed mass
+/// ratio, the loci between the cells are lines, the cells are convex and a record of the
+/// target's cell always has a straight segment; it is taken where a curved locus (outside
+/// the physical region) separates a record from the target within one cell.
 pub fn select_source(
     bank: &BankFile,
     set: &SingularSet,
@@ -860,7 +867,8 @@ pub fn select_source(
     if !candidates.is_empty() {
         return Err(Error::Cache(format!(
             "no record of the {} bank in the target's cell reaches it by one or two straight \
-             segments ({} candidates tried); a path through complex kinematics is needed",
+             segments ({} candidates tried); reaching it needs a longer real path or one through \
+             complex kinematics, which the general route does not provide",
             set.system(),
             candidates.len().min(search.direct)
         )));

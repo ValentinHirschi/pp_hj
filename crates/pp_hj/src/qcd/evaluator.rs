@@ -853,6 +853,21 @@ impl QcdEvaluator {
                     } else {
                         value.abs().max(1e-2 * bound)
                     };
+                    // finite amplitudes whose products leave the range of binary64 (points
+                    // extremely close to a collinear or soft limit): a failure with its
+                    // reason, not a value without one
+                    if !(value.is_finite() && error.is_finite() && bound.is_finite()) {
+                        return Err(Error::Accuracy(format!(
+                            "the product of the amplitudes {:?} and {:?} overflows binary64 at (s, t, u) = \
+                             ({:e}, {:e}, {:e}) GeV^2 (the amplitudes are finite, their product exceeds 1.8e308: \
+                             the point is extremely close to a collinear or soft limit)",
+                            term.left(),
+                            term.right(),
+                            k.s,
+                            k.t,
+                            k.u
+                        )));
+                    }
                     Ok((value, error + rounding, scale))
                 })
                 .collect();

@@ -996,14 +996,22 @@ impl BankFile {
     /// The records with the same first coordinate as `target` (the mass ratio `pp4` for
     /// the QCD families) and, if `cell` is given, the same cell, nearest first by the
     /// Euclidean distance of `asinh` of the other coordinates (a logarithmic scale away
-    /// from zero), with that distance.
+    /// from zero), with that distance. For the QCD families (coordinates `pp4, s, t`) the
+    /// third Mandelstam invariant `u = pp4 - s - t` counts as well, so the distance is
+    /// symmetric in `t` and `u` and a record near in energy but at a very different angle
+    /// (near `z -> 1`, where `u -> 0`) is not taken for a near one.
     ///
     /// This is an ordering of candidates, not a choice of transport source: equal cells
     /// do not guarantee that the straight segment avoids the singular set. For the QCD
     /// families, [`crate::masters::singular::select_source`] makes the choice.
     pub fn candidates(&self, target: &[Rational], cell: Option<&[i8]>) -> Vec<(usize, f64)> {
+        let with_u = self.layout.coordinates.iter().map(String::as_str).eq(["pp4", "s", "t"]);
         let scaled = |point: &[Rational]| -> Vec<f64> {
-            point[1..].iter().map(|v| v.to_f64().asinh()).collect()
+            let mut x: Vec<f64> = point[1..].iter().map(|v| v.to_f64().asinh()).collect();
+            if with_u && point.len() == 3 {
+                x.push((&(&point[0] - &point[1]) - &point[2]).to_f64().asinh());
+            }
+            x
         };
         let goal = scaled(target);
         let packed = cell.map(|c| pack_cell(&self.layout, c));

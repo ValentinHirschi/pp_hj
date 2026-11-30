@@ -1,11 +1,12 @@
 //! The Rust quick start of README.md, verbatim (`cargo run --release -p pp_hj --example
-//! readme_api`).
+//! readme_api`; `tests/api_cli.rs` checks that the two agree).
 
 use pp_hj::calculator::{Calculator, NamedTerm};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
 
 fn main() -> pp_hj::Result<()> {
-    // The pp_hj defaults (MW = 80.385); see "Parameters and mass ratios" for other inputs.
+    // The pp_hj defaults (MH = 125, MT = ymt = 125 sqrt(23/12), MW = 80.385); see
+    // "Parameters and mass ratios" for other inputs.
     let calculator = Calculator::new()?;
     let terms: Vec<NamedTerm> = ["GGGHEFT^2==2", "|top|^2", "ew2", "2Re(EW HEFT*)"]
         .iter()

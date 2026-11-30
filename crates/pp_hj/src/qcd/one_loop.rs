@@ -65,7 +65,12 @@
 //! `s = mH^2 - t - u`, which moves `s` by up to an ulp of `|t| + |u|`): within 1% of the
 //! threshold the bound includes the change of the form factors when `x` moves by the
 //! given uncertainty (two further binary64 evaluations), which no arithmetic removes
-//! (about `1e-10` relative at `|x/(4 m^2) - 1| = 1e-12`).
+//! (about `1e-10` relative at `|x/(4 m^2) - 1| = 1e-12`). The uncertainty is the worst case
+//! of that rounding (two ulps of `|s| + |t| + |u|`) and the change is counted 1.5 times, so
+//! the term is conservative: at `1e-3` from the threshold it was measured 300 times above
+//! the actual error, and targets of `1e-13` and below are reported as missed within about
+//! 0.3% of the threshold (honestly; the default target is far above). A tighter term
+//! would need the exact rounding of the point's closure, which the inputs do not carry.
 //!
 //! # `g g > H g`
 //!

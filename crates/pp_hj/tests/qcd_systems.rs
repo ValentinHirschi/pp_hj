@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
 
-use pp_hj::cache::v2::BankFile;
+use pp_hj::cache::v2::{BankFile, Writer};
 use pp_hj::masters::System;
 use pp_hj::masters::banks::{Mass, grid_mh2};
 use pp_hj::masters::release::grid_point;
@@ -221,6 +221,48 @@ fn sources_across_the_threshold_and_in_empty_cells() {
     }
 }
 
+/// The two-segment branch of `select_source` (a safeguard: in the grid's physical range a
+/// same-cell record always has a straight segment). A synthetic one-record bank outside
+/// the physical region, where the one-loop locus `4*pp4 + s*t - 4*s - 4*t` is a hyperbola:
+/// the straight segment from the record to the target crosses it twice (equal signs at
+/// both ends), the path through the waypoint at the record's energy and the target's angle
+/// does not.
+#[test]
+fn a_two_segment_path_around_a_curved_locus_of_one_cell() {
+    let set = SingularSet::of(System::OneLoop).unwrap();
+    let bank = BankFile::open(&subset(System::OneLoop, Mass::Top)).unwrap();
+    let pp4 = rational(12, 23);
+    let source = [pp4.clone(), rational(111, 20), rational(58, 5)];
+    let target = [pp4.clone(), rational(79, 10), rational(287, 40)];
+    assert_eq!(set.signs(&source), set.signs(&target));
+    let crossing = set.check_segment(&source, &target).unwrap_err().to_string();
+    assert!(crossing.contains("4*pp4 + s*t - 4*s - 4*t"), "{crossing}");
+    let directory = std::env::temp_dir().join(format!("pp_hj_qcd_two_segments_{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("synthetic.pphj");
+    let mut record = bank.record(0).unwrap();
+    record.point = source.to_vec();
+    record.cell = set.signs(&source);
+    let mut writer = Writer::create(&path, &bank.layout).unwrap();
+    writer.add(&record).unwrap();
+    writer.finish().unwrap();
+    let synthetic = BankFile::open(&path).unwrap();
+    let plan = select_source(&synthetic, set, &target, SourceSearch::default()).unwrap();
+    assert_eq!(plan.start, source);
+    assert_eq!(plan.path.len(), 2, "{:?}", plan.path);
+    assert_eq!(plan.path[1], target);
+    let waypoint = &plan.path[0];
+    assert_eq!(waypoint[1], source[1], "the waypoint at the record's energy");
+    assert_eq!(set.signs(waypoint), set.signs(&target));
+    assert!(set.check_segment(&source, waypoint).is_ok() && set.check_segment(waypoint, &target).is_ok());
+    // without the detour: the error says that a longer or complex path is needed
+    let refused = select_source(&synthetic, set, &target, SourceSearch { direct: 256, detour: 0 })
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("one or two straight segments") && refused.contains("longer real path"), "{refused}");
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 /// Transport the subset record at `from` to `to` and return the agreement with the record
 /// stored there, in digits relative to each master's size.
 fn transport_digits(system: System, mass: Mass, from: (u32, u32), to: (u32, u32), digits: u32, guard: u32) -> f64 {
@@ -384,6 +426,13 @@ fn command_line_tools() {
     ))
     .unwrap();
     assert!(on["error"].as_str().unwrap().contains("pp4 - s - 2*t"), "{on}");
+    // A negative z is a value, not a flag: refused as unphysical.
+    let negative: serde_json::Value = serde_json::from_str(&run(
+        env!("CARGO_BIN_EXE_pp_hj_cache"),
+        &["qcd", "source", &files[2], "--sqrt-s", "2002", "--z", "-0.1"],
+    ))
+    .unwrap();
+    assert!(negative["error"].as_str().is_some(), "{negative}");
     let info: serde_json::Value =
         serde_json::from_str(&run(env!("CARGO_BIN_EXE_pp_hj_cache"), &["qcd", "info", &files[2]])).unwrap();
     assert_eq!(info[0]["layout"]["masters"], 447);
@@ -418,6 +467,44 @@ fn a_qcd_bank_in_the_cache_directory_does_not_break_the_electroweak_defaults() {
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["skipped"].as_array().unwrap().len(), 1);
     assert!(value["families"][0]["records"].as_u64().unwrap() > 0);
+    // pp_hj bank lists it, with a note on standard error.
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pp_hj"))
+        .arg("bank")
+        .env("PP_HJ_CACHE_DIR", &directory)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("skipped:") && stdout.contains("qcd-1l-top.pphj"), "{stdout}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("qcd-1l-top.pphj skipped"));
+    // The calculator records it (bank_skipped, a warning), also for an explicit directory.
+    let calculator = pp_hj::calculator::Calculator::builder()
+        .bank(&directory)
+        .default_banks(false)
+        .build()
+        .unwrap();
+    let skipped = calculator.bank_skipped().unwrap();
+    assert_eq!(skipped.len(), 1);
+    assert!(calculator.warnings().iter().any(|w| w.contains("qcd-1l-top.pphj skipped")), "{:?}", calculator.warnings());
+    // pp_hj_cache commands on a directory skip it with a note (here: merge of the shipped
+    // planar bank and the QCD bank).
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/cache/planar.pphj"),
+        directory.join("planar.pphj"),
+    )
+    .unwrap();
+    let merged = directory.join("merged");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pp_hj_cache"))
+        .args(["merge"])
+        .arg(&directory)
+        .arg("--output-dir")
+        .arg(&merged)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("qcd-1l-top.pphj skipped"));
+    assert!(merged.join("planar.pphj").is_file());
+    std::fs::remove_file(directory.join("planar.pphj")).unwrap();
     // In the qcd/ subdirectory the bank is found by the QCD lookup.
     let qcd = directory.join("qcd");
     std::fs::create_dir_all(&qcd).unwrap();

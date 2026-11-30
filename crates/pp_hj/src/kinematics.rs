@@ -182,7 +182,8 @@ impl<T: FloatLike> Mandelstam<T> {
 }
 
 impl<T: FloatLike + PartialOrd> Mandelstam<T> {
-    /// Check the physical region of `g g -> H g`: `s > mh2 > 0`, `t < 0`, `u < 0`.
+    /// Check the physical region of a `2 -> H + parton` subprocess (`g g -> H g`,
+    /// `q q~ -> H g`, `q g -> H q`, ...): `s > mh2 > 0`, `t < 0`, `u < 0`.
     ///
     /// The boundaries are excluded because the amplitude is singular there (soft and
     /// collinear limits). Non-finite numbers (NaN and infinities) are rejected first.
@@ -208,13 +209,13 @@ impl<T: FloatLike + PartialOrd> Mandelstam<T> {
         }
         if !(self.s > self.mh2) {
             return Err(Error::Kinematics(format!(
-                "g g -> H g needs s > mh2, got s = {} and mh2 = {}",
+                "a 2 -> H + parton point needs s > mh2, got s = {} and mh2 = {}",
                 self.s, self.mh2
             )));
         }
         if !(self.t < zero) || !(self.u < zero) {
             return Err(Error::Kinematics(format!(
-                "g g -> H g needs t < 0 and u < 0, got t = {} and u = {} (s = {}, mh2 = {})",
+                "a 2 -> H + parton point needs t < 0 and u < 0, got t = {} and u = {} (s = {}, mh2 = {})",
                 self.t, self.u, self.s, self.mh2
             )));
         }
@@ -345,7 +346,7 @@ impl<T: Scalar> PhaseSpacePoint<T> {
         let s = minkowski_dot(&total, &total);
         if !(s > *mh2) {
             return Err(Error::Kinematics(format!(
-                "g g -> H g needs s > mh2, got s = {s} and mh2 = {mh2}"
+                "a 2 -> H + parton point needs s > mh2, got s = {s} and mh2 = {mh2}"
             )));
         }
         let mass_bound = tolerance.clone() * &s;
