@@ -212,6 +212,71 @@ pip install dist/pp_hj-*.whl
 The wheel (about 49 MB, of which 14.9 MB are the embedded electroweak point bank and
 9.0 MB the QCD data) depends only on numpy.
 
+### Pre-filled grids: one archive
+
+pp_hj works out of the box with the small banks it ships, but its pre-filled grids make
+transports short everywhere: the electroweak full grid (two-loop mixed QCD-electroweak
+masters) and the full QCD grid (one- and two-loop QCD masters with exact top and bottom
+masses). Both come as one archive, **`pp_hj-grids-v1.tar.zst`** (1.64 GB; 4.2 GB
+unpacked; SHA-256
+`bf0c5ee8ac782e5cb9b3f592c536d4aa0f0533b8ae28b6dc1f1fffd0039a35af`). It holds the same
+files as the releases [`grid-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/grid-v1)
+and [`qcd-grid-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/qcd-grid-v1), in
+the layout pp_hj reads from `$PP_HJ_CACHE_DIR`:
+
+```text
+pp_hj-grids-v1/
+  planar-full.pphj, nonplanar-full.pphj    electroweak masters (W, Z), 65,376 records
+  GRID_MANIFEST.json
+  qcd/qcd-1l-top.pphj, qcd-1l-bottom.pphj  one-loop QCD masters, loop mass MT / MB
+  qcd/qcd-2l-top.pphj, qcd-2l-bottom.pphj  two-loop QCD masters, 41,800 points each
+  qcd/QCD_MANIFEST.json
+  README.txt, SHA256SUMS
+```
+
+After downloading the archive (any directory with 4.3 GB free works; `/data/pp_hj` below
+is an example):
+
+```sh
+sha256sum pp_hj-grids-v1.tar.zst          # must print bf0c5ee8...a35af (macOS: shasum -a 256)
+mkdir -p /data/pp_hj
+tar -I zstd -xf pp_hj-grids-v1.tar.zst -C /data/pp_hj          # about a minute
+# without GNU tar's -I: zstd -dc pp_hj-grids-v1.tar.zst | tar -xf - -C /data/pp_hj
+cd /data/pp_hj/pp_hj-grids-v1 && sha256sum -c SHA256SUMS        # every file: OK
+export PP_HJ_CACHE_DIR=/data/pp_hj/pp_hj-grids-v1              # also in your shell profile
+```
+
+That is all: pp_hj loads every `*.pphj` file of `$PP_HJ_CACHE_DIR` (the electroweak banks)
+and the QCD banks of `$PP_HJ_CACHE_DIR/qcd/`, before the banks it ships. To check what it
+finds:
+
+```sh
+pp_hj bank                         # lists planar-full.pphj and nonplanar-full.pphj (32,689 and 32,687 records)
+pp_hj_cache qcd fetch --dry-run    # qcd-1l-top.pphj ... qcd-2l-bottom.pphj: "present and checked"
+pp_hj_cache verify --manifest "$PP_HJ_CACHE_DIR/GRID_MANIFEST.json" \
+    "$PP_HJ_CACHE_DIR/planar-full.pphj" "$PP_HJ_CACHE_DIR/nonplanar-full.pphj"   # optional, decodes every record
+```
+
+From Python, set the variable before the first `Calculator` (or export it in the shell
+that starts Python), or give the files explicitly:
+
+```python
+import os
+os.environ["PP_HJ_CACHE_DIR"] = "/data/pp_hj/pp_hj-grids-v1"
+import pp_hj
+calc = pp_hj.Calculator()                  # finds both grids
+# or, without the variable:
+grids = "/data/pp_hj/pp_hj-grids-v1"
+calc = pp_hj.Calculator(banks=[f"{grids}/planar-full.pphj", f"{grids}/nonplanar-full.pphj"],
+                        qcd_banks=[f"{grids}/qcd"])
+```
+
+The command-line tools take the same paths with `--bank FILE` and `--qcd-bank DIR`. The
+archive replaces the downloads of [The QCD grid](#the-qcd-grid-and-the-cost-of-a-two-loop-point)
+(`pp_hj_cache qcd fetch`) and of the electroweak full grid
+([The point bank](#the-point-bank)); the installed files are identical. The data are 0BSD
+like the code (see [Licence](#licence-acknowledgements-and-citation)).
+
 ## Quick start
 
 ### Rust
@@ -544,7 +609,8 @@ obtains them from the boundary grid of the plugin, 41,800 points per system and 
 (`sqrt(s)` = 129..30099 GeV at `MH = 125`, `-t/(s - MH^2)` = 0.005..0.995), stored as point
 banks:
 
-* **Install the full grid** (3.5 GB, four files of the release
+* **Install the full grid** (or all grids at once from the archive of
+  [Pre-filled grids: one archive](#pre-filled-grids-one-archive); 3.5 GB, four files of the release
   [`qcd-grid-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/qcd-grid-v1), checked
   against `data/cache/QCD_GRID_MANIFEST.json`):
 
@@ -941,7 +1007,8 @@ records of a truncated one with `pp_hj_cache recover --output NEW.pphj FILE`.
 (the complete boundary grid of the old implementation converted to point banks,
 `planar-full.pphj` and `nonplanar-full.pphj`, 65,376 records) makes transports
 shorter, in particular near the soft and collinear limits, and about halves the cost
-per point. It is hosted as gzip files with a checksum list. Download it into
+per point. It is hosted as gzip files with a checksum list (it is also part of the
+archive of [Pre-filled grids: one archive](#pre-filled-grids-one-archive)). Download it into
 `$PP_HJ_CACHE_DIR`:
 
 ```sh
