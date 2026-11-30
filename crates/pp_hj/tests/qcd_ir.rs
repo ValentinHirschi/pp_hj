@@ -229,10 +229,10 @@ fn poles_at(provider: Arc<GridProvider>, points: &[(&'static str, f64, f64)], li
                                     let op = CataniOperator::new(subprocess, s, t, u, mu, nf).unwrap();
                                     let one = partner.as_ref().map(|p| orders(p, 0, 1, log));
                                     let check = ir::check_poles(&orders(&two, -2, 0, log), one.as_deref(), &op);
-                                    for k in 0..2 {
-                                        worst[k] = worst[k].max(check.relative[k]);
+                                    for (w, &r) in worst.iter_mut().zip(&check.relative) {
+                                        *w = w.max(r);
                                     }
-                                    if check.relative.iter().any(|&r| !(r <= limit)) {
+                                    if check.relative.iter().any(|&r| r.is_nan() || r > limit) {
                                         failures.push(format!("{name} {subprocess:?} {contribution:?} nf {nf} mu {mu}: {:?}", check.relative));
                                     }
                                 }

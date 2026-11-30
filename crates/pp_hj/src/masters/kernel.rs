@@ -219,11 +219,15 @@ struct Attempt {
     working: u32,
 }
 
+/// The kernel of one system, built on first use by the first transport that needs it (the
+/// others wait for it).
+type RouteSlot = Arc<Mutex<Option<Arc<KernelRoute>>>>;
+
 /// RustFlow's single-pass kernel as a [`MasterTransport`] (module documentation): one
 /// kernel per system, built on first use.
 pub struct KernelTransport {
     settings: KernelSettings,
-    routes: Mutex<HashMap<System, Arc<Mutex<Option<Arc<KernelRoute>>>>>>,
+    routes: Mutex<HashMap<System, RouteSlot>>,
 }
 
 impl Default for KernelTransport {
@@ -287,7 +291,7 @@ impl KernelTransport {
             Some(ratio) if ratio.is_finite() && ratio > 1.0 => (ratio.log10().ceil() as u32).saturating_add(2).max(10),
             _ => 10,
         };
-        working.saturating_add(more).max(40).min(MAX_WORKING_DIGITS)
+        working.saturating_add(more).clamp(40, MAX_WORKING_DIGITS)
     }
 
     /// One attempt: the kernel's transport along the job's path with the local budget of
