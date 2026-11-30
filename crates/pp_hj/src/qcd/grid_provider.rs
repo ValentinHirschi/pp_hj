@@ -58,6 +58,16 @@
 //! * Points on another singular locus of the masters' differential equations (for example
 //!   `s = 4 mt^2`) are refused with [`Error::Kinematics`] by the engine.
 //! * The region policy ([`RegionPolicy`]) decides about points outside the grid's range.
+//! * Where no record of a system shares the target's cell of its singular set, the
+//!   pieces that need that system fail with [`Error::Cache`] naming the loci in the way:
+//!   below `sqrt(s) = 127.6 GeV` at large angles, and, for the two-loop top system, in two
+//!   slivers inside the grid's range (`sqrt(s)` = 346.11..346.90 GeV at `z < 0.00524` and
+//!   `z > 0.99476`, [`crate::masters::singular`]), where `ytqcd` and `ytmt` fail and the
+//!   other pieces are served.
+//! * A transport that uses up its budget fails with [`Error::Budget`] for its point
+//!   ([`crate::masters::engine::TransportBudget`]): next to the grid's collinear edges and
+//!   far outside its range the two-loop top transports of the general route need far more
+//!   Taylor charts than in the bulk.
 //!
 //! # Threads and the licence
 //!

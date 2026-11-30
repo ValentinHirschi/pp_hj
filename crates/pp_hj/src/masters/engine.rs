@@ -75,15 +75,16 @@
 //! RustFlow run; RustFlow checks the cancellation before every chart and in the exact
 //! preparation, the transport between the stages of a segment). Building a two-loop chart
 //! costs about a minute of one core, a one-loop chart a fraction of a second, and the
-//! exact preparation of a segment about six minutes. The defaults
+//! exact preparation of a segment four to six minutes. The defaults
 //! ([`DEFAULT_TRANSPORT_CHARTS`] two-loop charts, [`ONE_LOOP_CHART_FACTOR`] times as many
 //! one-loop ones, [`DEFAULT_TRANSPORT_SECONDS`]) are above what every transport we measured
 //! in the bulk of the grid needs (two loops: 1 chart next to a node, 2-13 between the
 //! nodes, 6-18 minutes in all; one loop: 1 chart in the bulk and at most 23 outside the
 //! grid), while a two-loop top transport next to the grid's collinear edges (`z` near
-//! 0.005 or 0.995) or far outside its range, which on the general route needs about a
-//! hundred charts and hours, fails after the budget's 20 charts, about three times the
-//! cost of a typical bulk transport, with [`Error::Budget`]. The failure is per point and
+//! 0.005 or 0.995) or far outside its range, which on the general route needs 60 charts
+//! and more (an hour and more: the campaign point C4 at 450.1 GeV, `z = 0.0052`, needs 59),
+//! fails after the budget's 20 charts, about three times the cost of a typical bulk
+//! transport, with [`Error::Budget`]. The failure is per point and
 //! remembered (a repeated request fails at once), the other points of a batch are served;
 //! its message names the point, the system, the plan and how to raise the budget. Every
 //! other failure of a transport is an [`Error::Transport`] with the same description. The
@@ -101,8 +102,12 @@
 //! coordinates exact rationals `(pp4, s, t)`, `pp4` constant or not), return the values at
 //! the destination on its principal sheets, the transport's own relative error on each
 //! master's scale, and the seconds of its stages; refuse a segment it cannot do with an
-//! error rather than return an unverified value. [`MasterTransport::uses_symbolic_kernel`]
-//! says whether the one-thread rule of an unlicensed Symbolica applies.
+//! error rather than return an unverified value; and stop with [`Error::Budget`] once it
+//! would exceed [`TransportJob::budget`] (its own deterministic unit of work, at most
+//! [`TransportBudget::charts_for`] the system, and the wall-clock cap): the budget stays
+//! the safeguard against pathological targets with any transport.
+//! [`MasterTransport::uses_symbolic_kernel`] says whether the one-thread rule of an
+//! unlicensed Symbolica applies.
 //!
 //! # Threads and the licence
 //!
