@@ -34,8 +34,12 @@
 //! `max_bits` is an [`Error::Accuracy`]); an error estimate is infinite where no
 //! estimate could be formed. The rounding estimate of a coefficient, from the difference
 //! of two arithmetics, is at least [`ROUNDING_SAFETY`] times the unit of the more precise
-//! one on the sum of the sizes of its terms (where both round to the same binary64 value
-//! the difference shows nothing). Every estimate includes the rounding of the returned
+//! one on the sum over the masters of `|coefficient x master|` (where both round to the
+//! same binary64 value the difference shows nothing). That floor does not see
+//! cancellations inside a coefficient's own expression, so it is not a strict bound there:
+//! an independent check found the actual rounding up to 4 times above it, at about `1e-27`
+//! of the form factor's scale, 12 orders of magnitude below the master errors that
+//! dominate the total estimate. Every estimate includes the rounding of the returned
 //! binary64 values ([`OUTPUT_FLOOR`] times each value), so a target below `2^-53` is never
 //! met and the ladder does not escalate to chase it.
 //!
@@ -421,8 +425,9 @@ impl QcdFormFactorEvaluator {
             .into_iter()
             .map(|rows| rows.into_iter().map(|row| row.into_iter().map(finite_or_infinite).collect()).collect())
             .collect();
-        // rounding of the internal arithmetic (at least its unit on the sum of the terms'
-        // sizes: two arithmetics that round to the same binary64 value show no difference),
+        // rounding of the internal arithmetic (at least its unit on the sum over the masters
+        // of |coefficient x master|: two arithmetics that round alike show no difference;
+        // cancellations inside a coefficient are not seen, module documentation),
         // master errors, and the rounding of the returned binary64 values
         let resolution = ROUNDING_SAFETY * unit;
         let errors: Bounds = rounding

@@ -1208,6 +1208,48 @@ mod tests {
         assert!(Layout::for_code(1).is_err());
     }
 
+    /// The candidate distance counts `u = pp4 - s - t` as well: of two records, the one
+    /// nearer in `(s, t)` alone is farther once `u` counts (it lies near `u = 0`, the
+    /// target does not), and the order follows `(s, t, u)`.
+    #[test]
+    fn candidates_count_the_third_invariant() {
+        let layout = layout();
+        let directory = scratch("candidates_u");
+        let path = directory.join("bank.pphj");
+        let at = |s: Rational, t: Rational| {
+            let mut r = record(1, 9);
+            r.point = vec![Rational::from((1, 2)), s, t];
+            r
+        };
+        // target (s, t, u) = (10, -17/2, -1); A = (10, -47/5, -1/10); B = (11, -19/2, -1)
+        let a = at(Rational::from(10), Rational::from((-47, 5)));
+        let b = at(Rational::from(11), Rational::from((-19, 2)));
+        let mut writer = Writer::create(&path, &layout).unwrap();
+        writer.add(&a).unwrap();
+        writer.add(&b).unwrap();
+        writer.finish().unwrap();
+        let bank = BankFile::open(&path).unwrap();
+        let target = vec![Rational::from((1, 2)), Rational::from(10), Rational::from((-17, 2))];
+        let index_a = bank.find(&a.point).unwrap();
+        let index_b = bank.find(&b.point).unwrap();
+        // in (s, t) alone A is the nearer
+        let distance = |p: &[Rational], with_u: bool| -> f64 {
+            let mut x: Vec<f64> = p[1..].iter().map(|v| v.to_f64().asinh()).collect();
+            let mut y: Vec<f64> = target[1..].iter().map(|v| v.to_f64().asinh()).collect();
+            if with_u {
+                x.push((&(&p[0] - &p[1]) - &p[2]).to_f64().asinh());
+                y.push((&(&target[0] - &target[1]) - &target[2]).to_f64().asinh());
+            }
+            x.iter().zip(&y).map(|(a, b)| (a - b) * (a - b)).sum::<f64>().sqrt()
+        };
+        assert!(distance(&a.point, false) < distance(&b.point, false));
+        assert!(distance(&a.point, true) > distance(&b.point, true));
+        let candidates = bank.candidates(&target, None);
+        assert_eq!(candidates.iter().map(|c| c.0).collect::<Vec<_>>(), vec![index_b, index_a]);
+        assert!((candidates[0].1 - distance(&b.point, true)).abs() < 1e-12);
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
     #[test]
     fn records_round_trip_exactly() {
         let layout = layout();

@@ -13,7 +13,9 @@ repository itself is Mathematica-free: the Wolfram-language drivers that run the
 `run_persistent.wl`, `persist_common.wl`, and the stage timers `profile_stages.wl` of `PROFILE.md`) are kept
 outside it, next to the old code, in a directory that the environment variable `PP_HJ_OLD_CODE_DRIVERS`
 names (default `$PP_HJ_WORKSPACE/SCRATCHPAD/oracle_tools/old_code`, see below). The Python tools in this
-directory read them from there.
+directory read them from there. The Python tools also carry the patches to the old Mathematica code as strings
+(`old_code_edits.py`, the stage timers inserted by `profile_stages.py`, the hash probe of `setup_runtree.py` and the
+empty probe of `measure_startup.py`), used only to run and benchmark the old code.
 
 Results and measurements are in `benchmarks/reference`; the tables made from them are in `SUMMARY.md`
 and the schemas of the point sets and of the reference documents in `REFERENCE.md` (both in this directory).
