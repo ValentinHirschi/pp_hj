@@ -318,11 +318,29 @@ impl CompiledAmplitude {
         let slot = &SHARED[(set as usize) * 2 + usize::from(loops.saturating_sub(1).min(1))];
         if slot.get().is_none() {
             crate::symbolic_guard::enter("building the QCD amplitude coefficients")?;
+            crate::progress::check()?;
         }
         slot.get_or_init(|| {
-            CompiledAmplitude::new(set, loops, 1)
+            // reported to a monitor (it cannot be interrupted; the compiled programs are
+            // cached on disk, so later processes load them in a moment)
+            let monitor = crate::progress::current();
+            let before = monitor.as_ref().map(|m| (m.stage(), m.snapshot().detail));
+            if let Some(monitor) = &monitor {
+                monitor.set_stage(
+                    crate::progress::Stage::Setup,
+                    format!(
+                        "loading or compiling the {loops}-loop {} coefficients (once per process)",
+                        set.name()
+                    ),
+                );
+            }
+            let built = CompiledAmplitude::new(set, loops, 1)
                 .map(Arc::new)
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string());
+            if let (Some(monitor), Some((stage, detail))) = (&monitor, before) {
+                monitor.set_stage(stage, detail);
+            }
+            built
         })
         .clone()
         .map_err(Error::Unsupported)

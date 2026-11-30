@@ -349,13 +349,100 @@ impl QcdTransport {
         }
     }
 
-    /// A new transport of this kind with its default settings.
+    /// A new transport of this kind with its default settings (kernels built on
+    /// [`KernelSettings::default`]'s workers).
     pub fn build(self) -> Arc<dyn MasterTransport> {
+        self.build_with_workers(KernelSettings::default().workers)
+    }
+
+    /// A new transport of this kind whose kernels are built on `workers` threads (with a
+    /// Symbolica licence; one without), e.g. the calculator's threads.
+    pub fn build_with_workers(self, workers: usize) -> Arc<dyn MasterTransport> {
+        let settings = KernelSettings {
+            workers: workers.max(1),
+            ..KernelSettings::default()
+        };
         match self {
-            QcdTransport::Kernel => Arc::new(KernelTransport::default()),
-            QcdTransport::GeneralRoute => Arc::new(GeneralRouteTransport::new()),
+            QcdTransport::Kernel => Arc::new(KernelTransport::new(settings)),
+            QcdTransport::GeneralRoute => Arc::new(GeneralRouteTransport::with_workers(settings.workers)),
         }
     }
+}
+
+/// The control of one RustFlow run of a transport: the cancellation flag that the chart
+/// budget, the wall-clock cap ([`Deadline`]) and a cancelled [`crate::progress::Monitor`]
+/// set, the count of the charts built over every segment and attempt of the run, and their
+/// report to the monitor of the calling thread.
+pub(super) struct RunControl {
+    /// The context to give RustFlow.
+    pub(super) context: RunContext,
+    built: Arc<AtomicUsize>,
+    over: Arc<AtomicBool>,
+    monitor: Option<crate::progress::Monitor>,
+    limit: usize,
+}
+
+impl RunControl {
+    /// A control that cancels the run before it builds chart `limit + 1` (RustFlow
+    /// announces every chart, then checks the cancellation before building it), and at
+    /// once when the calling thread's monitor is cancelled.
+    pub(super) fn new(limit: usize) -> RunControl {
+        let monitor = crate::progress::current();
+        let built = Arc::new(AtomicUsize::new(0));
+        let over = Arc::new(AtomicBool::new(false));
+        let cancellation = symbolica_amflow::CancellationToken::default();
+        let flag = cancellation.flag();
+        if let Some(monitor) = &monitor {
+            monitor.link(&flag);
+        }
+        let progress: Arc<dyn Fn(Progress) + Send + Sync> = {
+            let (built, over, monitor) = (built.clone(), over.clone(), monitor.clone());
+            Arc::new(move |event| {
+                if let Progress::Step { .. } = event {
+                    if built.fetch_add(1, Ordering::Relaxed) >= limit {
+                        over.store(true, Ordering::Relaxed);
+                        flag.store(true, Ordering::Relaxed);
+                    } else if let Some(monitor) = &monitor {
+                        monitor.add_charts(1);
+                        monitor.poll();
+                        if monitor.is_cancelled() {
+                            flag.store(true, Ordering::Relaxed);
+                        }
+                    }
+                }
+            })
+        };
+        RunControl {
+            context: RunContext {
+                cancellation,
+                progress: Some(progress),
+            },
+            built,
+            over,
+            monitor,
+            limit,
+        }
+    }
+
+    /// The charts built so far (at most the limit).
+    pub(super) fn charts(&self) -> usize {
+        self.built.load(Ordering::Relaxed).min(self.limit)
+    }
+
+    /// Whether the run was stopped for its chart limit.
+    pub(super) fn over(&self) -> bool {
+        self.over.load(Ordering::Relaxed)
+    }
+
+    /// Whether the calling thread's monitor was cancelled.
+    pub(super) fn cancelled(&self) -> bool {
+        self.monitor.as_ref().is_some_and(crate::progress::Monitor::is_cancelled)
+    }
+}
+
+/// The error of a transport stopped by a cancelled monitor.
+pub(super) fn cancelled_transport() -> Error {
+    Error::Cancelled("the transport of the master integrals was cancelled".into())
 }
 
 /// A deadline that cancels a RustFlow run: a thread waits until the deadline or until
@@ -572,6 +659,8 @@ pub enum VectorOrigin {
         own_error: f64,
         /// The Taylor charts of the transport (its deterministic work).
         charts: ChartCounts,
+        /// Whether the transport's own error met its target ([`TransportOutcome::target_met`]).
+        target_met: bool,
         /// Notes of the transport (repetitions at a higher precision).
         notes: Vec<String>,
     },
@@ -682,6 +771,11 @@ pub struct TransportOutcome {
     pub relative_error: f64,
     /// The digits that the transport's own error was held to (its target).
     pub digits: u32,
+    /// Whether the transport's own error met that target. A transport that misses it
+    /// (its repetitions at more digits exhausted, or stopped by the budget after an
+    /// attempt had finished) returns that attempt's values with their honest errors, the
+    /// miss included, and says so in [`Self::notes`].
+    pub target_met: bool,
     /// Stage timings, summed over the segments.
     pub seconds: StageSeconds,
     /// Seconds spent building the transport's system or kernel (zero once built).
@@ -790,10 +884,19 @@ impl std::fmt::Debug for GeneralRouteTransport {
 impl GeneralRouteTransport {
     /// A transport with the default settings ([`FlowSettings::default_for`]).
     pub fn new() -> Self {
+        Self::with_workers(KernelSettings::default().workers)
+    }
+
+    /// A transport with the default settings whose error-carrying kernel is built on
+    /// `workers` threads (with a Symbolica licence).
+    pub fn with_workers(workers: usize) -> Self {
         GeneralRouteTransport {
             routes: Mutex::new(HashMap::new()),
             overrides: Mutex::new(HashMap::new()),
-            errors: KernelTransport::new(KernelSettings::with_digits(30)),
+            errors: KernelTransport::new(KernelSettings {
+                workers: workers.max(1),
+                ..KernelSettings::with_digits(30)
+            }),
         }
     }
 
@@ -868,21 +971,36 @@ impl MasterTransport for GeneralRouteTransport {
     fn transport(&self, job: &TransportJob<'_>) -> Result<TransportOutcome> {
         job.budget.validate()?;
         job.check()?;
-        // the source's errors along the same segments, with the kernel's budget (its
-        // charts are not the general route's); before the general route's minutes
+        crate::progress::check()?;
+        // the source's errors along the same segments, before the general route's minutes,
+        // within the job's budget: its own count of charts (a kernel chart is not a chart of
+        // the general route; at least the kernel's default) and the job's wall-clock cap,
+        // which the general route then shares (it gets what remains)
+        let clock = Instant::now();
         let carried = self
             .errors
             .transport(&TransportJob {
-                budget: TransportBudget::default(),
+                budget: TransportBudget {
+                    charts: job.budget.charts.max(DEFAULT_TRANSPORT_CHARTS),
+                    seconds: job.budget.seconds,
+                },
                 ..*job
             })
             .map_err(|error| match error {
-                Error::Budget(detail) => Error::Transport(format!(
+                Error::Budget(detail) => Error::Budget(format!(
                     "the kernel that carries the source's errors along the general route's path did not reach its end: \
                      {detail}"
                 )),
                 other => other,
             })?;
+        let remaining = job.budget.seconds - clock.elapsed().as_secs_f64();
+        if !(remaining > 0.0) {
+            return Err(Error::Budget(format!(
+                "the transport reached its wall-clock cap of {} s while the kernel carried the source's errors, \
+                 before the general route started",
+                job.budget.seconds_text()
+            )));
+        }
         let fixed = job.path.iter().all(|p| p[0] == job.start[0]);
         let (route, route_seconds) = self.route(job.system, fixed.then(|| job.start[0].clone()))?;
         let mut settings = self.settings(job.system, job.mass);
@@ -890,30 +1008,14 @@ impl MasterTransport for GeneralRouteTransport {
         let limit = job.budget.charts_for(job.system);
         // RustFlow announces every chart it is about to build (a progress event, then a
         // cancellation check before the chart): the count over every segment and attempt,
-        // and a cancellation once it would exceed the limit
-        let built = Arc::new(AtomicUsize::new(0));
-        let over = Arc::new(AtomicBool::new(false));
-        let context = RunContext::default();
-        let context = {
-            let (built, over, flag) = (built.clone(), over.clone(), context.cancellation.flag());
-            RunContext {
-                progress: Some(Arc::new(move |event| {
-                    if let Progress::Step { .. } = event
-                        && built.fetch_add(1, Ordering::Relaxed) >= limit
-                    {
-                        over.store(true, Ordering::Relaxed);
-                        flag.store(true, Ordering::Relaxed);
-                    }
-                })),
-                ..context
-            }
-        };
-        let clock = Instant::now();
-        let deadline = Deadline::arm(&context, job.budget.seconds)?;
+        // and a cancellation once it would exceed the limit or the monitor is cancelled
+        let control = RunControl::new(limit);
+        let context = &control.context;
+        let deadline = Deadline::arm(context, remaining)?;
         let exhausted = |error: Option<&Error>| -> Option<Error> {
-            let charts = built.load(Ordering::Relaxed).min(limit);
+            let charts = control.charts();
             let elapsed = clock.elapsed().as_secs_f64();
-            if over.load(Ordering::Relaxed) || error.is_some_and(step_budget_exhausted) {
+            if control.over() || error.is_some_and(step_budget_exhausted) {
                 Some(Error::Budget(format!(
                     "the transport built its {limit} Taylor chart{} in {elapsed:.0} s without reaching the end of \
                      the path",
@@ -938,7 +1040,7 @@ impl MasterTransport for GeneralRouteTransport {
                 max_steps: limit.saturating_mul(32),
                 ..Default::default()
             };
-            match route.transport_path(job.start, job.values, job.path, &flow, &context) {
+            match route.transport_path(job.start, job.values, job.path, &flow, context) {
                 Ok(done) => {
                     // the general route's own error on each master's scale, and the
                     // source's errors as the kernel carried them
@@ -963,10 +1065,16 @@ impl MasterTransport for GeneralRouteTransport {
                         route_seconds: route_seconds + carried.route_seconds,
                         bits: done.bits,
                         charts: done.charts,
+                        // the general route has fixed digits; the error kernel's miss, if
+                        // any, is in its errors and notes
+                        target_met: carried.target_met,
                         notes,
                     });
                 }
                 Err(error) => {
+                    if control.cancelled() {
+                        return Err(cancelled_transport());
+                    }
                     if let Some(budget) = exhausted(Some(&error)) {
                         return Err(budget);
                     }
@@ -1908,6 +2016,7 @@ impl MasterEngine {
     /// [`EngineOptions::budget`].
     pub fn vector(&self, request: &VectorRequest) -> Result<Arc<MasterVector>> {
         self.options.budget.validate()?;
+        crate::progress::check()?;
         if let Some(hit) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(request) {
             self.statistics.lock().unwrap_or_else(|e| e.into_inner()).cached += 1;
             return Ok(hit);
@@ -1942,7 +2051,8 @@ impl MasterEngine {
                         Ok(vector)
                     }
                     Err(error) => {
-                        if !crate::symbolic_guard::is_licence_error(&error) {
+                        // a missing licence and a cancellation say nothing about the request
+                        if !crate::symbolic_guard::is_licence_error(&error) && !crate::progress::is_cancellation(&error) {
                             let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
                             if failures.len() >= 4096 {
                                 failures.clear();
@@ -1961,6 +2071,34 @@ impl MasterEngine {
         result
     }
 
+    /// Whether [`Self::vector`] would transport for `request` now (nothing cached or
+    /// remembered for it, no given vector or bank node at the target or at the crossed
+    /// target, a target the region policy admits), for the announcements of progress
+    /// reports ([`crate::progress`]). Opens the banks; `false` where it cannot tell.
+    pub fn will_transport(&self, request: &VectorRequest) -> bool {
+        if self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(request).is_some()
+            || self.failure_near(request).is_some()
+            || self.check_target(request).is_err()
+        {
+            return false;
+        }
+        let crossed = request.crossed();
+        if self.find_stored_index(request).is_some() || self.find_stored_index(&crossed).is_some() {
+            return false;
+        }
+        let Ok((banks, _)) = self.banks_or_stored_error(request) else {
+            return false;
+        };
+        if self.find_node(&banks, &request.point).is_some() || self.find_node(&banks, &crossed.point).is_some() {
+            return false;
+        }
+        match self.options.region {
+            RegionPolicy::NodesOnly => false,
+            RegionPolicy::GridRange => in_grid_range(&request.point),
+            RegionPolicy::Anywhere => true,
+        }
+    }
+
     /// The vectors of several requests: in parallel on `pool` (or rayon's global pool) when
     /// the transport may run on several threads, else one after the other on this thread.
     pub fn vectors(&self, requests: &[VectorRequest], pool: Option<&rayon::ThreadPool>) -> Vec<Result<Arc<MasterVector>>> {
@@ -1968,7 +2106,13 @@ impl MasterEngine {
         if !parallel || requests.len() <= 1 {
             return requests.iter().map(|r| self.vector(r)).collect();
         }
-        let run = || requests.par_iter().map(|r| self.vector(r)).collect();
+        let monitor = crate::progress::current();
+        let run = || {
+            requests
+                .par_iter()
+                .map(|r| crate::progress::scoped(monitor.as_ref(), || self.vector(r)))
+                .collect()
+        };
         match pool {
             Some(pool) => pool.install(run),
             None => run(),
@@ -2062,6 +2206,7 @@ impl MasterEngine {
             .collect();
         let errors = record_errors(&record);
         seconds.convert = clock.elapsed().as_secs_f64();
+        let finished = || crate::progress::report(|monitor| monitor.transports_done(1));
         let outcome = self
             .transport
             .transport(&TransportJob {
@@ -2074,7 +2219,11 @@ impl MasterEngine {
                 budget: self.options.budget,
                 target: self.transport_target(),
             })
+            .inspect(|_| finished())
             .map_err(|error| {
+                if !crate::progress::is_cancellation(&error) {
+                    finished();
+                }
                 let destination = if crossed { &crossed_request.point } else { &request.point };
                 self.transport_failure(request, &bank.name, mass, &plan.plan, destination, crossed, error)
             })?;
@@ -2102,6 +2251,7 @@ impl MasterEngine {
                 digits: outcome.digits,
                 own_error: outcome.relative_error,
                 charts: outcome.charts,
+                target_met: outcome.target_met,
                 notes: outcome.notes,
             },
             seconds,
@@ -2123,7 +2273,9 @@ impl MasterEngine {
         crossed: bool,
         error: Error,
     ) -> Error {
-        if crate::symbolic_guard::is_licence_error(&error) || matches!(error, Error::InvalidInput(_)) {
+        if crate::symbolic_guard::is_licence_error(&error)
+            || matches!(error, Error::InvalidInput(_) | Error::Cancelled(_))
+        {
             return error;
         }
         let (root_s, z) = physical(&request.point);
@@ -2251,6 +2403,7 @@ mod tests {
             errors: errors.clone(),
             relative_error: 1e-29,
             digits: 30,
+            target_met: true,
             seconds: StageSeconds::default(),
             route_seconds: 0.0,
             bits: 149,

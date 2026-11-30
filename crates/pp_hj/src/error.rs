@@ -31,6 +31,10 @@ pub enum Error {
     /// The requested feature or parameter range is not implemented.
     #[error("unsupported: {0}")]
     Unsupported(String),
+    /// The computation was cancelled ([`crate::progress::Monitor::cancel`]) before it
+    /// finished; nothing partial is returned, and the calculator stays usable.
+    #[error("cancelled: {0}")]
+    Cancelled(String),
     /// A failure reported by the RustFlow transport engine.
     #[error("RustFlow: {0}")]
     RustFlow(#[from] symbolica_amflow::Error),
@@ -62,6 +66,8 @@ pub enum ErrorKind {
     Accuracy,
     /// [`Error::Unsupported`].
     Unsupported,
+    /// [`Error::Cancelled`].
+    Cancelled,
     /// [`Error::RustFlow`] (raised again as [`Error::Cache`]: the transport could not serve
     /// the point).
     RustFlow,
@@ -81,6 +87,7 @@ impl Error {
             Error::Budget(_) => ErrorKind::Budget,
             Error::Accuracy(_) => ErrorKind::Accuracy,
             Error::Unsupported(_) => ErrorKind::Unsupported,
+            Error::Cancelled(_) => ErrorKind::Cancelled,
             Error::RustFlow(_) => ErrorKind::RustFlow,
             Error::Io(_) => ErrorKind::Io,
         }
@@ -96,7 +103,8 @@ impl Error {
             | Error::Transport(m)
             | Error::Budget(m)
             | Error::Accuracy(m)
-            | Error::Unsupported(m) => m.clone(),
+            | Error::Unsupported(m)
+            | Error::Cancelled(m) => m.clone(),
             other => other.to_string(),
         }
     }
@@ -114,6 +122,7 @@ impl ErrorKind {
             ErrorKind::Budget => Error::Budget(message),
             ErrorKind::Accuracy => Error::Accuracy(message),
             ErrorKind::Unsupported => Error::Unsupported(message),
+            ErrorKind::Cancelled => Error::Cancelled(message),
             ErrorKind::Cache | ErrorKind::RustFlow | ErrorKind::Io => Error::Cache(message),
         }
     }

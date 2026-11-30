@@ -18,6 +18,7 @@ pub mod kinematics;
 pub mod masters;
 pub mod matrix_element;
 pub mod params;
+pub mod progress;
 pub mod qcd;
 pub mod qcd_amplitude;
 pub mod symbolic_guard;

@@ -5,8 +5,9 @@
 //! # The kernel
 //!
 //! The kernel extracts the exact data of a system once (8-44 s for the two-loop system,
-//! depending on [`KernelSettings::workers`], 0.4 GB; once per process and system, shared by
-//! all threads) and then transports the coefficients of all masters and `eps` orders along
+//! depending on [`KernelSettings::workers`], which a calculator sets to its threads; 0.4 GB;
+//! once per transport and system, shared by all threads; a cancelled monitor stops the
+//! construction, [`crate::progress`]) and then transports the coefficients of all masters and `eps` orders along
 //! a path in one numerical pass. Nothing symbolic happens per segment: the polynomials are
 //! restricted to it with integer arithmetic, and the segment is tested exactly for
 //! singular points. A two-loop transport takes about 0.3-0.7 s in the bulk of the grid,
@@ -37,7 +38,9 @@
 //! is the general route's accuracy). Where the transport's own error misses its target,
 //! the transport is repeated with more working digits, at most
 //! [`KernelSettings::escalations`] times; a transport that still misses it returns its
-//! values with their honest errors and a note.
+//! values with their honest errors and a note ([`TransportOutcome::target_met`] false). So
+//! does a transport whose repetition cannot finish (it uses up the budget, or the kernel
+//! refuses it): the attempt that reached the destination is returned instead of an error.
 //!
 //! # Budget
 //!
@@ -47,10 +50,11 @@
 //! wall-clock cap cancels the run as well (the kernel checks the cancellation before every
 //! chart). A two-loop transport builds 1 chart next to a node, 1-9 between the nodes, up
 //! to 12 in the 129 GeV corners and up to 21 outside the grid (2 TeV, `z = 0.997`, in our
-//! measurements); a two-loop chart costs about 0.3-0.7 s in double-double arithmetic.
+//! measurements); a two-loop chart costs about 0.3-0.7 s in double-double arithmetic. A
+//! cancelled [`crate::progress::Monitor`] stops the run the same way, before its next chart,
+//! with [`Error::Cancelled`]; the charts are reported to it as they are built.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -60,11 +64,12 @@ use symbolica::domains::float::{Complex, Float, RealLike};
 use symbolica::domains::rational::Rational;
 use symbolica_amflow::algebraic::{AlgebraicKernel, KernelRequest, KernelSolution};
 use symbolica_amflow::transport_cache::{RootGerm, RootSheet};
-use symbolica_amflow::{FlowOptions, Progress, RunContext};
+use symbolica_amflow::{FlowOptions, RunContext};
 
-use super::engine::{Deadline, MasterTransport, TransportJob, TransportOutcome};
+use super::engine::{Deadline, MasterTransport, RunControl, TransportJob, TransportOutcome, cancelled_transport};
 use super::systems::{ParsedSystem, System};
 use super::transport::{ChartCounts, StageSeconds};
+use crate::progress::Stage;
 use crate::qcd_amplitude::masters::ORDERS;
 use crate::{Error, Result};
 
@@ -146,7 +151,9 @@ pub struct KernelSettings {
     pub digits: Option<u32>,
     /// The largest Taylor order of a chart (the kernel takes what each step needs).
     pub series_order: usize,
-    /// Threads of the construction of a kernel (with a Symbolica licence; one without).
+    /// Threads of the construction of a kernel (with a Symbolica licence; one without). The
+    /// default is 8; a calculator's transports use its threads
+    /// ([`super::engine::QcdTransport::build_with_workers`]).
     pub workers: usize,
     /// Repetitions of a transport with more working digits when its own error missed its
     /// target: first at least 30 + 10 digits, then 20 more.
@@ -185,10 +192,32 @@ struct KernelRoute {
 impl KernelRoute {
     fn new(system: System, workers: usize) -> Result<KernelRoute> {
         crate::symbolic_guard::enter("building a QCD transport kernel")?;
+        crate::progress::check()?;
         let namespace = format!("pp_hj_qcd_kernel_{}", system.name().replace('-', "_"));
         let parsed = ParsedSystem::load(system, &namespace)?;
         let workers = if crate::symbolic_guard::is_licensed() { workers.max(1) } else { 1 };
-        let kernel = AlgebraicKernel::new(&parsed.kinematic_system(), parsed.orders.max(ORDERS), workers, &RunContext::default())?;
+        // the construction checks the cancellation between its conversions: a cancelled
+        // monitor stops it (the next transport builds the kernel again)
+        let context = RunContext::default();
+        let monitor = crate::progress::current();
+        let stage = monitor.as_ref().map(|m| (m.stage(), m.snapshot().detail));
+        if let Some(monitor) = &monitor {
+            monitor.link(&context.cancellation.flag());
+            monitor.set_stage(
+                Stage::Setup,
+                format!("building the {system} transport kernel on {workers} thread{} (once per process)", if workers == 1 { "" } else { "s" }),
+            );
+        }
+        let built = AlgebraicKernel::new(&parsed.kinematic_system(), parsed.orders.max(ORDERS), workers, &context);
+        if let (Some(monitor), Some((stage, detail))) = (&monitor, stage) {
+            monitor.set_stage(stage, detail);
+        }
+        let kernel = match built {
+            Err(_) if monitor.as_ref().is_some_and(crate::progress::Monitor::is_cancelled) => {
+                return Err(Error::Cancelled(format!("the construction of the {system} transport kernel was cancelled")));
+            }
+            other => other?,
+        };
         Ok(KernelRoute {
             kernel,
             variables: parsed.variables.clone(),
@@ -361,37 +390,22 @@ impl MasterTransport for KernelTransport {
     fn transport(&self, job: &TransportJob<'_>) -> Result<TransportOutcome> {
         job.budget.validate()?;
         job.check()?;
+        crate::progress::check()?;
         let (route, route_seconds) = self.route(job.system)?;
         crate::symbolic_guard::enter("running a QCD transport")?;
         let limit = job.budget.charts_for(job.system);
         let digits = self.digits_for(job);
         let target = 10f64.powi(-(digits as i32));
         // the charts of every segment and attempt; a cancellation before the first one
-        // beyond the limit
-        let built = Arc::new(AtomicUsize::new(0));
-        let over = Arc::new(AtomicBool::new(false));
-        let context = RunContext::default();
-        let context = {
-            let (built, over, flag) = (built.clone(), over.clone(), context.cancellation.flag());
-            RunContext {
-                progress: Some(Arc::new(move |event| {
-                    if let Progress::Step { .. } = event
-                        && built.fetch_add(1, Ordering::Relaxed) >= limit
-                    {
-                        over.store(true, Ordering::Relaxed);
-                        flag.store(true, Ordering::Relaxed);
-                    }
-                })),
-                ..context
-            }
-        };
+        // beyond the limit, and at once when the monitor is cancelled
+        let control = RunControl::new(limit);
+        let context = &control.context;
         let clock = Instant::now();
-        let deadline = Deadline::arm(&context, job.budget.seconds)?;
-        let charts = |built: &AtomicUsize| built.load(Ordering::Relaxed).min(limit);
+        let deadline = Deadline::arm(context, job.budget.seconds)?;
         let budget_error = |error: Option<&Error>| -> Option<Error> {
             let elapsed = clock.elapsed().as_secs_f64();
-            let used = charts(&built);
-            if over.load(Ordering::Relaxed) {
+            let used = control.charts();
+            if control.over() {
                 Some(Error::Budget(format!(
                     "the transport built its {limit} Taylor chart{} in {elapsed:.1} s without reaching the end of \
                      the path",
@@ -418,9 +432,13 @@ impl MasterTransport for KernelTransport {
         };
         let mut notes = Vec::new();
         let mut escalations = 0;
-        let solution = loop {
+        // the last attempt that reached the destination but missed its target: kept when a
+        // repetition with more digits cannot finish, so that the point is served with its
+        // honest (larger) errors instead of failing
+        let mut finished: Option<(KernelSolution, u32, f64)> = None;
+        let (solution, target_met) = loop {
             let max_steps = limit.saturating_mul(PROPOSALS_PER_CHART);
-            let miss = match self.attempt(&route, job, attempt, max_steps, &context) {
+            let miss = match self.attempt(&route, job, attempt, max_steps, context) {
                 Ok(solution) => {
                     // the transport's own error against its target
                     let mut worst = 0.0f64;
@@ -431,7 +449,7 @@ impl MasterTransport for KernelTransport {
                         }
                     }
                     if worst <= 1.0 {
-                        break solution;
+                        break (solution, true);
                     }
                     if escalations == self.settings.escalations {
                         notes.push(format!(
@@ -439,16 +457,29 @@ impl MasterTransport for KernelTransport {
                              {} working digits; its errors include it",
                             attempt.working
                         ));
-                        break solution;
+                        break (solution, false);
                     }
+                    finished = Some((solution, attempt.working, worst));
                     Some(worst)
                 }
                 Err(error) => {
-                    if let Some(budget) = budget_error(Some(&error)) {
-                        return Err(budget);
+                    if control.cancelled() {
+                        return Err(cancelled_transport());
                     }
-                    if escalations == self.settings.escalations || !escalatable(&error) {
-                        return Err(error);
+                    let stop = budget_error(Some(&error));
+                    let last = escalations == self.settings.escalations || !escalatable(&error);
+                    if stop.is_some() || last {
+                        if let Some((solution, working, worst)) = finished.take() {
+                            let why = stop.as_ref().map_or_else(|| error.to_string(), ToString::to_string);
+                            notes.push(format!(
+                                "the repetition with {} working digits did not finish ({why}); the attempt with {working} \
+                                 working digits is returned, its own error missing its target of {digits} digits by a factor \
+                                 {worst:.2e} (its errors include it)",
+                                attempt.working
+                            ));
+                            break (solution, false);
+                        }
+                        return Err(stop.unwrap_or(error));
                     }
                     None
                 }
@@ -470,11 +501,12 @@ impl MasterTransport for KernelTransport {
         let own: Vec<Vec<f64>> = solution.transport_errors.iter().map(|row| row.iter().map(upper).collect()).collect();
         let relative_error = relative_to_unit(&solution.coefficients, &own);
         let diagnostics = &solution.diagnostics;
-        let built = built.load(Ordering::Relaxed);
+        let built = control.charts();
         Ok(TransportOutcome {
             relative_error,
             errors,
             digits,
+            target_met,
             seconds: StageSeconds {
                 transport: seconds,
                 ..StageSeconds::default()

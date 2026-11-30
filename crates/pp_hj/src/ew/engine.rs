@@ -114,6 +114,7 @@ use super::transport::{
 use super::{BoundarySource, Family};
 use crate::cache::{PointBank, RecordInfo};
 use crate::kinematics::Mandelstam;
+use crate::progress::Stage;
 use crate::tensor::helicity_weights;
 use crate::types::FormFactors;
 use crate::{Error, Result};
@@ -1749,6 +1750,9 @@ impl EwEngine {
             // Without a watchdog thread the budget is still checked between transports.
             None => {}
         }
+        // a cancelled monitor ends the point like its cap: its transports stop between
+        // charts, and the batch returns Error::Cancelled (Self::evaluate)
+        crate::progress::report(|monitor| monitor.link(&flag));
         Budget {
             work_limit: self.options.work_budget,
             deadline: Some(deadline),
@@ -2685,9 +2689,29 @@ impl EwEngine {
     /// pool through rayon's work stealing), or on the calling thread without a pool.
     fn run<T: Sync, R: Send>(&self, items: &[T], task: impl Fn(&T) -> R + Sync + Send) -> Vec<R> {
         match &self.pool {
-            Some(pool) => pool.install(|| items.par_iter().with_max_len(1).map(&task).collect()),
+            Some(pool) => {
+                // the monitor of the calling thread goes with every task ([`crate::progress`])
+                let monitor = crate::progress::current();
+                pool.install(|| {
+                    items
+                        .par_iter()
+                        .with_max_len(1)
+                        .map(|item| crate::progress::scoped(monitor.as_ref(), || task(item)))
+                        .collect()
+                })
+            }
             None => items.iter().map(task).collect(),
         }
+    }
+
+    /// Announce the points of a batch to the monitor of the calling thread.
+    fn announce(points: usize) {
+        crate::progress::report(|monitor| {
+            if monitor.stage() != Stage::Electroweak {
+                monitor.set_stage(Stage::Electroweak, "");
+            }
+            monitor.add_points(points);
+        });
     }
 
     /// The form factors at many points, one result per point, each meeting its
@@ -2723,12 +2747,21 @@ impl EwEngine {
             )));
         }
         self.check_thread("EwEngine::evaluate")?;
+        crate::progress::check()?;
+        Self::announce(points.len());
         let jobs: Vec<usize> = (0..points.len()).collect();
         let results = self.run(&jobs, |&p| {
-            self.evaluate_outcome(&points[p], tolerances[p], Mode::Production)
-                .result
+            // a cancelled monitor stops the batch between points (and its points' transports
+            // between charts, Self::budget)
+            crate::progress::check()?;
+            let result = self
+                .evaluate_outcome(&points[p], tolerances[p], Mode::Production)
+                .result;
+            crate::progress::report(|monitor| monitor.points_done(1));
+            result
         });
         super::timing::release_free_memory();
+        crate::progress::check()?;
         Ok(results)
     }
 
@@ -2750,11 +2783,23 @@ impl EwEngine {
             )));
         }
         self.check_thread("EwEngine::evaluate_outcomes")?;
+        crate::progress::check()?;
+        Self::announce(points.len());
         let jobs: Vec<usize> = (0..points.len()).collect();
         let outcomes = self.run(&jobs, |&p| {
-            self.evaluate_outcome(&points[p], tolerances[p], Mode::Production)
+            if let Err(error) = crate::progress::check() {
+                return PointOutcome {
+                    result: Err(error),
+                    spent: StageTime::default(),
+                    work: 0,
+                };
+            }
+            let outcome = self.evaluate_outcome(&points[p], tolerances[p], Mode::Production);
+            crate::progress::report(|monitor| monitor.points_done(1));
+            outcome
         });
         super::timing::release_free_memory();
+        crate::progress::check()?;
         Ok(outcomes)
     }
 

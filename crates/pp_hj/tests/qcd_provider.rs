@@ -1065,6 +1065,37 @@ fn general_route_transports_stay_within_their_budget() {
 }
 
 #[test]
+fn the_general_routes_error_kernel_runs_within_the_transports_budget() {
+    symbolic(|| {
+        // a two-loop transport on the general route with a wall-clock cap of a
+        // millisecond: the kernel that carries the source's errors runs first and stops at
+        // its first chart (it used to run on the kernel's own budget, then the general
+        // route ran its exact preparation of minutes); Error::Budget, not Error::Transport
+        let request = VectorRequest {
+            system: System::TwoLoop,
+            mass: Mass::Top,
+            point: grid_point(Mass::Top, 999, 7),
+        };
+        let capped = TransportBudget {
+            seconds: 1e-3,
+            ..TransportBudget::general_route()
+        };
+        let (engine, file) =
+            one_record_engine(System::TwoLoop, Arc::new(GeneralRouteTransport::with_workers(4)), capped, "general_error_kernel");
+        let clock = std::time::Instant::now();
+        let error = engine.vector(&request).unwrap_err();
+        let seconds = clock.elapsed().as_secs_f64();
+        println!("{seconds:.1} s (the error kernel's construction included): {error}");
+        assert_eq!(error.kind(), ErrorKind::Budget, "{error}");
+        let text = error.to_string();
+        assert!(text.contains("the kernel that carries the source's errors"), "{text}");
+        assert!(text.contains("wall-clock cap"), "{text}");
+        assert!(seconds < 180.0, "{seconds} s");
+        std::fs::remove_dir_all(file.parent().unwrap()).ok();
+    });
+}
+
+#[test]
 fn kernel_transports_stay_within_their_budget() {
     symbolic(|| {
         let kernel: Arc<dyn MasterTransport> = Arc::new(KernelTransport::default());

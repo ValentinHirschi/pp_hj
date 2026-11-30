@@ -1982,12 +1982,16 @@ impl MatrixElement {
                 let _scope = SerialScope::enter(true);
                 work(false)
             }
-            Some(pool) => pool.install(|| {
-                // The pool may run this on the calling thread, which can carry the mark of
-                // an enclosing serial evaluation.
-                let _scope = SerialScope::enter(false);
-                work(true)
-            }),
+            Some(pool) => {
+                // the monitor of the calling thread goes with the work ([`crate::progress`])
+                let monitor = crate::progress::current();
+                pool.install(|| {
+                    // The pool may run this on the calling thread, which can carry the mark of
+                    // an enclosing serial evaluation.
+                    let _scope = SerialScope::enter(false);
+                    crate::progress::scoped(monitor.as_ref(), || work(true))
+                })
+            }
         })
     }
 
@@ -2136,6 +2140,8 @@ impl MatrixElement {
                 .map(|term| run.batch.sides(term))
                 .collect::<Result<_>>()?;
             run.escalate(&sides, helicity);
+            // a cancellation during the re-requests ends the call (nothing partial)
+            crate::progress::check()?;
             let detailed = run.finish(&sides);
             Ok((detailed, run))
         })?
@@ -2495,6 +2501,9 @@ impl<'a> Run<'a> {
             })
             .collect();
         for _ in 0..control.max_rerequests {
+            if crate::progress::cancelled() {
+                break;
+            }
             let mut requests: Vec<BTreeMap<usize, f64>> =
                 vec![BTreeMap::new(); self.batch.contributions.len()];
             for index in 0..n {
