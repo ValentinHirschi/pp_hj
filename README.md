@@ -1002,10 +1002,13 @@ code: table-weighted mean of 200 stratified points, with its standard error).
 |---|---|---|---|
 | EW two-loop W + Z, core-s per point, full grid | 44.0 +- 3.2 (persistent kernel); 53.0 +- 2.9 (new process per call) | 0.199 (all 29,175 points, 12 threads) | 222 (persistent); 267 (new process) |
 | same, shipped bank only | as above | 0.340 (6,000 random points, 14 threads) | 130; 156 |
-| top loop, core-s per point | 49.1 +- 1.6 (persistent); 56.1 +- 1.7 (new process) | 2.3e-5 (HEFT + top together, 1 thread) | 2.1e6 |
+| HEFT and top loop together, core-s per point | not compared | 2.3e-5 (1 thread) | |
 | HEFT, core-s per point | not measured | 1.9e-7 | |
 | EW wall clock per point on one core | 44.9 +- 3.2 s | about 0.21 s (estimate) | |
 | peak memory, EW | 340 MB per process (median); 3.4 GB per persistent kernel after 50 points | 311 MiB (1 thread, 400 points) to 2.0 GiB (12 threads, full table) | |
+
+The one-loop amplitudes are not compared: pp_hj evaluates closed forms there, while the
+old code transports numerically.
 
 The EW numbers of the table were measured at the old code's electroweak points (its
 grid's mass ratios); at the exact masses the cost was about 10% more with the full grid

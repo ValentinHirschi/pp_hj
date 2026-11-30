@@ -9,7 +9,7 @@
 | | old code: `w`, `z` | `benchmarks/reference/{mc200,scan}.json` (one persistent Mathematica kernel; `benchmarks/old_code`) |
 | | old code: two-loop QCD; pp_hj between the nodes and at the collinear edge | `data/qcd_provisional.json`, see below |
 | peak memory | pp_hj | `results/amplitudes.json` (fresh processes, one point; 16 threads, one batch) |
-| | old code | `benchmarks/reference` (system-call mode, one process per point); kernel kept for 50 points: `benchmarks/old_code/SUMMARY.md` (run `mc200_per`, W and Z); two-loop QCD: the ranges of `validation.json` (`qcd_memory`) |
+| | old code (W, Z, two-loop QCD) | `benchmarks/reference` (system-call mode, one process per point); kernel kept for 50 points: `benchmarks/old_code/SUMMARY.md` (run `mc200_per`, W and Z); two-loop QCD: the ranges of `validation.json` (`qcd_memory`) |
 | stable digits, true over reported error (old code) | `heft`, `top`, `w`, `z` | `results/stability.json` (`stability.py`), see below |
 | | `bottom` and the two-loop QCD amplitudes | `data/qcd_provisional.json` |
 | true over reported error | the rows against 20 to 24 digits, 512-bit and 316-bit references: `data/validation.json` | see below |

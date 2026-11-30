@@ -242,7 +242,7 @@
   let row(name, r, label: [], old: none, range: none, kernel: none) = (name: name, label: label, one: r.memory.one_point, batch: r.memory.batch, old: old, range: range, kernel: kernel)
   let mem = V.qcd_memory
   out.push(row(mono([heft], size: 6.8pt), rows-of("eff").first()))
-  out.push(row(mono([top], size: 6.8pt), rows-of("one", "top").first(), old: D.amplitudes.old_memory.top))
+  out.push(row(mono([top], size: 6.8pt), rows-of("one", "top").first()))
   out.push(row(mono([bottom], size: 6.8pt), rows-of("one", "bottom").first()))
   for g in ("top2", "bot2", "mix2") {
     for r in rows-of("two", g) {
