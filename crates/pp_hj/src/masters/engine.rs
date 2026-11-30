@@ -40,7 +40,8 @@
 //! two of the slivers reach into the grid's range, for the two-loop top system:
 //! `sqrt(s)` = 346.11..346.90 GeV at `z < 0.00524` and at `z > 0.99476` (see
 //! [`super::singular`]). The one-loop systems and the bottom mass have no such cells
-//! there.
+//! there; beyond the grid's angles the two-loop bottom system has some too (at 1 TeV, for
+//! example, at `z = 0.001` and `z = 0.999`).
 //!
 //! # Errors of transported vectors
 //!

@@ -60,7 +60,12 @@
 //! * `t = u` exactly (checked on the exact rationals): the two-loop `gghg` and `qqhg1`
 //!   coefficients of `ytqcd` and `ybqcd` have a spurious singularity there and the
 //!   two-loop differential equations a singular locus; every two-loop piece is refused with
-//!   [`Error::Accuracy`]. Points next to it are served (with growing cancellations).
+//!   [`Error::Accuracy`]. Points next to it are served with errors growing like
+//!   `(z - 1/2)^-2` (the coefficients' cancellations and the transported errors), as long
+//!   as the transports reach them: at `sqrt(s)` = 1 TeV the default budget serves
+//!   `|z - 1/2|` = 1e-5 (two-loop bottom form factors to 2e-6 of their scale) but not 1e-6
+//!   ([`Error::Budget`]); from about 1e-8 the transport is refused for its error
+//!   ([`Error::Transport`]).
 //! * Points on another singular locus of the masters' differential equations (for example
 //!   `s = 4 mt^2`) are refused with [`Error::Kinematics`] by the engine.
 //! * The region policy ([`RegionPolicy`]) decides about points outside the grid's range.
@@ -71,7 +76,8 @@
 //!   127.2-127.7 GeV depending on `z`), and, for the two-loop top system, in two
 //!   slivers inside the grid's range (`sqrt(s)` = 346.11..346.90 GeV at `z < 0.00524` and
 //!   `z > 0.99476`, [`crate::masters::singular`]), where `ytqcd` and `ytmt` fail and the
-//!   other pieces are served.
+//!   other pieces are served; beyond the grid's angles also for the two-loop bottom system
+//!   (at 1 TeV, for example, at `z = 0.001` and `z = 0.999`).
 //! * A transport that uses up its budget fails with [`Error::Budget`] for its point
 //!   ([`crate::masters::engine::TransportBudget`]). The kernel serves every point of the
 //!   grid's range and outside it within its default budget; on the general route the
@@ -614,7 +620,8 @@ impl GridProvider {
                 "the two-loop QCD piece {} is not evaluated at t = u exactly (t = u = {}): the \
                  two-loop g g > H g and q q~ > H g coefficients have a spurious singularity there and \
                  the two-loop differential equations a singular locus; move the point off t = u \
-                 (a relative 1e-12 suffices)",
+                 (near it the transports need many Taylor charts and the errors grow: at \
+                 sqrt(s) = 1 TeV the default budget serves |z - 1/2| >= 1e-5, not 1e-6)",
                 piece.plugin_name(),
                 point.t
             )));

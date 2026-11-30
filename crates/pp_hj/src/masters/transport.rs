@@ -20,8 +20,9 @@
 //! plans of [`super::singular::select_source`]).
 //!
 //! [`super::engine::GeneralRouteTransport`] wires it into the master engine (with the
-//! transport budget of [`super::engine::TransportBudget`]); it is also the reference route
-//! against which a faster kernel can be checked.
+//! transport budget of [`super::engine::TransportBudget::general_route`]): an independent
+//! check of the values of the default transport, RustFlow's single-pass kernel
+//! ([`super::kernel`]), at the cost of minutes per two-loop segment.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
