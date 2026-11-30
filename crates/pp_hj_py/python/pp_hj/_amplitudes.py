@@ -89,11 +89,13 @@ def _box(q: str, inner: bool) -> str:
     )
 
 
-def _bubble(q: str, bubble: str) -> str:
-    """g g > H g: a closed `bubble` loop on the gluon into a triangle of `q`."""
+def _closed_loop(q: str, other: str) -> str:
+    """g g > H g: the incoming gluons on a closed loop of `other`, joined by a gluon to the
+    triangle of `q` that radiates the Higgs and the gluon (two triangles: a compact
+    representative of the pieces with a further closed heavy-quark loop)."""
     return (
-        f"digraph g {{ {_E} e1 -> a [particle=\"g\"]; e2 -> a [particle=\"g\"]; a -> p [particle=\"g\"]; "
-        f'p -> r [particle="{bubble}"]; r -> p [particle="{bubble}"]; r -> s [particle="g"]; '
+        f"digraph g {{ {_E} e1 -> a [particle=\"g\"]; e2 -> b [particle=\"g\"]; "
+        f'a -> b [particle="{other}"]; b -> c [particle="{other}"]; c -> a [particle="{other}"]; c -> s [particle="g"]; '
         f's -> u [particle="{q}"]; u -> v [particle="{q}"]; v -> s [particle="{q}"]; '
         'u -> e3 [particle="H"]; v -> e4 [particle="g"]; }'
     )
@@ -143,20 +145,20 @@ _CATALOGUE: tuple[Amplitude, ...] = (
               'calc.evaluate(s=s, t=t, terms="2Re(ytqcd top*)")', H.TOP, dot=_box("t", True)),
     Amplitude("ytmt", "two loops, QCD", 2, "Higgs on a top loop, with a further closed top loop",
               "y_t*α_s^(5/2)", f"y<sub>t</sub> {_AS}<sup>5/2</sup>", "0", ALL,
-              'calc.evaluate(s=s, t=t, terms="2Re(ytmt top*)", process="q g > h q")', H.TOP, dot=_bubble("t", "t")),
+              'calc.evaluate(s=s, t=t, terms="2Re(ytmt top*)", process="q g > h q")', H.TOP, dot=_closed_loop("t", "t")),
     Amplitude("ytmb", "two loops, QCD", 2, "Higgs on a top loop, with a further closed bottom loop",
               "y_t*α_s^(5/2)", f"y<sub>t</sub> {_AS}<sup>5/2</sup>", "0", ALL,
-              'calc.evaluate(s=s, t=t, terms="2Re(ytmb top*)", process="q q~ > h g")', H.TOP, dot=_bubble("t", "b")),
+              'calc.evaluate(s=s, t=t, terms="2Re(ytmb top*)", process="q q~ > h g")', H.TOP, dot=_closed_loop("t", "b")),
     Amplitude("ybqcd", "two loops, QCD", 2,
               "Higgs on a bottom loop, QCD corrections (gluons, light-quark loops) without another closed heavy-quark loop",
               "y_b*α_s^(5/2)", f"y<sub>b</sub> {_AS}<sup>5/2</sup>", "−2 to 0", ALL,
               'calc.evaluate(s=s, t=t, terms="2Re(ybqcd bottom*)")', H.BOTTOM, dot=_box("b", True)),
     Amplitude("ybmb", "two loops, QCD", 2, "Higgs on a bottom loop, with a further closed bottom loop",
               "y_b*α_s^(5/2)", f"y<sub>b</sub> {_AS}<sup>5/2</sup>", "0", ALL,
-              'calc.evaluate(s=s, t=t, terms="2Re(ybmb bottom*)", process="q g > h q")', H.BOTTOM, dot=_bubble("b", "b")),
+              'calc.evaluate(s=s, t=t, terms="2Re(ybmb bottom*)", process="q g > h q")', H.BOTTOM, dot=_closed_loop("b", "b")),
     Amplitude("ybmt", "two loops, QCD", 2, "Higgs on a bottom loop, with a further closed top loop",
               "y_b*α_s^(5/2)", f"y<sub>b</sub> {_AS}<sup>5/2</sup>", "0", ALL,
-              'calc.evaluate(s=s, t=t, terms="2Re(ybmt bottom*)", process="q q~ > h g")', H.BOTTOM, dot=_bubble("b", "t")),
+              'calc.evaluate(s=s, t=t, terms="2Re(ybmt bottom*)", process="q q~ > h g")', H.BOTTOM, dot=_closed_loop("b", "t")),
     Amplitude("w", "two loops, mixed QCD–electroweak", 2, "light-quark loop coupled to the Higgs via two W bosons",
               "g_W^3*m_W*α_s^(3/2)", f"g<sub>W</sub><sup>3</sup> m<sub>W</sub> {_AS}<sup>3/2</sup>", "0", GG,
               'calc.evaluate(s=s, t=t, terms="2Re(W HEFT*)")', H.W, dot=_electroweak("W")),
@@ -171,19 +173,36 @@ _CATALOGUE: tuple[Amplitude, ...] = (
               "α_s^3/v^2", f"{_AS}<sup>3</sup> / v<sup>2</sup>", "0", GGH,
               'calc.ggh("heft_virtual")', H.QUARKS, effective="ggH1"),
     Amplitude("ew_heft_born", "g g → H (squared and interference pieces)", 2,
-              "2 Re(EW₂ HEFT₀*): light quarks with W and Z",
+              "2 Re(EW₂ HEFT₀*): light quarks with W and Z (the W graph shown)",
               "g_V^4*α_s^2", f"g<sub>V</sub><sup>4</sup> {_AS}<sup>2</sup>", "0", GGH,
-              'old.ggh("ew_heft_born")', H.W, dot=_electroweak("W", final_gluon=False)),
+              'ew_ref.ggh("ew_heft_born")', H.W, dot=_electroweak("W", final_gluon=False)),
     Amplitude("ew_heft_virtual", "g g → H (squared and interference pieces)", 3,
-              "2 Re(EW₃ HEFT₀* + EW₂ HEFT₁*): light quarks with W and Z, one virtual gluon",
+              "2 Re(EW₃ HEFT₀* + EW₂ HEFT₁*): light quarks with W and Z, one virtual gluon (the W graph shown)",
               "g_V^4*α_s^3", f"g<sub>V</sub><sup>4</sup> {_AS}<sup>3</sup>", "0", GGH,
-              'old.ggh("ew_heft_virtual")', H.W, dot=_electroweak("W", final_gluon=False, inner=True)),
+              'ew_ref.ggh("ew_heft_virtual")', H.W, dot=_electroweak("W", final_gluon=False, inner=True)),
 )
+
+
+# The tabs of Amplitudes.groups(): the report's groups, two of them merged.
+TABS = {
+    "effective theory (HEFT), tree level": "HEFT and one loop",
+    "one loop, exact masses": "HEFT and one loop",
+    "two loops, QCD": "two loops, QCD",
+    "two loops, mixed QCD–electroweak": "two loops, QCD–EW",
+    "g g → H (squared and interference pieces)": "g g → H",
+}
 
 
 class Amplitudes(list):
     """The named amplitudes (``pp_hj.amplitudes()``), a list of ``Amplitude`` that
     displays as a table grouped as in the benchmark report."""
+
+    def groups(self) -> dict[str, "Amplitudes"]:
+        """The amplitudes by tab (``TABS``), in order."""
+        out: dict[str, Amplitudes] = {}
+        for amplitude in self:
+            out.setdefault(TABS.get(amplitude.group, amplitude.group), Amplitudes()).append(amplitude)
+        return out
 
     def __getitem__(self, key):
         if isinstance(key, str):
@@ -203,7 +222,7 @@ class Amplitudes(list):
             H.th("what it is", "l"),
             H.th("loops", "c"),
             H.th("couplings", "l"),
-            H.th("ε orders", "c", title="powers of the dimensional regulator with a non-zero coefficient"),
+            H.th("ε orders", "c", title="powers of ε (d = 4 − 2ε) with a non-zero coefficient"),
             H.th("subprocesses", "l"),
         ]
         columns = len(head)
@@ -214,9 +233,6 @@ class Amplitudes(list):
                 group = a.group
                 rows.append(f'<tr class="grp">{H.td(H.esc(group), span=columns)}</tr>')
             cells = H.td(a.graph_html(), "graph l") if graphs else ""
-            processes = "<br>".join(
-                H.esc(p.replace("q~", "q̄").replace(" > ", " → ").replace(" h", " H")) for p in a.processes
-            )
             name = (
                 f'<span class="sw" style="background:{a.colour}"></span><b><code>{H.esc(a.name)}</code></b>'
                 f'<span class="e call">{a.call_html()}</span>'
@@ -227,21 +243,29 @@ class Amplitudes(list):
                 + H.td(str(a.loops), "c")
                 + H.td(a.couplings_html, "l")
                 + H.td(H.esc(a.eps), "c")
-                + H.td(processes, "l")
+                + H.td(_processes(a.processes), "l")
             )
             rows.append(f"<tr>{cells}</tr>")
-        sums = " · ".join(f"<code>{k}</code> = {' + '.join(f'<code>{v}</code>' for v in vs)}" for k, vs in SUMS.items())
-        note = (
-            f'<div class="note">Sums: {sums}. Terms: <code>|A|^2</code>, <code>2Re(A B*)</code>, '
-            "<code>|A+B|^2</code>, e.g. <code>2Re((ytqcd+ytmt) top*)</code>; <code>old</code> is a calculator "
-            "with <code>Parameters.electroweak_reference()</code> (the g g → H electroweak pieces need the old "
-            "masses).</div>"
+        names = set(self.names())
+        sums = " · ".join(
+            f"<code>{k}</code> = {' + '.join(f'<code>{v}</code>' for v in vs)}"
+            for k, vs in SUMS.items()
+            if names & set(vs)
         )
-        source = (
-            "graphs: HEPKit (symbolica.community.hepkit, Standard Model); the HEFT vertex drawn by pp_hj"
-            if graphs
-            else "install the symbolica package (licensed) for the graphs"
-        )
+        notes = [
+            "all: g g → H g, q q̄ → H g and q g → H q (u, d, s, c, b alike, and the crossed processes)",
+            "ε: d = 4 − 2ε; v: the Higgs vacuum expectation value; y<sub>t</sub>, y<sub>b</sub>: Yukawa "
+            "couplings; g<sub>W</sub>, g<sub>Z</sub> (g<sub>V</sub>): the W and Z couplings",
+        ]
+        if sums:
+            notes.append(f"sums: {sums}; terms <code>|A|^2</code>, <code>2Re(A B*)</code>, <code>|A+B|^2</code>")
+        if any(a.example.startswith("ew_ref") for a in self):
+            notes.append(
+                "<code>ew_ref = pp_hj.Calculator(pp_hj.Parameters.electroweak_reference())</code>: the g g → H "
+                "electroweak constants hold at the electroweak reference masses (MH = 125.09 GeV, MT = 173 GeV)"
+            )
+        source = "graphs by HEPKit (symbolica.community.hepkit)" if graphs else "install symbolica for the graphs"
+        note = '<div class="note">' + "<br>".join(notes) + "</div>"
         return H.page(H.header("pp_hj · named amplitudes", source) + H.table(head, rows) + note)
 
     def _mime_(self) -> tuple[str, str]:
@@ -251,6 +275,13 @@ class Amplitudes(list):
 def amplitudes() -> Amplitudes:
     """The named amplitudes of pp_hj (module documentation)."""
     return Amplitudes(_CATALOGUE)
+
+
+def _processes(processes: tuple[str, ...]) -> str:
+    """The subprocess column: ``all`` for every channel (defined once in the notes)."""
+    if processes == ALL:
+        return "all"
+    return "<br>".join(H.esc(p.replace(" > ", " → ").replace(" h", " H")) for p in processes)
 
 
 @functools.cache
@@ -291,12 +322,24 @@ def _graph(name: str) -> str | None:
 
 def _restyle(svg: str, colour: str, scope: str) -> str:
     """HEPKit's SVG with the quark loop in `colour` and the rest in ink, in every theme
-    (the graphs sit on a light table), its style rules scoped to this graph alone (they
-    address a class that every HEPKit drawing shares), without its interactive viewer,
-    coordinates rounded to a tenth of a point."""
+    (the graphs sit on a light background), its style rules scoped to this graph alone (they
+    address a class that every HEPKit drawing shares), without its interactive viewer and
+    without the math font it embeds when typst is missing (the labels then use the
+    browser's), coordinates rounded to a tenth of a point. Linear in the size of the SVG:
+    the patterns see the style block only."""
+    head, close, body = svg.partition("</style>")
+    open_at = head.find("<style")
+    if close and open_at >= 0:
+        style = head[open_at:]
+        font = style.find("@font-face{")
+        if font >= 0:
+            end = style.find("}", font)
+            if end >= 0:
+                style = style[:font] + style[end + 1 :]
+        style = re.sub(r"@media\s*\(prefers-color-scheme:dark\)\{[^{}]{0,2000}\{[^{}]{0,2000}\}\}", "", style)
+        style = re.sub(r"[^{}]{0,400}\[data-theme=\"dark\"\][^{}]{0,400}\{[^{}]{0,2000}\}", "", style)
+        svg = head[:open_at] + style + close + body
     svg = svg.replace("feynkit-diagram-svg", scope)
-    svg = re.sub(r"@media\s*\(prefers-color-scheme:dark\)\{[^{}]*\{[^{}]*\}\}", "", svg)
-    svg = re.sub(r"[^{}]*\[data-theme=\"dark\"\][^{}]*\{[^{}]*\}", "", svg)
     svg = svg.replace("#6f4d85", colour).replace("#3d2645", "#3a3f47")
     svg = svg.replace("#b09dbc", colour).replace("#948899", "#8d99ae")
     svg = svg.replace(' data-linnet-interactive="true"', "")
@@ -322,27 +365,25 @@ def _coil(x0: float, y0: float, x1: float, y1: float, loops: int | None = None, 
 
 
 def _effective_svg(kind: str) -> str:
-    """The effective-vertex graphs: ``ggHg`` (g g > H g), ``ggH`` (g g > H), ``ggH1``
-    (g g > H with a virtual gluon)."""
-    ink, higgs, blob = "#3a3f47", H.HIGGS, "#e3b448"
-    vx, vy = 96.0, 58.0
-    parts = [
-        f'<path d="{_coil(14, 16, vx, vy)}" fill="none" stroke="{ink}" stroke-width="1.3"/>',
-        f'<path d="{_coil(14, 100, vx, vy)}" fill="none" stroke="{ink}" stroke-width="1.3"/>',
-    ]
-    labels = [(6, 14, "g"), (6, 106, "g")]
+    """The effective-vertex graphs in the style of HEPKit's drawings: ``ggHg`` (g g > H g),
+    ``ggH`` (g g > H), ``ggH1`` (g g > H with a virtual gluon)."""
+    ink, muted = "#3a3f47", "#8d99ae"
+    vx, vy = 98.0, 58.0
+    line = f'fill="none" stroke="{ink}" stroke-width="1.1" stroke-linecap="round"'
+    parts = [f'<path d="{_coil(20, 18, vx, vy, r=2.6)}" {line}/>', f'<path d="{_coil(20, 98, vx, vy, r=2.6)}" {line}/>']
+    labels = [(9, 18, "g"), (9, 103, "g")]
     if kind == "ggHg":
-        parts.append(f'<line x1="{vx}" y1="{vy}" x2="176" y2="26" stroke="{higgs}" stroke-width="1.4" stroke-dasharray="4 3"/>')
-        parts.append(f'<path d="{_coil(vx, vy, 176, 94)}" fill="none" stroke="{ink}" stroke-width="1.3"/>')
-        labels += [(180, 26, "H"), (180, 98, "g")]
+        parts.append(f'<line x1="{vx}" y1="{vy}" x2="170" y2="26" stroke="{ink}" stroke-width="1.3" stroke-dasharray="1.5 3" stroke-linecap="round"/>')
+        parts.append(f'<path d="{_coil(vx, vy, 170, 92, r=2.6)}" {line}/>')
+        labels += [(176, 28, "H"), (176, 98, "g")]
     else:
-        parts.append(f'<line x1="{vx}" y1="{vy}" x2="180" y2="{vy}" stroke="{higgs}" stroke-width="1.4" stroke-dasharray="4 3"/>')
-        labels += [(184, vy + 4, "H")]
+        parts.append(f'<line x1="{vx}" y1="{vy}" x2="176" y2="{vy}" stroke="{ink}" stroke-width="1.3" stroke-dasharray="1.5 3" stroke-linecap="round"/>')
+        labels += [(182, vy + 4, "H")]
     if kind == "ggH1":
-        parts.append(f'<path d="{_coil(46, 32, 46, 84, loops=5)}" fill="none" stroke="{ink}" stroke-width="1.3"/>')
-        parts += [f'<circle cx="46" cy="{y}" r="2.2" fill="{ink}"/>' for y in (32, 84)]
-    parts.append(f'<circle cx="{vx}" cy="{vy}" r="7" fill="{blob}" stroke="{ink}" stroke-width="1"/>')
+        parts.append(f'<path d="{_coil(50, 34, 50, 82, loops=5, r=2.6)}" {line}/>')
+        parts += [f'<circle cx="50" cy="{y}" r="2.6" fill="white" stroke="{ink}" stroke-width="1.3"/>' for y in (34, 82)]
+    parts.append(f'<circle cx="{vx}" cy="{vy}" r="6" fill="{muted}" stroke="{ink}" stroke-width="1.3"/>')
     text = "".join(
-        f'<text x="{x}" y="{y}" font-family="serif" font-size="12" fill="{ink}">{t}</text>' for x, y, t in labels
+        f'<text x="{x}" y="{y}" font-family="serif" font-size="11" fill="{ink}">{t}</text>' for x, y, t in labels
     )
     return f'<svg viewBox="0 0 196 116" xmlns="http://www.w3.org/2000/svg">{"".join(parts)}{text}</svg>'

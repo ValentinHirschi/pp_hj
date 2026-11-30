@@ -54,7 +54,8 @@ CSS = """
 .pphj .note{color:var(--ink2);font-size:11.5px;margin-top:.45em}
 .pphj .mono,.pphj code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
 .pphj .sw{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;vertical-align:0}
-.pphj .graph svg{width:150px;height:auto;display:block}
+.pphj .graph svg{height:84px;width:auto;max-width:170px;display:block}
+:is(.dark,[data-theme="dark"]) .pphj .graph{background:#f5f7f9;border-radius:6px}
 .pphj .graph{padding:2px 6px}
 .pphj .sec{margin:.2em 0 1.1em}
 .pphj .kv td{text-align:left}
@@ -118,6 +119,29 @@ def sci(x: float, digits: int = 4) -> str:
         decimals = max(digits - 1 - exponent, 0)
         return f"{sign}{abs(x):.{decimals}f}"
     return f"{sign}{abs(mantissa):.{digits - 1}f} × 10<sup>{_superscript(exponent)}</sup>"
+
+
+def num(x: float, digits: int = 10) -> str:
+    """``x`` with at most ``digits`` significant digits and no trailing zeros (HTML)."""
+    if x is None or not math.isfinite(float(x)):
+        return sci(x)
+    x = float(x)
+    if x == 0.0:
+        return "0"
+    exponent = math.floor(math.log10(abs(x)))
+    if round(abs(x) / 10.0**exponent, digits - 1) >= 10.0:  # 9.99…96 rounds to the next decade
+        exponent += 1
+    if -2 <= exponent < 5:
+        return f"{x:.{digits}g}".replace("-", "−")
+    mantissa = f"{x / 10.0**exponent:.{digits - 1}f}".rstrip("0").rstrip(".")
+    return f"{mantissa.replace('-', '−')} × 10<sup>{_superscript(exponent)}</sup>"
+
+
+def process(label: str | None) -> str:
+    """A subprocess as text: ``g g → H g``, ``q q̄ → H g`` (from pp_hj's ``g g > H g``)."""
+    if not label:
+        return ""
+    return label.replace(" > ", " → ").replace("q~", "q̄").replace(" h", " H")
 
 
 def short(x: float, digits: int = 2) -> str:

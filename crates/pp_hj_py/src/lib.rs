@@ -1260,6 +1260,7 @@ impl PyCalculator {
             }
             let meta = meta(py, calc, &points, subprocess.label(), clock.elapsed().as_secs_f64())?;
             meta.set_item("helicity", &helicity_label)?;
+            meta.set_item("output", calc.qcd_options().output.label())?;
             return result_object(py, "Values", result, meta);
         }
         let evaluation = monitored(py, &report, || {
@@ -1289,6 +1290,7 @@ impl PyCalculator {
         result.set_item("inputs", inputs_dict(py, &calculator, scales.is_some())?)?;
         let meta = meta(py, calc, &points, subprocess.label(), clock.elapsed().as_secs_f64())?;
         meta.set_item("helicity", &helicity_label)?;
+        meta.set_item("output", calc.qcd_options().output.label())?;
         result_object(py, "Evaluation", result, meta)
     }
 

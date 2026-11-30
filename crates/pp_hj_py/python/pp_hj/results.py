@@ -118,6 +118,26 @@ def _subtitle(result: _Result, *extra: str) -> str:
     return " · ".join(parts)
 
 
+_QCD_PIECES = ("top", "bottom", "ytqcd", "ytmt", "ytmb", "ybqcd", "ybmb", "ybmt", "qcd1l", "qcd2l", "qcd")
+
+
+def _output(result: _Result, terms) -> str:
+    """The QCD output mode of the call, when its terms involve QCD pieces (or the process
+    is a quark channel)."""
+    output = result.meta.get("output")
+    if output is None:
+        output = result.get("inputs", {}).get("qcd", {}).get("output") if isinstance(result.get("inputs"), dict) else None
+    qcd = any(any(piece in str(t) for piece in _QCD_PIECES) for t in terms) or "q" in (result.process or "")
+    return f"output {output}" if output and qcd else ""
+
+
+def _legend(result: _Result, errors: str = "") -> str:
+    """What the numbers of a squared-amplitude table are (and its errors)."""
+    helicity = result.meta.get("helicity")
+    which = f"helicity configuration {helicity}" if helicity and helicity != "summed" else "summed over helicities and colours"
+    return f'<div class="note">Dimensionless, {which}, averaged over the initial state (no flux).{errors}</div>'
+
+
 def _point_cells(result: _Result, i: int) -> str:
     root, z = H.kinematics(result.meta, i)
     return H.td(str(i), "m") + H.td(root) + H.td(z)
@@ -142,8 +162,12 @@ class Values(_Result):
             cells = "".join(H.td(H.sci(self[t][i], 7)) for t in terms)
             rows.append(f"<tr>{_point_cells(self, i)}{cells}</tr>")
         helicity = self.meta.get("helicity")
-        extra = f"helicity {helicity}" if helicity and helicity != "summed" else "helicity-summed"
-        return H.header(f"pp_hj · {H.esc(self.process or '')}", _subtitle(self, extra)) + H.table(head, rows)
+        extra = [f"helicity {helicity}" if helicity and helicity != "summed" else "", _output(self, terms)]
+        return (
+            H.header(f"pp_hj · {H.esc(H.process(self.process))}", _subtitle(self, *extra))
+            + H.table(head, rows)
+            + _legend(self)
+        )
 
     def to_text(self) -> str:
         terms = list(self.keys())
@@ -178,12 +202,15 @@ class Evaluation(_Result):
         target = self.get("precision_target")
         n_met = int(np.sum(self["point_met"]))
         n_failed = sum(f is not None for f in failures)
+        points = "point" if n == 1 else "points"
         if n_failed:
-            summary = H.badge("fail", f"{n_failed} failed") + (H.badge("ok", f"{n_met}/{n} met") if n_met else "")
+            summary = H.badge("fail", f"{n_failed} of {n} {points} failed") + (
+                H.badge("miss", f"{n - n_met - n_failed} missed") if n - n_met - n_failed else ""
+            )
         elif n_met == n:
-            summary = H.badge("ok", "target met" if n == 1 else f"all {n} met")
+            summary = H.badge("ok", f"target met at the {points}" if n == 1 else f"target met at all {n} points")
         else:
-            summary = H.badge("miss", f"{n - n_met}/{n} missed")
+            summary = H.badge("miss", f"target missed at {n - n_met} of {n} {points}")
         head = _point_head()
         for t in terms:
             label = H.esc(t)
@@ -204,20 +231,21 @@ class Evaluation(_Result):
                 cells = ""
                 for t in terms:
                     digits = H.digits_for(rel[t][i])
-                    mark = H.badge("ok", "met") if met[t][i] else H.badge("miss", "missed")
+                    mark = "" if met[t][i] else H.badge("miss", "missed")
                     err = f'<span class="e">± {H.short(errors[t][i])} <span class="m">({H.short(rel[t][i], 1)})</span></span>'
                     cells += H.td(f"{H.sci(values[t][i], digits)}{mark}{err}")
             rows.append(f"<tr>{_point_cells(self, i)}{cells}</tr>")
         helicity = self.meta.get("helicity")
         extra = [
+            _output(self, terms),
             f"target {H.short(target, 1)}" if target else "",
             f"helicity {helicity}" if helicity and helicity != "summed" else "",
         ]
-        note = ""
+        note = _legend(self, " Value ± absolute error (relative error); the target applies to the relative error.")
         if self.get("rerequested_points"):
-            note = f'<div class="note">{self["rerequested_points"]} point re-requests to reach the target.</div>'
+            note += f'<div class="note">{self["rerequested_points"]} point re-requests to reach the target.</div>'
         return (
-            H.header(f"pp_hj · {H.esc(self.process or '')}", _subtitle(self, *extra), summary)
+            H.header(f"pp_hj · {H.esc(H.process(self.process))}", _subtitle(self, *extra), summary)
             + H.table(head, rows)
             + note
         )
@@ -232,7 +260,7 @@ class Evaluation(_Result):
         target = self.get("precision_target", float("nan"))
         lines = [
             f"{self.process} · {n} point{'s' if n != 1 else ''} · target {target:.0e} · "
-            f"{H.seconds_text(self.seconds)} · {int(np.sum(self['point_met']))}/{n} met"
+            f"{H.seconds_text(self.seconds)} · {int(np.sum(self['point_met']))}/{n} met · value (relative error)"
         ]
         z = self.z
         roots = np.sqrt(self.s) if self.s is not None else np.full(n, np.nan)
@@ -306,7 +334,7 @@ class FormFactors(_Result):
                     cells += H.td(H.short(relative[i]))
             rows.append(f"<tr>{_point_cells(self, i)}{cells}</tr>")
         extra = "the plugin's normalisation" if self.meta.get("plugin") else "pp_hj normalisation"
-        return H.header(f"{self._what()} · {H.esc(self.process or '')}", _subtitle(self, extra)) + H.table(head, rows)
+        return H.header(f"{self._what()} · {H.esc(H.process(self.process))}", _subtitle(self, extra)) + H.table(head, rows)
 
     def to_text(self) -> str:
         values = np.asarray(self["values"])
@@ -353,7 +381,7 @@ class PoleCheck(_Result):
                 mark = H.badge("ok", "poles cancel") if worst <= 1.0 else H.badge("miss", "above estimates")
                 cells = H.td(H.short(rel[i, 0])) + H.td(H.short(rel[i, 1])) + H.td(H.short(worst, 2) + mark)
             rows.append(f"<tr>{_point_cells(self, i)}{cells}</tr>")
-        title = f"{H.esc(self.meta.get('contribution', ''))} poles vs Catani · {H.esc(self.process or '')}"
+        title = f"{H.esc(self.meta.get('contribution', ''))} poles vs Catani · {H.esc(H.process(self.process))}"
         return H.header(title, _subtitle(self)) + H.table(head, rows)
 
 
@@ -361,16 +389,46 @@ class Inputs(_Result):
     """``Calculator.inputs()``: the masses and inputs (floats) and the QCD options."""
 
     _ORDER = ("MH", "MT", "ymt", "MB", "ymb", "MZ", "MW", "aS", "aEWM1", "Gf")
-    _UNITS = {"MH": "GeV", "MT": "GeV", "ymt": "GeV", "MB": "GeV", "ymb": "GeV", "MZ": "GeV", "MW": "GeV", "Gf": "GeV⁻²"}
+    _LABELS = {
+        "MH": ("M<sub>H</sub>", "GeV"),
+        "MT": ("M<sub>t</sub>", "GeV"),
+        "ymt": ("M<sub>t</sub> of the Yukawa coupling", "GeV"),
+        "MB": ("M<sub>b</sub>", "GeV"),
+        "ymb": ("M<sub>b</sub> of the Yukawa coupling", "GeV"),
+        "MZ": ("M<sub>Z</sub>", "GeV"),
+        "MW": ("M<sub>W</sub> (derived)", "GeV"),
+        "aS": ("α<sub>s</sub>", ""),
+        "aEWM1": ("1/α<sub>EW</sub>", ""),
+        "Gf": ("G<sub>F</sub>", "GeV<sup>−2</sup>"),
+    }
+    _OPTIONS = {
+        "nf": ("n<sub>f</sub> (light flavours)", ""),
+        "mu_r": ("μ<sub>R</sub>", "GeV"),
+        "mu_m": ("μ<sub>m</sub> (MSbar masses)", "GeV"),
+        "mass_scheme": ("mass scheme", ""),
+        "yukawa_scheme": ("Yukawa scheme", ""),
+        "bottom_mass_scheme": ("bottom mass scheme", ""),
+        "bottom_yukawa_scheme": ("bottom Yukawa scheme", ""),
+        "output": ("output", ""),
+    }
+
+    def summary(self) -> str:
+        """One line: the masses, n_f and the threads."""
+        qcd = self.get("qcd", {})
+        return (
+            f"MH = {self['MH']:.6g} GeV, MT = {self['MT']:.6g} GeV, MB = {self['MB']:.6g} GeV, "
+            f"nf = {qcd.get('nf', '?')}, output {qcd.get('output', '?')}, {self.meta.get('threads', '?')} threads"
+        )
 
     def _body(self) -> str:
-        masses = "".join(
-            f"<tr>{H.td(H.esc(k))}{H.td(H.sci(self[k], 10) + (' ' + self._UNITS[k] if k in self._UNITS else ''))}</tr>"
-            for k in self._ORDER
-            if k in self
-        )
-        qcd = self.get("qcd", {})
-        options = "".join(f"<tr>{H.td(H.esc(k))}{H.td(H.esc(v))}</tr>" for k, v in qcd.items())
+        def row(label: str, value: str, unit: str) -> str:
+            return f"<tr>{H.td(label)}{H.td(value + (' ' + unit if unit else ''))}</tr>"
+
+        masses = "".join(row(self._LABELS[k][0], H.num(self[k]), self._LABELS[k][1]) for k in self._ORDER if k in self)
+        options = ""
+        for k, v in self.get("qcd", {}).items():
+            label, unit = self._OPTIONS.get(k, (H.esc(k), ""))
+            options += row(label, H.num(v) if isinstance(v, float) else H.esc(v), unit)
         meta = self.meta
         run = "".join(
             f"<tr>{H.td(k)}{H.td(v)}</tr>"
@@ -428,13 +486,13 @@ class LaurentSeries(_Result):
             if poles is not None and poles["failures"][i] is None:
                 rel = np.asarray(poles["relative"])[i]
                 worst = float(np.max(np.asarray(poles["against_bounds"])[i]))
-                mark = H.badge("ok", "poles cancel") if worst <= 1.0 else H.badge("miss", "above estimates")
+                mark = H.badge("ok", "poles cancel") if worst <= 1.0 else H.badge("miss", "above the error bounds")
                 check = (
-                    f'<div class="note">Catani\'s prediction of the poles: ε<sup>−2</sup> to {H.short(rel[0])}, '
-                    f"ε<sup>−1</sup> to {H.short(rel[1])} of the form factors' scale "
-                    f"({H.short(worst, 2)} of the estimates){mark}</div>"
+                    f'<div class="note">The poles agree with Catani\'s prediction to {H.short(rel[0])} (ε<sup>−2</sup>) '
+                    f"and {H.short(rel[1])} (ε<sup>−1</sup>) of the form factors' scale, "
+                    f"{H.short(worst, 2)} of the error bounds{mark}</div>"
                 )
-            expansion = _expansion_html(self.meta.get("contribution", ""), [values[k][i, 0] for k in ks], ks)
+            expansion = _expansion_html([values[k][i, 0] for k in ks], ks)
             sections.append(
                 f'<div class="sec"><div class="sub">√s = {root} GeV, z = {z}</div>'
                 + H.table(head, rows)
@@ -442,8 +500,12 @@ class LaurentSeries(_Result):
                 + expansion
                 + "</div>"
             )
-        title = f"{H.esc(self.meta.get('contribution', ''))} Laurent series in ε · {H.esc(first.process or '')}"
-        return H.header(title, _subtitle(first)) + "".join(sections)
+        title = f"{H.esc(self.meta.get('contribution', ''))} Laurent series in ε · {H.esc(H.process(first.process))}"
+        legend = (
+            '<div class="note">F<sub>1</sub>…F<sub>4</sub>: the colour-stripped form factors in pp_hj\'s '
+            "normalisation; d = 4 − 2ε.</div>"
+        )
+        return H.header(title, _subtitle(self)) + "".join(sections) + legend
 
 
 def _two_lines(z: complex) -> str:
@@ -453,23 +515,33 @@ def _two_lines(z: complex) -> str:
     return f"{H.sci(z.real, 5)}<br><span class=\"m\">{sign}</span> {H.sci(abs(z.imag), 5)} <i>i</i>"
 
 
-def _expansion_html(name: str, coefficients: list, orders: list[int]) -> str:
-    """``F1`` as a Laurent polynomial in eps, built and printed by Symbolica (MathML) when
-    its Python package is available and licensed, else nothing."""
-    expression = symbolic(
-        " + ".join(f"({c.real:.8e} + {c.imag:.8e}*1𝑖)*ε^({k})" for c, k in zip(coefficients, orders))
-    )
-    if expression is None:
-        return ""
+_OPEN, _CLOSE = '<mo stretchy="false">(</mo>', '<mo stretchy="false">)</mo>'
+
+
+def _expansion_html(coefficients: list, orders: list[int]) -> str:
+    """``F1`` as a Laurent polynomial in eps, its terms built and printed by Symbolica
+    (MathML) in ascending powers, when its Python package is available and licensed, else
+    nothing."""
     try:
         from symbolica import PrintMode  # type: ignore[import-not-found]
-
-        body = expression.format(mode=PrintMode.MathML, precision=5)
     except Exception:  # pragma: no cover - display only
         return ""
+    terms = []
+    for c, k in zip(coefficients, orders):
+        expression = symbolic(f"({c.real:.8e} + {c.imag:.8e}*1𝑖)*ε^({k})")
+        if expression is None:
+            return ""
+        try:
+            term = expression.format(mode=PrintMode.MathML, precision=5)
+        except Exception:  # pragma: no cover - display only
+            return ""
+        terms.append(f"{_OPEN}{term}{_CLOSE}" if k == 0 else f"<mrow>{term}</mrow>")
+    eps = f"{_OPEN}<mi>ε</mi>{_CLOSE}"
+    lhs = f"<msub><mi>F</mi><mn>1</mn></msub>{eps}<mo>=</mo>"
+    rhs = "<mo>+</mo>".join(terms) + f"<mo>+</mo><mi>O</mi>{eps}"
     return (
-        f'<div class="note">F<sub>1</sub>(ε) of {H.esc(name)} + O(ε), built and printed by Symbolica:</div>'
-        f'<math display="block" style="font-size:15px;margin:.3em 0 .2em">{body}</math>'
+        f'<math display="block" style="font-size:14px;margin:.4em 0 .2em" title="printed by Symbolica">'
+        f"<mrow>{lhs}{rhs}</mrow></math>"
     )
 
 
