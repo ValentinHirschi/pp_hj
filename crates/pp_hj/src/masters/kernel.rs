@@ -196,6 +196,9 @@ impl KernelRoute {
         let namespace = format!("pp_hj_qcd_kernel_{}", system.name().replace('-', "_"));
         let parsed = ParsedSystem::load(system, &namespace)?;
         let workers = if crate::symbolic_guard::is_licensed() { workers.max(1) } else { 1 };
+        if workers == 1 && system == System::TwoLoop && crate::symbolic_guard::is_licensed() {
+            one_thread_hint();
+        }
         // the construction checks the cancellation between its conversions: a cancelled
         // monitor stops it (the next transport builds the kernel again)
         let context = RunContext::default();
@@ -205,7 +208,7 @@ impl KernelRoute {
             monitor.link(&context.cancellation.flag());
             monitor.set_stage(
                 Stage::Setup,
-                format!("building the {system} transport kernel on {workers} thread{} (once per process)", if workers == 1 { "" } else { "s" }),
+                format!("building the {system} transport kernel on {workers} thread{} (once per calculator)", if workers == 1 { "" } else { "s" }),
             );
         }
         let built = AlgebraicKernel::new(&parsed.kinematic_system(), parsed.orders.max(ORDERS), workers, &context);
@@ -238,6 +241,19 @@ impl KernelRoute {
         (!self.roots.is_empty()).then(|| RootGerm {
             sheets: self.roots.iter().map(|&symbol| (symbol, RootSheet::Principal)).collect(),
         })
+    }
+}
+
+/// Print once per process that the two-loop kernel is being built on one thread while the
+/// machine has more (the calculator's threads, default 1, bound it).
+fn one_thread_hint() {
+    static HINTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let more = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+    if more > 1 && !HINTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        eprintln!(
+            "pp_hj: building the two-loop transport kernel on 1 thread (about a minute, once per calculator); pass \
+             threads=N (Python), --threads N (command line) or CalculatorBuilder::threads to shorten it"
+        );
     }
 }
 
@@ -294,7 +310,8 @@ impl KernelTransport {
             let mut routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
             routes.entry(system).or_insert_with(|| Arc::new(Mutex::new(None))).clone()
         };
-        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+        // another call may be building the kernel: wait for it, but stop when cancelled
+        let mut guard = crate::progress::lock(&slot)?;
         if let Some(route) = guard.as_ref() {
             return Ok((route.clone(), 0.0));
         }
@@ -432,9 +449,9 @@ impl MasterTransport for KernelTransport {
         };
         let mut notes = Vec::new();
         let mut escalations = 0;
-        // the last attempt that reached the destination but missed its target: kept when a
-        // repetition with more digits cannot finish, so that the point is served with its
-        // honest (larger) errors instead of failing
+        // the best attempt that reached the destination but missed its target (the smallest
+        // miss): kept when a repetition with more digits cannot finish, so that the point is
+        // served with its honest (larger) errors instead of failing
         let mut finished: Option<(KernelSolution, u32, f64)> = None;
         let (solution, target_met) = loop {
             let max_steps = limit.saturating_mul(PROPOSALS_PER_CHART);
@@ -451,15 +468,17 @@ impl MasterTransport for KernelTransport {
                     if worst <= 1.0 {
                         break (solution, true);
                     }
+                    if finished.as_ref().is_none_or(|(_, _, best)| worst < *best) {
+                        finished = Some((solution, attempt.working, worst));
+                    }
                     if escalations == self.settings.escalations {
+                        let (solution, working, worst) = finished.take().expect("an attempt was kept");
                         notes.push(format!(
                             "the transport's own error misses its target of {digits} digits by a factor {worst:.2e} with \
-                             {} working digits; its errors include it",
-                            attempt.working
+                             {working} working digits (the best attempt); its errors include it"
                         ));
                         break (solution, false);
                     }
-                    finished = Some((solution, attempt.working, worst));
                     Some(worst)
                 }
                 Err(error) => {

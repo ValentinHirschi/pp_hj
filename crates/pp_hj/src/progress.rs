@@ -51,7 +51,7 @@
 use std::cell::RefCell;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
@@ -473,9 +473,56 @@ pub fn is_cancellation(error: &Error) -> bool {
     matches!(error, Error::Cancelled(_))
 }
 
+/// How often [`lock`] checks the monitor while it waits.
+const LOCK_POLL: Duration = Duration::from_millis(10);
+
+/// Lock `mutex`, which another call may hold for long (a transport in flight, a kernel
+/// being built), checking this thread's monitor while waiting: a cancelled call stops
+/// waiting with [`crate::Error::Cancelled`], and the host's poll runs
+/// ([`Monitor::poll_on_this_thread`]). Without a monitor it waits as [`Mutex::lock`]. A
+/// poisoned mutex is taken as it is.
+///
+/// # Errors
+/// [`crate::Error::Cancelled`] when the monitor is cancelled while waiting.
+pub fn lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>> {
+    let Some(monitor) = current() else {
+        return Ok(mutex.lock().unwrap_or_else(PoisonError::into_inner));
+    };
+    loop {
+        match mutex.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
+            Err(TryLockError::WouldBlock) => {
+                monitor.poll();
+                monitor.check()?;
+                std::thread::sleep(LOCK_POLL);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_wait_for_a_held_lock_stops_when_cancelled() {
+        let mutex = Mutex::new(0);
+        // without a monitor and uncontended: the lock at once
+        *lock(&mutex).expect("free") += 1;
+        let held = mutex.lock().expect("held");
+        let monitor = Monitor::new();
+        let waiter = monitor.clone();
+        let mutex = &mutex;
+        std::thread::scope(|scope| {
+            let waiting = scope.spawn(move || waiter.run(|| lock(mutex).map(|guard| *guard)));
+            std::thread::sleep(Duration::from_millis(50));
+            monitor.cancel();
+            let result = waiting.join().expect("the waiter");
+            assert!(matches!(result, Err(Error::Cancelled(_))), "{result:?}");
+        });
+        assert_eq!(*held, 1);
+    }
 
     #[test]
     fn counters_stages_and_cancellation() {

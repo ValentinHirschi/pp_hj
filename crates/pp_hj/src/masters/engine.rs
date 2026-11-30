@@ -128,9 +128,9 @@
 //! # Threads and the licence
 //!
 //! Both transports use Symbolica: the kernel to build its exact data (8-44 s for the
-//! two-loop system, once per process) and for the coordinates of every transport, the
+//! two-loop system, once per calculator) and for the coordinates of every transport, the
 //! general route for every segment (and to build its systems, about half a minute for the
-//! two-loop system, once per process and route). With a licence
+//! two-loop system, once per calculator and route). With a licence
 //! [`MasterEngine::vectors`] runs the requests of a batch in parallel; without one they
 //! run one after the other on the calling thread, which must be (or become) the owner of
 //! the restricted state ([`crate::symbolic_guard`]). Bank lookups need no licence.
@@ -2032,35 +2032,39 @@ impl MasterEngine {
                 .or_insert_with(|| Arc::new(Mutex::new(())))
                 .clone()
         };
-        let result = {
-            let _busy = slot.lock().unwrap_or_else(|e| e.into_inner());
-            let failed = self.failure_near(request);
-            let hit = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(request);
-            if let Some(hit) = hit {
-                self.statistics.lock().unwrap_or_else(|e| e.into_inner()).cached += 1;
-                Ok(hit)
-            } else if let Some((kind, message)) = failed {
-                Err(kind.with_message(message))
-            } else {
-                match self.compute(request) {
-                    Ok(vector) => {
-                        let vector = Arc::new(vector);
-                        self.cache
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .insert(request.clone(), vector.clone());
-                        Ok(vector)
-                    }
-                    Err(error) => {
-                        // a missing licence and a cancellation say nothing about the request
-                        if !crate::symbolic_guard::is_licence_error(&error) && !crate::progress::is_cancellation(&error) {
-                            let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
-                            if failures.len() >= 4096 {
-                                failures.clear();
-                            }
-                            failures.insert(request.clone(), (error.kind(), error.message()));
+        // another call may be transporting the same request: wait for it, but stop when
+        // this call is cancelled (the slot is released below either way)
+        let result = match crate::progress::lock(&slot) {
+            Err(error) => Err(error),
+            Ok(_busy) => {
+                let failed = self.failure_near(request);
+                let hit = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(request);
+                if let Some(hit) = hit {
+                    self.statistics.lock().unwrap_or_else(|e| e.into_inner()).cached += 1;
+                    Ok(hit)
+                } else if let Some((kind, message)) = failed {
+                    Err(kind.with_message(message))
+                } else {
+                    match self.compute(request) {
+                        Ok(vector) => {
+                            let vector = Arc::new(vector);
+                            self.cache
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .insert(request.clone(), vector.clone());
+                            Ok(vector)
                         }
-                        Err(error)
+                        Err(error) => {
+                            // a missing licence and a cancellation say nothing about the request
+                            if !crate::symbolic_guard::is_licence_error(&error) && !crate::progress::is_cancellation(&error) {
+                                let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
+                                if failures.len() >= 4096 {
+                                    failures.clear();
+                                }
+                                failures.insert(request.clone(), (error.kind(), error.message()));
+                            }
+                            Err(error)
+                        }
                     }
                 }
             }
