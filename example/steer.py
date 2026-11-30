@@ -9,8 +9,9 @@ calculation cleanly at any time. The two-loop QCD pieces read their master integ
 from the QCD grid: in a source checkout the shipped subset serves its nodes (used here);
 points off the nodes need the full grid (3.5 GB):
 
+    cargo build --release -p pp_hj --bins
     export PP_HJ_CACHE_DIR=/a/directory/with/4GB/free
-    pp_hj_cache qcd fetch
+    ./target/release/pp_hj_cache qcd fetch
 
 Without it the off-grid part is skipped with a note.
 """
@@ -38,7 +39,8 @@ TWO_LOOP_QCD = [
     "2Re(ybmt bottom*)",
     "2Re(qcd2l qcd1l*)",
 ]
-CHANNELS = ["g g > h g", "u u~ > h g", "d g > h d"]
+# q is any light quark (u, d, s, c, b give the same amplitudes)
+CHANNELS = ["g g > h g", "q q~ > h g", "q g > h q"]
 
 
 def invariants(points):
@@ -69,6 +71,7 @@ def main(smoke: bool) -> None:
     # A calculator at pp_hj's defaults (MH = 125, MT = 125 sqrt(23/12), MB = 4.2: the QCD
     # grid's masses), four light flavours (the bottom quark is the massive loop), a
     # precision target of 1e-6 on every quantity, 8 threads and a live monitor.
+    # Ctrl-C stops a call within about a second; the calculator stays usable afterwards.
     calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4), precision_target=1e-6, threads=8, progress=True)
     section("inputs")
     print(calc.inputs().to_text())
@@ -89,18 +92,18 @@ def main(smoke: bool) -> None:
         check = calc.qcd_pole_check(piece, s=s[:1], t=t[:1])
         print(f"  {piece}: poles eps^-2, eps^-1 equal Catani's to {check['relative'][0][0]:.1e}, {check['relative'][0][1]:.1e}")
 
-    section("per helicity and summed (u u~ > h g, the helicities of p1, p2, p4)")
-    summed = calc.evaluate(s=s[:1], t=t[:1], terms="|top|^2", process="u u~ > h g")["|top|^2"][0]
-    parts = [calc.evaluate(s=s[:1], t=t[:1], terms="|top|^2", process="u u~ > h g", helicity=h)["|top|^2"][0] for h in range(8)]
+    section("per helicity and summed (q q~ > h g, the helicities of p1, p2, p4)")
+    summed = calc.evaluate(s=s[:1], t=t[:1], terms="|top|^2", process="q q~ > h g")["|top|^2"][0]
+    parts = [calc.evaluate(s=s[:1], t=t[:1], terms="|top|^2", process="q q~ > h g", helicity=h)["|top|^2"][0] for h in range(8)]
     print(f"  |top|^2 summed {summed:.12e}; the eight helicities add up to {sum(parts):.12e}")
 
     section("two-loop mixed QCD-electroweak, g g > h g (W and Z)")
     print(calc.evaluate(s=s, t=t, terms=["2Re(W HEFT*)", "2Re(Z HEFT*)", "|EW|^2"], detailed=True).to_text())
 
-    section("g g > H: HEFT and the electroweak pieces (the old code's masses, MH = 125.09)")
-    old = pp_hj.Calculator(pp_hj.Parameters.electroweak_reference())
+    section("g g > H: HEFT and the electroweak pieces (electroweak reference masses, MH = 125.09 GeV)")
+    ew_ref = pp_hj.Calculator(pp_hj.Parameters.electroweak_reference())
     for piece in ("heft_born", "heft_virtual", "ew_heft_born", "ew_heft_virtual"):
-        print(f"  {piece:<16} {old.ggh(piece): .10e} GeV^2")
+        print(f"  {piece:<16} {ew_ref.ggh(piece): .10e} GeV^2")
 
     if smoke:
         return
@@ -109,7 +112,7 @@ def main(smoke: bool) -> None:
         print(
             "  The full QCD grid is not installed (the shipped subset holds 44 nodes, from which other\n"
             "  points take minutes). Install it with\n"
-            "      export PP_HJ_CACHE_DIR=/a/directory/with/4GB/free; pp_hj_cache qcd fetch\n"
+            "      export PP_HJ_CACHE_DIR=/a/directory/with/4GB/free; ./target/release/pp_hj_cache qcd fetch\n"
             "  and run this script again."
         )
         return
@@ -119,7 +122,7 @@ def main(smoke: bool) -> None:
     for process in CHANNELS:
         print(calc.evaluate(s=s, t=t, terms=TWO_LOOP_QCD, process=process, detailed=True).to_text())
 
-    section("a scan in sqrt(s) at z = 0.37, g g > h g: two loops over one loop per Yukawa coupling")
+    section("a scan in sqrt(s) at z = 0.37, g g > h g (orders:0,0, mu_r = MH): two loops / one loop (relative error)")
     scan = [(root, 0.37) for root in np.geomspace(300.0, 3000.0, 8)]
     s, t = invariants(scan)
     terms = ["2Re(qcd2lt top*)", "|top|^2", "2Re(qcd2lb bottom*)", "|bottom|^2"]

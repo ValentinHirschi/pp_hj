@@ -24,29 +24,18 @@ def _():
 
     import pp_hj
 
-    return np, pp_hj
-
-
-@app.cell
-def _(np):
-    MH = 125.0
-
-
-    def invariants(roots, z):
-        """(s, t) in GeV² from √s in GeV and z = −t / (s − m²_H)."""
-        s = np.asarray(roots, dtype=float) ** 2
-        return s, -np.asarray(z, dtype=float) * (s - MH**2)
-
-    return (invariants,)
-
-
-@app.cell
-def _(pp_hj):
-    # The QCD grid's masses (MH = 125, MT = 125 √(23/12), MB = 4.2 GeV), four light
-    # flavours, 8 threads, and a live progress bar for every call.
+    # pp_hj's defaults are the QCD grid's masses; four light flavours, 8 threads, and a live
+    # progress bar for every call.
     calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4), threads=8, progress=True)
-    calc.inputs()
-    return (calc,)
+    MH2 = calc.parameters.mh**2
+    return MH2, calc, np, pp_hj
+
+
+@app.cell(hide_code=True)
+def _(calc, show):
+    # The calculator's inputs, folded.
+    show.inputs(calc.inputs())
+    return
 
 
 @app.cell(hide_code=True)
@@ -62,96 +51,61 @@ def _(mo):
 
 @app.cell
 def _(pp_hj):
-    pp_hj.amplitudes()
+    amplitudes = pp_hj.amplitudes()
+    return (amplitudes,)
+
+
+@app.cell(hide_code=True)
+def _(amplitudes, show):
+    # The catalogue, one tab per group.
+    show.amplitude_tabs(amplitudes)
     return
 
 
 @app.cell(hide_code=True)
-def _(mo, show):
-    # The controls: subprocess, two-loop pieces, output mode, precision target.
-    channel = mo.ui.dropdown(
-        {"g g → H g": "g g > h g", "q q̄ → H g": "u u~ > h g", "q g → H q": "d g > h d"},
-        value="g g → H g",
-        label="subprocess",
-    )
-    pieces = mo.ui.multiselect(
-        ["ytqcd", "ytmt", "ytmb", "ybqcd", "ybmb", "ybmt"], value=["ytqcd", "ytmb", "ybqcd"], label="two-loop pieces"
-    )
-    output = mo.ui.dropdown(
-        ["orders:0,0", "laurent:-2", "laurent:-1", "laurent:0", "remainder"], value="orders:0,0", label="output"
-    )
-    target = mo.ui.dropdown({"10⁻⁵": 1e-5, "10⁻⁸": 1e-8, "10⁻¹⁰": 1e-10}, value="10⁻⁵", label="precision target")
-    mo.vstack(
-        [
-            mo.md(
-                "## At two nodes of the QCD grid\n\nThe master integrals of a node are read from the grid "
-                "(the shipped subset holds these two), not transported."
-            ),
-            show.controls(channel, pieces, output, target),
-        ]
-    )
+def _(show):
+    # The controls of the next cell, and the section text.
+    channel, pieces, output, target = show.node_controls()
+    show.node_section(channel, pieces, output, target)
     return channel, output, pieces, target
 
 
 @app.cell
-def _(calc, channel, invariants, pieces, target):
-    nodes_s, nodes_t = invariants([999.0, 2001.0], [403 / 1400, 667 / 1400])
-    terms = [f"2Re({p} {'top' if p.startswith('yt') else 'bottom'}*)" for p in pieces.value]
-    calc.set_precision_target(target.value)
-    at_nodes = calc.evaluate(
-        s=nodes_s, t=nodes_t, terms=terms + ["2Re(qcd2l qcd1l*)"], process=channel.value, detailed=True
+def _(MH2, channel, np, output, pieces, pp_hj, target):
+    # Two nodes of the shipped QCD grid: √s = 999 and 2001 GeV at z = −t/(s − MH²) = 403/1400, 667/1400.
+    nodes_s = np.array([999.0, 2001.0]) ** 2
+    nodes_t = -np.array([403 / 1400, 667 / 1400]) * (nodes_s - MH2)
+    node_calc = pp_hj.Calculator(
+        qcd=pp_hj.QcdOptions(nf=4, output=output.value), precision_target=target.value, threads=8, progress=True
     )
-    at_nodes
-    return at_nodes, nodes_s, nodes_t
-
-
-@app.cell
-def _(channel, nodes_s, nodes_t, output, pp_hj):
-    # The output mode is an option of the calculator: the plugin's eps orders, one Laurent
-    # coefficient of the squared terms, or the Catani-subtracted finite remainder.
-    mode = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4, output=output.value), threads=8)
-    mode.evaluate(
-        s=nodes_s, t=nodes_t, terms=["2Re(ytqcd top*)", "2Re(ybqcd bottom*)"], process=channel.value, detailed=True
-    )
-    return
+    node_calc.evaluate(s=nodes_s, t=nodes_t, terms=pieces.value, process=channel.value, detailed=True)
+    return nodes_s, nodes_t
 
 
 @app.cell
 def _(calc, channel, nodes_s, nodes_t, pp_hj):
-    # The Laurent series in ε of ytqcd's form factors, its poles against Catani's prediction.
-    series = pp_hj.laurent(calc, "ytqcd", s=nodes_s[:1], t=nodes_t[:1], process=channel.value)
-    series
-    return (series,)
+    # The ε expansion of ytqcd's form factors at the first node, its poles against Catani's prediction.
+    pp_hj.laurent(calc, "ytqcd", s=nodes_s[:1], t=nodes_t[:1], process=channel.value)
+    return
 
 
 @app.cell(hide_code=True)
 def _(mo, show):
-    # Section text, and whether the full QCD grid is installed.
-    full_grid = show.full_grid()
-    mo.md(r"""
-    ## Between the nodes
-
-    Off the nodes the master integrals are transported from the nearest node, about a
-    second per two-loop transport with the full grid installed.
-    """)
-    return (full_grid,)
+    # Section text; without the full QCD grid the scan is skipped.
+    mo.stop(not show.full_grid(), show.missing_grid())
+    scan_channels = ["g g > h g", "q q~ > h g", "q g > h q"]
+    show.between_section()
+    return (scan_channels,)
 
 
 @app.cell
-def _(calc, full_grid, invariants, mo, np, show):
-    mo.stop(not full_grid, show.missing_grid())
+def _(MH2, calc, np, scan_channels):
+    # Ten points between the nodes at z = 0.37: each Yukawa coupling's two loops and one loop.
     roots = np.geomspace(300.0, 3000.0, 10)
-    scan_s, scan_t = invariants(roots, np.full_like(roots, 0.37))
-    scan = {
-        process: calc.evaluate(
-            s=scan_s,
-            t=scan_t,
-            terms=["2Re(qcd2lt top*)", "|top|^2", "2Re(qcd2lb bottom*)", "|bottom|^2"],
-            process=process,
-            detailed=True,
-        )
-        for process in ["g g > h g", "u u~ > h g", "d g > h d"]
-    }
+    scan_s = roots**2
+    scan_t = -0.37 * (scan_s - MH2)
+    terms = ["2Re(qcd2lt top*)", "|top|^2", "2Re(qcd2lb bottom*)", "|bottom|^2"]
+    scan = {p: calc.evaluate(s=scan_s, t=scan_t, terms=terms, process=p, detailed=True) for p in scan_channels}
     return (scan,)
 
 
@@ -162,41 +116,50 @@ def _(calc, scan, show):
     return
 
 
+@app.cell(hide_code=True)
+def _(show):
+    # Section text.
+    show.electroweak_section()
+    return
+
+
 @app.cell
-def _(calc, invariants, np):
-    # g g → H g, two-loop mixed QCD–electroweak: W and Z against the angle at √s = 500 GeV.
-    angles = np.linspace(0.04, 0.96, 13)
-    ew_s, ew_t = invariants(np.full_like(angles, 500.0), angles)
-    ew = calc.evaluate(s=ew_s, t=ew_t, terms=["2Re(W HEFT*)", "2Re(Z HEFT*)", "|HEFT|^2"], detailed=True)
+def _(MH2, calc, np):
+    # W and Z against the angle at √s = 500 GeV.
+    z_vals = np.linspace(0.04, 0.96, 13)
+    ew_s = np.full_like(z_vals, 500.0**2)
+    ew = calc.evaluate(
+        s=ew_s, t=-z_vals * (ew_s - MH2), terms=["2Re(W HEFT*)", "2Re(Z HEFT*)", "|HEFT|^2"], detailed=True
+    )
     return (ew,)
 
 
 @app.cell(hide_code=True)
-def _(ew, show):
+def _(calc, ew, show):
     # The figure of the W and Z scan.
-    show.ew_chart(ew, 500.0)
+    show.ew_chart(ew, 500.0, calc.precision_target)
+    return
+
+
+@app.cell(hide_code=True)
+def _(show):
+    # Section text.
+    show.ggh_section()
     return
 
 
 @app.cell
 def _(pp_hj):
-    # g g → H: HEFT and the electroweak pieces need the old code's masses (MH = 125.09 GeV).
-    old = pp_hj.Calculator(pp_hj.Parameters.electroweak_reference())
-    ggh = {piece: old.ggh(piece) for piece in ["heft_born", "heft_virtual", "ew_heft_born", "ew_heft_virtual"]}
+    # g g → H at the electroweak reference masses.
+    ew_ref = pp_hj.Calculator(pp_hj.Parameters.electroweak_reference())
+    ggh = {piece: ew_ref.ggh(piece) for piece in ["heft_born", "heft_virtual", "ew_heft_born", "ew_heft_virtual"]}
     return (ggh,)
 
 
 @app.cell(hide_code=True)
 def _(ggh, show):
-    # The g g > H pieces as a table.
+    # The g g → H pieces as a table.
     show.ggh_table(ggh)
-    return
-
-
-@app.cell(hide_code=True)
-def _(at_nodes, ew, series, show):
-    # The wall time of the calls.
-    show.timing({"two-loop QCD at the nodes": at_nodes, "Laurent series and pole check": series, "W and Z angle scan": ew})
     return
 
 

@@ -1,9 +1,9 @@
-"""Display helpers of example/notebook.py: the charts and small tables of the hidden cells.
+"""Display helpers of example/notebook.py: the figures, headings and controls of its hidden
+cells. The visible cells show only pp_hj's API; everything here turns its results into
+figures.
 
-The notebook's visible cells show only pp_hj's API; everything here turns its results
-into figures. The palette is the benchmark report's: top-Yukawa pieces blue, bottom-Yukawa
-pieces rust, W violet, Z teal (validated as pairs for colour-vision deficiencies; a chart
-shows one pair).
+Palette of the benchmark report: top-Yukawa pieces blue, bottom-Yukawa pieces rust, W
+violet, Z teal (validated as pairs for colour-vision deficiencies; a chart shows one pair).
 """
 
 from __future__ import annotations
@@ -18,10 +18,9 @@ import numpy as np
 
 from pp_hj import _html as H
 
-MH = 125.0
 TOP, BOTTOM, W, Z = "#2a6cb0", "#c8501f", "#7a4fb0", "#009a8f"
 INK, INK2, HAIR = "#16202e", "#5a6573", "#e3e7ec"
-LABELS = {"g g > h g": "g g → H g", "u u~ > h g": "q q̄ → H g", "d g > h d": "q g → H q"}
+CHANNELS = {"g g > h g": "g g → H g", "q q~ > h g": "q q̄ → H g", "q g > h q": "q g → H q"}
 
 
 @alt.theme.register("pp_hj", enable=True)
@@ -40,15 +39,74 @@ def _theme() -> alt.theme.ThemeConfig:
                 "domainColor": "#c9d0d8",
                 "tickColor": "#c9d0d8",
             },
-            "legend": {"labelColor": INK, "titleColor": INK2, "labelFontSize": 11.5, "titleFontSize": 11, "orient": "top"},
-            "header": {"labelColor": INK, "labelFontSize": 12.5, "labelFontWeight": 600, "titleFontSize": 0},
+            "legend": {"labelColor": INK, "titleColor": INK2, "labelFontSize": 11.5, "orient": "top"},
             "title": {"color": INK, "fontSize": 13.5, "fontWeight": 600, "anchor": "start", "subtitleColor": INK2},
             "line": {"strokeWidth": 2, "strokeCap": "round", "strokeJoin": "round"},
-            "point": {"size": 46, "filled": True, "strokeWidth": 2, "stroke": "white"},
+            "point": {"size": 34, "filled": True, "strokeWidth": 1.5, "stroke": "white"},
         }
     }
 
 
+# --- text and controls -------------------------------------------------------------------
+
+
+def title():
+    return mo.md(
+        r"""
+# pp_hj · two-loop matrix elements
+
+Squared matrix elements of **p p → H j** at two loops: QCD with the exact top- and bottom-mass
+dependence and, for g g → H g, mixed QCD–electroweak; plus **g g → H**. The visible cells are the
+whole API. Press ■ (interrupt) to stop a running cell: the calculation stops within about a second
+and the calculator stays usable.
+"""
+    )
+
+
+def inputs(values):
+    """The calculator's inputs, folded behind a one-line summary."""
+    return mo.accordion({f"Calculator inputs: {values.summary()}": values})
+
+
+def amplitude_tabs(catalogue):
+    """The named amplitudes, one tab per group."""
+    return mo.ui.tabs({name: mo.Html(group._repr_html_()) for name, group in catalogue.groups().items()})
+
+
+PIECES = {
+    "ytqcd": "2Re(ytqcd top*)",
+    "ytmt": "2Re(ytmt top*)",
+    "ytmb": "2Re(ytmb top*)",
+    "ybqcd": "2Re(ybqcd bottom*)",
+    "ybmb": "2Re(ybmb bottom*)",
+    "ybmt": "2Re(ybmt bottom*)",
+    "all six": "2Re(qcd2l qcd1l*)",
+}
+
+
+def node_controls():
+    """The controls of the grid-node cell: subprocess, pieces (as terms), output, target."""
+    channel = mo.ui.dropdown({label: name for name, label in CHANNELS.items()}, value="g g → H g", label="subprocess")
+    pieces = mo.ui.multiselect(PIECES, value=["ytqcd", "ybqcd", "all six"], label="two-loop pieces")
+    output = mo.ui.dropdown(
+        ["orders:0,0", "laurent:-2", "laurent:-1", "laurent:0", "remainder"], value="orders:0,0", label="output"
+    )
+    target = mo.ui.dropdown({"10⁻⁵": 1e-5, "10⁻⁸": 1e-8, "10⁻¹⁰": 1e-10}, value="10⁻⁵", label="precision target")
+    return channel, pieces, output, target
+
+
+def node_section(channel, pieces, output, target):
+    return mo.vstack(
+        [
+            mo.md(
+                "## At two nodes of the QCD grid\n\nThe master integrals of a node are read from the grid "
+                "(the shipped subset holds these two), not transported. Each control drives the next cell "
+                "only; the output modes: the plugin's ε orders, one Laurent coefficient of the squared terms, "
+                "or the Catani-subtracted finite remainder."
+            ),
+            mo.hstack([channel, pieces, output, target], justify="start", gap=1.5, wrap=True),
+        ]
+    )
 
 
 def full_grid() -> bool:
@@ -58,81 +116,84 @@ def full_grid() -> bool:
     return bool(root) and all(bank.exists() and bank.stat().st_size > 10**9 for bank in banks)
 
 
-def missing_grid():
-    return mo.callout(
-        mo.md(
-            "**The full QCD grid is not installed**, so the scans (points between the grid's nodes) are "
-            "skipped: from the shipped subset they would take minutes per point. Install it with "
-            "`export PP_HJ_CACHE_DIR=/a/directory/with/4GB/free; pp_hj_cache qcd fetch` and restart."
-        ),
-        kind="warn",
-    )
-
-
-def title():
+def between_section():
     return mo.md(
-        r"""
-# pp_hj · two-loop matrix elements of p p → H j
-
-The squared matrix elements of `g g → H g`, `q q̄ → H g` and `q g → H q` with the exact
-top- and bottom-mass dependence at two loops in QCD, and the two-loop mixed
-QCD–electroweak amplitude of `g g → H g`, each with an error estimate at every point.
-The visible cells are the whole API; press **■** (interrupt) to stop a running cell: the
-calculation stops within about a second and the calculator stays usable.
-"""
+        "## Between the nodes\n\nOff the nodes the master integrals are transported from the nearest node: "
+        "about a second per two-loop transport with the full grid installed."
     )
 
 
-def controls(channel, pieces, output, target):
-    return mo.hstack([channel, pieces, output, target], justify="start", gap=1.5, wrap=True)
+def missing_grid():
+    return mo.vstack(
+        [
+            between_section(),
+            mo.callout(
+                mo.md(
+                    "**The full QCD grid is not installed**, so the scan is skipped (from the shipped subset "
+                    "it would take minutes per point). Install it with "
+                    "`export PP_HJ_CACHE_DIR=/a/directory/with/4GB/free; ./target/release/pp_hj_cache qcd fetch` "
+                    "and restart."
+                ),
+                kind="warn",
+            ),
+        ]
+    )
 
 
-def _rows_scan(scan: dict) -> list[dict]:
-    """Each Yukawa coupling's two loops over its one loop: 2Re(qcd2lt top*)/|top|^2 and
-    2Re(qcd2lb bottom*)/|bottom|^2 (the bottom pieces are small next to the top ones, their
-    ratio is not)."""
+def electroweak_section():
+    return mo.md(
+        "## Mixed QCD–electroweak, g g → H g\n\nThe two-loop light-quark amplitude with W and Z bosons, "
+        "interfered with HEFT, against the scattering angle."
+    )
+
+
+def ggh_section():
+    return mo.md(
+        "## Higgs production, g g → H\n\nHEFT and the electroweak pieces; their constants hold at the "
+        "electroweak reference masses (MH = 125.09 GeV, MT = 173 GeV)."
+    )
+
+
+# --- figures -----------------------------------------------------------------------------
+
+
+def _scan_rows(scan: dict) -> list[dict]:
     rows = []
     for channel, out in scan.items():
         for term, one, piece in (
             ("2Re(qcd2lt top*)", "|top|^2", "top Yukawa"),
             ("2Re(qcd2lb bottom*)", "|bottom|^2", "bottom Yukawa"),
         ):
-            values, errors, relative = out["values"][term], out["errors"][term], out["relative_errors"][term]
-            norm = out["values"][one]
+            values, relative, norm = out["values"][term], out["relative_errors"][term], out["values"][one]
             for i, root in enumerate(np.sqrt(out.s)):
-                if not (math.isfinite(values[i]) and norm[i] != 0.0):
-                    continue
-                ratio = values[i] / norm[i]
-                band = errors[i] / abs(norm[i])
-                rows.append(
-                    {
-                        "channel": LABELS.get(channel, channel),
-                        "piece": piece,
-                        "sqrt_s": float(root),
-                        "ratio": float(ratio),
-                        "low": float(ratio - band),
-                        "high": float(ratio + band),
-                        "relative_error": float(max(relative[i], 1e-18)),
-                    }
-                )
+                if math.isfinite(values[i]) and norm[i] != 0.0:
+                    rows.append(
+                        {
+                            "channel": CHANNELS.get(channel, channel),
+                            "piece": piece,
+                            "sqrt_s": float(root),
+                            "ratio": float(values[i] / norm[i]),
+                            "relative_error": float(max(relative[i], 1e-18)),
+                        }
+                    )
     return rows
 
 
+def _stroke_legend():
+    return alt.Legend(symbolType="stroke", symbolStrokeWidth=2.5, symbolSize=260)
+
+
 def scan_chart(scan: dict, target: float):
-    """Two loops over one loop against sqrt(s), per channel, with the error band, and the
-    relative error estimates under the precision target."""
-    data = alt.Data(values=_rows_scan(scan))
+    """Each Yukawa coupling's two loops over its one loop against sqrt(s), one column per
+    channel, and the relative error estimates under the precision target, on shared axes."""
+    rows = _scan_rows(scan)
+    worst = max((r["relative_error"] for r in rows), default=1e-12)
+    error_domain = [10.0 ** math.floor(math.log10(min(r["relative_error"] for r in rows) / 3)), target * 10] if rows else [1e-14, target * 10]
+    ratios = [r["ratio"] for r in rows] or [0.0]
+    pad = 0.08 * (max(ratios) - min(ratios) or 1.0)
+    ratio_domain = [min(ratios) - pad, max(ratios) + pad]
     colour = alt.Color(
-        "piece:N",
-        scale=alt.Scale(domain=["top Yukawa", "bottom Yukawa"], range=[TOP, BOTTOM]),
-        title=None,
-        legend=alt.Legend(symbolType="stroke", symbolStrokeWidth=2.5, symbolSize=260),
-    )
-    x = alt.X(
-        "sqrt_s:Q",
-        scale=alt.Scale(type="log", domain=[280, 3200]),
-        title="√s [GeV]",
-        axis=alt.Axis(values=[300, 500, 1000, 2000, 3000], format="d", grid=False),
+        "piece:N", scale=alt.Scale(domain=["top Yukawa", "bottom Yukawa"], range=[TOP, BOTTOM]), title=None, legend=_stroke_legend()
     )
     tooltip = [
         alt.Tooltip("channel:N"),
@@ -141,141 +202,129 @@ def scan_chart(scan: dict, target: float):
         alt.Tooltip("ratio:Q", title="two loops / one loop", format=".6f"),
         alt.Tooltip("relative_error:Q", title="relative error", format=".1e"),
     ]
-    seconds = sum(out.seconds or 0.0 for out in scan.values())
-    points = sum(len(out.s) for out in scan.values())
-    return _scan_columns(data, x, colour, tooltip, target, f"{points} points in {seconds:.0f} s")
-
-
-def _bands(data, x, field: str, colours: dict):
-    """The error bands, one fixed-colour layer per series (so that only the lines carry the
-    colour encoding and its legend)."""
-    layers = [
-        alt.Chart(data)
-        .transform_filter(alt.datum[field] == name)
-        .mark_area(opacity=0.14, color=colour)
-        .encode(x=x, y="low:Q", y2="high:Q")
-        for name, colour in colours.items()
-    ]
-    return alt.layer(*layers)
-
-
-def _log_axis(title: str):
-    return alt.Axis(title=title, format=".0e", tickCount=4, grid=True, gridOpacity=0.6)
-
-
-def _scan_columns(data, x, colour, tooltip, target, note):
-    """One column per channel: values with error band above, relative errors below."""
     columns = []
-    rows = data.values
-    for channel in LABELS.values():
-        subset = alt.Data(values=[r for r in rows if r["channel"] == channel])
-        if not subset.values:
-            continue
-        base = alt.Chart(subset).encode(x=x, color=colour)
+    for k, channel in enumerate(CHANNELS.values()):
+        data = alt.Data(values=[r for r in rows if r["channel"] == channel])
+        first = k == 0
+        x_top = alt.X(
+            "sqrt_s:Q",
+            scale=alt.Scale(type="log", domain=[280, 3200]),
+            axis=alt.Axis(values=[300, 500, 1000, 2000, 3000], format="d", labels=False, title=None, grid=False),
+        )
+        x_bottom = alt.X(
+            "sqrt_s:Q",
+            scale=alt.Scale(type="log", domain=[280, 3200]),
+            axis=alt.Axis(values=[300, 500, 1000, 2000, 3000], format="d", title="√s [GeV]", grid=False),
+        )
+        base = alt.Chart(data).encode(color=colour)
         values = (
-            _bands(subset, x, "piece", {"top Yukawa": TOP, "bottom Yukawa": BOTTOM})
-            + base.mark_line().encode(y=alt.Y("ratio:Q", title="two loops / one loop", scale=alt.Scale(zero=False)))
-            + base.mark_point(size=34, strokeWidth=1.5).encode(y="ratio:Q", tooltip=tooltip)
-        ).properties(width=235, height=180, title=channel)
-        rule = alt.Chart(alt.Data(values=[{"target": target}])).mark_rule(color=INK2, strokeWidth=1).encode(y="target:Q")
+            base.mark_line().encode(
+                x=x_top,
+                y=alt.Y("ratio:Q", scale=alt.Scale(domain=ratio_domain), title="two loops / one loop" if first else None),
+            )
+            + base.mark_point().encode(x=x_top, y="ratio:Q", tooltip=tooltip)
+        ).properties(width=190, height=170, title=channel)
+        rule = alt.Chart(alt.Data(values=[{"target": target, "label": f"target {target:.0e}"}]))
         errors = (
             base.mark_line(strokeWidth=1.5).encode(
-                y=alt.Y("relative_error:Q", scale=alt.Scale(type="log"), axis=_log_axis("relative error"))
+                x=x_bottom,
+                y=alt.Y(
+                    "relative_error:Q",
+                    scale=alt.Scale(type="log", domain=error_domain),
+                    axis=alt.Axis(format=".0e", tickCount=4, title="relative error" if first else None),
+                ),
             )
-            + base.mark_point(size=22, strokeWidth=1).encode(y="relative_error:Q", tooltip=tooltip)
-            + rule
-        ).properties(width=235, height=95)
-        columns.append(alt.vconcat(values, errors, spacing=6))
-    return alt.hconcat(*columns, spacing=18).properties(
+            + base.mark_point(size=20).encode(x=x_bottom, y="relative_error:Q", tooltip=tooltip)
+            + rule.mark_rule(color=INK2, strokeWidth=1, strokeDash=[4, 3]).encode(y="target:Q")
+            + rule.mark_text(align="right", baseline="bottom", dx=-2, dy=-2, color=INK2, fontSize=10.5).encode(
+                y="target:Q", x=alt.value(190), text="label:N"
+            )
+        ).properties(width=190, height=90)
+        columns.append(alt.vconcat(values, errors, spacing=4))
+    seconds = sum(out.seconds or 0.0 for out in scan.values())
+    points = sum(len(out.s) for out in scan.values())
+    return alt.hconcat(*columns, spacing=10).properties(
         title=alt.Title(
-            "Two loops over one loop for each Yukawa coupling, against √s at z = 0.37",
+            "Two loops over one loop for each Yukawa coupling at z = 0.37 (output orders:0,0, μ_R = MH)",
             subtitle=[
-                "2Re(qcd2lt top*)/|top|² and 2Re(qcd2lb bottom*)/|bottom|²; the band is the error estimate.",
-                f"Below: the relative error estimates under the precision target (grey line). {note}.",
+                "2Re(qcd2lt top*) / |top|² and 2Re(qcd2lb bottom*) / |bottom|². Below: their relative error "
+                f"estimates (at most {worst:.0e}, far narrower than the lines) under the target.",
+                f"{points} points in {seconds:.0f} s.",
             ],
         )
     )
 
 
-def ew_chart(ew, root: float):
-    """The W and Z interferences with HEFT over |HEFT|^2 against z, with errors."""
+def ew_chart(ew, root: float, target: float):
+    """2Re(V HEFT*)/|HEFT|^2 for V = W, Z against z, and their relative errors, side by side."""
     heft = ew["values"]["|HEFT|^2"]
     rows = []
-    for term, boson, colour in (("2Re(W HEFT*)", "W", W), ("2Re(Z HEFT*)", "Z", Z)):
+    for term, boson in (("2Re(W HEFT*)", "W"), ("2Re(Z HEFT*)", "Z")):
         for i, z in enumerate(ew.z):
-            ratio = ew["values"][term][i] / heft[i]
-            band = ew["errors"][term][i] / abs(heft[i])
             rows.append(
                 {
                     "boson": boson,
                     "z": float(z),
-                    "ratio": float(ratio),
-                    "low": float(ratio - band),
-                    "high": float(ratio + band),
+                    "ratio": float(ew["values"][term][i] / heft[i]),
                     "relative_error": float(max(ew["relative_errors"][term][i], 1e-18)),
                 }
             )
     data = alt.Data(values=rows)
-    colour = alt.Color(
-        "boson:N",
-        scale=alt.Scale(domain=["W", "Z"], range=[W, Z]),
-        title=None,
-        legend=alt.Legend(symbolType="stroke", symbolStrokeWidth=2.5, symbolSize=260),
-    )
-    x = alt.X("z:Q", title="z = −t / (s − m²_H)", scale=alt.Scale(domain=[0, 1]), axis=alt.Axis(grid=False))
+    colour = alt.Color("boson:N", scale=alt.Scale(domain=["W", "Z"], range=[W, Z]), title=None, legend=_stroke_legend())
+    dash = alt.StrokeDash("boson:N", scale=alt.Scale(domain=["W", "Z"], range=[[1, 0], [5, 3]]), legend=None)
+    x = alt.X("z:Q", title="z = −t / (s − MH²)", scale=alt.Scale(domain=[0, 1]), axis=alt.Axis(grid=False, tickCount=5))
     tooltip = [
         alt.Tooltip("boson:N"),
         alt.Tooltip("z:Q", format=".3f"),
-        alt.Tooltip("ratio:Q", title="2Re(V HEFT*)/|HEFT|²", format=".4e"),
+        alt.Tooltip("ratio:Q", title="2Re(V HEFT*)/|HEFT|²", format=".3%"),
         alt.Tooltip("relative_error:Q", title="relative error", format=".1e"),
     ]
-    base = alt.Chart(data).encode(x=x, color=colour)
-    values = (
-        _bands(data, x, "boson", {"W": W, "Z": Z})
-        + base.mark_line().encode(y=alt.Y("ratio:Q", title="2Re(V HEFT*) / |HEFT|²", axis=alt.Axis(format=".1e")))
-        + base.mark_point(size=34, strokeWidth=1.5).encode(y="ratio:Q", tooltip=tooltip)
-    ).properties(width=360, height=190)
-    errors = (
-        base.mark_line(strokeWidth=1.5).encode(
-            y=alt.Y("relative_error:Q", scale=alt.Scale(type="log"), axis=_log_axis("relative error"))
+    errors_seen = [r["relative_error"] for r in rows]
+    low = 10.0 ** math.floor(math.log10(min(errors_seen)))
+    high = 10.0 ** math.ceil(math.log10(max(errors_seen)))
+    decades = [10.0**k for k in range(round(math.log10(low)), round(math.log10(high)) + 1)]
+
+    def panel(field: str, y: alt.Y):
+        base = alt.Chart(data).encode(x=x, color=colour)
+        line = base.mark_line(strokeWidth=2 if field == "ratio" else 1.5).encode(y=y, strokeDash=dash)
+        # W: filled markers; Z: hollow ones (they overlap below)
+        w = base.transform_filter(alt.datum.boson == "W").mark_point(filled=True, size=30).encode(y=f"{field}:Q", tooltip=tooltip)
+        z = base.transform_filter(alt.datum.boson == "Z").mark_point(filled=False, size=46, strokeWidth=1.5).encode(
+            y=f"{field}:Q", tooltip=tooltip
         )
-        + base.mark_point(size=22, strokeWidth=1).encode(y="relative_error:Q", tooltip=tooltip)
-    ).properties(width=360, height=95)
-    return alt.vconcat(values, errors, spacing=6).properties(
+        return (line + w + z).properties(width=300, height=200)
+
+    values = panel("ratio", alt.Y("ratio:Q", title="2Re(V HEFT*) / |HEFT|²", axis=alt.Axis(format="%")))
+    errors = panel(
+        "relative_error",
+        alt.Y(
+            "relative_error:Q",
+            scale=alt.Scale(type="log", domain=[low, high]),
+            axis=alt.Axis(values=decades, format=".0e", title="relative error"),
+        ),
+    )
+    return alt.hconcat(values, errors, spacing=36).properties(
         title=alt.Title(
-            f"Mixed QCD–electroweak: W and Z against the angle at √s = {root:.0f} GeV",
-            subtitle="g g → H g, the interference with HEFT relative to |HEFT|²",
+            f"W and Z against the angle at √s = {root:.0f} GeV (V = W, Z)",
+            subtitle=f"Right: their relative error estimates (W filled, Z hollow), at most {max(errors_seen):.0e} against "
+            f"the target {target:.0e}. {len(ew.z)} points in {ew.seconds:.1f} s.",
         )
     )
 
 
 def ggh_table(pieces: dict) -> mo.Html:
-    """The g g > H pieces as a small table."""
-    rows = "".join(f"<tr>{H.td(f'<code>{H.esc(name)}</code>', 'l')}{H.td(H.sci(value, 10))}</tr>" for name, value in pieces.items())
-    head = [H.th("piece", "l"), H.th("value [GeV²]")]
-    return mo.Html(H.page(H.header("g g → H", "the old code's masses, MH = 125.09 GeV") + H.table(head, [rows])))
-
-
-def timing(results: dict):
-    """Wall time of the calls (the results keep it), as bars."""
+    """The g g > H pieces, what they are, and their size against |HEFT_0|^2."""
+    what = {
+        "heft_born": "|HEFT₀|²",
+        "heft_virtual": "2 Re(HEFT₁ HEFT₀*), one virtual gluon",
+        "ew_heft_born": "2 Re(EW₂ HEFT₀*), light quarks with W and Z",
+        "ew_heft_virtual": "2 Re(EW₃ HEFT₀* + EW₂ HEFT₁*), one virtual gluon",
+    }
+    born = pieces.get("heft_born")
     rows = [
-        {"call": name, "seconds": float(result.seconds), "label": H.seconds_text(result.seconds)}
-        for name, result in results.items()
-        if getattr(result, "seconds", None) is not None
+        f"<tr>{H.td(f'<code>{H.esc(name)}</code>', 'l')}{H.td(H.esc(what.get(name, '')), 'l')}"
+        f"{H.td(H.sci(value, 7))}{H.td(f'{100 * value / born:.2f} %' if born else '')}</tr>"
+        for name, value in pieces.items()
     ]
-    data = alt.Data(values=rows)
-    y = alt.Y("call:N", title=None, sort=None, axis=alt.Axis(labelLimit=260))
-    bars = alt.Chart(data).mark_bar(color=TOP, cornerRadiusEnd=4, height=14).encode(
-        x=alt.X("seconds:Q", title="wall time [s]", axis=alt.Axis(grid=True)), y=y, tooltip=["call:N", "label:N"]
-    )
-    labels = alt.Chart(data).mark_text(align="left", dx=5, color=INK, fontSize=11.5).encode(
-        x="seconds:Q", y=y, text="label:N"
-    )
-    return (bars + labels).properties(
-        width=420,
-        height=28 * len(rows),
-        title=alt.Title(
-            "Wall time of the calls",
-            subtitle="8 threads; the first call of a kind also builds its transport kernel and loads compiled coefficients",
-        ),
-    )
+    head = [H.th("piece", "l"), H.th("what it is", "l"), H.th("value [GeV²]"), H.th("of |HEFT₀|²")]
+    return mo.Html(H.page(H.table(head, rows)))

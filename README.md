@@ -272,8 +272,8 @@ print(calc.evaluate(s=s, t=t, terms="top2", alpha_s=[0.118, 0.13], helicity="+-+
 print(calc.helicity_amplitudes(["heft", "top"], momenta))     # complex, shape (1, 8)
 print(calc.form_factors("w", s=s, t=t)["values"])              # complex, shape (2, 4)
 print(calc.ggh("heft_virtual"))                               # g g > H, GeV^2
-old = pp_hj.Calculator(pp_hj.Parameters.electroweak_reference())  # MH = 125.09, MT = 173
-print(old.ggh("ew_heft_virtual"))     # the electroweak g g > H pieces need the old masses
+ew_ref = pp_hj.Calculator(pp_hj.Parameters.electroweak_reference())  # MH = 125.09, MT = 173 GeV
+print(ew_ref.ggh("ew_heft_virtual"))  # the electroweak g g > H pieces hold at these masses
 ```
 
 `evaluate` takes momenta of shape `(n, 4, 4)` or `(n, 16)` or invariants `s`, `t`
