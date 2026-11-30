@@ -576,7 +576,10 @@ impl QcdEvaluator {
                 Ok(table)
             }
             Contribution::EwW | Contribution::EwZ => Err(Error::Unsupported(format!(
-                "{contribution:?} is evaluated by the g g > H g evaluator only, at eps^0"
+                "{contribution:?} (two-loop mixed QCD-electroweak) is evaluated by pp_hj's generic \
+                 g g > H g evaluator, at eps^0, and cannot share a call with terms that need the QCD \
+                 evaluator (quark subprocesses, two-loop QCD pieces, other QCD output modes): \
+                 evaluate it in a separate call"
             ))),
             _ => {
                 if low < -2 || high > 0 {
@@ -844,6 +847,18 @@ impl QcdEvaluator {
                         let (Some(x), Some(y)) = (coefficients(a, oa)?, coefficients(b, ob)?) else {
                             continue;
                         };
+                        let finite = |c: &[C; 4]| c.iter().all(|z| z.re.is_finite() && z.im.is_finite());
+                        if !(finite(&x.0) && finite(&y.0)) {
+                            return Err(Error::Accuracy(format!(
+                                "the amplitudes {:?} and {:?} are not finite at (s, t, u) = \
+                                 ({:e}, {:e}, {:e}) GeV^2",
+                                term.left(),
+                                term.right(),
+                                k.s,
+                                k.t,
+                                k.u
+                            )));
+                        }
                         let weight = if term.is_square() { 1.0 } else { 2.0 };
                         value += weight * bilinear(&x.0, &y.0);
                         let (nx, ny) = (norm(&x.0), norm(&y.0));
@@ -857,15 +872,15 @@ impl QcdEvaluator {
                     } else {
                         value.abs().max(1e-2 * bound)
                     };
-                    // finite amplitudes whose products leave the range of binary64 (points
-                    // extremely close to a collinear or soft limit): a failure with its
-                    // reason, not a value without one. A non-finite error estimate is no
+                    // finite amplitudes (checked above) whose products leave the range of
+                    // binary64 (points extremely close to a collinear or soft limit): a
+                    // failure with its reason, not a value without one. A non-finite error estimate is no
                     // estimate (the value is kept and misses the target), not an overflow.
                     if !(value.is_finite() && bound.is_finite()) {
                         return Err(Error::Accuracy(format!(
-                            "the product of the amplitudes {:?} and {:?} overflows binary64 at (s, t, u) = \
-                             ({:e}, {:e}, {:e}) GeV^2 (the amplitudes are finite, their product exceeds 1.8e308: \
-                             the point is extremely close to a collinear or soft limit)",
+                            "the product of the amplitudes {:?} and {:?} or its bound (the product of \
+                             their norms) overflows binary64 at (s, t, u) = ({:e}, {:e}, {:e}) GeV^2 \
+                             (beyond 1.8e308: the point is extremely close to a collinear or soft limit)",
                             term.left(),
                             term.right(),
                             k.s,

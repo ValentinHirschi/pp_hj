@@ -1,0 +1,37 @@
+pp_hj: licence of the QCD data
+==============================
+
+The code of pp_hj is released under the BSD Zero Clause License (LICENSE). The QCD
+data listed below are distributed separately from it, under the Creative Commons
+Attribution-ShareAlike 4.0 International licence (CC BY-SA 4.0):
+
+    https://creativecommons.org/licenses/by-sa/4.0/
+    https://creativecommons.org/licenses/by-sa/4.0/legalcode
+
+Covered data
+------------
+
+* data/qcd/: the amplitude coefficients (amplitudes/*.json.gz), the master-integral rules
+  (masters.json.gz) and the differential-equation systems and singular sets (systems/);
+* data/cache/qcd/: the shipped subset of the QCD point banks (*.pphj);
+* data/cache/QCD_GRID_MANIFEST.json and the assets of the release qcd-grid-v1 of pp_hj
+  (the full QCD point banks qcd-{1l,2l}-{top,bottom}.pphj, QCD_MANIFEST.json).
+
+Attribution
+-----------
+
+These data are derived from the MadGraph plugin linlo_pp_hj and its boundary conditions:
+
+    V. Hirschi, "LINLO_pp_hj_boundary_conditions", v1.0 (2022),
+    UCLouvain Dataverse, doi:10.14428/DVN/046TAO,
+    licensed under CC BY-SA 4.0.
+
+They were converted by pp_hj (exact repackaging of the amplitude files and of the
+differential equations; the boundary values rounded within their certified errors and
+stored as point banks, see data/qcd/README.md, data/qcd/systems/README.md and
+docs/cache-format.md). Adapted material is shared under the same licence.
+
+Please cite the work for which linlo_pp_hj was written:
+
+    R. Bonciani, V. Del Duca, H. Frellesvig, M. Hidding, V. Hirschi, F. Moriello,
+    G. Salvatori, G. Somogyi and F. Tramontano, arXiv:2206.10490.

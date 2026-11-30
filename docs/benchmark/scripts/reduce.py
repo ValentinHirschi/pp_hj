@@ -648,7 +648,7 @@ def main():
         "row1820_default_Z": next(x["keeptu"] for x in N["v_snapcheck"] if x["case"] == "Z" and x["row"] == 1820),
         "row2298_Z_estimate": z2298["estimate"], "row2298_Z_snap": z2298["keeptu"],
     }
-    # cost of the unsnapped evaluation against KeepTU (tu3000.tsv, legacy card) at the same rows
+    # cost of the unsnapped evaluation against KeepTU (tu3000.tsv, old card) at the same rows
     tu_by_row = {int(r["row"]): r for r in tu_rows}
     cheap = [x for x in N["v_snapcheck"] if x["row"] != 1820]
     N["snap_summary"]["unsnapped_cpu_other_rows"] = [min(x["unsnapped_cpu_s"] for x in cheap),

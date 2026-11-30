@@ -295,7 +295,7 @@ and 6000-row runs.
 | --- | --- |
 | PR #33, #34, #35 REQUEST_CHANGES; Dyson counterexample 61.0, 75.67, 111.0; other majors | `WORK/rustflow4/reviews/pr33-gemini.md:2`, `pr34-gemini.md:3-25`, `pr35-gemini.md:2` (`transcribed.review_*`) |
 | escalation budget 120 s; 557-662 s at u = -1e-4, s = 4e6 | `transcribed.escalation_budget_s` (`REP/impl_ew2.md:125`); `transcribed.verify_ew2_budget_wall_*` (`REP/verify_ew2.md:128`) |
-| root-6 surface within a relative 1e-12 at s = 1e6: error after 72-79 s (shipped bank), 1.25 s with the legacy banks | `transcribed.root6_surface_fail_s_*`, `transcribed.root6_surface_legacy_s`: `REP/verify_ew2.md:27, 123, 168` |
+| root-6 surface within a relative 1e-12 at s = 1e6: error after 72-79 s (shipped bank), 1.25 s with the earlier banks | `transcribed.root6_surface_fail_s_*`, `transcribed.root6_surface_legacy_s`: `REP/verify_ew2.md:27, 123, 168` |
 | unlicensed abort from another thread; bisection about 3n | `REP/verify_ew2.md:26, 29` |
 | one restricted thread per user; licence needed for parallel MC | `OPS/COORDINATOR_STATE.md:66` |
 | coverage: (s - mH^2)/mH^2 = 1e-7 after 0.3-9.4 s; t = -1e-6 at s = 1e6 after 11-15 s; both banks | `transcribed.coverage_soft_fail_s_*`, `transcribed.coverage_t_fail_s_*`: `REP/verify_ew2.md:123` (times), `:228` (both banks) |
