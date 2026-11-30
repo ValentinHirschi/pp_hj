@@ -168,10 +168,11 @@ thread at a time; four at a time,
 RAYON_NUM_THREADS=4 cargo test --release -p pp_hj -- --test-threads 4
 ```
 
-took about 5 minutes and 19 CPU-minutes once built, with cold evaluator caches (on our
-loaded 384-thread host). Without a licence, run the integration tests and the tools' unit tests one at a
-time, and make sure no other process of yours uses Symbolica meanwhile (or give the tests
-a private `SYMBOLICA_LOCK_DIR`, see above):
+took about 9-11 minutes and 40 CPU-minutes once built, with cold evaluator caches (on our
+384-thread host at a load of 450-550, other users' jobs included). Without a licence, run
+the integration tests and the tools' unit tests one at a time, and make sure no other
+process of yours uses Symbolica meanwhile (or give the tests a private
+`SYMBOLICA_LOCK_DIR`, see above):
 
 ```sh
 cargo test --release -p pp_hj --bins --test '*' -- --test-threads 1
