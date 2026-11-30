@@ -12,7 +12,8 @@ the same quantity (relative), and their ratio true / reported.
         Gram norm of the difference over that of the old value (the norm of pp_hj's error estimates), in exact
         rational arithmetic.
 * top   the top-loop form factors at the same points, against the old code's one-loop script.
-* heft  |HEFT|^2 against exact rational arithmetic (closed form), normalised to the point of check_sa.
+* heft  |HEFT|^2 against exact rational arithmetic (the closed form), normalised at the first point: this tests the
+        relative accuracy over the points, not the absolute normalisation (which the check-point test covers).
 """
 
 import argparse

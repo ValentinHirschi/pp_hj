@@ -26,7 +26,9 @@ fresh process pinned to idle cores; runs are interleaved; results in `benchmarks
   and `scan`, 300 points), the electroweak amplitudes evaluated at the old code's mass ratios (the Higgs mass that gives
   mH^2/mW^2 = 13074/5399 and mH^2/mZ^2 = 14631/7775 exactly), in the helicity-summed Gram norm (the norm of pp_hj's own error
   estimates; evaluated in exact rational arithmetic, since the Gram matrix is nearly singular next to the collinear
-  limits). HEFT: |HEFT|^2 against exact rational arithmetic. The comparison evaluates pp_hj at the
+  limits). HEFT: |HEFT|^2 against exact rational arithmetic, normalised at
+  the first point (a test of the relative accuracy over the points; the absolute normalisation is covered by the
+  repository's check-point tests). The comparison evaluates pp_hj at the
   doubles nearest to the old code's decimal strings (u from those doubles, so that s + t + u = mH^2 exactly); next to the collinear
   limits one unit in the last place of s or t moves the amplitude by up to 1e-10. The worst EW points and an open
   difference at a few collinear points are described in the report; the script and its results are in `benchmarks/profile`.
