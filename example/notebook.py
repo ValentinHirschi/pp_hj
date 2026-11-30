@@ -1,0 +1,167 @@
+import marimo
+
+__generated_with = "0.26.0"
+app = marimo.App(width="medium", app_title="pp_hj · two-loop matrix elements")
+
+
+@app.cell(hide_code=True)
+def _():
+    # The title and the display helpers (example/_display.py): figures, not API.
+    import sys
+
+    import marimo as mo
+
+    sys.path.insert(0, str(mo.notebook_dir()))
+    import _display as show
+
+    show.title()
+    return mo, show
+
+
+@app.cell
+def _():
+    import numpy as np
+
+    import pp_hj
+
+    # pp_hj's defaults are the QCD grid's masses; four light flavours, 8 threads, and a live
+    # progress bar for every call.
+    calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4), threads=8, progress=True)
+    MH2 = calc.parameters.mh**2
+    return MH2, calc, np, pp_hj
+
+
+@app.cell(hide_code=True)
+def _(calc, show):
+    # The calculator's inputs, folded.
+    show.inputs(calc.inputs())
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo):
+    # Section text.
+    mo.md(r"""
+    ## The named amplitudes
+
+    Every piece pp_hj computes, with a representative Feynman graph and one call each.
+    """)
+    return
+
+
+@app.cell
+def _(pp_hj):
+    amplitudes = pp_hj.amplitudes()
+    return (amplitudes,)
+
+
+@app.cell(hide_code=True)
+def _(amplitudes, show):
+    # The catalogue, one tab per group.
+    show.amplitude_tabs(amplitudes)
+    return
+
+
+@app.cell(hide_code=True)
+def _(show):
+    # The controls of the next cell, and the section text.
+    channel, pieces, output, target = show.node_controls()
+    show.node_section(channel, pieces, output, target)
+    return channel, output, pieces, target
+
+
+@app.cell
+def _(MH2, channel, np, output, pieces, pp_hj, target):
+    # Two nodes of the shipped QCD grid: √s = 999 and 2001 GeV at z = −t/(s − MH²) = 403/1400, 667/1400.
+    nodes_s = np.array([999.0, 2001.0]) ** 2
+    nodes_t = -np.array([403 / 1400, 667 / 1400]) * (nodes_s - MH2)
+    node_calc = pp_hj.Calculator(
+        qcd=pp_hj.QcdOptions(nf=4, output=output.value), precision_target=target.value, threads=8, progress=True
+    )
+    node_calc.evaluate(s=nodes_s, t=nodes_t, terms=pieces.value, process=channel.value, detailed=True)
+    return nodes_s, nodes_t
+
+
+@app.cell
+def _(calc, channel, nodes_s, nodes_t, pp_hj):
+    # The ε expansion of ytqcd's form factors at the first node, its poles against Catani's prediction.
+    pp_hj.laurent(calc, "ytqcd", s=nodes_s[:1], t=nodes_t[:1], process=channel.value)
+    return
+
+
+@app.cell(hide_code=True)
+def _(mo, show):
+    # Section text; without the full QCD grid the scan is skipped.
+    mo.stop(not show.full_grid(), show.missing_grid())
+    scan_channels = ["g g > h g", "q q~ > h g", "q g > h q"]
+    show.between_section()
+    return (scan_channels,)
+
+
+@app.cell
+def _(MH2, calc, np, scan_channels):
+    # Ten points between the nodes at z = 0.37: each Yukawa coupling's two loops and one loop.
+    roots = np.geomspace(300.0, 3000.0, 10)
+    scan_s = roots**2
+    scan_t = -0.37 * (scan_s - MH2)
+    terms = ["2Re(qcd2lt top*)", "|top|^2", "2Re(qcd2lb bottom*)", "|bottom|^2"]
+    scan = {p: calc.evaluate(s=scan_s, t=scan_t, terms=terms, process=p, detailed=True) for p in scan_channels}
+    return (scan,)
+
+
+@app.cell(hide_code=True)
+def _(calc, scan, show):
+    # The figure of the scan.
+    show.scan_chart(scan, calc.precision_target)
+    return
+
+
+@app.cell(hide_code=True)
+def _(show):
+    # Section text.
+    show.electroweak_section()
+    return
+
+
+@app.cell
+def _(MH2, calc, np):
+    # W and Z against the angle at √s = 500 GeV.
+    z_vals = np.linspace(0.04, 0.96, 13)
+    ew_s = np.full_like(z_vals, 500.0**2)
+    ew = calc.evaluate(
+        s=ew_s, t=-z_vals * (ew_s - MH2), terms=["2Re(W HEFT*)", "2Re(Z HEFT*)", "|HEFT|^2"], detailed=True
+    )
+    return (ew,)
+
+
+@app.cell(hide_code=True)
+def _(calc, ew, show):
+    # The figure of the W and Z scan.
+    show.ew_chart(ew, 500.0, calc.precision_target)
+    return
+
+
+@app.cell(hide_code=True)
+def _(show):
+    # Section text.
+    show.ggh_section()
+    return
+
+
+@app.cell
+def _(pp_hj):
+    # g g → H at the electroweak reference masses.
+    ew_ref = pp_hj.Calculator(pp_hj.Parameters.electroweak_reference())
+    ggh = {piece: ew_ref.ggh(piece) for piece in ["heft_born", "heft_virtual", "ew_heft_born", "ew_heft_virtual"]}
+    return (ggh,)
+
+
+@app.cell(hide_code=True)
+def _(ggh, show):
+    # The g g → H pieces as a table.
+    show.ggh_table(ggh)
+    return
+
+
+if __name__ == "__main__":
+    app.run()

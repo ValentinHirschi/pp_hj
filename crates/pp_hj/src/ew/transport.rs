@@ -691,6 +691,7 @@ pub(crate) fn duplicate(error: &Error) -> Error {
         Error::Budget(message) => Error::Budget(message.clone()),
         Error::Accuracy(message) => Error::Accuracy(message.clone()),
         Error::Unsupported(message) => Error::Unsupported(message.clone()),
+        Error::Cancelled(message) => Error::Cancelled(message.clone()),
         Error::RustFlow(inner) => Error::RustFlow(clone_flow_error(inner)),
         Error::Io(inner) => Error::Io(std::io::Error::new(inner.kind(), inner.to_string())),
     }

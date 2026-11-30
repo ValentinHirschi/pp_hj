@@ -1,7 +1,7 @@
 """Type stubs of the extension module pp_hj._pp_hj (re-exported by pp_hj)."""
 
 from os import PathLike
-from typing import Any, Literal, Sequence, TypedDict
+from typing import Any, Callable, Literal, Sequence, TypedDict
 
 import numpy as np
 import numpy.typing as npt
@@ -16,6 +16,9 @@ _ComplexArray = npt.NDArray[np.complex128]
 _ArrayLike = npt.ArrayLike
 _Helicity = None | int | tuple[int, int, int] | str
 _Contribution = Literal["heft", "top", "w", "z"]
+# None: the calculator's progress; True: pp_hj.progress.default_display; False: none; or a
+# callable that receives the progress state (a dict, see pp_hj.progress).
+_Progress = bool | Callable[[dict[str, Any]], object] | None
 
 class PpHjError(Exception):
     """A computation of pp_hj failed (base of CacheError, AccuracyError, UnsupportedError;
@@ -231,6 +234,12 @@ class Calculator:
     in the bank (a transport starts only when the remaining work pays for one chart at the
     price of RustFlow's MPFR fallback).
 
+    ``progress``: the progress display of every evaluation (each call's ``progress=``
+    overrides it): None or False (none), True (a terminal line, a marimo progress bar or a
+    Jupyter display) or a callable that receives the state (``pp_hj.progress``). Ctrl-C or
+    a notebook's interrupt button stops an evaluation within about a second; it raises
+    ``KeyboardInterrupt`` and the calculator stays usable.
+
     Without a Symbolica licence, building a calculator (unless it is given derived
     Parameters) and every electroweak evaluation must happen on the thread that owns
     Symbolica in this process (the first thread that needed it, until it exits; other
@@ -255,6 +264,7 @@ class Calculator:
         qcd_transport: str | None = None,
         qcd_transport_charts: int | None = None,
         qcd_transport_seconds: float | None = None,
+        progress: _Progress = None,
     ) -> None:
         """``parameters``: None gives ``Parameters()``, the one default set; ``qcd``:
         options of the QCD pieces (they do not change the masses); ``qcd_banks``: QCD
@@ -291,7 +301,8 @@ class Calculator:
         detailed: bool = False,
         process: str = "g g > h g",
         mu_r: float | _ArrayLike | None = None,
-    ) -> dict[str, Any]:
+        progress: _Progress = None,
+    ) -> Any:
         """Evaluate quantities over a batch to the precision target.
 
         ``process``: the partonic subprocess (``"g g > h g"``, ``"d d~ > h g"``,
@@ -315,6 +326,10 @@ class Calculator:
         ``inputs`` (as ``Calculator.inputs()``).
         Without ``detailed`` a point at which a provider fails raises (CacheError,
         AccuracyError, ... naming the point); with it the failure is reported per point.
+        The results are ``pp_hj.Values`` and ``pp_hj.Evaluation`` (dicts with the points,
+        the process and the seconds of the call as attributes, displayed as tables by
+        marimo and Jupyter). ``progress``: as in ``Calculator``; KeyboardInterrupt after
+        Ctrl-C.
         """
     def form_factors(
         self,
@@ -325,7 +340,8 @@ class Calculator:
         t: _ArrayLike | None = None,
         u: _ArrayLike | None = None,
         tolerance: float | None = None,
-    ) -> _FormFactors:
+        progress: _Progress = None,
+    ) -> Any:
         """Form factors F1..F4 (complex, shape (n, 4)) in the old scripts' normalisation,
         with the relative error of the amplitude in the helicity-summed Gram norm."""
     def qcd_form_factors(
@@ -340,18 +356,36 @@ class Calculator:
         eps_order: int = 0,
         plugin: bool = False,
         remainder: bool = False,
-    ) -> _QcdFormFactors:
+        progress: _Progress = None,
+    ) -> Any:
         """Form factors of a QCD piece (``"top"``, ``"bottom"``, ``"ytqcd"``, ...,
         ``"heft"``) for ``process`` at ``eps^eps_order``, or with ``remainder=True`` the
         finite remainder of the amplitude (Catani-subtracted, eps -> 0): pp_hj's
         normalisation, or the old plugin's with ``plugin=True``; complex, shape (n, 4) for
-        ``g g > h g`` and (n, 2) for a quark subprocess, with absolute error bounds."""
+        ``g g > h g`` and (n, 2) for a quark subprocess, with absolute error bounds (a
+        ``pp_hj.FormFactors``)."""
+    def qcd_pole_check(
+        self,
+        contribution: str,
+        momenta: _ArrayLike | None = None,
+        *,
+        s: _ArrayLike | None = None,
+        t: _ArrayLike | None = None,
+        u: _ArrayLike | None = None,
+        process: str = "g g > h g",
+        progress: _Progress = None,
+    ) -> Any:
+        """The poles eps^-2, eps^-1 of a two-loop QCD piece against Catani's prediction from
+        the one-loop amplitude of its Yukawa coupling (a ``pp_hj.PoleCheck``): ``relative``
+        (shape (n, 2), relative to the form factors' scale), ``against_bounds`` (over the
+        summed error estimates: at most about 1 when the poles cancel) and ``failures``."""
     def helicity_amplitudes(
         self,
         contributions: _Contribution | Sequence[_Contribution],
         momenta: _ArrayLike,
         *,
         alpha_s: float | _ArrayLike | None = None,
+        progress: _Progress = None,
     ) -> _ComplexArray:
         """Complex colour-stripped helicity amplitudes of the coherent sum, shape (n, 8),
         MadGraph order (---, --+, ..., +++), HELAS phases. The eight (24/256)|A|^2 add up
@@ -367,6 +401,7 @@ class Calculator:
         eps_order: int = 0,
         ew_loops: int = 99,
         alpha_s: float | None = None,
+        progress: _Progress = None,
     ) -> float:
         """One of the old g g > H processes in GeV^2 (valid at mu_r = mH only)."""
     def ggh_orders(
@@ -377,6 +412,7 @@ class Calculator:
         eps_order: int = 0,
         ew_loops: int = 99,
         alpha_s: float | None = None,
+        progress: _Progress = None,
     ) -> float:
         """The g g > H quantity selected by old coupling orders, in GeV^2."""
     def bank_sources(self) -> list[dict[str, Any]]:

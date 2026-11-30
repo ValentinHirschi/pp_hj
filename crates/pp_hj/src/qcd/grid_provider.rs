@@ -111,6 +111,7 @@ use crate::masters::System;
 use crate::masters::banks::Mass;
 use crate::masters::engine::{EngineOptions, MasterEngine, MasterTransport, MasterVector, QcdTransport, RegionPolicy, VectorOrigin, VectorRequest};
 use crate::params::decimal_from_f64;
+use crate::progress::Stage;
 use crate::qcd_amplitude::coefficients::{AmplitudeSet, CounterTermSettings, QcdPiece, QcdPoint};
 use crate::qcd_amplitude::form_factors::{Arithmetic, QcdFormFactorEvaluator, QcdFormFactors, QcdRequest};
 use crate::qcd_amplitude::labels::MassLabel;
@@ -467,16 +468,29 @@ impl Failure {
     }
 }
 
-/// Whether an error concerns the whole call rather than one point: no licence, no bank.
+/// Whether an error concerns the whole call rather than one point: no licence, no bank,
+/// a cancellation.
 fn is_global(error: &Error) -> bool {
-    crate::symbolic_guard::is_licence_error(error) || matches!(error, Error::MissingBank(_))
+    crate::symbolic_guard::is_licence_error(error) || matches!(error, Error::MissingBank(_) | Error::Cancelled(_))
+}
+
+/// The threads of the batch work for `options` ([`GridProvider::threads`]).
+fn threads_of(options: &GridProviderOptions) -> usize {
+    match options.threads {
+        Some(n) => n.max(1),
+        None if crate::symbolic_guard::is_licensed() => std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(DEFAULT_MAX_THREADS),
+        None => 1,
+    }
 }
 
 impl GridProvider {
     /// A provider with the transport of [`GridProviderOptions::transport`] (RustFlow's
     /// single-pass kernel by default).
     pub fn new(options: GridProviderOptions) -> GridProvider {
-        let transport = options.transport.build();
+        // the kernels are built on the provider's threads (one by default in a calculator)
+        let transport = options.transport.build_with_workers(threads_of(&options));
         Self::with_transport(options, transport)
     }
 
@@ -527,13 +541,7 @@ impl GridProvider {
 
     /// The number of threads of the batch work.
     pub fn threads(&self) -> usize {
-        match self.options.threads {
-            Some(n) => n.max(1),
-            None if crate::symbolic_guard::is_licensed() => std::thread::available_parallelism()
-                .map_or(1, |n| n.get())
-                .min(DEFAULT_MAX_THREADS),
-            None => 1,
-        }
+        threads_of(&self.options)
     }
 
     /// Whether the batch work runs on several threads.
@@ -668,12 +676,34 @@ impl GridProvider {
             }
         }
         self.engine.reserve(requests.len());
+        // the transports announced to the monitor: the requests that are not served from a
+        // cache or a bank node
+        let monitor = crate::progress::current();
+        let planned = match &monitor {
+            Some(monitor) => {
+                crate::progress::check()?;
+                let planned = requests.iter().filter(|r| self.engine.will_transport(r)).count();
+                monitor.add_transports(planned);
+                if planned > 0 {
+                    monitor.set_stage(Stage::Transports, "master integrals");
+                }
+                planned
+            }
+            None => 0,
+        };
+        let before = monitor.as_ref().map_or(0, crate::progress::Monitor::transports_finished);
         let pool = if self.parallel() { self.pool() } else { None };
         let results = if self.parallel() {
             self.engine.vectors(&requests, pool.as_deref())
         } else {
             requests.iter().map(|r| self.engine.vector(r)).collect()
         };
+        if let Some(monitor) = &monitor {
+            crate::progress::check()?;
+            // transports announced but served otherwise (a vector obtained meanwhile)
+            let finished = monitor.transports_finished().saturating_sub(before);
+            monitor.transports_done(planned.saturating_sub(finished));
+        }
         let mut failed: HashMap<VectorRequest, Failure> = HashMap::new();
         for (request, result) in requests.iter().zip(&results) {
             if let Err(error) = result {
@@ -861,22 +891,43 @@ impl GridProvider {
             }
         }
         let missing: Vec<usize> = (0..points.len()).filter(|&i| out[i].is_none()).collect();
+        let monitor = crate::progress::current();
+        if let Some(monitor) = &monitor {
+            monitor.add_points(points.len());
+            monitor.points_done(points.len() - missing.len());
+        }
         if !missing.is_empty() {
             let wanted: Vec<Result<ExactPoint>> = missing
                 .iter()
                 .map(|&i| exact[i].as_ref().map(Clone::clone).map_err(|e| e.kind().with_message(e.message())))
                 .collect();
             let failures = self.gather(&[piece], &wanted)?;
-            let work = |slot: usize| -> Result<(LaurentFormFactors, PointReport)> {
+            if let Some(monitor) = &monitor {
+                monitor.set_stage(Stage::FormFactors, format!("{}, {}", piece.plugin_name(), subprocess.label()));
+            }
+            let evaluate = |slot: usize| -> Result<(LaurentFormFactors, PointReport)> {
                 let i = missing[slot];
                 if let Some(failure) = &failures[slot] {
                     return Err(failure.error());
                 }
+                crate::progress::check()?;
                 let point = exact[i].as_ref().map_err(|e| e.kind().with_message(e.message()))?;
                 self.evaluate_point(piece, subprocess, &points.get(i), point, settings)
             };
+            let work = |slot: usize| -> Result<(LaurentFormFactors, PointReport)> {
+                let result = evaluate(slot);
+                if !matches!(&result, Err(error) if crate::progress::is_cancellation(error)) {
+                    crate::progress::report(|monitor| monitor.points_done(1));
+                }
+                result
+            };
             let computed: Vec<Result<(LaurentFormFactors, PointReport)>> = match (self.parallel(), self.pool()) {
-                (true, Some(pool)) if missing.len() > 1 => pool.install(|| (0..missing.len()).into_par_iter().map(work).collect()),
+                (true, Some(pool)) if missing.len() > 1 => pool.install(|| {
+                    (0..missing.len())
+                        .into_par_iter()
+                        .map(|slot| crate::progress::scoped(monitor.as_ref(), || work(slot)))
+                        .collect()
+                }),
                 _ => (0..missing.len()).map(work).collect(),
             };
             let mut cache = self.results.lock().unwrap_or_else(|e| e.into_inner());

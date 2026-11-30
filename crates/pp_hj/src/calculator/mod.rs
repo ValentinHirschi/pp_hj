@@ -232,6 +232,25 @@ pub struct QcdFormFactorEvaluation {
     pub failures: Vec<Option<String>>,
 }
 
+/// The pole check of a two-loop QCD piece over a batch ([`Calculator::qcd_pole_check`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct QcdPoleCheckEvaluation {
+    /// The two-loop piece.
+    pub contribution: Contribution,
+    /// The subprocess.
+    pub subprocess: Subprocess,
+    /// Per point, `[eps^-2, eps^-1]`: the largest difference between the piece's pole and
+    /// Catani's prediction over the form factors, relative to the form factor's scale (NaN
+    /// at failures).
+    pub relative: Vec<[f64; 2]>,
+    /// The same differences relative to the sum of the two error bounds (0 where both
+    /// vanish, infinite at failures): at most about 1 when the poles cancel within the
+    /// estimates.
+    pub against_bounds: Vec<[f64; 2]>,
+    /// The failure at every point, if any.
+    pub failures: Vec<Option<String>>,
+}
+
 /// Form factors of one contribution over a batch, with error estimates.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FormFactorEvaluation {
@@ -952,6 +971,12 @@ impl Calculator {
         if let Some(state) = slot.as_ref() {
             return Ok(state.clone());
         }
+        crate::progress::report(|monitor| {
+            monitor.set_stage(
+                crate::progress::Stage::Setup,
+                "loading the electroweak point bank and building the electroweak engine (once per calculator)",
+            );
+        });
         let bank = self.bank_state()?;
         let provider = Arc::new(EwProvider::from_bank(
             &self.parameters,
@@ -1061,6 +1086,7 @@ impl Calculator {
         alpha_s: AlphaS<'_>,
         helicity: HelicitySelection,
     ) -> Result<Vec<Vec<f64>>> {
+        crate::progress::check()?;
         let plan = Plan::new(quantities)?;
         if plan.needs_qcd_evaluator(&self.qcd) {
             // two-loop QCD pieces (or QCD output modes): the QCD evaluator of g g > H g
@@ -1077,6 +1103,7 @@ impl Calculator {
                 self.momentum_tolerance,
             )?,
         };
+        crate::progress::check()?;
         Ok(plan.values(&values))
     }
 
@@ -1093,6 +1120,7 @@ impl Calculator {
         alpha_s: AlphaS<'_>,
         helicity: HelicitySelection,
     ) -> Result<Evaluation> {
+        crate::progress::check()?;
         let plan = Plan::new(quantities)?;
         if plan.needs_qcd_evaluator(&self.qcd) {
             return self.evaluate_subprocess_detailed(
@@ -1106,6 +1134,7 @@ impl Calculator {
         }
         let engine = self.matrix_element_for(plan.needs_ew())?;
         let detailed = self.detailed(&engine, &plan.terms, points, alpha_s, helicity)?;
+        crate::progress::check()?;
         Ok(aggregate(quantities, &plan, detailed))
     }
 
@@ -1188,6 +1217,7 @@ impl Calculator {
         mu_r: RenormalisationScale<'_>,
         helicity: HelicitySelection,
     ) -> Result<Vec<Vec<f64>>> {
+        crate::progress::check()?;
         let plan = Plan::new(quantities)?;
         let contributions: Vec<Contribution> =
             plan.terms.iter().flat_map(Term::contributions).collect();
@@ -1197,6 +1227,7 @@ impl Calculator {
             return self.evaluate(quantities, points, alpha_s, helicity);
         }
         let result = self.qcd_evaluate(subprocess, &plan, points, alpha_s, mu_r, helicity)?;
+        crate::progress::check()?;
         if let Some((failure, kind)) = result
             .failures
             .iter()
@@ -1237,6 +1268,7 @@ impl Calculator {
         mu_r: RenormalisationScale<'_>,
         helicity: HelicitySelection,
     ) -> Result<Evaluation> {
+        crate::progress::check()?;
         let plan = Plan::new(quantities)?;
         let contributions: Vec<Contribution> =
             plan.terms.iter().flat_map(Term::contributions).collect();
@@ -1246,6 +1278,7 @@ impl Calculator {
             return self.evaluate_detailed(quantities, points, alpha_s, helicity);
         }
         let result = self.qcd_evaluate(subprocess, &plan, points, alpha_s, mu_r, helicity)?;
+        crate::progress::check()?;
         let n = result.failures.len();
         let target = self.precision_target();
         let mut evaluation = Evaluation {
@@ -1301,6 +1334,7 @@ impl Calculator {
         order: i8,
         plugin: bool,
     ) -> Result<QcdFormFactorEvaluation> {
+        crate::progress::check()?;
         self.warn_once(self.flavour_warning([contribution]));
         let batch = self.kinematics(points)?;
         let evaluator = self.qcd_evaluator()?;
@@ -1309,6 +1343,7 @@ impl Calculator {
         } else {
             evaluator.form_factors(contribution, subprocess, &batch, order)?
         };
+        crate::progress::check()?;
         let nan = Complex::new(f64::NAN, f64::NAN);
         let mut evaluation = QcdFormFactorEvaluation {
             contribution,
@@ -1352,9 +1387,11 @@ impl Calculator {
         points: &Points,
         plugin: bool,
     ) -> Result<QcdFormFactorEvaluation> {
+        crate::progress::check()?;
         self.warn_once(self.flavour_warning([contribution]));
         let batch = self.kinematics(points)?;
         let results = self.qcd_evaluator()?.finite_remainder(contribution, subprocess, &batch, plugin)?;
+        crate::progress::check()?;
         let nan = Complex::new(f64::NAN, f64::NAN);
         let mut evaluation = QcdFormFactorEvaluation {
             contribution,
@@ -1375,6 +1412,49 @@ impl Calculator {
                 Err(error) => {
                     evaluation.values.push([nan; 4]);
                     evaluation.errors.push([f64::INFINITY; 4]);
+                    evaluation.failures.push(Some(format!("point {index}: {error}")));
+                }
+            }
+        }
+        Ok(evaluation)
+    }
+
+    /// The poles `eps^-2`, `eps^-1` of a two-loop QCD piece against Catani's prediction
+    /// from the one-loop amplitude of the same Yukawa coupling (zero for the pieces with a
+    /// closed heavy-quark loop) at every point ([`crate::qcd::ir::check_poles`]), at the
+    /// scale of the QCD options: the infrared poles cancel in the finite remainder when
+    /// these differences are at the level of the error estimates.
+    ///
+    /// # Errors
+    /// Invalid points, a contribution that is not a two-loop QCD piece; failures per point.
+    pub fn qcd_pole_check(
+        &self,
+        contribution: Contribution,
+        subprocess: Subprocess,
+        points: &Points,
+    ) -> Result<QcdPoleCheckEvaluation> {
+        crate::progress::check()?;
+        self.warn_once(self.flavour_warning([contribution]));
+        let batch = self.kinematics(points)?;
+        let results = self.qcd_evaluator()?.infrared_poles(contribution, subprocess, &batch)?;
+        crate::progress::check()?;
+        let mut evaluation = QcdPoleCheckEvaluation {
+            contribution,
+            subprocess,
+            relative: Vec::with_capacity(results.len()),
+            against_bounds: Vec::with_capacity(results.len()),
+            failures: Vec::with_capacity(results.len()),
+        };
+        for (index, result) in results.into_iter().enumerate() {
+            match result {
+                Ok(check) => {
+                    evaluation.relative.push(check.relative);
+                    evaluation.against_bounds.push(check.against_bounds);
+                    evaluation.failures.push(None);
+                }
+                Err(error) => {
+                    evaluation.relative.push([f64::NAN; 2]);
+                    evaluation.against_bounds.push([f64::INFINITY; 2]);
                     evaluation.failures.push(Some(format!("point {index}: {error}")));
                 }
             }
@@ -1417,6 +1497,7 @@ impl Calculator {
         points: &Points,
         tolerance: Option<f64>,
     ) -> Result<FormFactorEvaluation> {
+        crate::progress::check()?;
         let tolerance = tolerance
             .unwrap_or(self.base.precision_control().initial_share * self.precision_target());
         if !(tolerance > 0.0 && tolerance.is_finite()) {
@@ -1432,8 +1513,9 @@ impl Calculator {
         let results: Vec<Result<(FormFactors<f64>, f64)>> = if ew {
             let provider = self.ew_provider()?;
             let call = || provider.evaluate(contribution, &batch, &tolerances);
+            let monitor = crate::progress::current();
             let estimates = match &self.pool {
-                Some(pool) if self.licensed => pool.install(call)?,
+                Some(pool) if self.licensed => pool.install(|| crate::progress::scoped(monitor.as_ref(), call))?,
                 _ => call()?,
             };
             estimates
@@ -1455,8 +1537,9 @@ impl Calculator {
                 .clone();
             let call =
                 || provider.form_factors_estimated_per_point(contribution, &batch, &tolerances);
+            let monitor = crate::progress::current();
             let estimates = match &self.pool {
-                Some(pool) => pool.install(call)?,
+                Some(pool) => pool.install(|| crate::progress::scoped(monitor.as_ref(), call))?,
                 None => call()?,
             };
             estimates
@@ -1466,6 +1549,7 @@ impl Calculator {
                 })
                 .collect()
         };
+        crate::progress::check()?;
         let nan = Complex::new(f64::NAN, f64::NAN);
         let mut evaluation = FormFactorEvaluation {
             contribution,
@@ -1524,8 +1608,11 @@ impl Calculator {
         let ew = contributions
             .iter()
             .any(|c| matches!(c, Contribution::EwW | Contribution::EwZ));
+        crate::progress::check()?;
         let engine = self.matrix_element_for(ew)?;
-        engine.helicity_amplitudes(contributions, momenta, alpha_s, self.momentum_tolerance)
+        let amplitudes = engine.helicity_amplitudes(contributions, momenta, alpha_s, self.momentum_tolerance)?;
+        crate::progress::check()?;
+        Ok(amplitudes)
     }
 
     fn ggh_parameters(&self, options: &GgHOptions) -> Result<(Parameters, f64)> {
@@ -1543,6 +1630,7 @@ impl Calculator {
     /// [`Error::Unsupported`] outside the validity range of the old constants (masses
     /// within 1e-4 of the constants' mass point, `muR = mH`).
     pub fn ggh(&self, piece: GgHPiece, options: &GgHOptions) -> Result<f64> {
+        crate::progress::check()?;
         let (parameters, mu_r) = self.ggh_parameters(options)?;
         match piece {
             GgHPiece::HeftBorn => Ok(ggh::heft_born(&parameters)),

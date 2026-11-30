@@ -268,6 +268,10 @@ impl EwProvider {
                 Err(error) => slots.push(Err(error)),
             }
         }
+        crate::progress::report(|monitor| {
+            let boson = if contribution == Contribution::EwW { "W" } else { "Z" };
+            monitor.set_stage(crate::progress::Stage::Electroweak, format!("{boson} bosons, two loops"));
+        });
         let mut results: Vec<Option<Result<EwEstimate>>> = self
             .engine
             .evaluate(&valid, &valid_tolerance)?
