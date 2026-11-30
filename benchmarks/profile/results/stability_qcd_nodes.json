@@ -1,0 +1,88 @@
+{
+ "schema": "pp_hj.stability_qcd.v1",
+ "host": {
+  "cpu": "AMD EPYC 9754 128-Core Processor",
+  "logical_cpus": 384,
+  "kernel": "6.18.45",
+  "python": "3.14.10",
+  "loadavg": [
+   201.95068359375,
+   197.29296875,
+   219.57373046875
+  ],
+  "started_utc": "2026-11-30T08:34:53Z",
+  "governor": "performance"
+ },
+ "settings": {
+  "reference": "oracle_N.jsonl",
+  "out": "stability_qcd_nodes.json",
+  "points": "qcd_classes.json",
+  "classes": "node",
+  "ids": null,
+  "processes": [
+   "g g > h g",
+   "d d~ > h g",
+   "d~ d > h g",
+   "d g > h d",
+   "g d > h d",
+   "d~ g > h d~",
+   "g d~ > h d~"
+  ],
+  "transport": "default",
+  "banks": [
+   "hosting"
+  ],
+  "limit": null,
+  "smoke": false,
+  "timeout": 7200
+ },
+ "points": [
+  "N1",
+  "N2",
+  "N3",
+  "N4"
+ ],
+ "missing": [],
+ "summary": {
+  "one_loop": {
+   "digit_classes": [
+    0,
+    0,
+    0,
+    0,
+    2,
+    106,
+    288,
+    324
+   ],
+   "n": 720,
+   "worst_digits": 11.972485699872138,
+   "ratio": {
+    "p50": 0.01145023583946369,
+    "p95": 0.5400345989905345,
+    "max": 37.27309978196428,
+    "above_1": 0.03194444444444444
+   }
+  },
+  "two_loop": {
+   "digit_classes": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    58,
+    235,
+    1507
+   ],
+   "n": 1800,
+   "worst_digits": 13.175129897261877,
+   "ratio": {
+    "p50": 0.0003107792511714639,
+    "p95": 0.7683605994672916,
+    "max": 11.231399288054186,
+    "above_1": 0.035
+   }
+  }
+ }
+}

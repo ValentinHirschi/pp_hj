@@ -1,0 +1,6939 @@
+{
+ "schema": "pp_hj.stability.v1",
+ "host": {
+  "cpu": "AMD EPYC 9754 128-Core Processor",
+  "logical_cpus": 384,
+  "kernel": "6.18.45",
+  "python": "3.14.10",
+  "loadavg": [
+   220.953125,
+   220.17626953125,
+   218.416015625
+  ],
+  "started_utc": "2026-11-30T08:44:48Z",
+  "governor": "performance"
+ },
+ "smoke": false,
+ "points": {
+  "ew_w": {
+   "tolerance": 2.5e-06,
+   "rows": [
+    {
+     "id": "mc200-03929",
+     "deviation": 1.808956098672433e-16,
+     "estimate": 1.78260518864116e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-05230",
+     "deviation": 2.1669106801325424e-16,
+     "estimate": 6.755608318116047e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-05249",
+     "deviation": 2.821524466595472e-16,
+     "estimate": 1.4788926226552306e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-05290",
+     "deviation": 2.2183454606622195e-16,
+     "estimate": 2.35447530197552e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-06547",
+     "deviation": 3.693598576247454e-16,
+     "estimate": 1.193821460627221e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-06592",
+     "deviation": 1.856402693047393e-16,
+     "estimate": 4.2859564485715605e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-07889",
+     "deviation": 1.5290581218319195e-16,
+     "estimate": 2.083080473229551e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-09222",
+     "deviation": 1.7666447359324937e-16,
+     "estimate": 2.433498706866662e-16,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-09238",
+     "deviation": 2.618694349048858e-16,
+     "estimate": 3.065713175750342e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-09244",
+     "deviation": 2.101136243365622e-16,
+     "estimate": 7.467098127288947e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-11819",
+     "deviation": 1.5048483066666164e-16,
+     "estimate": 1.0307510829354368e-16,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-13199",
+     "deviation": 2.5602567475286924e-16,
+     "estimate": 1.8092430802522627e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17199",
+     "deviation": 1.6966820265098162e-16,
+     "estimate": 7.026230549595236e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17224",
+     "deviation": 2.431012380857059e-16,
+     "estimate": 2.456323070020091e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22444",
+     "deviation": 3.1087293271463103e-16,
+     "estimate": 9.138796106689074e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22455",
+     "deviation": 2.1440331212703092e-16,
+     "estimate": 4.361169406847132e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22469",
+     "deviation": 1.605757846694168e-16,
+     "estimate": 5.356770362051261e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22470",
+     "deviation": 2.0417889470484066e-16,
+     "estimate": 1.8971307108600874e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22493",
+     "deviation": 3.214384006376993e-16,
+     "estimate": 1.4085331234094383e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-23824",
+     "deviation": 1.3842867321769392e-16,
+     "estimate": 3.3102280663647586e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-02607",
+     "deviation": 2.107897077341874e-16,
+     "estimate": 4.784020852401591e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-03913",
+     "deviation": 2.551211687040102e-16,
+     "estimate": 8.03596363181672e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-06539",
+     "deviation": 2.8370051816368866e-16,
+     "estimate": 1.7287958393095876e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-14523",
+     "deviation": 2.0730233514472044e-16,
+     "estimate": 1.8801355271885218e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17133",
+     "deviation": 2.8787780334599017e-16,
+     "estimate": 1.1751423344514568e-16,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17203",
+     "deviation": 2.488998537239249e-16,
+     "estimate": 5.444033693658261e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-18535",
+     "deviation": 2.915381072876559e-16,
+     "estimate": 4.6347405417253235e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-19792",
+     "deviation": 3.603782958186335e-16,
+     "estimate": 6.746602045934018e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-19894",
+     "deviation": 3.324216837098059e-16,
+     "estimate": 7.342585629608456e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-19895",
+     "deviation": 3.490778564534444e-16,
+     "estimate": 1.3663830924093334e-18,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-21211",
+     "deviation": 3.4478498516692025e-16,
+     "estimate": 1.3928228589644435e-19,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-22507",
+     "deviation": 2.462088461297068e-16,
+     "estimate": 1.7321653058583173e-22,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-22508",
+     "deviation": 2.6397428058987996e-16,
+     "estimate": 1.5171434237834067e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-23809",
+     "deviation": 2.263713677654256e-16,
+     "estimate": 9.325963712189874e-20,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-23818",
+     "deviation": 2.7996858286862376e-16,
+     "estimate": 6.088333018262887e-19,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-25136",
+     "deviation": 3.0278226845354937e-16,
+     "estimate": 7.014233694336202e-21,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-26447",
+     "deviation": 2.23157251286845e-16,
+     "estimate": 2.7269045361963275e-19,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-26486",
+     "deviation": 2.547251942955349e-16,
+     "estimate": 9.613004083179277e-22,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-26510",
+     "deviation": 2.1529837968381788e-16,
+     "estimate": 6.473372011503477e-20,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-27821",
+     "deviation": 3.447284027906067e-16,
+     "estimate": 1.1083748049803421e-22,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-00056",
+     "deviation": 9.528024497909319e-13,
+     "estimate": 2.988327675766023e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-00058",
+     "deviation": 9.548349695727972e-12,
+     "estimate": 6.423954684067785e-07,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-04026",
+     "deviation": 3.736641942032686e-14,
+     "estimate": 4.20246204837467e-13,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-04055",
+     "deviation": 2.907884262942894e-14,
+     "estimate": 2.9238743758128157e-13,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-05346",
+     "deviation": 6.637950000584387e-13,
+     "estimate": 3.4783496848409913e-10,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-08003",
+     "deviation": 2.0374929656846926e-13,
+     "estimate": 1.6302715707087463e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-08020",
+     "deviation": 2.5041096599300405e-09,
+     "estimate": 1.362692239869093e-07,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-08039",
+     "deviation": 2.0073454944411016e-14,
+     "estimate": 1.5528052151224096e-13,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-09315",
+     "deviation": 2.6361878841635593e-14,
+     "estimate": 3.5282504236299753e-13,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-09332",
+     "deviation": 1.4352420694319654e-12,
+     "estimate": 6.416906034841147e-10,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-13316",
+     "deviation": 1.380081173652868e-11,
+     "estimate": 2.4760227033025696e-10,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-14598",
+     "deviation": 1.5427059445449766e-11,
+     "estimate": 6.482098237082858e-09,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-16004",
+     "deviation": 7.126528033525371e-13,
+     "estimate": 1.2126306894640095e-09,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-17255",
+     "deviation": 1.4579626642297565e-09,
+     "estimate": 3.659123506656848e-07,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-17257",
+     "deviation": 2.2617447540086445e-14,
+     "estimate": 3.2553673860487833e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-18578",
+     "deviation": 1.637665412967366e-09,
+     "estimate": 9.581825523957935e-08,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-18592",
+     "deviation": 2.3175820094523168e-11,
+     "estimate": 5.327145381749466e-10,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-18645",
+     "deviation": 9.441919759314447e-15,
+     "estimate": 6.725364023976573e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-18689",
+     "deviation": 2.702850693523456e-13,
+     "estimate": 2.7517063402992274e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-22599",
+     "deviation": 7.188380808839452e-14,
+     "estimate": 7.720508794994814e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-25224",
+     "deviation": 1.443118037157006e-10,
+     "estimate": 1.7961100526141533e-08,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-25310",
+     "deviation": 1.2179952903525794e-12,
+     "estimate": 3.79095347851759e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-26595",
+     "deviation": 4.150030962126638e-14,
+     "estimate": 3.4005219307046503e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-27887",
+     "deviation": 3.141716948801669e-13,
+     "estimate": 3.982478611969932e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-27942",
+     "deviation": 2.0896428623284214e-09,
+     "estimate": 3.756237842030942e-08,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-00142",
+     "deviation": 3.2387315939844206e-15,
+     "estimate": 3.058843503014188e-14,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-01370",
+     "deviation": 1.6228274925458457e-15,
+     "estimate": 7.853651818972467e-19,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-02695",
+     "deviation": 4.273218700779434e-15,
+     "estimate": 8.49280230902246e-16,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-02734",
+     "deviation": 1.3795721077946712e-14,
+     "estimate": 3.7331465886304115e-16,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-02747",
+     "deviation": 3.709770999133144e-15,
+     "estimate": 4.231992434174964e-13,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-03993",
+     "deviation": 2.6743658901810665e-14,
+     "estimate": 1.462712436034399e-15,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-04054",
+     "deviation": 4.789045035090879e-16,
+     "estimate": 9.994531080961322e-17,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-05379",
+     "deviation": 5.6549446933067806e-15,
+     "estimate": 2.6833608611329775e-13,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-06714",
+     "deviation": 2.2985024171003167e-15,
+     "estimate": 4.2132427455823957e-13,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-09323",
+     "deviation": 2.4665983155520707e-15,
+     "estimate": 3.212031935573711e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-10680",
+     "deviation": 1.5689325703868998e-15,
+     "estimate": 3.3239333131663604e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-10772",
+     "deviation": 5.09447152169224e-16,
+     "estimate": 5.131587882339042e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-11971",
+     "deviation": 3.9793726275286385e-15,
+     "estimate": 8.205272835923122e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-12059",
+     "deviation": 3.3795854701532837e-15,
+     "estimate": 1.041721751067728e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-13319",
+     "deviation": 1.6143334908470823e-14,
+     "estimate": 1.4242377467254257e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-13476",
+     "deviation": 7.605077786308873e-16,
+     "estimate": 1.74850451527158e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-18628",
+     "deviation": 7.080626941407804e-15,
+     "estimate": 2.5716235046023956e-13,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-20040",
+     "deviation": 4.864160734578978e-15,
+     "estimate": 2.6237036419789523e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-22576",
+     "deviation": 2.996074882991265e-15,
+     "estimate": 7.387087886349696e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-23993",
+     "deviation": 5.986831018375703e-15,
+     "estimate": 5.712651753550699e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-25299",
+     "deviation": 8.099898773418181e-16,
+     "estimate": 1.3577343482412412e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-26587",
+     "deviation": 2.9422552704571475e-15,
+     "estimate": 7.313258978054634e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-28014",
+     "deviation": 7.277106786343426e-15,
+     "estimate": 2.88166324265753e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-28077",
+     "deviation": 5.865054740473747e-16,
+     "estimate": 8.449228116284435e-15,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-28443",
+     "deviation": 8.87226177746093e-14,
+     "estimate": 9.22553848761757e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-00613",
+     "deviation": 5.1186606051640444e-14,
+     "estimate": 9.725739413605344e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-01820",
+     "deviation": 2.174642950877943e-10,
+     "estimate": 4.046487429252349e-07,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-02301",
+     "deviation": 4.906226781160456e-13,
+     "estimate": 6.138442783176738e-15,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-03138",
+     "deviation": 9.10764915240443e-13,
+     "estimate": 2.3661972462903606e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-03746",
+     "deviation": 2.1078232771413844e-13,
+     "estimate": 3.1997522378950252e-15,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-04462",
+     "deviation": 3.148000186126219e-13,
+     "estimate": 2.9594721885315133e-15,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-05050",
+     "deviation": 2.0440477288151333e-13,
+     "estimate": 2.1967587237500784e-15,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-07360",
+     "deviation": 2.6304371883275092e-14,
+     "estimate": 2.4501058040846696e-17,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-07841",
+     "deviation": 4.091433081617113e-13,
+     "estimate": 4.352967588056788e-13,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-09418",
+     "deviation": 1.0212411612026113e-12,
+     "estimate": 7.760823292123825e-13,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-09657",
+     "deviation": 4.2636025477570183e-13,
+     "estimate": 2.475891030126134e-15,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-10022",
+     "deviation": 2.406558418325494e-12,
+     "estimate": 1.3908522190148121e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-10256",
+     "deviation": 3.010645385533736e-13,
+     "estimate": 3.878811946347029e-15,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-11101",
+     "deviation": 9.008126057650215e-13,
+     "estimate": 1.084415901920579e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-11220",
+     "deviation": 1.1321027143828386e-13,
+     "estimate": 1.5327433484676132e-17,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-11937",
+     "deviation": 6.539737423820364e-16,
+     "estimate": 2.036074874316592e-15,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-12550",
+     "deviation": 6.17156497046466e-14,
+     "estimate": 1.0208875463271099e-16,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-16523",
+     "deviation": 2.2155004325264112e-12,
+     "estimate": 2.1957546743222063e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-17856",
+     "deviation": 1.888675452109196e-11,
+     "estimate": 1.13863705291375e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-18088",
+     "deviation": 2.348310934651421e-13,
+     "estimate": 5.713310011971847e-16,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-18938",
+     "deviation": 8.480340184138564e-13,
+     "estimate": 1.0431225739906457e-14,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-20500",
+     "deviation": 1.311416187004323e-13,
+     "estimate": 4.6903880072735215e-18,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-20986",
+     "deviation": 3.745921548129759e-15,
+     "estimate": 6.051108802175763e-17,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-21944",
+     "deviation": 8.698546257411084e-13,
+     "estimate": 2.116861297887325e-13,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-22307",
+     "deviation": 1.5851730655936851e-12,
+     "estimate": 1.5684145342218047e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-22433",
+     "deviation": 2.82202439564279e-14,
+     "estimate": 4.795291145537576e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-23271",
+     "deviation": 2.8271657701044564e-13,
+     "estimate": 5.714683060442828e-16,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-24363",
+     "deviation": 8.994112850176253e-13,
+     "estimate": 1.7410076667924922e-15,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-25448",
+     "deviation": 8.72427646732381e-12,
+     "estimate": 1.096155717077561e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-25563",
+     "deviation": 3.4977934096167724e-12,
+     "estimate": 2.4468893334746366e-10,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-01141",
+     "deviation": 3.4192071595454853e-16,
+     "estimate": 1.0418384475861416e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-01206",
+     "deviation": 4.85738303185505e-16,
+     "estimate": 1.4098989797824328e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-02012",
+     "deviation": 5.601619606639481e-16,
+     "estimate": 1.864853463746026e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-02186",
+     "deviation": 3.74423171072787e-16,
+     "estimate": 7.36897735307923e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-02451",
+     "deviation": 5.429016030922818e-16,
+     "estimate": 2.3655415343099907e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-02505",
+     "deviation": 3.3307560157002276e-16,
+     "estimate": 1.3702206412259155e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-03363",
+     "deviation": 1.798320186165178e-15,
+     "estimate": 1.6288704875090712e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-03495",
+     "deviation": 4.680329386340465e-15,
+     "estimate": 1.7517788579534295e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-03731",
+     "deviation": 3.264201802054978e-16,
+     "estimate": 1.5293697031243458e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-04205",
+     "deviation": 1.2292091454287452e-15,
+     "estimate": 2.5864006852464865e-16,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-05009",
+     "deviation": 4.145353496411358e-16,
+     "estimate": 4.574726852290711e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-05499",
+     "deviation": 3.9155001555121815e-16,
+     "estimate": 2.1921772137138933e-16,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-05591",
+     "deviation": 1.884508697277265e-15,
+     "estimate": 4.713639939959836e-17,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-05656",
+     "deviation": 2.3379942715448764e-15,
+     "estimate": 2.1926048974767453e-17,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-05755",
+     "deviation": 2.4843766224242777e-16,
+     "estimate": 1.2238979814702302e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-06216",
+     "deviation": 5.3372129841975e-16,
+     "estimate": 7.395487500986782e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-06254",
+     "deviation": 5.874238200076034e-16,
+     "estimate": 7.663808377381808e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-07015",
+     "deviation": 7.110081963750248e-15,
+     "estimate": 1.2235459378654701e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-08618",
+     "deviation": 1.1011161222893766e-15,
+     "estimate": 1.7627685285823534e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-08662",
+     "deviation": 4.536700202116648e-16,
+     "estimate": 2.1428477793284514e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-09435",
+     "deviation": 4.3451880679749975e-15,
+     "estimate": 2.3938829209705093e-16,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-10080",
+     "deviation": 5.073902352768065e-16,
+     "estimate": 5.602110516048965e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-10082",
+     "deviation": 7.816865261816163e-16,
+     "estimate": 2.451042176908019e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-10197",
+     "deviation": 4.258506146910284e-16,
+     "estimate": 4.7629483148732225e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-10327",
+     "deviation": 4.2906462572444984e-16,
+     "estimate": 1.0825325318423005e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-10423",
+     "deviation": 3.5417277404974726e-16,
+     "estimate": 2.450089955157617e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-10830",
+     "deviation": 2.1716467100561936e-15,
+     "estimate": 2.533746033950394e-16,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-11109",
+     "deviation": 1.0455104367256194e-15,
+     "estimate": 8.499025729835224e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-11260",
+     "deviation": 3.1554441026009034e-16,
+     "estimate": 1.7636562660479403e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-11288",
+     "deviation": 1.067791409633722e-15,
+     "estimate": 5.837578819914764e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-11504",
+     "deviation": 2.489126583566087e-16,
+     "estimate": 3.583495240249464e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-11601",
+     "deviation": 4.881646602391852e-16,
+     "estimate": 2.108393766155228e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-11842",
+     "deviation": 3.35571797588295e-16,
+     "estimate": 6.333014192471941e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-13647",
+     "deviation": 4.471431636021083e-15,
+     "estimate": 6.6428585273220786e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-13723",
+     "deviation": 2.5454039238524127e-16,
+     "estimate": 1.6157274885794156e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-14113",
+     "deviation": 8.119674767470492e-15,
+     "estimate": 3.213426114887574e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-14516",
+     "deviation": 3.545978869748578e-16,
+     "estimate": 1.3502369548265026e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-14849",
+     "deviation": 5.2000220021058035e-15,
+     "estimate": 1.817641237915359e-17,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-15152",
+     "deviation": 1.00430464379756e-15,
+     "estimate": 7.433630071336388e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-15654",
+     "deviation": 5.250143334603176e-16,
+     "estimate": 1.0843508115660175e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-16546",
+     "deviation": 1.3060129372473456e-15,
+     "estimate": 7.58705336144217e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-16572",
+     "deviation": 1.3118013470979514e-15,
+     "estimate": 3.2857846701449295e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-16796",
+     "deviation": 3.6551065714505823e-16,
+     "estimate": 6.636983302430881e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-16935",
+     "deviation": 3.391176531513839e-16,
+     "estimate": 1.3372733935237464e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17539",
+     "deviation": 1.6939638686270812e-15,
+     "estimate": 2.949072705472865e-17,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17615",
+     "deviation": 1.1431220619438682e-14,
+     "estimate": 2.924486288895384e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17616",
+     "deviation": 7.340045964987467e-15,
+     "estimate": 2.028512490779017e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17749",
+     "deviation": 5.6486527221872394e-15,
+     "estimate": 4.3485346625306325e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17853",
+     "deviation": 6.414387737246093e-15,
+     "estimate": 1.829432326218033e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-18085",
+     "deviation": 1.3382699953302136e-14,
+     "estimate": 9.543392729404854e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-18478",
+     "deviation": 4.0724131779781136e-16,
+     "estimate": 5.533374684806008e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-19152",
+     "deviation": 3.853498617410594e-16,
+     "estimate": 1.118158278949419e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-19519",
+     "deviation": 1.000025657245381e-15,
+     "estimate": 1.8070242047696183e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-19591",
+     "deviation": 4.3538047334422657e-16,
+     "estimate": 6.412814056819339e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-20122",
+     "deviation": 6.294458243165454e-16,
+     "estimate": 4.561383970301751e-16,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-20316",
+     "deviation": 3.278096467643425e-16,
+     "estimate": 1.3557313469917119e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-20384",
+     "deviation": 1.2912763938835792e-14,
+     "estimate": 1.404480001731201e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-20674",
+     "deviation": 6.371067038371717e-16,
+     "estimate": 3.27704337027996e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-20954",
+     "deviation": 3.189862362179518e-16,
+     "estimate": 3.355901475001272e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-21557",
+     "deviation": 1.0944689870026433e-15,
+     "estimate": 8.831152597165776e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-21612",
+     "deviation": 1.3564938634108914e-15,
+     "estimate": 1.145650445623231e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-21856",
+     "deviation": 1.979192386756634e-15,
+     "estimate": 1.0536425235913009e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22008",
+     "deviation": 4.2261273789656085e-16,
+     "estimate": 1.3375559905935103e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22013",
+     "deviation": 5.326740936903322e-16,
+     "estimate": 1.0791350719559715e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22229",
+     "deviation": 4.790567105340898e-16,
+     "estimate": 1.5991347029898756e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-24084",
+     "deviation": 2.5811560818061706e-15,
+     "estimate": 5.262637916793062e-15,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-24371",
+     "deviation": 2.280829457652303e-15,
+     "estimate": 3.9603483311373284e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-25580",
+     "deviation": 2.432248319407721e-15,
+     "estimate": 6.006426628441054e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-25814",
+     "deviation": 4.666349098721305e-14,
+     "estimate": 1.0035848917524544e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-26027",
+     "deviation": 1.597909958720838e-15,
+     "estimate": 1.0447852669152862e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-26416",
+     "deviation": 6.260360255533307e-16,
+     "estimate": 1.9135865720515376e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-26462",
+     "deviation": 3.044370885699659e-16,
+     "estimate": 4.963632859319587e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-26710",
+     "deviation": 7.783825899180713e-16,
+     "estimate": 6.110291711677876e-16,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-27288",
+     "deviation": 1.5090050755460404e-15,
+     "estimate": 5.135939741111875e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-27485",
+     "deviation": 2.3741705949221366e-15,
+     "estimate": 2.590549530945295e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-28406",
+     "deviation": 6.135001250759466e-16,
+     "estimate": 5.309050077931229e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-28429",
+     "deviation": 1.3353910504599807e-15,
+     "estimate": 2.1242042807073675e-17,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-28610",
+     "deviation": 1.4382983487454187e-15,
+     "estimate": 5.182367649344524e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-28784",
+     "deviation": 5.276042775474859e-16,
+     "estimate": 1.2168075734858185e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-28897",
+     "deviation": 3.9809448885371954e-16,
+     "estimate": 1.3278393563468654e-22,
+     "reproducible": true
+    },
+    {
+     "id": "scan-00-00",
+     "deviation": 2.8746333942071925e-16,
+     "estimate": 5.5358148378839467e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-01",
+     "deviation": 1.9783106838608225e-16,
+     "estimate": 3.8359923225574444e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-02",
+     "deviation": 4.557330208095161e-16,
+     "estimate": 4.8927041149794965e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-03",
+     "deviation": 2.0137600599404457e-16,
+     "estimate": 7.028323774361843e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-04",
+     "deviation": 1.7048957597160512e-15,
+     "estimate": 1.7444967764582408e-16,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-05",
+     "deviation": 8.108557165455805e-15,
+     "estimate": 1.7244719504681503e-16,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-06",
+     "deviation": 1.3682269104402661e-14,
+     "estimate": 5.259474354732061e-16,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-07",
+     "deviation": 9.143947204645281e-14,
+     "estimate": 2.006586208427246e-15,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-08",
+     "deviation": 3.620329767937362e-13,
+     "estimate": 2.2538794500504325e-14,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-09",
+     "deviation": 3.9834623619954604e-12,
+     "estimate": 3.4926058970435833e-13,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-00",
+     "deviation": 6.759728693437168e-16,
+     "estimate": 1.9457537170593176e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-01",
+     "deviation": 5.465392432236964e-16,
+     "estimate": 2.0033323151702663e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-02",
+     "deviation": 2.5958766862186736e-16,
+     "estimate": 2.0286495259689105e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-03",
+     "deviation": 4.682603772549849e-16,
+     "estimate": 1.1809329345618572e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-04",
+     "deviation": 4.1997959825221846e-16,
+     "estimate": 2.397674326095558e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-05",
+     "deviation": 5.5054231568683e-16,
+     "estimate": 1.6535888547378973e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-06",
+     "deviation": 1.8041608508935104e-15,
+     "estimate": 8.597789507504385e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-07",
+     "deviation": 1.035831987397471e-14,
+     "estimate": 4.34130887488703e-18,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-08",
+     "deviation": 2.4108516954008434e-14,
+     "estimate": 4.46480131521591e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-09",
+     "deviation": 2.365228922601575e-13,
+     "estimate": 6.0301071815014194e-15,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-00",
+     "deviation": 2.851560708822325e-16,
+     "estimate": 9.812101930681115e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-01",
+     "deviation": 2.337254808755443e-16,
+     "estimate": 5.600782820481097e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-02",
+     "deviation": 4.170070567594773e-16,
+     "estimate": 5.27635582313981e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-03",
+     "deviation": 3.706805025053312e-16,
+     "estimate": 7.0457374348895645e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-04",
+     "deviation": 5.321503111000194e-16,
+     "estimate": 1.5551803165715375e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-05",
+     "deviation": 7.784193877686524e-16,
+     "estimate": 2.604962480792601e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-06",
+     "deviation": 1.3107965973966286e-15,
+     "estimate": 7.733045309340384e-18,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-07",
+     "deviation": 2.369569174309575e-15,
+     "estimate": 2.665676686360274e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-08",
+     "deviation": 3.312858180489842e-14,
+     "estimate": 4.7924298439694137e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-09",
+     "deviation": 3.718541975061725e-13,
+     "estimate": 1.46341955557261e-15,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-00",
+     "deviation": 3.4550004443710355e-16,
+     "estimate": 8.904397938685338e-23,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-01",
+     "deviation": 4.840973547589521e-16,
+     "estimate": 1.575853706641666e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-02",
+     "deviation": 3.4282565304596667e-16,
+     "estimate": 1.0087272230832915e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-03",
+     "deviation": 3.9298097582542604e-16,
+     "estimate": 1.541180343549605e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-04",
+     "deviation": 5.649020553533581e-16,
+     "estimate": 4.8380821645516295e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-05",
+     "deviation": 6.420529101154607e-16,
+     "estimate": 9.365199269821385e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-06",
+     "deviation": 9.181804937201706e-16,
+     "estimate": 1.2445312734386993e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-07",
+     "deviation": 1.9800996426889366e-15,
+     "estimate": 8.351781190987718e-19,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-08",
+     "deviation": 2.865979039717967e-15,
+     "estimate": 2.0584852844970055e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-09",
+     "deviation": 1.5989269766769303e-13,
+     "estimate": 2.0751271446837017e-16,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-00",
+     "deviation": 2.161608673060226e-16,
+     "estimate": 9.028451912746433e-23,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-01",
+     "deviation": 3.3785683470740213e-16,
+     "estimate": 7.653904399712636e-23,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-02",
+     "deviation": 4.068592098153066e-16,
+     "estimate": 3.5976879210671675e-23,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-03",
+     "deviation": 3.183558174888222e-16,
+     "estimate": 4.977907178544782e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-04",
+     "deviation": 3.4343309017551813e-16,
+     "estimate": 4.535907282680045e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-05",
+     "deviation": 4.449724929427909e-16,
+     "estimate": 3.6946490525768353e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-06",
+     "deviation": 5.786987574040647e-16,
+     "estimate": 1.3756043354190294e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-07",
+     "deviation": 6.727205607116381e-16,
+     "estimate": 1.4978928738967353e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-08",
+     "deviation": 4.553364019328484e-15,
+     "estimate": 3.0596922246580723e-16,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-09",
+     "deviation": 5.524467174315864e-14,
+     "estimate": 6.028179467481517e-15,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-00",
+     "deviation": 5.16008920715054e-16,
+     "estimate": 2.0274053040240327e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-01",
+     "deviation": 4.1728341777735997e-16,
+     "estimate": 3.408231988829847e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-02",
+     "deviation": 3.3084492635053723e-16,
+     "estimate": 1.8947498329530324e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-03",
+     "deviation": 4.50427188618545e-16,
+     "estimate": 5.256851501783488e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-04",
+     "deviation": 4.2118169350552344e-16,
+     "estimate": 3.268292244877135e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-05",
+     "deviation": 3.6901778932714724e-16,
+     "estimate": 2.2822326608015755e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-06",
+     "deviation": 3.6990926289680085e-16,
+     "estimate": 8.67564087636466e-19,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-07",
+     "deviation": 8.46071282616841e-16,
+     "estimate": 2.3325073751857848e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-08",
+     "deviation": 1.8264360891257367e-15,
+     "estimate": 1.9515797470477513e-15,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-09",
+     "deviation": 6.364292927762757e-15,
+     "estimate": 3.3737999207580454e-15,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-00",
+     "deviation": 2.7101980873186187e-16,
+     "estimate": 3.975669990941589e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-01",
+     "deviation": 2.352207766060482e-16,
+     "estimate": 1.0415000356122326e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-02",
+     "deviation": 2.788391580922106e-16,
+     "estimate": 2.1270423096538038e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-03",
+     "deviation": 3.7769618861308303e-16,
+     "estimate": 1.3981305521541644e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-04",
+     "deviation": 3.442291682050206e-16,
+     "estimate": 2.0081683956718864e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-05",
+     "deviation": 3.6874858281727427e-16,
+     "estimate": 4.6091857049218275e-19,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-06",
+     "deviation": 4.793353237242729e-16,
+     "estimate": 6.054710586196913e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-07",
+     "deviation": 4.796608333413587e-16,
+     "estimate": 4.0752155737071114e-18,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-08",
+     "deviation": 1.9626859334163624e-15,
+     "estimate": 4.48698155063314e-15,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-09",
+     "deviation": 1.495618279012124e-15,
+     "estimate": 1.1699979018869134e-14,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-00",
+     "deviation": 4.038733887356953e-16,
+     "estimate": 1.6244059922324735e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-01",
+     "deviation": 2.533427517328442e-16,
+     "estimate": 1.213863374440632e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-02",
+     "deviation": 3.513145181741726e-16,
+     "estimate": 5.325214555847699e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-03",
+     "deviation": 3.071970736400753e-16,
+     "estimate": 1.9742851772045104e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-04",
+     "deviation": 2.982355814256376e-16,
+     "estimate": 3.628998987133365e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-05",
+     "deviation": 3.740212850443178e-16,
+     "estimate": 1.5751628444313057e-18,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-06",
+     "deviation": 3.4561821169584807e-16,
+     "estimate": 1.4454578819373116e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-07",
+     "deviation": 5.099922179080655e-16,
+     "estimate": 7.639345598042804e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-08",
+     "deviation": 3.439489360984073e-16,
+     "estimate": 4.947635958270717e-15,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-09",
+     "deviation": 8.568172951000332e-15,
+     "estimate": 2.0253050588954336e-13,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-00",
+     "deviation": 2.126518202563953e-16,
+     "estimate": 1.1016023153877837e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-01",
+     "deviation": 1.6646719046828429e-16,
+     "estimate": 9.5289100044626e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-02",
+     "deviation": 2.11681632251047e-16,
+     "estimate": 1.5099700526811217e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-03",
+     "deviation": 1.9902975401747384e-16,
+     "estimate": 1.4200347742702823e-19,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-04",
+     "deviation": 3.118482236238765e-16,
+     "estimate": 1.7198958260771077e-19,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-05",
+     "deviation": 2.0539340509711506e-16,
+     "estimate": 3.6289172335768555e-18,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-06",
+     "deviation": 3.3246412855263615e-16,
+     "estimate": 3.163970544238696e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-07",
+     "deviation": 4.55461293508846e-16,
+     "estimate": 1.5115661413075669e-15,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-08",
+     "deviation": 4.2572787904155945e-16,
+     "estimate": 2.032411005692651e-14,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-09",
+     "deviation": 2.180701641332496e-15,
+     "estimate": 1.1246338034761407e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-00",
+     "deviation": 1.7291487777116516e-16,
+     "estimate": 1.4153228210140648e-19,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-01",
+     "deviation": 2.018910868752713e-16,
+     "estimate": 5.85487687247763e-19,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-02",
+     "deviation": 2.248041956592904e-16,
+     "estimate": 7.563642106618212e-19,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-03",
+     "deviation": 3.230935159000179e-16,
+     "estimate": 5.650805032657839e-19,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-04",
+     "deviation": 2.271609256654941e-16,
+     "estimate": 9.885756832633797e-19,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-05",
+     "deviation": 2.5124230364041164e-16,
+     "estimate": 6.8077704446827474e-18,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-06",
+     "deviation": 2.0446705338763885e-16,
+     "estimate": 1.1791174001409971e-16,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-07",
+     "deviation": 2.3364566822431793e-16,
+     "estimate": 5.853737781477035e-15,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-08",
+     "deviation": 3.8148167403343815e-16,
+     "estimate": 2.3557356503404793e-13,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-09",
+     "deviation": 1.8753027489662804e-15,
+     "estimate": 4.696853874883502e-12,
+     "reproducible": null
+    }
+   ]
+  },
+  "ew_z": {
+   "tolerance": 2.5e-06,
+   "rows": [
+    {
+     "id": "mc200-03929",
+     "deviation": 3.7345044256077286e-16,
+     "estimate": 7.408815335562392e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-05230",
+     "deviation": 2.1144615281858763e-16,
+     "estimate": 1.1063705470459387e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-05249",
+     "deviation": 1.9089532381567315e-16,
+     "estimate": 2.8609921202757255e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-05290",
+     "deviation": 1.9475924385574838e-16,
+     "estimate": 4.936282588898638e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-06547",
+     "deviation": 1.660752365588706e-16,
+     "estimate": 2.0177998492378452e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-06592",
+     "deviation": 1.0380822079113496e-16,
+     "estimate": 1.8554360885284051e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-07889",
+     "deviation": 1.7301292101955306e-16,
+     "estimate": 4.110894637008677e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-09222",
+     "deviation": 2.850284925065705e-16,
+     "estimate": 2.357911965505948e-16,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-09238",
+     "deviation": 1.887822285965245e-16,
+     "estimate": 7.429835585981611e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-09244",
+     "deviation": 2.8415748628705805e-16,
+     "estimate": 1.5828590184049065e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-11819",
+     "deviation": 2.263919334227468e-16,
+     "estimate": 2.6064045688347586e-16,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-13199",
+     "deviation": 2.8757400818140624e-16,
+     "estimate": 5.229483460564921e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17199",
+     "deviation": 6.400109217495579e-17,
+     "estimate": 1.2871323909565804e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17224",
+     "deviation": 3.6497332120677245e-17,
+     "estimate": 4.2659163157233825e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22444",
+     "deviation": 2.222536223024354e-16,
+     "estimate": 1.289033774858352e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22455",
+     "deviation": 1.805540570477703e-16,
+     "estimate": 6.071638904581881e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22469",
+     "deviation": 8.027822037353018e-17,
+     "estimate": 8.80791484617853e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22470",
+     "deviation": 3.650808170155505e-17,
+     "estimate": 4.616362016392913e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22493",
+     "deviation": 1.4556453461054703e-16,
+     "estimate": 1.3753341823318903e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-23824",
+     "deviation": 2.8264934781641343e-16,
+     "estimate": 9.378684398815242e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-02607",
+     "deviation": 2.371988838824476e-16,
+     "estimate": 8.667284483960055e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-03913",
+     "deviation": 2.05359529517318e-16,
+     "estimate": 1.3829726346385368e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-06539",
+     "deviation": 1.9009279784646632e-16,
+     "estimate": 3.9435574800896715e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-14523",
+     "deviation": 2.2280728286276805e-16,
+     "estimate": 2.8704615226559997e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17133",
+     "deviation": 1.567128429590714e-16,
+     "estimate": 1.793298327285331e-16,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17203",
+     "deviation": 2.6675763337467206e-16,
+     "estimate": 1.7430498137679757e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-18535",
+     "deviation": 4.647732701233786e-16,
+     "estimate": 1.111124055965917e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-19792",
+     "deviation": 2.758741600757369e-16,
+     "estimate": 3.5673381723891174e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-19894",
+     "deviation": 1.889245369931347e-16,
+     "estimate": 2.0011771145641887e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-19895",
+     "deviation": 2.150663029508533e-17,
+     "estimate": 1.7142028514989061e-18,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-21211",
+     "deviation": 1.4683863543638534e-16,
+     "estimate": 1.3613616736212945e-18,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-22507",
+     "deviation": 8.381927178030476e-17,
+     "estimate": 2.1812945845444034e-20,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-22508",
+     "deviation": 2.2079096680072513e-16,
+     "estimate": 1.0238446847733929e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-23809",
+     "deviation": 1.8258593196754526e-16,
+     "estimate": 1.263334256331623e-19,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-23818",
+     "deviation": 1.6384780312667082e-16,
+     "estimate": 9.420844794789066e-19,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-25136",
+     "deviation": 1.3204492425114075e-16,
+     "estimate": 1.0364400270056443e-20,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-26447",
+     "deviation": 2.2324415676995025e-16,
+     "estimate": 4.551981453752324e-19,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-26486",
+     "deviation": 1.0495538760549184e-16,
+     "estimate": 2.598850468768642e-21,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-26510",
+     "deviation": 4.053734397547004e-17,
+     "estimate": 9.753813959364167e-20,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-27821",
+     "deviation": 1.982134010766027e-16,
+     "estimate": 6.924429675333581e-22,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-00056",
+     "deviation": 3.6881269812595044e-13,
+     "estimate": 5.7921341529832405e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-00058",
+     "deviation": 1.9562714294815563e-11,
+     "estimate": 1.292544320925519e-06,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-04026",
+     "deviation": 2.213584584538346e-14,
+     "estimate": 9.517051360778427e-13,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-04055",
+     "deviation": 3.6739029631240426e-14,
+     "estimate": 1.549689979993483e-13,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-05346",
+     "deviation": 6.38700115062801e-12,
+     "estimate": 5.877090780287463e-10,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-08003",
+     "deviation": 1.0917284726511529e-13,
+     "estimate": 1.691810226262663e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-08020",
+     "deviation": 5.338774978087943e-09,
+     "estimate": 6.84900756421309e-07,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-08039",
+     "deviation": 2.981794664699182e-14,
+     "estimate": 2.1310697053171256e-13,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-09315",
+     "deviation": 1.8512217042386456e-14,
+     "estimate": 2.1359515692374496e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-09332",
+     "deviation": 8.804454175354177e-12,
+     "estimate": 9.247766510956162e-10,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-13316",
+     "deviation": 1.165340990654147e-11,
+     "estimate": 3.5991765867607024e-10,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-14598",
+     "deviation": 5.935941181603434e-12,
+     "estimate": 1.2494959335462008e-08,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-16004",
+     "deviation": 1.5625765040112577e-12,
+     "estimate": 2.5117457148192364e-09,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-17255",
+     "deviation": 1.032840846257879e-08,
+     "estimate": 8.72938734215712e-07,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-17257",
+     "deviation": 3.570141182085579e-14,
+     "estimate": 1.3080936225257778e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-18578",
+     "deviation": 1.3445402954618726e-08,
+     "estimate": 2.7793157958552456e-07,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-18592",
+     "deviation": 7.567327109500485e-12,
+     "estimate": 1.1070031860595423e-09,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-18645",
+     "deviation": 6.379952181714849e-14,
+     "estimate": 2.5058204718148213e-13,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-18689",
+     "deviation": 5.024199431568489e-13,
+     "estimate": 3.475732916897015e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-22599",
+     "deviation": 3.233548723026812e-13,
+     "estimate": 1.7351540355129298e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-25224",
+     "deviation": 2.4898572168356783e-10,
+     "estimate": 3.775193020952698e-08,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-25310",
+     "deviation": 1.349160960338271e-12,
+     "estimate": 3.81046871026335e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-26595",
+     "deviation": 1.6109332211393526e-13,
+     "estimate": 3.7810509022933215e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-27887",
+     "deviation": 3.813834033479736e-13,
+     "estimate": 1.3812753672352714e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-27942",
+     "deviation": 3.409634950514838e-09,
+     "estimate": 3.740174730957318e-08,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-00142",
+     "deviation": 7.779221943653097e-15,
+     "estimate": 5.382044061617911e-14,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-01370",
+     "deviation": 2.286182990040968e-15,
+     "estimate": 2.6428144309312944e-18,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-02695",
+     "deviation": 1.0438024201512319e-14,
+     "estimate": 5.508786397059375e-15,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-02734",
+     "deviation": 7.809419020632385e-15,
+     "estimate": 1.1182771310023697e-15,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-02747",
+     "deviation": 8.899411393726903e-15,
+     "estimate": 2.4751785963239187e-13,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-03993",
+     "deviation": 8.7901032939404e-15,
+     "estimate": 3.333997103778016e-15,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-04054",
+     "deviation": 1.1491841286735025e-14,
+     "estimate": 1.376980015780508e-16,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-05379",
+     "deviation": 1.1304989910814496e-14,
+     "estimate": 3.5952752403479243e-13,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-06714",
+     "deviation": 1.4041377804701227e-14,
+     "estimate": 3.6316481882465976e-13,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-09323",
+     "deviation": 3.1132452583613283e-15,
+     "estimate": 1.312645777599801e-13,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-10680",
+     "deviation": 1.7614127673206122e-16,
+     "estimate": 4.921988253758325e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-10772",
+     "deviation": 4.039225747066403e-15,
+     "estimate": 2.7736764426066945e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-11971",
+     "deviation": 2.014982457055287e-15,
+     "estimate": 3.8535261085980715e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-12059",
+     "deviation": 2.7520640087720775e-14,
+     "estimate": 3.3858383238662664e-13,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-13319",
+     "deviation": 1.6020893559240682e-16,
+     "estimate": 5.667306694683986e-17,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-13476",
+     "deviation": 1.4171593999495656e-15,
+     "estimate": 2.1411329177578245e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-18628",
+     "deviation": 5.7286014906372905e-15,
+     "estimate": 4.5369864429593653e-13,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-20040",
+     "deviation": 1.0836786399627123e-15,
+     "estimate": 3.360959366000347e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-22576",
+     "deviation": 5.5173900440256624e-15,
+     "estimate": 2.4634286721144757e-13,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-23993",
+     "deviation": 1.711274394557367e-14,
+     "estimate": 8.576732351442126e-17,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-25299",
+     "deviation": 1.3592936986681809e-15,
+     "estimate": 6.050599605797209e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-26587",
+     "deviation": 4.668447248872101e-15,
+     "estimate": 6.684288438713456e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-28014",
+     "deviation": 5.361128720821766e-15,
+     "estimate": 4.865713652903076e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-28077",
+     "deviation": 3.548793223929005e-16,
+     "estimate": 2.1329376548208802e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-28443",
+     "deviation": 8.889745484139261e-13,
+     "estimate": 1.9073222055635695e-13,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-00613",
+     "deviation": 1.4032679390753179e-14,
+     "estimate": 1.5116102876007126e-17,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-01820",
+     "deviation": 2.4555235755471433e-10,
+     "estimate": 1.704758910754858e-06,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-02301",
+     "deviation": 6.180580139542035e-13,
+     "estimate": 9.869669131348352e-15,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-03138",
+     "deviation": 2.0181162434881678e-12,
+     "estimate": 4.496658352827425e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-03746",
+     "deviation": 5.5192317263554366e-14,
+     "estimate": 5.80277598173244e-15,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-04462",
+     "deviation": 3.554637738636673e-12,
+     "estimate": 4.264077542856443e-15,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-05050",
+     "deviation": 9.273096892628228e-14,
+     "estimate": 5.652320388418874e-16,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-07360",
+     "deviation": 6.070786814653796e-14,
+     "estimate": 1.5788662932270385e-15,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-07841",
+     "deviation": 4.054390590112236e-15,
+     "estimate": 7.266945460457478e-13,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-09418",
+     "deviation": 1.2837351033550368e-12,
+     "estimate": 2.0526090192863246e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-09657",
+     "deviation": 8.094125735910771e-14,
+     "estimate": 2.0230727230730927e-15,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-10022",
+     "deviation": 1.3944999586508533e-12,
+     "estimate": 8.939209889946302e-15,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-10256",
+     "deviation": 1.4037831940987616e-13,
+     "estimate": 6.204431022726697e-15,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-11101",
+     "deviation": 4.4197780486491514e-13,
+     "estimate": 1.8815032557807673e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-11220",
+     "deviation": 4.117475191690415e-14,
+     "estimate": 8.285628770153126e-16,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-11937",
+     "deviation": 9.51432102449301e-16,
+     "estimate": 3.988844856129365e-15,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-12550",
+     "deviation": 4.147953250409467e-14,
+     "estimate": 1.6188439760665474e-16,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-16523",
+     "deviation": 4.546191815807988e-13,
+     "estimate": 2.1995294977060082e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-17856",
+     "deviation": 4.6005605170038414e-11,
+     "estimate": 2.128894076621769e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-18088",
+     "deviation": 1.253422297805026e-13,
+     "estimate": 1.5560420034157178e-15,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-18938",
+     "deviation": 5.402934401460225e-12,
+     "estimate": 1.9936035960608053e-14,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-20500",
+     "deviation": 1.7573965716144264e-13,
+     "estimate": 8.60060380940286e-18,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-20986",
+     "deviation": 1.0750534709316654e-15,
+     "estimate": 1.1381711428155607e-16,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-21944",
+     "deviation": 3.2424597550999184e-13,
+     "estimate": 1.258569707512334e-13,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-22307",
+     "deviation": 1.6167935639033687e-13,
+     "estimate": 2.0279843688149595e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-22433",
+     "deviation": 5.519380004428814e-15,
+     "estimate": 8.053078231254647e-14,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-23271",
+     "deviation": 3.8911197660885465e-13,
+     "estimate": 8.981236771044403e-16,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-24363",
+     "deviation": 7.157579708935169e-13,
+     "estimate": 2.7371258692035423e-15,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-25448",
+     "deviation": 1.1868852445827624e-11,
+     "estimate": 1.2471066856173244e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-25563",
+     "deviation": 2.147759178129722e-12,
+     "estimate": 4.750335737186731e-10,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-01141",
+     "deviation": 1.5612679216236671e-16,
+     "estimate": 2.0206809914935082e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-01206",
+     "deviation": 7.072538262032063e-17,
+     "estimate": 2.589864743203872e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-02012",
+     "deviation": 2.3462116641277666e-16,
+     "estimate": 1.934780498469768e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-02186",
+     "deviation": 3.3850524363536857e-16,
+     "estimate": 4.1222023932771885e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-02451",
+     "deviation": 2.9353011922385493e-16,
+     "estimate": 1.4248356646657005e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-02505",
+     "deviation": 1.7034407441010303e-16,
+     "estimate": 8.375029187326937e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-03363",
+     "deviation": 2.6575197395870476e-16,
+     "estimate": 2.8187371671054313e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-03495",
+     "deviation": 2.2268938867162283e-15,
+     "estimate": 2.3179854542429445e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-03731",
+     "deviation": 4.034089649636116e-16,
+     "estimate": 1.2540364673640566e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-04205",
+     "deviation": 1.368412208109141e-15,
+     "estimate": 1.971401659774379e-16,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-05009",
+     "deviation": 2.7900498025527705e-16,
+     "estimate": 2.0795569564158364e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-05499",
+     "deviation": 1.7610874366290676e-15,
+     "estimate": 4.578845115205585e-16,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-05591",
+     "deviation": 6.568540995992888e-16,
+     "estimate": 2.7075932400647455e-17,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-05656",
+     "deviation": 4.923866843292243e-16,
+     "estimate": 6.418088246139463e-17,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-05755",
+     "deviation": 2.438603711348663e-16,
+     "estimate": 3.551792444864607e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-06216",
+     "deviation": 1.8651248061816762e-16,
+     "estimate": 3.6994836920304244e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-06254",
+     "deviation": 2.505757143083738e-16,
+     "estimate": 5.566892805224808e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-07015",
+     "deviation": 1.7582409475834072e-15,
+     "estimate": 1.5727703984236394e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-08618",
+     "deviation": 5.670988946730345e-16,
+     "estimate": 2.442365028695506e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-08662",
+     "deviation": 5.297598917710173e-16,
+     "estimate": 3.3035769148614054e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-09435",
+     "deviation": 1.2799395647848722e-15,
+     "estimate": 1.831866633447546e-15,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-10080",
+     "deviation": 2.1510001270018325e-16,
+     "estimate": 5.801636333562808e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-10082",
+     "deviation": 3.273684250557597e-16,
+     "estimate": 3.758821743192715e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-10197",
+     "deviation": 4.312155753520803e-16,
+     "estimate": 1.0127306411724513e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-10327",
+     "deviation": 2.2195531300124667e-16,
+     "estimate": 2.1341278856725966e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-10423",
+     "deviation": 1.4534322820164767e-16,
+     "estimate": 5.467437691408801e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-10830",
+     "deviation": 1.0180332821640335e-15,
+     "estimate": 2.6624836962084873e-16,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-11109",
+     "deviation": 1.4772833254709253e-15,
+     "estimate": 1.0843785720650336e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-11260",
+     "deviation": 6.652217838008467e-16,
+     "estimate": 9.13060684519682e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-11288",
+     "deviation": 2.1977825461969554e-16,
+     "estimate": 1.6436019990126725e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-11504",
+     "deviation": 4.452101296421396e-16,
+     "estimate": 3.0701623481692096e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-11601",
+     "deviation": 1.9009772102467195e-16,
+     "estimate": 7.094850816101371e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-11842",
+     "deviation": 1.8554231322596698e-16,
+     "estimate": 3.990381771812294e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-13647",
+     "deviation": 7.380774591890218e-16,
+     "estimate": 1.6650989899116835e-17,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-13723",
+     "deviation": 8.710644466605354e-16,
+     "estimate": 2.5768847655462347e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-14113",
+     "deviation": 2.5841182907310115e-15,
+     "estimate": 4.988084279314091e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-14516",
+     "deviation": 2.1857957509986826e-16,
+     "estimate": 4.896627825867148e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-14849",
+     "deviation": 4.370305053370851e-15,
+     "estimate": 5.4434624999047694e-17,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-15152",
+     "deviation": 5.51391473408974e-16,
+     "estimate": 4.867921272410446e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-15654",
+     "deviation": 2.1882154709815945e-16,
+     "estimate": 1.0497527288171838e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-16546",
+     "deviation": 3.5836056341680676e-16,
+     "estimate": 1.220026751419732e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-16572",
+     "deviation": 4.829599791546348e-16,
+     "estimate": 3.9539532045563155e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-16796",
+     "deviation": 5.302785690191827e-16,
+     "estimate": 5.414219007636605e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-16935",
+     "deviation": 2.5836376585322977e-16,
+     "estimate": 6.4782644568184214e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17539",
+     "deviation": 2.1333661215388054e-15,
+     "estimate": 9.731798806172951e-17,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17615",
+     "deviation": 3.924752832250733e-15,
+     "estimate": 6.4850491222122324e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17616",
+     "deviation": 1.6837038259917165e-15,
+     "estimate": 1.9126198203892652e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17749",
+     "deviation": 1.6837092660499753e-15,
+     "estimate": 6.501644879489315e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17853",
+     "deviation": 7.775230298484776e-15,
+     "estimate": 2.4850305340927017e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-18085",
+     "deviation": 1.3082326989614862e-15,
+     "estimate": 7.767901848702331e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-18478",
+     "deviation": 2.381613183885445e-16,
+     "estimate": 9.515147751998379e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-19152",
+     "deviation": 3.846035940514219e-16,
+     "estimate": 2.998222234333707e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-19519",
+     "deviation": 3.226065496228616e-16,
+     "estimate": 2.9619856660735846e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-19591",
+     "deviation": 1.6678478456436796e-16,
+     "estimate": 1.9008384400058318e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-20122",
+     "deviation": 1.1209932253626933e-15,
+     "estimate": 8.887139585251524e-16,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-20316",
+     "deviation": 8.796948999863341e-16,
+     "estimate": 1.2789969263192294e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-20384",
+     "deviation": 3.576217349643975e-15,
+     "estimate": 2.149909017859175e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-20674",
+     "deviation": 3.613967535621852e-16,
+     "estimate": 4.05652101912554e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-20954",
+     "deviation": 2.0867305235632722e-16,
+     "estimate": 2.505155894856341e-22,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-21557",
+     "deviation": 1.4183080903547723e-16,
+     "estimate": 1.3582823187961861e-17,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-21612",
+     "deviation": 6.31164811853004e-16,
+     "estimate": 1.5621327385266964e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-21856",
+     "deviation": 3.9636290043961657e-16,
+     "estimate": 2.4044779149646982e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22008",
+     "deviation": 1.0889071434907889e-16,
+     "estimate": 1.5777072249879657e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22013",
+     "deviation": 1.9184329103547877e-16,
+     "estimate": 1.2850848525285909e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22229",
+     "deviation": 2.3227369134879063e-16,
+     "estimate": 1.1799824760846161e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-24084",
+     "deviation": 2.5510679566905067e-15,
+     "estimate": 7.014203889022131e-15,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-24371",
+     "deviation": 2.334230783721112e-15,
+     "estimate": 2.630788846344857e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-25580",
+     "deviation": 1.4053819791049572e-15,
+     "estimate": 4.750244341315156e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-25814",
+     "deviation": 2.4384066796527803e-14,
+     "estimate": 1.1183404786661924e-18,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-26027",
+     "deviation": 3.856374608417309e-16,
+     "estimate": 1.6048355834871076e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-26416",
+     "deviation": 4.7836422469192105e-17,
+     "estimate": 1.4971945699203703e-19,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-26462",
+     "deviation": 9.704401837700132e-17,
+     "estimate": 2.2311396038574983e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-26710",
+     "deviation": 2.758587352435788e-15,
+     "estimate": 1.6540932508760918e-15,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-27288",
+     "deviation": 3.074910235842075e-16,
+     "estimate": 9.244727480321833e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-27485",
+     "deviation": 3.2360440095861945e-16,
+     "estimate": 2.237291824411681e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-28406",
+     "deviation": 1.6985812767256081e-16,
+     "estimate": 4.155762322897493e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-28429",
+     "deviation": 9.22049791995418e-16,
+     "estimate": 1.0651643612491092e-16,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-28610",
+     "deviation": 5.602112739411863e-16,
+     "estimate": 6.881785872517851e-21,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-28784",
+     "deviation": 4.641426368760598e-16,
+     "estimate": 2.897059553754747e-20,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-28897",
+     "deviation": 2.21220505309399e-16,
+     "estimate": 3.24748160551891e-22,
+     "reproducible": true
+    },
+    {
+     "id": "scan-00-00",
+     "deviation": 1.2402594623611621e-15,
+     "estimate": 6.787433001453188e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-01",
+     "deviation": 1.6564138988921807e-15,
+     "estimate": 1.0496469059294342e-16,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-02",
+     "deviation": 1.2228008231250888e-15,
+     "estimate": 8.783567437421442e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-03",
+     "deviation": 2.0290466762346154e-15,
+     "estimate": 1.7648770219496536e-16,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-04",
+     "deviation": 2.9369069048389726e-15,
+     "estimate": 3.292234888003085e-16,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-05",
+     "deviation": 4.783887423224775e-15,
+     "estimate": 2.295376732390538e-16,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-06",
+     "deviation": 1.686066320898563e-14,
+     "estimate": 4.68326611429519e-16,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-07",
+     "deviation": 6.830521457751222e-14,
+     "estimate": 3.448244089222483e-15,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-08",
+     "deviation": 4.622135285686393e-13,
+     "estimate": 5.518813670210267e-14,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-09",
+     "deviation": 2.2797465703493425e-12,
+     "estimate": 3.4438515653146945e-13,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-00",
+     "deviation": 2.291745680427506e-16,
+     "estimate": 1.821974106760527e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-01",
+     "deviation": 4.1399335655513064e-16,
+     "estimate": 2.172517268659237e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-02",
+     "deviation": 2.777934165251528e-16,
+     "estimate": 1.8812832380252238e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-03",
+     "deviation": 4.42011253185348e-16,
+     "estimate": 1.2456012880901296e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-04",
+     "deviation": 7.357135908730818e-16,
+     "estimate": 2.485562085148643e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-05",
+     "deviation": 8.743209232692731e-16,
+     "estimate": 1.9534378854826376e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-06",
+     "deviation": 5.433932533676107e-16,
+     "estimate": 9.712540846150253e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-07",
+     "deviation": 6.808106495438485e-15,
+     "estimate": 2.269797455577028e-16,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-08",
+     "deviation": 4.15114101258041e-14,
+     "estimate": 2.2792564884786767e-15,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-09",
+     "deviation": 8.317083381066226e-13,
+     "estimate": 9.803884374358188e-15,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-00",
+     "deviation": 2.6976311288504247e-16,
+     "estimate": 2.607485288186194e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-01",
+     "deviation": 1.6252538781880186e-16,
+     "estimate": 2.589692840660061e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-02",
+     "deviation": 2.0682467664871202e-16,
+     "estimate": 3.9045133251304e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-03",
+     "deviation": 4.0631154790483563e-16,
+     "estimate": 3.244830816187187e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-04",
+     "deviation": 2.0917866760458666e-16,
+     "estimate": 5.317967058916825e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-05",
+     "deviation": 6.831006118103976e-16,
+     "estimate": 1.8220722414283417e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-06",
+     "deviation": 8.753730564491503e-16,
+     "estimate": 2.3363406095707794e-18,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-07",
+     "deviation": 3.763312030127242e-15,
+     "estimate": 1.297658559606447e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-08",
+     "deviation": 2.6470904389307354e-14,
+     "estimate": 2.7495394973497596e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-09",
+     "deviation": 1.2045832430217613e-13,
+     "estimate": 2.4583148412173396e-15,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-00",
+     "deviation": 2.129037154345248e-16,
+     "estimate": 7.118984220782076e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-01",
+     "deviation": 4.027361990244566e-16,
+     "estimate": 1.9625488140991192e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-02",
+     "deviation": 6.324123215527805e-17,
+     "estimate": 1.2626765674075973e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-03",
+     "deviation": 3.0117764934676817e-16,
+     "estimate": 3.4032285464959277e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-04",
+     "deviation": 3.991347424382411e-16,
+     "estimate": 1.6181730286948835e-19,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-05",
+     "deviation": 3.4710674916651824e-16,
+     "estimate": 1.5453748521615385e-19,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-06",
+     "deviation": 2.320635094741539e-16,
+     "estimate": 2.935245106784611e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-07",
+     "deviation": 2.8806167221352832e-15,
+     "estimate": 1.424831507211824e-18,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-08",
+     "deviation": 3.2032652755640154e-14,
+     "estimate": 3.262413582488999e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-09",
+     "deviation": 2.3582158068113006e-13,
+     "estimate": 3.4753179938420716e-16,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-00",
+     "deviation": 1.813822534993859e-16,
+     "estimate": 3.829181679481857e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-01",
+     "deviation": 2.3269221538640915e-16,
+     "estimate": 3.472093738474551e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-02",
+     "deviation": 1.7911129127813115e-16,
+     "estimate": 2.6146100152753125e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-03",
+     "deviation": 1.978919491839492e-16,
+     "estimate": 1.2392444419464799e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-04",
+     "deviation": 1.9160392653931432e-16,
+     "estimate": 7.372754873708369e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-05",
+     "deviation": 1.13303567957449e-16,
+     "estimate": 6.547953266754157e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-06",
+     "deviation": 2.05633072073472e-16,
+     "estimate": 5.2235130181956116e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-07",
+     "deviation": 2.2068978212408207e-16,
+     "estimate": 2.9607110478590496e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-08",
+     "deviation": 4.591598827065992e-15,
+     "estimate": 5.088350270781404e-16,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-09",
+     "deviation": 9.674695191350432e-14,
+     "estimate": 1.0471099517593841e-14,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-00",
+     "deviation": 1.4651401627677002e-16,
+     "estimate": 3.1081183611537515e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-01",
+     "deviation": 2.841378212106527e-16,
+     "estimate": 2.1918027630489016e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-02",
+     "deviation": 1.910090278433666e-16,
+     "estimate": 1.931751377330965e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-03",
+     "deviation": 2.0179001222718749e-16,
+     "estimate": 1.223224393858906e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-04",
+     "deviation": 2.4397516099263497e-16,
+     "estimate": 7.250193938147095e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-05",
+     "deviation": 2.2154312810282653e-16,
+     "estimate": 4.915184051811446e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-06",
+     "deviation": 1.7663402337309073e-16,
+     "estimate": 1.4265762253890595e-18,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-07",
+     "deviation": 3.905272860753879e-16,
+     "estimate": 3.974273198327372e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-08",
+     "deviation": 3.513459025399813e-15,
+     "estimate": 4.78290194695443e-15,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-09",
+     "deviation": 4.388856460407896e-14,
+     "estimate": 1.2820490377732408e-14,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-00",
+     "deviation": 1.4952119470580162e-16,
+     "estimate": 5.203971886180283e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-01",
+     "deviation": 2.1210740843280855e-16,
+     "estimate": 2.270283472483855e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-02",
+     "deviation": 1.889589166648527e-16,
+     "estimate": 6.017201839027868e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-03",
+     "deviation": 2.463148876083726e-16,
+     "estimate": 2.484399949054711e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-04",
+     "deviation": 1.7679603683495578e-16,
+     "estimate": 2.8730277796760968e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-05",
+     "deviation": 1.570982000404129e-16,
+     "estimate": 7.882676291407054e-19,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-06",
+     "deviation": 1.5474537828191333e-16,
+     "estimate": 7.261664073716088e-18,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-07",
+     "deviation": 2.7545157309681467e-16,
+     "estimate": 1.6648833274477744e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-08",
+     "deviation": 1.987922350143453e-15,
+     "estimate": 7.344555587387044e-15,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-09",
+     "deviation": 2.6873222613727212e-14,
+     "estimate": 1.3913927302966654e-14,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-00",
+     "deviation": 2.8378895501105506e-16,
+     "estimate": 1.176185762045518e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-01",
+     "deviation": 1.6678316657702366e-16,
+     "estimate": 7.699809647010648e-22,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-02",
+     "deviation": 1.7774277904581093e-16,
+     "estimate": 1.241667681146715e-19,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-03",
+     "deviation": 1.3798313234528397e-16,
+     "estimate": 3.1837571789629905e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-04",
+     "deviation": 2.360820881380935e-16,
+     "estimate": 6.212770322395781e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-05",
+     "deviation": 1.932061808190928e-16,
+     "estimate": 2.496293408525859e-18,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-06",
+     "deviation": 2.6615715792711275e-16,
+     "estimate": 1.4646846359408385e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-07",
+     "deviation": 2.697125900442838e-16,
+     "estimate": 1.8641369229853245e-16,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-08",
+     "deviation": 1.2651614497769724e-15,
+     "estimate": 7.913882341463628e-15,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-09",
+     "deviation": 7.872117736276797e-15,
+     "estimate": 3.3805460150389497e-13,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-00",
+     "deviation": 2.0312100007454837e-16,
+     "estimate": 3.1798131536090546e-21,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-01",
+     "deviation": 1.4634942553552035e-16,
+     "estimate": 1.4358158113326027e-20,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-02",
+     "deviation": 1.2308613229973755e-16,
+     "estimate": 2.2862690196903607e-19,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-03",
+     "deviation": 1.5947628158876008e-16,
+     "estimate": 2.6011273150500504e-19,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-04",
+     "deviation": 3.171205580062857e-16,
+     "estimate": 2.281255862832141e-19,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-05",
+     "deviation": 1.5941334635378713e-16,
+     "estimate": 5.284327609081925e-18,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-06",
+     "deviation": 1.3430133346337645e-16,
+     "estimate": 6.381228520092841e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-07",
+     "deviation": 1.9502772460351486e-16,
+     "estimate": 2.7299886381203526e-15,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-08",
+     "deviation": 1.3078752725765317e-15,
+     "estimate": 3.5282255705128426e-14,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-09",
+     "deviation": 2.2152732033230967e-15,
+     "estimate": 1.8132838165108656e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-00",
+     "deviation": 2.477585878487996e-16,
+     "estimate": 3.4272004867769303e-19,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-01",
+     "deviation": 2.3022351321995606e-16,
+     "estimate": 7.333682401565376e-19,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-02",
+     "deviation": 8.990943938432801e-17,
+     "estimate": 1.1724777764519075e-18,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-03",
+     "deviation": 3.8189603104100494e-17,
+     "estimate": 9.677465492521197e-19,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-04",
+     "deviation": 1.380711729726629e-16,
+     "estimate": 5.2490508812991976e-18,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-05",
+     "deviation": 1.8509872468673927e-16,
+     "estimate": 2.3420093994558235e-17,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-06",
+     "deviation": 1.3839849314149727e-16,
+     "estimate": 2.5830805287459145e-16,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-07",
+     "deviation": 1.3233094731711759e-16,
+     "estimate": 1.0641117384955094e-14,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-08",
+     "deviation": 5.206062023289197e-16,
+     "estimate": 3.975355310944614e-13,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-09",
+     "deviation": 1.1088011358541973e-15,
+     "estimate": 7.728282283328195e-12,
+     "reproducible": null
+    }
+   ]
+  },
+  "top": {
+   "tolerance": 2.5e-06,
+   "rows": [
+    {
+     "id": "mc200-03929",
+     "deviation": 1.87319284333704e-14,
+     "estimate": 1.884891562967433e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-05230",
+     "deviation": 1.0560523781488806e-14,
+     "estimate": 3.059060795130568e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-05249",
+     "deviation": 1.1902253972560931e-14,
+     "estimate": 1.7676146414160552e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-05290",
+     "deviation": 5.994798495318798e-15,
+     "estimate": 2.831041400039518e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-06547",
+     "deviation": 1.700427856577182e-14,
+     "estimate": 2.3197257681780983e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-06592",
+     "deviation": 9.363720416335723e-15,
+     "estimate": 1.944363105656533e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-07889",
+     "deviation": 1.2741222535757992e-14,
+     "estimate": 3.5332150189921013e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-09222",
+     "deviation": 5.3910094078047856e-14,
+     "estimate": 8.390880169510973e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-09238",
+     "deviation": 1.0157742378755639e-14,
+     "estimate": 2.622830161589567e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-09244",
+     "deviation": 1.2029703343772416e-14,
+     "estimate": 3.22354813362206e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-11819",
+     "deviation": 7.257818087425352e-14,
+     "estimate": 6.353497917072398e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-13199",
+     "deviation": 1.50359571081443e-14,
+     "estimate": 2.0706710343057955e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17199",
+     "deviation": 1.1579575654243419e-14,
+     "estimate": 1.6777093294927678e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17224",
+     "deviation": 9.616886140681595e-15,
+     "estimate": 1.856535679521085e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22444",
+     "deviation": 5.608674167983136e-14,
+     "estimate": 3.8308471350532574e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22455",
+     "deviation": 2.4547674620359764e-14,
+     "estimate": 2.8178852070325404e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22469",
+     "deviation": 1.1388239634459834e-14,
+     "estimate": 3.0801122912655644e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22470",
+     "deviation": 7.046977934446757e-15,
+     "estimate": 1.884342725019661e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22493",
+     "deviation": 1.6924065307815222e-14,
+     "estimate": 3.36237453137061e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-23824",
+     "deviation": 1.3663569814003207e-14,
+     "estimate": 1.6543943182300241e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-02607",
+     "deviation": 1.9014357617351745e-15,
+     "estimate": 1.5423572301349772e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-03913",
+     "deviation": 4.175928482827043e-15,
+     "estimate": 1.6383445435650472e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-06539",
+     "deviation": 2.0047894249478168e-14,
+     "estimate": 2.697719663835127e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-14523",
+     "deviation": 7.537563237118555e-15,
+     "estimate": 1.808917619528092e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17133",
+     "deviation": 3.5595719357166394e-14,
+     "estimate": 9.637364889724574e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17203",
+     "deviation": 3.4752202000255497e-15,
+     "estimate": 1.444180600189097e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-18535",
+     "deviation": 3.561748160971481e-15,
+     "estimate": 1.4400462547601756e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-19792",
+     "deviation": 1.1211964376052946e-14,
+     "estimate": 3.7978331808093965e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-19894",
+     "deviation": 3.662684431480458e-14,
+     "estimate": 5.704780141272553e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-19895",
+     "deviation": 7.333814768428674e-15,
+     "estimate": 2.5443191748573228e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-21211",
+     "deviation": 7.860582661138072e-15,
+     "estimate": 4.078700280537227e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22507",
+     "deviation": 2.622661050370881e-15,
+     "estimate": 1.4509823813993096e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22508",
+     "deviation": 3.482237438272541e-15,
+     "estimate": 1.448513239962664e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-23809",
+     "deviation": 6.889572079473398e-15,
+     "estimate": 1.829160667284133e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-23818",
+     "deviation": 3.6607386725084505e-15,
+     "estimate": 1.6065040070047518e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-25136",
+     "deviation": 5.000975744095078e-15,
+     "estimate": 1.7264969102705085e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-26447",
+     "deviation": 8.132104122124218e-15,
+     "estimate": 2.0883398642474092e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-26486",
+     "deviation": 1.5673338306080529e-15,
+     "estimate": 1.441263895146516e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-26510",
+     "deviation": 2.8086561412000283e-15,
+     "estimate": 1.5712220459500684e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-27821",
+     "deviation": 5.595012652596461e-15,
+     "estimate": 1.4525055688272585e-12,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-00056",
+     "deviation": 4.634909561439348e-14,
+     "estimate": 2.8206507858449053e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-00058",
+     "deviation": 4.4049623659406474e-14,
+     "estimate": 1.9783283108305802e-10,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-04026",
+     "deviation": 7.558645694618938e-14,
+     "estimate": 2.363248632964466e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-04055",
+     "deviation": 4.9156081293860464e-14,
+     "estimate": 1.613826707898554e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-05346",
+     "deviation": 7.5644071806542e-14,
+     "estimate": 4.2555124819198626e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-08003",
+     "deviation": 6.711413426169841e-14,
+     "estimate": 4.2058144574425414e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-08020",
+     "deviation": 4.8457448908933425e-14,
+     "estimate": 5.336300790022156e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-08039",
+     "deviation": 3.031428428291973e-14,
+     "estimate": 1.6602496385045705e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-09315",
+     "deviation": 6.607178955212846e-14,
+     "estimate": 3.965470135024935e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-09332",
+     "deviation": 7.620428926843403e-14,
+     "estimate": 4.584238177869754e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-13316",
+     "deviation": 1.1802181675364602e-13,
+     "estimate": 4.2359889175730964e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-14598",
+     "deviation": 1.844942841190586e-12,
+     "estimate": 1.991752766001986e-09,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-16004",
+     "deviation": 4.683235390068203e-14,
+     "estimate": 5.458734450106465e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17255",
+     "deviation": 1.577271923201358e-12,
+     "estimate": 5.219695777871213e-10,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-17257",
+     "deviation": 1.8159375664361078e-13,
+     "estimate": 9.376973618361236e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-18578",
+     "deviation": 3.5414760412052503e-13,
+     "estimate": 3.519142976783032e-10,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-18592",
+     "deviation": 1.26744479745995e-13,
+     "estimate": 1.3107286939970348e-10,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-18645",
+     "deviation": 1.9291793655781545e-14,
+     "estimate": 1.7323498041105265e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-18689",
+     "deviation": 2.9581748190929133e-13,
+     "estimate": 9.034132935345882e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-22599",
+     "deviation": 5.854353381680488e-14,
+     "estimate": 2.7360746161103338e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-25224",
+     "deviation": 5.692422170400535e-14,
+     "estimate": 3.5044307569627306e-10,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-25310",
+     "deviation": 3.279405774918648e-14,
+     "estimate": 2.6304204099975526e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-26595",
+     "deviation": 2.911446425011778e-14,
+     "estimate": 1.960641213816688e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-27887",
+     "deviation": 3.801617631188853e-14,
+     "estimate": 3.3862811348888304e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-27942",
+     "deviation": 4.054681436037955e-14,
+     "estimate": 3.6480289071558056e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-00142",
+     "deviation": 3.067308374730661e-14,
+     "estimate": 1.4047447286278083e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-01370",
+     "deviation": 7.707034246610259e-14,
+     "estimate": 1.622554235784929e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-02695",
+     "deviation": 1.0423322956569005e-13,
+     "estimate": 1.81077880388403e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-02734",
+     "deviation": 3.8215012127606344e-14,
+     "estimate": 1.2022660052120032e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-02747",
+     "deviation": 3.563106333095485e-14,
+     "estimate": 8.617848261615174e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-03993",
+     "deviation": 1.554843286231094e-13,
+     "estimate": 7.358452889625131e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-04054",
+     "deviation": 2.1334630433672473e-14,
+     "estimate": 1.1590087041619853e-11,
+     "reproducible": true
+    },
+    {
+     "id": "mc200-05379",
+     "deviation": 1.6616087085769193e-14,
+     "estimate": 9.42192983591899e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-06714",
+     "deviation": 6.339623427642492e-14,
+     "estimate": 8.87163218359255e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-09323",
+     "deviation": 8.116260058713044e-14,
+     "estimate": 1.1983513018099795e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-10680",
+     "deviation": 1.8375331658447103e-14,
+     "estimate": 8.745561539621884e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-10772",
+     "deviation": 7.393637757951258e-14,
+     "estimate": 1.1960006700625877e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-11971",
+     "deviation": 1.3996210277108094e-13,
+     "estimate": 1.7302204342139702e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-12059",
+     "deviation": 5.365654690929025e-14,
+     "estimate": 1.689484981455258e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-13319",
+     "deviation": 4.0886747937513017e-14,
+     "estimate": 1.192349208082297e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-13476",
+     "deviation": 2.210588221554044e-14,
+     "estimate": 8.476865139615874e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-18628",
+     "deviation": 2.9246437309082095e-14,
+     "estimate": 1.0508896867399519e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-20040",
+     "deviation": 4.2571493917321544e-14,
+     "estimate": 2.118033480376765e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-22576",
+     "deviation": 9.211308496303018e-14,
+     "estimate": 2.0286928617819586e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-23993",
+     "deviation": 1.2396905430777395e-13,
+     "estimate": 2.121584123285115e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-25299",
+     "deviation": 2.1487195306549778e-14,
+     "estimate": 8.180105821699779e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-26587",
+     "deviation": 2.13390037592827e-14,
+     "estimate": 9.574795697565835e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-28014",
+     "deviation": 3.964450645183759e-14,
+     "estimate": 1.227367184412315e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-28077",
+     "deviation": 3.7677810770815157e-14,
+     "estimate": 8.980162570580413e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-28443",
+     "deviation": 8.625635776834489e-13,
+     "estimate": 3.393203532514964e-10,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-00613",
+     "deviation": 2.7845479135851866e-11,
+     "estimate": 3.4526837572853242e-09,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-01820",
+     "deviation": 7.569275771219679e-11,
+     "estimate": 1.877785907099209e-16,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-02301",
+     "deviation": 9.514570694489804e-10,
+     "estimate": 3.187800874077662e-07,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-03138",
+     "deviation": 4.403866411570254e-10,
+     "estimate": 1.8086693694769136e-07,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-03746",
+     "deviation": 2.082670764873418e-11,
+     "estimate": 1.5515029274924395e-09,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-04462",
+     "deviation": 3.487279404626076e-10,
+     "estimate": 2.6735695435258874e-07,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-05050",
+     "deviation": 2.4486788161026935e-11,
+     "estimate": 1.9418235449291613e-09,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-07360",
+     "deviation": 1.3732670844355361e-11,
+     "estimate": 3.0327227133532584e-09,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-07841",
+     "deviation": 9.814382418455737e-11,
+     "estimate": 6.083916859446082e-08,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-09418",
+     "deviation": 5.144992232114875e-12,
+     "estimate": 1.5302119812617994e-08,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-09657",
+     "deviation": 1.1487043238953461e-11,
+     "estimate": 5.285308770452948e-09,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-10022",
+     "deviation": 2.0113316072977808e-10,
+     "estimate": 4.6226298980266745e-08,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-10256",
+     "deviation": 1.4841834439407214e-11,
+     "estimate": 2.660313417453754e-09,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-11101",
+     "deviation": 4.010950297633346e-11,
+     "estimate": 1.4888954873593997e-08,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-11220",
+     "deviation": 2.0541225492254582e-11,
+     "estimate": 4.218554492369006e-09,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-11937",
+     "deviation": 5.754625949795358e-12,
+     "estimate": 1.2655611144861436e-09,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-12550",
+     "deviation": 2.7574287576704363e-11,
+     "estimate": 4.068932193676564e-09,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-16523",
+     "deviation": 8.862227617510286e-11,
+     "estimate": 4.69578887444879e-08,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-17856",
+     "deviation": 1.514228309340346e-17,
+     "estimate": 1.9893947060268084e-16,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-18088",
+     "deviation": 7.954384797900515e-11,
+     "estimate": 3.2764842474939e-08,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-18938",
+     "deviation": 1.2340793762634106e-09,
+     "estimate": 4.2355002801447765e-07,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-20500",
+     "deviation": 3.5628109847879707e-11,
+     "estimate": 9.053410320007937e-09,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-20986",
+     "deviation": 4.3809718307402695e-11,
+     "estimate": 1.8913002551660717e-09,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-21944",
+     "deviation": 7.27670030612194e-11,
+     "estimate": 8.737895410539686e-09,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-22307",
+     "deviation": 7.67869980640017e-10,
+     "estimate": 4.713657939768977e-08,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-22433",
+     "deviation": 8.0727562917408e-12,
+     "estimate": 9.59955671979622e-10,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-23271",
+     "deviation": 1.0987405709351895e-10,
+     "estimate": 2.4631292718575032e-08,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-24363",
+     "deviation": 2.681950700172798e-10,
+     "estimate": 4.84428430426543e-08,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-25448",
+     "deviation": 1.281296262487261e-09,
+     "estimate": 1.3870033408239372e-06,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-25563",
+     "deviation": 6.386928544929968e-10,
+     "estimate": 1.9730056402935375e-07,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-01141",
+     "deviation": 4.192056112301249e-15,
+     "estimate": 4.12940706314752e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-01206",
+     "deviation": 1.2277809853593567e-14,
+     "estimate": 5.739271066976197e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-02012",
+     "deviation": 6.363439869262055e-14,
+     "estimate": 7.004365870541531e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-02186",
+     "deviation": 6.549591477879647e-14,
+     "estimate": 1.1228784755321273e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-02451",
+     "deviation": 3.100776970896972e-14,
+     "estimate": 5.025294716024053e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-02505",
+     "deviation": 1.2882518825496884e-14,
+     "estimate": 3.594558579083385e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-03363",
+     "deviation": 4.6434871758768346e-14,
+     "estimate": 8.895013896130184e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-03495",
+     "deviation": 2.5962396392348607e-13,
+     "estimate": 2.245441981973846e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-03731",
+     "deviation": 2.331400899966862e-14,
+     "estimate": 1.322859642423953e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-04205",
+     "deviation": 4.4423315250841017e-14,
+     "estimate": 9.298102096400825e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-05009",
+     "deviation": 1.2828034037607814e-14,
+     "estimate": 4.8662501248288345e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-05499",
+     "deviation": 2.879935878652815e-14,
+     "estimate": 7.913508021121668e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-05591",
+     "deviation": 2.3779225078336436e-14,
+     "estimate": 8.65035527179025e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-05656",
+     "deviation": 8.84830334794023e-14,
+     "estimate": 1.1478385624225604e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-05755",
+     "deviation": 2.6538505390413217e-14,
+     "estimate": 7.223849949022395e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-06216",
+     "deviation": 3.171069559609334e-14,
+     "estimate": 5.556921208613763e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-06254",
+     "deviation": 4.955765723279158e-14,
+     "estimate": 6.1911568322376816e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-07015",
+     "deviation": 1.4480140985247812e-13,
+     "estimate": 2.6845696012395828e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-08618",
+     "deviation": 5.2851420854844747e-14,
+     "estimate": 7.888760595600913e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-08662",
+     "deviation": 1.867539683795273e-14,
+     "estimate": 7.009078731628442e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-09435",
+     "deviation": 5.930745645395815e-14,
+     "estimate": 1.744509291665533e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-10080",
+     "deviation": 4.188973550322928e-14,
+     "estimate": 6.8090174497435685e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-10082",
+     "deviation": 2.5813620168023158e-14,
+     "estimate": 6.643699232779997e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-10197",
+     "deviation": 3.359797800821707e-14,
+     "estimate": 6.127203467614466e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-10327",
+     "deviation": 2.092832677133548e-14,
+     "estimate": 4.4573307647214775e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-10423",
+     "deviation": 1.5126598194104932e-14,
+     "estimate": 4.617771464239685e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-10830",
+     "deviation": 2.1162257813742824e-14,
+     "estimate": 7.934739204509622e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-11109",
+     "deviation": 8.891960745342e-14,
+     "estimate": 1.5487019865845808e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-11260",
+     "deviation": 3.325751467055814e-14,
+     "estimate": 7.805345040360289e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-11288",
+     "deviation": 3.718050810545053e-14,
+     "estimate": 7.171866591807574e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-11504",
+     "deviation": 4.818664612763065e-14,
+     "estimate": 7.368802135232932e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-11601",
+     "deviation": 8.362779461080351e-14,
+     "estimate": 8.006865426252409e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-11842",
+     "deviation": 1.0187500399845458e-14,
+     "estimate": 2.872004302008427e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-13647",
+     "deviation": 1.587730299551175e-13,
+     "estimate": 1.776091457084796e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-13723",
+     "deviation": 2.31765112991788e-14,
+     "estimate": 7.436440770939015e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-14113",
+     "deviation": 3.2759422846390286e-13,
+     "estimate": 4.1126689863025456e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-14516",
+     "deviation": 1.3909610082903559e-14,
+     "estimate": 4.990501869209306e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-14849",
+     "deviation": 6.635152576023712e-14,
+     "estimate": 2.923388231108781e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-15152",
+     "deviation": 2.5880678255362584e-14,
+     "estimate": 7.66920552613736e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-15654",
+     "deviation": 2.0090250197103115e-14,
+     "estimate": 5.043590903552025e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-16546",
+     "deviation": 1.264986029147021e-13,
+     "estimate": 1.0650253554163308e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-16572",
+     "deviation": 6.826241169323659e-14,
+     "estimate": 8.32153689603193e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-16796",
+     "deviation": 4.4459043708256236e-14,
+     "estimate": 9.693334146105524e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-16935",
+     "deviation": 3.831683047547922e-14,
+     "estimate": 5.5067236558713565e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-17539",
+     "deviation": 6.130452443780462e-14,
+     "estimate": 9.35476654061294e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-17615",
+     "deviation": 5.584960522948013e-13,
+     "estimate": 4.894624056459689e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-17616",
+     "deviation": 3.60798146310365e-13,
+     "estimate": 3.167502477206252e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-17749",
+     "deviation": 3.2448508489349917e-13,
+     "estimate": 2.6457451366703053e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-17853",
+     "deviation": 4.636715522357658e-13,
+     "estimate": 1.349193525140909e-10,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-18085",
+     "deviation": 9.399278333546084e-13,
+     "estimate": 6.019490855999126e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-18478",
+     "deviation": 5.980465493123059e-14,
+     "estimate": 7.619368531937055e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-19152",
+     "deviation": 3.415121564396631e-14,
+     "estimate": 7.302864808533031e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-19519",
+     "deviation": 6.752116955430768e-14,
+     "estimate": 7.208458817968189e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-19591",
+     "deviation": 3.470556652659502e-14,
+     "estimate": 4.649364509105174e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-20122",
+     "deviation": 2.8180913051718045e-14,
+     "estimate": 8.827241599044846e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-20316",
+     "deviation": 4.4382453900790034e-14,
+     "estimate": 7.885035755108574e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-20384",
+     "deviation": 7.549921001631911e-13,
+     "estimate": 5.969915045408619e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-20674",
+     "deviation": 4.0146114749017766e-14,
+     "estimate": 7.054354764256656e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-20954",
+     "deviation": 1.3889454610382498e-14,
+     "estimate": 4.433712872333544e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-21557",
+     "deviation": 5.504684362315636e-14,
+     "estimate": 7.291567129048169e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-21612",
+     "deviation": 8.38274149667316e-14,
+     "estimate": 1.4227290310049093e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-21856",
+     "deviation": 7.96171548822822e-14,
+     "estimate": 9.253454088563925e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-22008",
+     "deviation": 2.092835338439049e-14,
+     "estimate": 6.441024290047311e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-22013",
+     "deviation": 2.0900755362348153e-14,
+     "estimate": 6.341833947036172e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-22229",
+     "deviation": 2.7074819883261765e-14,
+     "estimate": 4.545963747388249e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-24084",
+     "deviation": 2.0451490999865307e-14,
+     "estimate": 8.089641686968683e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-24371",
+     "deviation": 2.6423614539441465e-13,
+     "estimate": 1.8310456015121922e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-25580",
+     "deviation": 4.280831729852868e-14,
+     "estimate": 2.163280575012093e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-25814",
+     "deviation": 9.643909974298958e-13,
+     "estimate": 2.80520061043924e-10,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-26027",
+     "deviation": 6.061905278780839e-14,
+     "estimate": 8.839785940310503e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-26416",
+     "deviation": 2.5287017185849075e-14,
+     "estimate": 7.545390486820254e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-26462",
+     "deviation": 1.9632679940413877e-15,
+     "estimate": 2.7828534626832205e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-26710",
+     "deviation": 2.3163387048542453e-14,
+     "estimate": 8.7471373679373e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-27288",
+     "deviation": 2.4226714039790295e-14,
+     "estimate": 8.578291578236644e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-27485",
+     "deviation": 1.2878345054295128e-13,
+     "estimate": 1.1248629970816248e-11,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-28406",
+     "deviation": 4.880709189827017e-14,
+     "estimate": 7.33869133082212e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-28429",
+     "deviation": 2.6563571655175554e-14,
+     "estimate": 7.75466629732082e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-28610",
+     "deviation": 2.993988595206057e-14,
+     "estimate": 8.723683983807252e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-28784",
+     "deviation": 1.7834670160472815e-14,
+     "estimate": 5.532513143050279e-12,
+     "reproducible": null
+    },
+    {
+     "id": "mc200-28897",
+     "deviation": 1.2143180096323384e-14,
+     "estimate": 3.864513997862968e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-00",
+     "deviation": 2.7124977549773588e-14,
+     "estimate": 7.360095111986475e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-01",
+     "deviation": 2.2465337402685274e-14,
+     "estimate": 7.68549381748986e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-02",
+     "deviation": 4.264822128267975e-14,
+     "estimate": 8.557842494076767e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-03",
+     "deviation": 4.474703735084337e-14,
+     "estimate": 1.07152644857825e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-04",
+     "deviation": 3.4048845356905984e-14,
+     "estimate": 1.8395465503403514e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-05",
+     "deviation": 1.641852151615365e-13,
+     "estimate": 3.665682743690111e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-06",
+     "deviation": 7.36338878907552e-13,
+     "estimate": 8.098311143486137e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-07",
+     "deviation": 3.739975834073395e-12,
+     "estimate": 6.440555234602375e-10,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-08",
+     "deviation": 9.406307402312033e-11,
+     "estimate": 1.6547077047788574e-08,
+     "reproducible": null
+    },
+    {
+     "id": "scan-00-09",
+     "deviation": 2.9187644241710875e-10,
+     "estimate": 4.870822002305608e-07,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-00",
+     "deviation": 1.9513766360301093e-14,
+     "estimate": 6.335172452632793e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-01",
+     "deviation": 4.946946235473292e-14,
+     "estimate": 6.51573059787254e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-02",
+     "deviation": 4.365762555846895e-14,
+     "estimate": 7.0851009319554596e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-03",
+     "deviation": 1.699407858374816e-14,
+     "estimate": 8.522238126304469e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-04",
+     "deviation": 1.0591288472042942e-13,
+     "estimate": 1.332193185027357e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-05",
+     "deviation": 2.336665251808717e-13,
+     "estimate": 2.4247703231468657e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-06",
+     "deviation": 4.951276464706955e-13,
+     "estimate": 4.873438015138696e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-07",
+     "deviation": 2.91977257054732e-12,
+     "estimate": 3.0745723650299687e-10,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-08",
+     "deviation": 3.032512518776966e-11,
+     "estimate": 6.050258667697865e-09,
+     "reproducible": null
+    },
+    {
+     "id": "scan-01-09",
+     "deviation": 4.406339374705812e-10,
+     "estimate": 1.555530656079555e-07,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-00",
+     "deviation": 9.086653347688141e-15,
+     "estimate": 4.782658684815861e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-01",
+     "deviation": 1.8370246020776824e-14,
+     "estimate": 4.919723933497103e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-02",
+     "deviation": 2.2608176182316617e-14,
+     "estimate": 5.377343164545903e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-03",
+     "deviation": 3.537960395244402e-14,
+     "estimate": 6.517745121531301e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-04",
+     "deviation": 5.3625043705266764e-14,
+     "estimate": 1.0307575658338064e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-05",
+     "deviation": 3.735638564648681e-13,
+     "estimate": 1.8216534838903777e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-06",
+     "deviation": 7.559954532673248e-13,
+     "estimate": 3.524198235394556e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-07",
+     "deviation": 4.5006676992110344e-12,
+     "estimate": 1.9982313931478518e-10,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-08",
+     "deviation": 9.080901338749664e-11,
+     "estimate": 3.2905375411832826e-09,
+     "reproducible": null
+    },
+    {
+     "id": "scan-02-09",
+     "deviation": 4.32178657652127e-10,
+     "estimate": 7.442481890550249e-08,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-00",
+     "deviation": 2.0480222765211476e-14,
+     "estimate": 3.67558951036819e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-01",
+     "deviation": 1.3869424301189043e-14,
+     "estimate": 3.784640500713084e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-02",
+     "deviation": 7.205589728946534e-15,
+     "estimate": 4.179697168803108e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-03",
+     "deviation": 1.7491815667731403e-14,
+     "estimate": 5.176305599511611e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-04",
+     "deviation": 8.787944282063337e-14,
+     "estimate": 8.398638015221857e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-05",
+     "deviation": 3.008785319414147e-14,
+     "estimate": 1.5039364560959003e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-06",
+     "deviation": 3.1888554342632754e-13,
+     "estimate": 2.8680152469197628e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-07",
+     "deviation": 2.874945371290451e-12,
+     "estimate": 1.5529767798458566e-10,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-08",
+     "deviation": 2.945999545133281e-11,
+     "estimate": 2.343090485258024e-09,
+     "reproducible": null
+    },
+    {
+     "id": "scan-03-09",
+     "deviation": 3.400119775819902e-10,
+     "estimate": 4.894291800889122e-08,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-00",
+     "deviation": 5.992721379355674e-15,
+     "estimate": 4.25567177222563e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-01",
+     "deviation": 4.16603344070974e-15,
+     "estimate": 4.426873149207298e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-02",
+     "deviation": 1.1850957312949924e-14,
+     "estimate": 5.016023953813854e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-03",
+     "deviation": 1.5418601694374817e-14,
+     "estimate": 6.4832478971366245e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-04",
+     "deviation": 1.5518778606800292e-14,
+     "estimate": 1.1297334623763954e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-05",
+     "deviation": 1.577552641991708e-13,
+     "estimate": 2.1217386020924725e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-06",
+     "deviation": 1.4320884424291399e-13,
+     "estimate": 4.148384090167677e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-07",
+     "deviation": 1.480743898427659e-12,
+     "estimate": 2.1805086552367733e-10,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-08",
+     "deviation": 2.042558400764059e-11,
+     "estimate": 2.924609749008723e-09,
+     "reproducible": null
+    },
+    {
+     "id": "scan-04-09",
+     "deviation": 5.0171082183667775e-11,
+     "estimate": 5.3315079171193776e-08,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-00",
+     "deviation": 1.224386736309557e-15,
+     "estimate": 2.2338266809783765e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-01",
+     "deviation": 3.366735655048028e-15,
+     "estimate": 2.3422339021080965e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-02",
+     "deviation": 1.1592141524084508e-14,
+     "estimate": 2.7057800259957952e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-03",
+     "deviation": 1.8647139066188966e-14,
+     "estimate": 3.6008128015472315e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-04",
+     "deviation": 2.7932114915099055e-14,
+     "estimate": 6.4742305183577565e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-05",
+     "deviation": 4.081232719807596e-14,
+     "estimate": 1.2308541247403674e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-06",
+     "deviation": 8.992742047079957e-14,
+     "estimate": 2.429718983722035e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-07",
+     "deviation": 6.357746389222773e-13,
+     "estimate": 1.2927203387319743e-10,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-08",
+     "deviation": 2.3708585463524772e-11,
+     "estimate": 1.8017912245967567e-09,
+     "reproducible": null
+    },
+    {
+     "id": "scan-05-09",
+     "deviation": 1.1457444763605748e-10,
+     "estimate": 3.456576888955795e-08,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-00",
+     "deviation": 2.2571412656704517e-15,
+     "estimate": 1.601405555026038e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-01",
+     "deviation": 3.609337250442766e-15,
+     "estimate": 1.6773219167233318e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-02",
+     "deviation": 1.2119448910470283e-15,
+     "estimate": 1.9180676236133868e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-03",
+     "deviation": 1.3316842418022481e-14,
+     "estimate": 2.4995779301298403e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-04",
+     "deviation": 1.2152882503241826e-14,
+     "estimate": 4.349655102210563e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-05",
+     "deviation": 7.097678041950313e-14,
+     "estimate": 8.049028926169309e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-06",
+     "deviation": 1.0236616378811391e-13,
+     "estimate": 1.5425048903964974e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-07",
+     "deviation": 1.0937669441286865e-12,
+     "estimate": 8.170335491196436e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-08",
+     "deviation": 2.1129211970652275e-12,
+     "estimate": 1.158199896232364e-09,
+     "reproducible": null
+    },
+    {
+     "id": "scan-06-09",
+     "deviation": 1.092262119202283e-10,
+     "estimate": 2.2888681362699483e-08,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-00",
+     "deviation": 4.363583127401956e-15,
+     "estimate": 1.4520083411280162e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-01",
+     "deviation": 3.0727232528261133e-15,
+     "estimate": 1.5160709760068545e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-02",
+     "deviation": 6.970548770623236e-15,
+     "estimate": 1.7052112147585523e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-03",
+     "deviation": 4.910126949551715e-15,
+     "estimate": 2.1520955640781067e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-04",
+     "deviation": 1.6880916424353612e-14,
+     "estimate": 3.5497166122866932e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-05",
+     "deviation": 1.4556883212788397e-14,
+     "estimate": 6.3230588147986485e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-06",
+     "deviation": 5.4427350795304446e-14,
+     "estimate": 1.1783344702097655e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-07",
+     "deviation": 5.201769646417843e-13,
+     "estimate": 5.999983263775447e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-08",
+     "deviation": 8.8836765086349e-12,
+     "estimate": 8.599954556982719e-10,
+     "reproducible": null
+    },
+    {
+     "id": "scan-07-09",
+     "deviation": 5.322502830801253e-11,
+     "estimate": 1.7358688603893016e-08,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-00",
+     "deviation": 1.1409694709218149e-14,
+     "estimate": 1.5483519556674694e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-01",
+     "deviation": 2.16658067857759e-14,
+     "estimate": 1.6140451598008146e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-02",
+     "deviation": 1.605213681363658e-14,
+     "estimate": 1.7538488131181402e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-03",
+     "deviation": 4.0936109515551784e-14,
+     "estimate": 2.0571425878378497e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-04",
+     "deviation": 5.533392775176701e-14,
+     "estimate": 2.9433792123331364e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-05",
+     "deviation": 1.6518512670246237e-13,
+     "estimate": 4.587806227579596e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-06",
+     "deviation": 1.1602954536753589e-13,
+     "estimate": 7.702099520772748e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-07",
+     "deviation": 5.164325939046932e-13,
+     "estimate": 3.1588248242496185e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-08",
+     "deviation": 1.270119532570028e-11,
+     "estimate": 4.487344022930443e-10,
+     "reproducible": null
+    },
+    {
+     "id": "scan-08-09",
+     "deviation": 1.1061318720971517e-10,
+     "estimate": 9.602911914149247e-09,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-00",
+     "deviation": 1.0301364665609072e-14,
+     "estimate": 2.6508312132923985e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-01",
+     "deviation": 5.634553407168637e-15,
+     "estimate": 2.8024599084432677e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-02",
+     "deviation": 4.450982388834212e-15,
+     "estimate": 3.0109070109380084e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-03",
+     "deviation": 1.5644357855394136e-14,
+     "estimate": 3.390869344600608e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-04",
+     "deviation": 1.1983632267727892e-14,
+     "estimate": 4.399329540611667e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-05",
+     "deviation": 9.040740263410632e-14,
+     "estimate": 6.0910156209125855e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-06",
+     "deviation": 6.504571957621842e-14,
+     "estimate": 8.989532141723592e-12,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-07",
+     "deviation": 7.300081232873376e-13,
+     "estimate": 2.8756795371836307e-11,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-08",
+     "deviation": 6.006612087240542e-12,
+     "estimate": 2.8974074820324264e-10,
+     "reproducible": null
+    },
+    {
+     "id": "scan-09-09",
+     "deviation": 5.2362150268392444e-11,
+     "estimate": 6.600751116627005e-09,
+     "reproducible": null
+    }
+   ]
+  },
+  "heft": {
+   "rows": [
+    {
+     "id": "mc200-03929",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-05230",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-05249",
+     "deviation": 1.733226645288439e-16,
+     "estimate": 2.6645352591003773e-15
+    },
+    {
+     "id": "mc200-05290",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-06547",
+     "deviation": 1.5722980088813997e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-06592",
+     "deviation": 1.2719154221598633e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-07889",
+     "deviation": 1.490612010138791e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-09222",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-09238",
+     "deviation": 4.204270148562463e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-09244",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-11819",
+     "deviation": 1.2179002893173605e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-13199",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-17199",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-17224",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-22444",
+     "deviation": 5.261169927958385e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-22455",
+     "deviation": 3.7109044845474706e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-22469",
+     "deviation": 3.461027119881223e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-22470",
+     "deviation": 1.5356388603737688e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-22493",
+     "deviation": 1.9132344431096086e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-23824",
+     "deviation": 1.1501394095879175e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-02607",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-03913",
+     "deviation": 1.1686349449402232e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-06539",
+     "deviation": 3.461452961588608e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-14523",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-17133",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-17203",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-18535",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-19792",
+     "deviation": 1.561378553364608e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-19894",
+     "deviation": 1.4068089469925066e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-19895",
+     "deviation": 1.2062018397293694e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-21211",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-22507",
+     "deviation": 2.305788582056339e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-22508",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-23809",
+     "deviation": 1.2641362364657785e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-23818",
+     "deviation": 1.1478193014080732e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-25136",
+     "deviation": 2.0534803769816354e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-26447",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003757e-15
+    },
+    {
+     "id": "mc200-26486",
+     "deviation": 2.0516499833718468e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-26510",
+     "deviation": 4.984709414145169e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-27821",
+     "deviation": 1.506176026723636e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-00056",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-00058",
+     "deviation": 2.225233344611597e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-04026",
+     "deviation": 2.0388578207884848e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-04055",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-05346",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-08003",
+     "deviation": 1.143062068567086e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-08020",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-08039",
+     "deviation": 2.7029186565620005e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-09315",
+     "deviation": 3.511683814161741e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-09332",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003773e-15
+    },
+    {
+     "id": "mc200-13316",
+     "deviation": 1.367024076815283e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-14598",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-16004",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-17255",
+     "deviation": 1.7129435629443091e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-17257",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003757e-15
+    },
+    {
+     "id": "mc200-18578",
+     "deviation": 1.7299536260812985e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-18592",
+     "deviation": 1.7522579553434354e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-18645",
+     "deviation": 1.8582699908312694e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-18689",
+     "deviation": 3.3381887498874934e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-22599",
+     "deviation": 4.752696961290939e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-25224",
+     "deviation": 2.226339073784267e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-25310",
+     "deviation": 2.0164361808922673e-16,
+     "estimate": 2.6645352591003757e-15
+    },
+    {
+     "id": "mc200-26595",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-27887",
+     "deviation": 1.6534499532761362e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-27942",
+     "deviation": 1.677629910814034e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-00142",
+     "deviation": 1.4063884456636793e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-01370",
+     "deviation": 2.275739713683252e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-02695",
+     "deviation": 1.7213772312462195e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-02734",
+     "deviation": 2.870507395294302e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-02747",
+     "deviation": 1.9733750859425812e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-03993",
+     "deviation": 2.104137508081192e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-04054",
+     "deviation": 1.2325271538299075e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-05379",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-06714",
+     "deviation": 1.8675179756739142e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-09323",
+     "deviation": 1.4026361829635513e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-10680",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-10772",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-11971",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-12059",
+     "deviation": 1.835333799102157e-16,
+     "estimate": 2.6645352591003757e-15
+    },
+    {
+     "id": "mc200-13319",
+     "deviation": 1.922087470305569e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-13476",
+     "deviation": 1.1408943894184407e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-18628",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-20040",
+     "deviation": 1.1627607390393657e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-22576",
+     "deviation": 1.3546399099944782e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-23993",
+     "deviation": 2.610127685305717e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-25299",
+     "deviation": 4.1945010439544015e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-26587",
+     "deviation": 1.4422247820727583e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-28014",
+     "deviation": 1.5871384670942393e-16,
+     "estimate": 2.6645352591003773e-15
+    },
+    {
+     "id": "mc200-28077",
+     "deviation": 3.585796681895696e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-28443",
+     "deviation": 1.9697758257762048e-16,
+     "estimate": 2.6645352591003757e-15
+    },
+    {
+     "id": "mc200-00613",
+     "deviation": 6.116042521973042e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-01820",
+     "deviation": 1.5064356585370167e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-02301",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-03138",
+     "deviation": 1.5178311811279973e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-03746",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-04462",
+     "deviation": 1.5441985166137396e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-05050",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-07360",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-07841",
+     "deviation": 1.437530859977119e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-09418",
+     "deviation": 4.0593619493694723e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-09657",
+     "deviation": 2.1025450125783903e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-10022",
+     "deviation": 1.908958633167892e-16,
+     "estimate": 2.6645352591003757e-15
+    },
+    {
+     "id": "mc200-10256",
+     "deviation": 5.701756749108666e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-11101",
+     "deviation": 4.0313175464455474e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-11220",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-11937",
+     "deviation": 2.6049452191738534e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-12550",
+     "deviation": 1.7456512648503079e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-16523",
+     "deviation": 2.0440556327427954e-16,
+     "estimate": 2.6645352591003757e-15
+    },
+    {
+     "id": "mc200-17856",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-18088",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-18938",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-20500",
+     "deviation": 4.4182013557716503e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-20986",
+     "deviation": 2.9142992502541784e-16,
+     "estimate": 2.6645352591003757e-15
+    },
+    {
+     "id": "mc200-21944",
+     "deviation": 3.996009366156886e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-22307",
+     "deviation": 3.662354245958977e-16,
+     "estimate": 2.6645352591003757e-15
+    },
+    {
+     "id": "mc200-22433",
+     "deviation": 1.6447825929180365e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-23271",
+     "deviation": 1.1105630374923e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-24363",
+     "deviation": 2.649221337200241e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-25448",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-25563",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-01141",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-01206",
+     "deviation": 1.679002164275422e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-02012",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-02186",
+     "deviation": 2.1032036676742818e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-02451",
+     "deviation": 1.587483667431635e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-02505",
+     "deviation": 1.5735786021775218e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-03363",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-03495",
+     "deviation": 1.269436250545914e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-03731",
+     "deviation": 3.009790870190382e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-04205",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-05009",
+     "deviation": 1.6086335611324224e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-05499",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003757e-15
+    },
+    {
+     "id": "mc200-05591",
+     "deviation": 1.1478481490700958e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-05656",
+     "deviation": 1.7024366111181734e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-05755",
+     "deviation": 5.894485424466707e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-06216",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-06254",
+     "deviation": 1.204620907933312e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-07015",
+     "deviation": 2.3684826299708133e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-08618",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-08662",
+     "deviation": 1.7750878537427453e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-09435",
+     "deviation": 4.0994648969056184e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-10080",
+     "deviation": 1.5641294739720472e-16,
+     "estimate": 2.6645352591003773e-15
+    },
+    {
+     "id": "mc200-10082",
+     "deviation": 1.8531267505199805e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-10197",
+     "deviation": 3.6359233883354336e-16,
+     "estimate": 2.6645352591003773e-15
+    },
+    {
+     "id": "mc200-10327",
+     "deviation": 4.959217413406687e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-10423",
+     "deviation": 4.742972985322123e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-10830",
+     "deviation": 1.2813975981820525e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-11109",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-11260",
+     "deviation": 1.8007960941569123e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-11288",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-11504",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-11601",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-11842",
+     "deviation": 4.102514106218473e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-13647",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-13723",
+     "deviation": 1.5269741858871827e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-14113",
+     "deviation": 2.1559488484862787e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-14516",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-14849",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-15152",
+     "deviation": 2.263912671665506e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-15654",
+     "deviation": 1.6191127736004695e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-16546",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-16572",
+     "deviation": 1.321509303467459e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-16796",
+     "deviation": 3.575539353526104e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-16935",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-17539",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-17615",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-17616",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003757e-15
+    },
+    {
+     "id": "mc200-17749",
+     "deviation": 2.479323196192432e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-17853",
+     "deviation": 1.998704504252965e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-18085",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003773e-15
+    },
+    {
+     "id": "mc200-18478",
+     "deviation": 2.6317915696149665e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-19152",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-19519",
+     "deviation": 1.9086365221221764e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-19591",
+     "deviation": 1.3930398562615744e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-20122",
+     "deviation": 1.7442308656260792e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-20316",
+     "deviation": 1.8487657150003398e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-20384",
+     "deviation": 1.5332289986148063e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-20674",
+     "deviation": 1.365297928678244e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-20954",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-21557",
+     "deviation": 1.8623111335852183e-16,
+     "estimate": 2.6645352591003757e-15
+    },
+    {
+     "id": "mc200-21612",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-21856",
+     "deviation": 5.822737878968921e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-22008",
+     "deviation": 1.9913462260658852e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-22013",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003757e-15
+    },
+    {
+     "id": "mc200-22229",
+     "deviation": 1.3173924208232212e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-24084",
+     "deviation": 3.9217377451234313e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-24371",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-25580",
+     "deviation": 1.416845855406463e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "mc200-25814",
+     "deviation": 2.1622240021017917e-16,
+     "estimate": 2.6645352591003757e-15
+    },
+    {
+     "id": "mc200-26027",
+     "deviation": 2.3974589732311707e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-26416",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-26462",
+     "deviation": 2.463132562321723e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-26710",
+     "deviation": 1.3962694960496402e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-27288",
+     "deviation": 2.194385993980664e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-27485",
+     "deviation": 4.173318959643809e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-28406",
+     "deviation": 3.7742822491591583e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-28429",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003757e-15
+    },
+    {
+     "id": "mc200-28610",
+     "deviation": 2.3754091405890377e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "mc200-28784",
+     "deviation": 2.8892871748163505e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "mc200-28897",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-00-00",
+     "deviation": 1.1300782574655837e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-00-01",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-00-02",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-00-03",
+     "deviation": 1.4464929707403717e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-00-04",
+     "deviation": 1.6272976593253513e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-00-05",
+     "deviation": 1.7176983562368268e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-00-06",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003773e-15
+    },
+    {
+     "id": "scan-00-07",
+     "deviation": 1.4392462668121283e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-00-08",
+     "deviation": 1.1566039775881604e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-00-09",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-01-00",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-01-01",
+     "deviation": 3.738763707299469e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-01-02",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-01-03",
+     "deviation": 1.2399114257826973e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-01-04",
+     "deviation": 2.776277282325234e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-01-05",
+     "deviation": 1.4606821670676863e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-01-06",
+     "deviation": 1.4964890271225309e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-01-07",
+     "deviation": 1.2199124691957403e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-01-08",
+     "deviation": 3.9199991470196744e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-01-09",
+     "deviation": 3.1373003337153414e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-02-00",
+     "deviation": 1.6787020377251213e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-02-01",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-02-02",
+     "deviation": 4.162622446529249e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-02-03",
+     "deviation": 2.07050388983458e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-02-04",
+     "deviation": 1.1294552952157877e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-02-05",
+     "deviation": 2.338727154064777e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-02-06",
+     "deviation": 1.1873238490011645e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-02-07",
+     "deviation": 3.8422031486328784e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-02-08",
+     "deviation": 1.5405693654572302e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-02-09",
+     "deviation": 1.2327479123219978e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-03-00",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-03-01",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-03-02",
+     "deviation": 1.3155262078926274e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-03-03",
+     "deviation": 5.740798719563617e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-03-04",
+     "deviation": 2.0152749603262573e-16,
+     "estimate": 2.6645352591003757e-15
+    },
+    {
+     "id": "scan-03-05",
+     "deviation": 2.042906209359327e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-03-06",
+     "deviation": 4.1017415273235204e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-03-07",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-03-08",
+     "deviation": 2.630316849509777e-16,
+     "estimate": 2.6645352591003757e-15
+    },
+    {
+     "id": "scan-03-09",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-04-00",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-04-01",
+     "deviation": 2.0622376661218043e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-04-02",
+     "deviation": 1.7195363107410187e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-04-03",
+     "deviation": 2.420583380631908e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-04-04",
+     "deviation": 1.2216573739488002e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-04-05",
+     "deviation": 1.2092304995146158e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-04-06",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-04-07",
+     "deviation": 1.9024711544616172e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-04-08",
+     "deviation": 3.037695463296963e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-04-09",
+     "deviation": 1.2148237218265496e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-05-00",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-05-01",
+     "deviation": 3.4082025944571027e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-05-02",
+     "deviation": 1.8683097717945482e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-05-03",
+     "deviation": 3.862465366992446e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-05-04",
+     "deviation": 1.266560068441605e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-05-05",
+     "deviation": 1.236595037957678e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-05-06",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-05-07",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-05-08",
+     "deviation": 1.5320584757487327e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-05-09",
+     "deviation": 1.225237605843123e-16,
+     "estimate": 2.6645352591003773e-15
+    },
+    {
+     "id": "scan-06-00",
+     "deviation": 7.978199991929864e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-06-01",
+     "deviation": 2.1364597397759805e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-06-02",
+     "deviation": 3.4845687229064176e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-06-03",
+     "deviation": 3.5582829599464387e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-06-04",
+     "deviation": 2.3004922117318324e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-06-05",
+     "deviation": 4.459040612221044e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-06-06",
+     "deviation": 2.1873337205910082e-16,
+     "estimate": 2.6645352591003773e-15
+    },
+    {
+     "id": "scan-06-07",
+     "deviation": 1.7207299011624266e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-06-08",
+     "deviation": 2.7423028639625513e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-06-09",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-07-00",
+     "deviation": 5.231250430940267e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-07-01",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-07-02",
+     "deviation": 3.982033422951878e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-07-03",
+     "deviation": 1.3494771957159217e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-07-04",
+     "deviation": 1.3020775425988708e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-07-05",
+     "deviation": 1.258654568774498e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-07-06",
+     "deviation": 2.466533695598589e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-07-07",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-07-08",
+     "deviation": 0.0,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-07-09",
+     "deviation": 1.234897322063652e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-08-00",
+     "deviation": 1.3323885305370254e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-08-01",
+     "deviation": 1.246105328492175e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-08-02",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003773e-15
+    },
+    {
+     "id": "scan-08-03",
+     "deviation": 4.0902304947654817e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-08-04",
+     "deviation": 3.92724578640513e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-08-05",
+     "deviation": 1.2622895592685033e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-08-06",
+     "deviation": 2.4706418635934943e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-08-07",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-08-08",
+     "deviation": 3.090059002155348e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-08-09",
+     "deviation": 1.2354766929616426e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-09-00",
+     "deviation": 1.3385134044919818e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-09-01",
+     "deviation": 0.0,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-09-02",
+     "deviation": 4.0548918177202506e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-09-03",
+     "deviation": 1.366792874967756e-16,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-09-04",
+     "deviation": 1.310717451863766e-16,
+     "estimate": 2.664535259100376e-15
+    },
+    {
+     "id": "scan-09-05",
+     "deviation": 1.2630847976367653e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-09-06",
+     "deviation": 1.2357241104835282e-16,
+     "estimate": 2.664535259100377e-15
+    },
+    {
+     "id": "scan-09-07",
+     "deviation": 3.8799157423023503e-16,
+     "estimate": 2.6645352591003757e-15
+    },
+    {
+     "id": "scan-09-08",
+     "deviation": 0.0,
+     "estimate": 2.6645352591003765e-15
+    },
+    {
+     "id": "scan-09-09",
+     "deviation": 1.235513015302644e-16,
+     "estimate": 2.6645352591003765e-15
+    }
+   ],
+   "note": "normalisation fixed at the first point"
+  }
+ }
+}

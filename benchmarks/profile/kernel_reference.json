@@ -1,0 +1,33 @@
+{
+ "note": "Constants of the speed-up section that come from the benchmarks of pp_hj's dependencies and of the old code, not measured by the scripts of this directory.",
+ "ew_transport_old_s": {
+  "median": 2.63,
+  "n": 3200,
+  "source": "benchmarks/reference/mc200.json: wall time of the transports of the W and Z evaluations (persistent kernel)"
+ },
+ "ew_transport_kernel_ms": {
+  "min": 2.6,
+  "max": 41.0,
+  "source": "RustFlow docs/gg-hg-transport-benchmark.md: kernel 16/8, double-double, one core, EW systems at 0.001 to 19.4 of the source distance (recorded destination to partner record)"
+ },
+ "ew_transport_kernel_mpfr_ms": {
+  "min": 29.0,
+  "max": 2585.0,
+  "source": "same report: kernel 16/20, 163-bit MPFR"
+ },
+ "mpfr_over_dd": {
+  "min": 11,
+  "max": 63,
+  "source": "same report: ratio of the two kernel rows of one destination"
+ },
+ "qcd_general_route_s": {
+  "min": 360,
+  "max": 640,
+  "source": "two-loop transports of RustFlow's general route (provider campaign, 8 neighbours of grid nodes)"
+ },
+ "qcd_kernel_s": {
+  "min": 0.33,
+  "max": 0.71,
+  "source": "two-loop transports of the single-pass kernel, bulk neighbours (RustFlow AlgebraicKernel benchmark)"
+ }
+}
