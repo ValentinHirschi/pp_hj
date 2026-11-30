@@ -15,7 +15,7 @@ use pp_hj::cache::manifest::{self, DownloadManifest};
 use pp_hj::cache::thin::{self, Quantiles, ThinOptions};
 use pp_hj::cache::{
     self, BankStats, FAMILIES, FILE_EXTENSION, LoadReport, PointBank, SourceQuery, family_name,
-    format_rational, json, parse_family, parse_rational,
+    format_rational, json, other_schema, parse_family, parse_rational,
 };
 use pp_hj::ew::{BoundarySource, Family};
 use pp_hj::symbolica::domains::rational::Rational;
@@ -429,13 +429,15 @@ enum QcdCommand {
     /// The transport source for a target point: the nearest record of the target's cell
     /// whose straight segment avoids the singular set, or a two-segment path, or why
     /// there is none.
+    #[command(allow_negative_numbers = true)]
     Source {
         /// The bank file.
         bank: PathBuf,
         /// sqrt(s) of the target in GeV (a decimal, taken exactly).
         #[arg(long)]
         sqrt_s: String,
-        /// z = -t/(s - mH^2) of the target (a decimal, taken exactly).
+        /// z = -t/(s - mH^2) of the target (a decimal, taken exactly; negative values, as
+        /// `--z -0.1`, are accepted and refused as unphysical with the loci in the way).
         #[arg(long)]
         z: String,
     },
@@ -858,7 +860,8 @@ fn print_json(value: &serde_json::Value) -> Result<()> {
 }
 
 /// The bank files named by `inputs`: files as given, directories replaced by their
-/// `*.pphj` files in name order.
+/// `*.pphj` files in name order (without point banks of another schema version, which
+/// are skipped with a note).
 fn expand_inputs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     for input in inputs {
@@ -867,6 +870,16 @@ fn expand_inputs(inputs: &[PathBuf]) -> Result<Vec<PathBuf>> {
             for entry in std::fs::read_dir(input)? {
                 let path = entry?.path();
                 if path.extension().is_some_and(|e| e == FILE_EXTENSION) && path.is_file() {
+                    // A QCD bank (another schema version) next to electroweak banks is
+                    // skipped with a note, as the default lookup does; named explicitly,
+                    // it is refused by the loader.
+                    if let Some(what) = other_schema(&path) {
+                        eprintln!(
+                            "note: {} skipped: {what}, not an electroweak bank (QCD banks: pp_hj_cache qcd ...)",
+                            path.display()
+                        );
+                        continue;
+                    }
                     found.push(path);
                 }
             }

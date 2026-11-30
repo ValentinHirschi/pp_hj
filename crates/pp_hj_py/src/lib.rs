@@ -377,7 +377,7 @@ fn contribution_of(name: &str) -> PyResult<Contribution> {
     }
 }
 
-/// Options of the QCD pieces (pp_hj.qcd, in development).
+/// Options of the QCD pieces (pp_hj.qcd).
 ///
 /// ``nf``: light flavours (default 5); ``mu_r``: renormalisation scale in GeV (default
 /// MH); ``mu_m``: scale of the MSbar masses and Yukawa couplings in GeV (default: the
@@ -499,14 +499,21 @@ impl PyQcdOptions {
         )
     }
 
+    /// Valid input: ``eval(repr(options))`` gives the same options.
     fn __repr__(&self) -> String {
+        let bottom = |scheme: Option<Scheme>, name: &str| match scheme {
+            Some(scheme) => format!(", {name}='{}'", scheme.name()),
+            None => String::new(),
+        };
         format!(
-            "QcdOptions(nf={}, mu_r={}, mu_m={}, mass_scheme='{}', yukawa_scheme='{}', output='{}')",
+            "QcdOptions(nf={}, mu_r={}, mu_m={}, mass_scheme='{}', yukawa_scheme='{}'{}{}, output='{}')",
             self.inner.nf,
             python_float(self.inner.mu_r),
             python_float(self.inner.mu_m),
-            self.inner.scheme_label(false),
-            self.inner.scheme_label(true),
+            self.inner.mass_scheme.name(),
+            self.inner.yukawa_scheme.name(),
+            bottom(self.inner.bottom_mass_scheme, "bottom_mass_scheme"),
+            bottom(self.inner.bottom_yukawa_scheme, "bottom_yukawa_scheme"),
             self.inner.output.label()
         )
     }
@@ -1186,6 +1193,22 @@ impl PyCalculator {
         Ok(list)
     }
 
+    /// The files of the bank directories that were skipped because they are point banks of
+    /// another schema version (QCD banks belong in the ``qcd/`` subdirectory): a list of
+    /// dicts with ``path`` and ``reason`` (each also recorded in ``warnings()``).
+    fn bank_skipped<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
+        let calculator = self.read();
+        let skipped = py.detach(|| calculator.bank_skipped()).py_err()?;
+        let list = PyList::empty(py);
+        for file in &skipped {
+            let entry = PyDict::new(py);
+            entry.set_item("path", file.path.display().to_string())?;
+            entry.set_item("reason", &file.reason)?;
+            list.append(entry)?;
+        }
+        Ok(list)
+    }
+
     /// Record counts of the point bank per family.
     fn bank_statistics<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let calculator = self.read();
@@ -1351,7 +1374,9 @@ impl PyCalculator {
 
     /// The masses and inputs the calculator evaluates with (floats) and its QCD options:
     /// ``MH``, ``MT``, ``ymt``, ``MB``, ``ymb``, ``MZ``, ``MW``, ``aEWM1``, ``Gf``, ``aS``
-    /// and ``qcd`` (``nf``, ``mu_r``, ``mass_scheme``, ``yukawa_scheme``, ``output``).
+    /// and ``qcd`` (``nf``, ``mu_r``, ``mu_m``, ``mass_scheme``, ``yukawa_scheme``,
+    /// ``bottom_mass_scheme``, ``bottom_yukawa_scheme``, ``output``: the keywords of
+    /// ``QcdOptions``, with the bottom quark's schemes in effect).
     fn inputs<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         inputs_dict(py, &self.read(), false)
     }
@@ -1388,7 +1413,7 @@ fn inputs_dict<'py>(
     let qcd = PyDict::new(py);
     qcd.set_item("nf", options.nf)?;
     if per_point_mu_r {
-        qcd.set_item("mu_r", "per point")?;
+        qcd.set_item("mu_r", "per-point")?;
     } else {
         qcd.set_item("mu_r", options.mu_r_or(parameters.mh()))?;
     }
@@ -1396,8 +1421,9 @@ fn inputs_dict<'py>(
         Some(mu) => qcd.set_item("mu_m", mu)?,
         None => qcd.set_item("mu_m", "mu_r")?,
     }
-    qcd.set_item("mass_scheme", options.scheme_label(false))?;
-    qcd.set_item("yukawa_scheme", options.scheme_label(true))?;
+    for (name, scheme) in options.scheme_entries() {
+        qcd.set_item(name, scheme)?;
+    }
     qcd.set_item("output", options.output.label())?;
     dict.set_item("qcd", qcd)?;
     Ok(dict)

@@ -327,8 +327,22 @@ impl QcdOptions {
         mass == Scheme::MsBar || yukawa == Scheme::MsBar
     }
 
+    /// The four schemes by the names of their options, as valid input: `mass_scheme` and
+    /// `yukawa_scheme` (the top quark's, the default of the bottom quark's), and
+    /// `bottom_mass_scheme` and `bottom_yukawa_scheme` (the bottom quark's in effect).
+    pub fn scheme_entries(&self) -> [(&'static str, &'static str); 4] {
+        let (bottom_mass, bottom_yukawa) = self.schemes(crate::types::HeavyQuark::Bottom);
+        [
+            ("mass_scheme", self.mass_scheme.name()),
+            ("yukawa_scheme", self.yukawa_scheme.name()),
+            ("bottom_mass_scheme", bottom_mass.name()),
+            ("bottom_yukawa_scheme", bottom_yukawa.name()),
+        ]
+    }
+
     /// A short description of the schemes: `msbar`, `on-shell`, or per quark
-    /// (`top: ..., bottom: ...`), for the mass or the Yukawa coupling.
+    /// (`top ..., bottom ...`), for the mass or the Yukawa coupling (for messages; the
+    /// options themselves are [`Self::scheme_entries`]).
     pub fn scheme_label(&self, yukawa: bool) -> String {
         let pick = |quark| {
             let (m, y) = self.schemes(quark);
@@ -418,5 +432,17 @@ mod tests {
         assert_eq!(mixed.schemes(Bottom), (Scheme::MsBar, Scheme::OnShell));
         assert_eq!(mixed.scheme_label(false), "top on-shell, bottom msbar");
         assert_eq!(mixed.scheme_label(true), "on-shell");
+        assert_eq!(
+            mixed.scheme_entries(),
+            [
+                ("mass_scheme", "on-shell"),
+                ("yukawa_scheme", "on-shell"),
+                ("bottom_mass_scheme", "msbar"),
+                ("bottom_yukawa_scheme", "on-shell"),
+            ]
+        );
+        for (_, name) in mixed.scheme_entries() {
+            assert!(Scheme::parse(name).is_ok(), "{name}");
+        }
     }
 }

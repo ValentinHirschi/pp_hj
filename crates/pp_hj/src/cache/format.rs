@@ -31,9 +31,10 @@ pub(crate) const FOOTER_PREFIX: u64 = 1 + 8;
 pub(crate) const MAX_FRAME_LEN: u32 = 1 << 28;
 
 /// If the file at `path` is a point bank of a schema version other than
-/// [`SCHEMA_VERSION`], a description of it (`None` for anything else, including files
-/// that cannot be read: those are left to the loader's own errors).
-pub(crate) fn other_schema(path: &std::path::Path) -> Option<String> {
+/// [`SCHEMA_VERSION`] (a QCD bank of schema version 2, [`super::v2`]), a description of it
+/// (`None` for anything else, including files that cannot be read: those are left to the
+/// loader's own errors).
+pub fn other_schema(path: &std::path::Path) -> Option<String> {
     use std::io::Read;
     let mut head = [0u8; 14];
     let mut file = File::open(path).ok()?;

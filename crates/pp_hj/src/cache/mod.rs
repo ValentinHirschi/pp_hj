@@ -77,7 +77,7 @@ pub use bank::{
     AppendReport, BankStats, CleanReport, CompactReport, InsertOutcome, LoadReport, MergeReport,
     PointBank, Query, Ranking, RecordInfo, SaveReport, SkippedFile, SourceQuery, VerifyReport,
 };
-pub use format::{FILE_EXTENSION, SCHEMA_VERSION};
+pub use format::{FILE_EXTENSION, SCHEMA_VERSION, other_schema};
 pub use lookup::{DefaultBanks, EMBEDDED_BANK, default_banks, embedded_files, load_embedded};
 
 /// Largest number of verified digits a record may claim. A record that claims more is

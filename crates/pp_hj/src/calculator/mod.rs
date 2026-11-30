@@ -81,8 +81,8 @@ use std::sync::{Arc, Mutex};
 use symbolica::domains::float::Complex;
 
 use crate::cache::{
-    AppendReport, BankStats, FAMILIES, LoadReport, PointBank, SaveReport, VerifyReport,
-    default_banks, family_name,
+    AppendReport, BankStats, FAMILIES, LoadReport, PointBank, SaveReport, SkippedFile,
+    VerifyReport, default_banks, family_name,
 };
 use crate::ew::Family;
 use crate::ew::engine::{EngineOptions, WriteBack};
@@ -661,6 +661,7 @@ impl CalculatorBuilder {
 struct BankState {
     bank: Arc<PointBank>,
     sources: Mutex<Vec<LoadReport>>,
+    skipped: Mutex<Vec<SkippedFile>>,
     known: Mutex<[HashSet<[u8; 16]>; 2]>,
 }
 
@@ -892,9 +893,9 @@ impl Calculator {
         if let Some(state) = slot.as_ref() {
             return Ok(state.clone());
         }
-        let (bank, sources) = if self.default_banks {
+        let (bank, sources, skipped) = if self.default_banks {
             let defaults = default_banks(&self.bank_paths)?;
-            (defaults.bank, defaults.sources)
+            (defaults.bank, defaults.sources, defaults.skipped)
         } else {
             if self.bank_paths.is_empty() {
                 return Err(Error::InvalidInput(
@@ -903,18 +904,23 @@ impl Calculator {
             }
             let bank = PointBank::new();
             let mut sources = Vec::new();
+            let mut skipped = Vec::new();
             for path in &self.bank_paths {
                 if path.is_dir() {
-                    sources.extend(bank.load_dir(path)?);
+                    let (reports, other) = bank.load_dir_noting(path)?;
+                    sources.extend(reports);
+                    skipped.extend(other);
                 } else {
                     sources.push(bank.load(path)?);
                 }
             }
-            (bank, sources)
+            (bank, sources, skipped)
         };
+        self.note_skipped(&skipped);
         let state = Arc::new(BankState {
             bank: Arc::new(bank),
             sources: Mutex::new(sources),
+            skipped: Mutex::new(skipped),
             known: Mutex::new([HashSet::new(), HashSet::new()]),
         });
         state.remember();
@@ -1108,6 +1114,23 @@ impl Calculator {
     }
 
     /// Record a warning once (and print it to standard error the first time).
+    /// [`QcdOptions::bottom_counted_twice`], unless the bottom quark is massless (`MB = 0`:
+    /// no bottom loop, nothing counted twice).
+    fn flavour_warning(&self, contributions: impl IntoIterator<Item = Contribution>) -> Option<String> {
+        if self.parameters.mb() == 0.0 {
+            return None;
+        }
+        self.qcd.bottom_counted_twice(contributions)
+    }
+
+    /// A warning (printed once, [`Self::warnings`]) for every bank file that was skipped
+    /// because it is a point bank of another schema version.
+    fn note_skipped(&self, skipped: &[SkippedFile]) {
+        for file in skipped {
+            self.warn_once(Some(format!("{} skipped: {}", file.path.display(), file.reason)));
+        }
+    }
+
     fn warn_once(&self, warning: Option<String>) {
         if let Some(warning) = warning {
             let mut warnings = self.warnings.lock().expect("warnings");
@@ -1130,7 +1153,7 @@ impl Calculator {
     /// what misses it. A helicity configuration `(l1, l2, l4)` gives the helicities of the
     /// partons `p1`, `p2`, `p4` for every subprocess.
     ///
-    /// Terms with a bottom-mass piece at `nf = 5` record a warning
+    /// Terms with a bottom-mass piece at `nf = 5` and `MB > 0` record a warning
     /// ([`QcdOptions::bottom_counted_twice`], [`Self::warnings`]).
     ///
     /// # Errors
@@ -1149,7 +1172,7 @@ impl Calculator {
         let plan = Plan::new(quantities)?;
         let contributions: Vec<Contribution> =
             plan.terms.iter().flat_map(Term::contributions).collect();
-        self.warn_once(self.qcd.bottom_counted_twice(contributions.iter().copied()));
+        self.warn_once(self.flavour_warning(contributions.iter().copied()));
         if crate::qcd::generic_evaluator_suffices(subprocess, contributions, &self.qcd) {
             mu_r.check(points.len())?;
             return self.evaluate(quantities, points, alpha_s, helicity);
@@ -1198,7 +1221,7 @@ impl Calculator {
         let plan = Plan::new(quantities)?;
         let contributions: Vec<Contribution> =
             plan.terms.iter().flat_map(Term::contributions).collect();
-        self.warn_once(self.qcd.bottom_counted_twice(contributions.iter().copied()));
+        self.warn_once(self.flavour_warning(contributions.iter().copied()));
         if crate::qcd::generic_evaluator_suffices(subprocess, contributions, &self.qcd) {
             mu_r.check(points.len())?;
             return self.evaluate_detailed(quantities, points, alpha_s, helicity);
@@ -1257,7 +1280,7 @@ impl Calculator {
         order: i8,
         plugin: bool,
     ) -> Result<QcdFormFactorEvaluation> {
-        self.warn_once(self.qcd.bottom_counted_twice([contribution]));
+        self.warn_once(self.flavour_warning([contribution]));
         let batch = self.kinematics(points)?;
         let evaluator = self.qcd_evaluator()?;
         let results = if plugin {
@@ -1308,7 +1331,7 @@ impl Calculator {
         points: &Points,
         plugin: bool,
     ) -> Result<QcdFormFactorEvaluation> {
-        self.warn_once(self.qcd.bottom_counted_twice([contribution]));
+        self.warn_once(self.flavour_warning([contribution]));
         let batch = self.kinematics(points)?;
         let results = self.qcd_evaluator()?.finite_remainder(contribution, subprocess, &batch, plugin)?;
         let nan = Complex::new(f64::NAN, f64::NAN);
@@ -1607,6 +1630,22 @@ impl Calculator {
             .clone())
     }
 
+    /// The files of the bank directories that were not loaded because they are point banks
+    /// of another schema version (QCD banks placed next to the electroweak ones; their place
+    /// is the `qcd/` subdirectory), with the reason. Each also records a warning
+    /// ([`Self::warnings`]) when the bank is loaded.
+    ///
+    /// # Errors
+    /// As [`Self::bank`].
+    pub fn bank_skipped(&self) -> Result<Vec<SkippedFile>> {
+        Ok(self
+            .bank_state()?
+            .skipped
+            .lock()
+            .expect("skipped bank files")
+            .clone())
+    }
+
     /// Statistics of the bank, one entry per family.
     ///
     /// # Errors
@@ -1626,7 +1665,10 @@ impl Calculator {
         let path = path.as_ref();
         let state = self.bank_state()?;
         let reports = if path.is_dir() {
-            state.bank.load_dir(path)?
+            let (reports, skipped) = state.bank.load_dir_noting(path)?;
+            self.note_skipped(&skipped);
+            state.skipped.lock().expect("skipped bank files").extend(skipped);
+            reports
         } else {
             vec![state.bank.load(path)?]
         };

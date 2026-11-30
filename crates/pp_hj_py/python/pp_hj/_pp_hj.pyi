@@ -133,7 +133,7 @@ class Parameters:
         """Reference strong coupling."""
 
 class QcdOptions:
-    """Options of the QCD pieces (in development).
+    """Options of the QCD pieces.
 
     ``nf``: light flavours (default 5; a bottom-mass piece with nf = 5 records a warning,
     ``Calculator.warnings``); ``mu_r``: renormalisation scale in GeV (None: MH; the
@@ -374,6 +374,10 @@ class Calculator:
         """The g g > H quantity selected by old coupling orders, in GeV^2."""
     def bank_sources(self) -> list[dict[str, Any]]:
         """What was loaded into the point bank (loads it if needed)."""
+    def bank_skipped(self) -> list[dict[str, str]]:
+        """The files of the bank directories that were skipped because they are point banks
+        of another schema version (QCD banks belong in the ``qcd/`` subdirectory):
+        ``path`` and ``reason`` (each also recorded in ``warnings()``)."""
     def bank_statistics(self) -> list[dict[str, Any]]:
         """Record counts of the point bank per family."""
     def load_bank(self, path: _Path) -> list[dict[str, Any]]:
@@ -417,7 +421,10 @@ class Calculator:
         """The QCD options."""
     def inputs(self) -> dict[str, Any]:
         """The masses and inputs in use (MH, MT, ymt, MB, ymb, MZ, MW, aEWM1, Gf, aS) and
-        the QCD options (``qcd``: nf, mu_r, mass_scheme, yukawa_scheme, output)."""
+        the QCD options (``qcd``: nf, mu_r, mu_m, mass_scheme, yukawa_scheme,
+        bottom_mass_scheme, bottom_yukawa_scheme, output: the keywords of ``QcdOptions``,
+        with the bottom quark's schemes in effect; ``mu_r`` is ``"per-point"`` for a
+        per-point scale, ``mu_m`` is ``"mu_r"`` when it follows it)."""
 
 def version() -> str: ...
 def licence_status_dict() -> dict[str, Any]: ...

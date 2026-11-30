@@ -310,7 +310,7 @@ fn eval_reads_json_and_csv_and_writes_both() {
     assert_eq!(document["inputs"]["MT"], 173.0);
     assert_eq!(document["inputs"]["aEWM1"], 132.2319);
     assert_eq!(document["inputs"]["MB"], 4.2);
-    assert_eq!(document["inputs"]["qcd"]["mu_r"], "per point");
+    assert_eq!(document["inputs"]["qcd"]["mu_r"], "per-point");
     assert_eq!(document["process"], "g g > H g");
     let terms = document["terms"].as_array().unwrap();
     assert_eq!(terms[1]["name"], "|top|^2");
@@ -868,6 +868,8 @@ fn readme_blocks(heading: &str, language: &str) -> Vec<String> {
     let mut blocks = Vec::new();
     let mut inside_section = false;
     let mut block: Option<String> = None;
+    // inside a fenced block of another language (its `#` lines are not headings)
+    let mut other_block = false;
     for line in readme.lines() {
         if let Some(text) = block.as_mut() {
             if line == "```" {
@@ -876,6 +878,14 @@ fn readme_blocks(heading: &str, language: &str) -> Vec<String> {
                 text.push_str(line);
                 text.push('\n');
             }
+            continue;
+        }
+        if other_block {
+            other_block = line != "```";
+            continue;
+        }
+        if line.starts_with("```") && line != format!("```{language}") {
+            other_block = true;
             continue;
         }
         if line.starts_with('#') {
@@ -893,6 +903,26 @@ fn readme_blocks(heading: &str, language: &str) -> Vec<String> {
     }
     assert!(!blocks.is_empty(), "no {language} block under '{heading}'");
     blocks
+}
+
+/// The Rust examples of README.md are the example programs `readme_api` and `readme_qcd`
+/// (compiled and run with the examples), verbatim apart from their leading comment.
+#[test]
+fn readme_rust_examples_are_the_example_programs() {
+    for (heading, example) in [
+        ("### Rust", "readme_api.rs"),
+        ("## QCD with exact top and bottom masses", "readme_qcd.rs"),
+    ] {
+        let blocks = readme_blocks(heading, "rust");
+        assert_eq!(blocks.len(), 1, "{heading}");
+        let source = std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("examples").join(example)).unwrap();
+        let body: String = source
+            .lines()
+            .skip_while(|line| line.starts_with("//!") || line.is_empty())
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert_eq!(blocks[0], body, "README block under '{heading}' and examples/{example} differ");
+    }
 }
 
 #[test]
@@ -1075,7 +1105,19 @@ fn one_default_parameter_set_and_echoed_inputs() {
     let column = evaluate(&["--qcd-output", "orders:1,0", "eval", scaled, "--process", "d d~ > h g", "--term", "top2"]);
     let option = evaluate(&["--qcd-output", "orders:1,0", "--qcd-mu-r", "250", "eval", input, "--process", "d d~ > h g", "--term", "top2"]);
     assert_eq!(column["terms"][0]["values"], option["terms"][0]["values"]);
-    assert_eq!(column["inputs"]["qcd"]["mu_r"], "per point");
+    assert_eq!(column["inputs"]["qcd"]["mu_r"], "per-point");
+    // The QCD options are echoed under their names, as valid input, also on the CSV line.
+    let mixed = evaluate(&["--mass-scheme", "on-shell", "--bottom-mass-scheme", "msbar", "eval", scaled, "--process", "d d~ > h g", "--term", "top2"]);
+    for (key, scheme) in [("mass_scheme", "on-shell"), ("yukawa_scheme", "msbar"), ("bottom_mass_scheme", "msbar"), ("bottom_yukawa_scheme", "msbar")] {
+        assert_eq!(mixed["inputs"]["qcd"][key], scheme, "{key}");
+    }
+    let csv = stdout(&run(&["--mass-scheme", "on-shell", "--bottom-mass-scheme", "msbar", "eval", scaled, "--process", "d d~ > h g", "--term", "top2", "--format", "csv"]));
+    let echo = csv.lines().find(|line| line.starts_with('#')).expect("the inputs line");
+    let (_, pairs) = echo.split_once("inputs: ").expect("the inputs after the process");
+    for pair in pairs.split_whitespace() {
+        assert!(pair.split_once('=').is_some_and(|(k, v)| !k.is_empty() && !v.is_empty()), "{pair} in {echo}");
+    }
+    assert!(echo.contains("qcd.mu_r=per-point") && echo.contains("qcd.bottom_mass_scheme=msbar"), "{echo}");
     fails_with(&["--qcd-mu-r", "125", "eval", scaled, "--process", "d d~ > h g", "--term", "top2"], "mu_r column");
     // The help texts.
     let help = stdout(&run(&["--help"])).split_whitespace().collect::<Vec<_>>().join(" ");

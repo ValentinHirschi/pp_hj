@@ -75,8 +75,8 @@ const DEFAULT_PROCESS: &str = "g g > H g GGGHEFT^2==1 GGGHEW^2==1 QCD^2==6";
     name = "pp_hj",
     version,
     about = "Squared matrix elements of p p > H j and g g > H: HEFT, finite-top one loop and \
-             two-loop mixed QCD-EW for g g > H g and g g > H; the one-loop QCD pieces with exact \
-             top and bottom masses for every p p > H j subprocess (two-loop QCD in development)",
+             two-loop mixed QCD-EW for g g > H g and g g > H; the one- and two-loop QCD pieces \
+             with exact top and bottom masses for every p p > H j subprocess",
     long_about = None
 )]
 struct Cli {
@@ -552,8 +552,9 @@ impl Global {
     }
 }
 
-/// The inputs a calculator used, for the output of `eval` (exact decimals where the
-/// inputs are decimals) and the QCD options.
+/// The inputs a calculator used, for the output of `eval` (the binary64 values the
+/// calculator evaluates with) and the QCD options under the names of their options
+/// (`mu_r` is `per-point` for a per-point scale, `mu_m` is `mu_r` when it follows it).
 fn inputs_document(calculator: &Calculator, per_point_mu_r: bool) -> Value {
     let parameters = calculator.parameters();
     let inputs = parameters.inputs();
@@ -561,6 +562,15 @@ fn inputs_document(calculator: &Calculator, per_point_mu_r: bool) -> Value {
         json!(value.to_f64())
     };
     let qcd = calculator.qcd_options();
+    let mut qcd_document = json!({
+        "nf": qcd.nf,
+        "mu_r": if per_point_mu_r { json!("per-point") } else { json!(qcd.mu_r_or(parameters.mh())) },
+        "mu_m": match qcd.mu_m { Some(mu) => json!(mu), None => json!("mu_r") },
+    });
+    for (name, scheme) in qcd.scheme_entries() {
+        qcd_document[name] = json!(scheme);
+    }
+    qcd_document["output"] = json!(qcd.output.label());
     json!({
         "aEWM1": text(&inputs.aewm1),
         "Gf": text(&inputs.gf),
@@ -572,14 +582,7 @@ fn inputs_document(calculator: &Calculator, per_point_mu_r: bool) -> Value {
         "MB": text(&inputs.mb),
         "ymb": text(&inputs.ymb),
         "aS": text(&inputs.alpha_s),
-        "qcd": {
-            "nf": qcd.nf,
-            "mu_r": if per_point_mu_r { json!("per point") } else { json!(qcd.mu_r_or(parameters.mh())) },
-            "mu_m": match qcd.mu_m { Some(mu) => json!(mu), None => json!("mu_r") },
-            "mass_scheme": qcd.scheme_label(false),
-            "yukawa_scheme": qcd.scheme_label(true),
-            "output": qcd.output.label(),
-        },
+        "qcd": qcd_document,
     })
 }
 
@@ -1345,6 +1348,13 @@ fn bank(global: &Global) -> Outcome<()> {
             source.added
         ));
     }
+    let skipped = calculator.bank_skipped()?;
+    if !skipped.is_empty() {
+        text.push_str("skipped:\n");
+        for file in &skipped {
+            text.push_str(&format!("  {}: {}\n", file.path.display(), file.reason));
+        }
+    }
     text.push_str("records:\n");
     for stats in calculator.bank_statistics()? {
         let digits: BTreeMap<u32, usize> = stats.by_verified_digits.clone();
@@ -1411,7 +1421,7 @@ fn qcd_form_factors(global: &Global, args: &QcdFormFactorArgs) -> Outcome<()> {
         .map(|(value, error)| json!({"re": finite(value.re), "im": finite(value.im), "error": finite(*error)}))
         .collect();
     let parameters = calculator.parameters();
-    let output = json!({
+    let mut output = json!({
         "process": subprocess.label(),
         "channel": subprocess.channel().plugin_set(),
         "contribution": args.contribution.to_ascii_lowercase(),
@@ -1428,10 +1438,11 @@ fn qcd_form_factors(global: &Global, args: &QcdFormFactorArgs) -> Outcome<()> {
         "mu_r": calculator.qcd_options().mu_r_or(parameters.mh()),
         "mu_m": calculator.qcd_options().mu_m_or(calculator.qcd_options().mu_r_or(parameters.mh())),
         "nf": calculator.qcd_options().nf,
-        "mass_scheme": calculator.qcd_options().scheme_label(false),
-        "yukawa_scheme": calculator.qcd_options().scheme_label(true),
         "form_factors": values,
     });
+    for (name, scheme) in calculator.qcd_options().scheme_entries() {
+        output[name] = json!(scheme);
+    }
     emit(&format!("{}\n", serde_json::to_string_pretty(&output).map_err(|e| Failure(e.to_string()))?))
 }
 

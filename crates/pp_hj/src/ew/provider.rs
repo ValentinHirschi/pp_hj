@@ -45,7 +45,7 @@ use std::thread::ThreadId;
 
 use super::engine::{EngineOptions, EwEngine, EwEstimate};
 use super::transport::EwPoint;
-use crate::cache::{LoadReport, PointBank, default_banks};
+use crate::cache::{LoadReport, PointBank, SkippedFile, default_banks};
 use crate::kinematics::KinematicsBatch;
 #[cfg(doc)]
 use crate::matrix_element::MatrixElement;
@@ -60,6 +60,14 @@ pub struct EwProvider {
     mw2: f64,
     mz2: f64,
     sources: Arc<Vec<LoadReport>>,
+    skipped: Arc<Vec<SkippedFile>>,
+}
+
+/// Print a note for every bank file that was skipped (another schema version).
+fn note_skipped(skipped: &[SkippedFile]) {
+    for file in skipped {
+        eprintln!("pp_hj: note: {} skipped: {}", file.path.display(), file.reason);
+    }
 }
 
 impl EwProvider {
@@ -67,15 +75,20 @@ impl EwProvider {
     /// ([`crate::cache::default_banks`]): every `*.pphj` file of the directory named by
     /// `PP_HJ_CACHE_DIR` (where downloaded banks such as the converted grid of the old
     /// code, and banks grown by earlier runs, belong) merged with the shipped bank
-    /// embedded in the library. What was loaded is listed by [`EwProvider::sources`].
+    /// embedded in the library. What was loaded is listed by [`EwProvider::sources`], the
+    /// files that were skipped (point banks of another schema version, such as QCD banks
+    /// placed next to the electroweak ones) by [`EwProvider::skipped`], each with a note on
+    /// standard error.
     ///
     /// # Errors
     /// [`Error::Cache`], [`Error::InvalidInput`] or [`Error::Io`] when a bank cannot be
     /// loaded, and as [`EwEngine::new`].
     pub fn new(parameters: &Parameters, options: EngineOptions) -> Result<Self> {
         let banks = default_banks(&[])?;
+        note_skipped(&banks.skipped);
         let mut provider = Self::from_bank(parameters, Arc::new(banks.bank), options)?;
         provider.sources = Arc::new(banks.sources);
+        provider.skipped = Arc::new(banks.skipped);
         Ok(provider)
     }
 
@@ -97,16 +110,21 @@ impl EwProvider {
         }
         let bank = PointBank::new();
         let mut sources = Vec::new();
+        let mut skipped = Vec::new();
         for path in paths {
             let path = path.as_ref();
             if path.is_dir() {
-                sources.extend(bank.load_dir(path)?);
+                let (reports, other) = bank.load_dir_noting(path)?;
+                sources.extend(reports);
+                skipped.extend(other);
             } else {
                 sources.push(bank.load(path)?);
             }
         }
+        note_skipped(&skipped);
         let mut provider = Self::from_bank(parameters, Arc::new(bank), options)?;
         provider.sources = Arc::new(sources);
+        provider.skipped = Arc::new(skipped);
         Ok(provider)
     }
 
@@ -121,8 +139,10 @@ impl EwProvider {
         options: EngineOptions,
     ) -> Result<Self> {
         let banks = default_banks(explicit)?;
+        note_skipped(&banks.skipped);
         let mut provider = Self::from_bank(parameters, Arc::new(banks.bank), options)?;
         provider.sources = Arc::new(banks.sources);
+        provider.skipped = Arc::new(banks.skipped);
         Ok(provider)
     }
 
@@ -148,6 +168,7 @@ impl EwProvider {
             mw2: parameters.mw() * parameters.mw(),
             mz2: parameters.mz() * parameters.mz(),
             sources: Arc::new(Vec::new()),
+            skipped: Arc::new(Vec::new()),
         }
     }
 
@@ -160,6 +181,13 @@ impl EwProvider {
     /// [`EwProvider::from_bank`] and [`EwProvider::with_engine`]).
     pub fn sources(&self) -> &[LoadReport] {
         &self.sources
+    }
+
+    /// The files of the bank directories that this provider's constructor skipped because
+    /// they are point banks of another schema version (QCD banks, whose place is the
+    /// `qcd/` subdirectory), with the reason.
+    pub fn skipped(&self) -> &[SkippedFile] {
+        &self.skipped
     }
 
     /// Without a Symbolica licence, the thread that may call this provider now (the owner

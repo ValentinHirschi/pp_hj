@@ -424,6 +424,16 @@ def test_qcd_options_defaults_and_unavailable_two_loop():
     assert options.nf == 4 and options.output == "laurent:1"
     assert options.mass_scheme == "on-shell" and options.yukawa_scheme == "msbar"
     assert "QcdOptions(nf=4" in repr(options)
+    # the repr is valid input, also with per-quark schemes; inputs() uses the same names
+    mixed = pp_hj.QcdOptions(mu_m=80.0, mass_scheme="on-shell", bottom_mass_scheme="msbar", output="remainder")
+    for o in (options, mixed, pp_hj.QcdOptions()):
+        again = eval(repr(o), {"QcdOptions": pp_hj.QcdOptions})
+        assert repr(again) == repr(o)
+    assert mixed.bottom_mass_scheme == "msbar" and mixed.bottom_yukawa_scheme == "msbar"
+    echoed = pp_hj.Calculator(qcd=mixed).inputs()["qcd"]
+    assert {k: echoed[k] for k in ("mass_scheme", "yukawa_scheme", "bottom_mass_scheme", "bottom_yukawa_scheme")} == {
+        "mass_scheme": "on-shell", "yukawa_scheme": "msbar", "bottom_mass_scheme": "msbar", "bottom_yukawa_scheme": "msbar"}
+    assert pp_hj.QcdOptions(**{k: v for k, v in echoed.items() if k not in ("mu_r", "mu_m")}).bottom_mass_scheme == "msbar"
     with pytest.raises(ValueError):
         pp_hj.QcdOptions(output="orders:3,0")
     # QCD options do not change the masses: one default parameter set.
@@ -462,7 +472,7 @@ def test_qcd_scale_per_point_massless_bottom_and_flavour_warning(tmp_path):
     eps1 = pp_hj.QcdOptions(output="orders:1,0", nf=4)
     base = pp_hj.Calculator(qcd=eps1)
     per_point = base.evaluate(s=s, t=t, terms=["top2"], process="d d~ > h g", mu_r=scales, detailed=True)
-    assert per_point["inputs"]["qcd"]["mu_r"] == "per point"
+    assert per_point["inputs"]["qcd"]["mu_r"] == "per-point"
     for i, mu in enumerate(scales):
         fixed = pp_hj.Calculator(qcd=pp_hj.QcdOptions(output="orders:1,0", nf=4, mu_r=float(mu)))
         value = fixed.evaluate(s=s, t=t, terms=["top2"], process="d d~ > h g")["top2"][i]
