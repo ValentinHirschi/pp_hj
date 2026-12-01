@@ -124,6 +124,14 @@ You need a Rust toolchain (edition 2024, `rust-version = 1.96`), a C compiler, `
 dependencies listed under [Dependencies](#dependencies). A first build takes about ten
 minutes.
 
+With [`just`](https://github.com/casey/just#installation), `just dev-install` in a checkout
+does what the next sections describe: it builds `pp_hj` and `pp_hj_cache` in release mode,
+creates `.venv` unless a virtual environment is active, installs maturin and numpy into the
+environment, runs `maturin develop --release` there, and links the two tools from cargo's
+target directory (`$CARGO_TARGET_DIR` if set) into the environment's `bin/`. Running it again
+rebuilds what changed. `just --list` shows the other tasks: `just grids` (the grid,
+`pp_hj grids fetch`), `just test`, `just examples` and `just notebook`.
+
 ### Rust crate and command-line tool
 
 In a checkout of the repository:

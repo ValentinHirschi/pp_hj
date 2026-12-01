@@ -10,14 +10,14 @@ Two ways to steer pp_hj from Python, both with a live progress monitor and a cle
 
 ## Install
 
-In a checkout of the repository (a Rust toolchain is needed, see [Installation](../DOCUMENTATION.md#installation)):
+In a checkout of the repository (the prerequisites, `just` among them, are in the
+[README](../README.md#install)):
 
 ```sh
-python3 -m venv .venv && source .venv/bin/activate
-pip install maturin marimo altair
-(cd crates/pp_hj_py && maturin develop --release)     # about ten minutes the first time
-pip install "symbolica[notebook-display]"              # optional: the Feynman graphs (HEPKit) and formulas
-export SYMBOLICA_LICENSE=<your licence key>            # see the README, "Symbolica licence"
+just dev-install && source .venv/bin/activate    # pp_hj and its tools: about ten minutes the first time
+just examples                                    # marimo and altair (example/requirements.txt), then steer.py --smoke
+pip install "symbolica[notebook-display]"        # optional: the Feynman graphs (HEPKit) and formulas
+export SYMBOLICA_LICENSE=<your licence key>      # see the README, "Symbolica licence"
 ```
 
 Without `symbolica` the notebook shows the same tables without graphs; its `notebook-display`
@@ -34,7 +34,7 @@ transported from the nearest node, which from the shipped nodes alone takes minu
 grid gives every point a near node. Install it once (1.64 GB download, 3.9 GB on disk):
 
 ```sh
-pp_hj grids fetch            # into $PP_HJ_CACHE_DIR, else ~/.local/share/pp_hj/grids
+pp_hj grids fetch            # (or just grids) into $PP_HJ_CACHE_DIR, else ~/.local/share/pp_hj/grids
 ```
 
 or from Python (in the notebook: a cell, then restart the kernel):
@@ -55,8 +55,8 @@ shared by a colleague installed: see [the end of this page](#installing-the-grid
 
 ```sh
 python example/steer.py              # the tour: about half a minute with the grid on 8 threads
-python example/steer.py --smoke      # the grid nodes only: seconds
-marimo edit example/notebook.py      # the notebook (interruptible with its ■ button)
+python example/steer.py --smoke      # the grid nodes only: seconds (what `just examples` runs)
+just notebook                        # = marimo edit example/notebook.py (interruptible with its ■ button)
 marimo run example/notebook.py       # the notebook as an app (code hidden; no interrupt button)
 ```
 

@@ -49,17 +49,21 @@ Catani-subtracted finite remainder are also available.
 
 ## Install
 
-You need a Rust toolchain (1.96 or later), a C compiler, `make` and `m4`. The first build
-takes about ten minutes.
+You need a Rust toolchain (1.96 or later), a C compiler, `make`, `m4`, Python 3.10 or later
+and [`just`](https://github.com/casey/just#installation). The first build takes about ten
+minutes.
 
 ```sh
 git clone https://github.com/ValentinHirschi/pp_hj && cd pp_hj
-cargo build --release -p pp_hj --bins               # target/release/pp_hj and pp_hj_cache
-export PATH="$PWD/target/release:$PATH"
-python3 -m venv .venv && source .venv/bin/activate
-pip install maturin numpy
-(cd crates/pp_hj_py && maturin develop --release)   # the Python module pp_hj
+just dev-install            # pp_hj, pp_hj_cache and the Python module, in .venv
+source .venv/bin/activate   # fish: source .venv/bin/activate.fish
+just grids                  # the grid, once (or: pp_hj grids fetch)
 ```
+
+`just dev-install` builds the command-line tools and the Python module into the active
+virtual environment, else into a new `.venv`, and puts the tools on that environment's
+`PATH`; running it again updates them. `just --list` shows the other tasks (`just test`,
+`just examples`); [Installation](DOCUMENTATION.md#installation) has the steps without `just`.
 
 **Symbolica licence.** pp_hj uses [Symbolica](https://symbolica.io), which has its own
 licence terms. A licence is free for one core. For several cores or parallel jobs, request
@@ -81,14 +85,9 @@ installed elsewhere needs the grid for every two-loop QCD piece. Install it once
 download, 3.9 GB on disk):
 
 ```sh
-pp_hj grids fetch      # into $PP_HJ_CACHE_DIR, else ~/.local/share/pp_hj/grids, where every run finds it
+pp_hj grids fetch      # (or just grids) into $PP_HJ_CACHE_DIR, else ~/.local/share/pp_hj/grids
 pp_hj grids status     # what is installed where; in Python: pp_hj.grids.fetch(), pp_hj.grids.status()
 ```
-
-The same archive downloaded by hand
-([`pp_hj-grids-v1.tar.zst`](https://github.com/ValentinHirschi/pp_hj/releases/tag/grids-v1)),
-or a grid a colleague shared, installs with `pp_hj grids install FILE`
-([The grid](DOCUMENTATION.md#the-grid)).
 
 **Growing and sharing it.** Off by default: with `Calculator(grow_grid=True)` (or
 `pp_hj eval --grow-grid`) a run keeps its useful transports in the grid's grown layer,
@@ -96,6 +95,11 @@ or a grid a colleague shared, installs with `pp_hj grids install FILE`
 my-grid.tar.zst` (Python: `pp_hj.grids.pack(...)`) packs the grown grid at any point into a
 shareable archive, which others install with `pp_hj grids install my-grid.tar.zst`
 ([how the grid fills during runs](DOCUMENTATION.md#how-the-grid-fills-during-runs)).
+
+The same archive downloaded by hand
+([`pp_hj-grids-v1.tar.zst`](https://github.com/ValentinHirschi/pp_hj/releases/tag/grids-v1)),
+or a grid a colleague shared, installs with `pp_hj grids install FILE`
+([The grid](DOCUMENTATION.md#the-grid)).
 
 ## Quick start
 
@@ -128,17 +132,16 @@ holds a script and a [marimo](https://marimo.io) notebook, both with a live prog
 monitor and a clean Ctrl-C. In the virtual environment above:
 
 ```sh
-pip install marimo altair "symbolica[notebook-display]"   # for the notebook; symbolica (optional) draws the graphs
-python example/steer.py --smoke     # the grid nodes only: seconds
+just examples                       # marimo and altair, then the script on the grid nodes: seconds
 python example/steer.py             # the tour: off-grid points and a scan (needs the grid)
-marimo edit example/notebook.py     # the notebook: tables, Feynman graphs, plots, controls
+just notebook                       # the notebook: tables, Feynman graphs, plots, controls
+pip install "symbolica[notebook-display]"   # optional: the notebook draws the Feynman graphs
 ```
 
 ## Tests
 
 ```sh
-cargo test --release -p pp_hj                                # with SYMBOLICA_LICENSE set
-pip install pytest && (cd crates/pp_hj_py && python -m pytest tests)
+just test          # the Rust and Python suites, with SYMBOLICA_LICENSE set
 ```
 
 ## Documentation
