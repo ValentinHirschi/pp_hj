@@ -1,19 +1,23 @@
 #!/usr/bin/env python3
 """Generate crates/pp_hj/src/top_loop/coefficients.rs from FFlist_HJ1L.txt.
 
-FFlist_HJ1L.txt is the old higgsew plugin's list of the four finite-top one-loop form factors of
-g g -> H g (ComputationFormFacGGHGLOQCD/mathematicaRoutines/HJ1L/FFlist_HJ1L.txt), written in
-vv[1] = s/mt^2, vv[2] = t/mt^2, vv[3] = mH^2/mt^2 as a linear combination of the canonical
-master integrals canMI[k, epsilon order, crossing] with algebraic coefficients.
+FFlist_HJ1L.txt holds the four finite-top one-loop form factors of g g -> H g of the old
+higgsew plugin (its ComputationFormFacGGHGLOQCD/.../HJ1L/FFlist_HJ1L.txt, converted textually to
+the plain syntax below), one form factor per line, in s = s/mt^2, t = t/mt^2, b = mH^2/mt^2, as
+a linear combination of the canonical master integrals canMI(k, epsilon order, x, y, z) with
+algebraic coefficients. The syntax is that of Symbolica's parser (and of sympy once ^ is read
+as **): integers, the symbols s, t, b and ieps (the i0 of the square roots), + - * / ^,
+parentheses, sqrt(...) and canMI(k, o, x, y, z), whose last three arguments are the crossing of
+the master's invariants: (s, t, b), (s, -s - t + b, b), (-s - t + b, t, b) or (t, s, b).
 
-This script (sympy; no Mathematica) rewrites every canonical master, together with the square
-roots that accompany it in the file, as a branch-free scalar function with internal mass 1:
+This script (sympy) rewrites every canonical master, together with the square roots that
+accompany it in the file, as a branch-free scalar function with internal mass 1:
 
-    canMI[1, 0]                                             = 1
-    Sqrt[4 - ieps0 - x] Sqrt[-x] canMI[2|3|4, 1](x)         = x (B(x) - 2),  B(x) = B0fin(x) - B0fin(0)
-    canMI[5|6, 2](x)                                        = x C0(0, 0, x)                 =: T1(x)
-    canMI[7|8, 2](x)                                        = (b - x) C0(0, x, b)           =: T2(x)
-    Sqrt[-x] Sqrt[-y] canMI[9, 2](x, y) / Sqrt[x y - 4 (x + y - b)]  = -x y D0(0, 0, 0, b; x, y)  =: -D(x, y)
+    canMI(1, 0)                                             = 1
+    sqrt(4 - ieps - x) sqrt(-x) canMI(2|3|4, 1)(x)          = x (B(x) - 2),  B(x) = B0fin(x) - B0fin(0)
+    canMI(5|6, 2)(x)                                        = x C0(0, 0, x)                 =: T1(x)
+    canMI(7|8, 2)(x)                                        = (b - x) C0(0, x, b)           =: T2(x)
+    sqrt(-x) sqrt(-y) canMI(9, 2)(x, y) / sqrt(x y - 4 (x + y - b))  = -x y D0(0, 0, 0, b; x, y)  =: -D(x, y)
 
 (the right-hand sides are checked numerically against the old boundary files by the crate's
 tests), collects the coefficient of each function, checks that it is a rational function and
@@ -40,10 +44,10 @@ s, t, b, ieps = sp.symbols("s t b ieps")
 B, T, U = sp.symbols("b T U")
 
 CROSSINGS = {
-    "{vv[1], vv[2], vv[3]}": "st",
-    "{vv[1], -vv[1] - vv[2] + vv[3], vv[3]}": "su",
-    "{-vv[1] - vv[2] + vv[3], vv[2], vv[3]}": "ut",
-    "{vv[2], vv[1], vv[3]}": "ts",
+    "s, t, b": "st",
+    "s, -s - t + b, b": "su",
+    "-s - t + b, t, b": "ut",
+    "t, s, b": "ts",
 }
 INVARIANT = {"s": s, "t": t, "u": b - s - t, "b": b}
 
@@ -60,8 +64,8 @@ FACTORS = [("s", B + T + U), ("T", T), ("U", U), ("b+T", B + T), ("b+U", B + U),
 
 
 def load(path):
-    text = open(path).read().replace("\\\n", "")
-    text = re.sub(r"\s+", " ", text).strip()
+    lines = [line.strip() for line in open(path) if line.strip()]
+    assert len(lines) == 4, f"{path}: expected four form factors, one per line"
     masters = {}
 
     def master(m):
@@ -69,14 +73,15 @@ def load(path):
         masters[name] = (int(m.group(1)), int(m.group(2)), CROSSINGS[m.group(3)])
         return name
 
-    text = re.sub(r"canMI\[(\d+), (\d+), (\{[^}]*\})\]", master, text)
-    assert "canMI" not in text
-    text = text.replace("vv[1]", "s").replace("vv[2]", "t").replace("vv[3]", "b").replace("ieps0", "ieps")
-    text = text.replace("Sqrt[", "sqrt(").replace("]", ")").replace("^", "**")
-    assert "[" not in text and text[0] == "{" and text[-1] == "}"
+    texts = []
+    for line in lines:
+        text = re.sub(r"canMI\((\d+), (\d+), ([^()]*)\)", master, line)
+        assert "canMI" not in text
+        assert set(re.findall(r"[A-Za-z_][A-Za-z_0-9]*", text)) <= set(masters) | {"s", "t", "b", "ieps", "sqrt"}
+        texts.append(text.replace("^", "**"))
     names = {name: sp.Symbol(name) for name in masters}
     names.update({"s": s, "t": t, "b": b, "ieps": ieps, "sqrt": sp.sqrt})
-    exprs = sp.sympify("[" + text[1:-1] + "]", locals=names)
+    exprs = sp.sympify("[" + ", ".join(texts) + "]", locals=names)
     assert len(exprs) == 4
     return list(exprs), masters
 

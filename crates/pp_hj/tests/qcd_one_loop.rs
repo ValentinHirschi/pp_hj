@@ -98,9 +98,9 @@ fn one_loop_form_factors_match_the_plugin_at_grid_points() {
     println!("{compared} plugin form factors, largest relative difference {worst:.2e}");
 }
 
-/// A mass of the old worker's inputs: an exact rational or `125*Sqrt[23/12]`.
+/// A mass of the old worker's inputs: an exact rational or `125*sqrt(23/12)`.
 fn mass(text: &str) -> f64 {
-    if text == "125*Sqrt[23/12]" { MT2.sqrt() } else { rational(text) }
+    if text == "125*sqrt(23/12)" { MT2.sqrt() } else { rational(text) }
 }
 
 #[test]
