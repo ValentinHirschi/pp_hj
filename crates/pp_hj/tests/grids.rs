@@ -433,3 +433,53 @@ fn concurrent_writers_lose_no_grown_records() {
     merged.verify().unwrap();
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+#[test]
+fn a_cancelled_pack_or_install_leaves_nothing_behind() {
+    use pp_hj::progress::Monitor;
+    let root = scratch("cancel");
+    let source = root.join("source");
+    test_grid(&source, true);
+    let full = root.join("test-full.tar.zst");
+    let report = pack(&source, &full, false, 2);
+    // a monitor cancelled before the work starts stops it at its first check
+    let cancelled = Monitor::new();
+    cancelled.cancel();
+    let output = root.join("cancelled.tar.zst");
+    let error = cancelled.run(|| {
+        grids::pack(&PackOptions { directory: Some(source.clone()), ..PackOptions::new(&output) })
+    });
+    assert!(matches!(error, Err(pp_hj::Error::Cancelled(_))), "{error:?}");
+    assert!(!output.exists());
+    assert!(std::fs::read_dir(&root).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with('.')));
+    let target = root.join("target");
+    let error = cancelled.run(|| install(&full, &target, Some(&report.sha256)));
+    assert!(matches!(error, Err(pp_hj::Error::Cancelled(_))), "{error:?}");
+    let status = grids::status(Some(&target)).unwrap();
+    assert_eq!(status.kind, "none");
+    assert!(status.banks.is_empty());
+    assert!(!target.join(".pp_hj-grids/staging").exists());
+    // and the next, uninterrupted call installs it
+    assert_eq!(install(&full, &target, Some(&report.sha256)).unwrap().action, "installed");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// The round trip of a real grid (ignored: it reads two full grids): every record of
+/// `$PP_HJ_GRIDS_SOURCE` (its base and grown layers) is in `$PP_HJ_GRIDS_INSTALLED` (an
+/// installation of its full pack) with the same payload, and nothing else is.
+///
+/// ```sh
+/// PP_HJ_GRIDS_SOURCE=/grid PP_HJ_GRIDS_INSTALLED=/installed cargo test --release -p pp_hj \
+///     --test grids -- --ignored the_real_grid_round_trips
+/// ```
+#[test]
+#[ignore]
+fn the_real_grid_round_trips() {
+    let source = PathBuf::from(std::env::var("PP_HJ_GRIDS_SOURCE").expect("PP_HJ_GRIDS_SOURCE"));
+    let installed = PathBuf::from(std::env::var("PP_HJ_GRIDS_INSTALLED").expect("PP_HJ_GRIDS_INSTALLED"));
+    let expected = records(&source);
+    let actual = records(&installed);
+    println!("{} records in the source, {} installed", expected.len(), actual.len());
+    assert_eq!(actual.len(), expected.len());
+    assert!(actual == expected, "the installed records differ from the source's");
+}

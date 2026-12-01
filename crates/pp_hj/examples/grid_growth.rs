@@ -8,7 +8,13 @@
 //! export PP_HJ_CACHE_DIR=/path/to/grid          # the official grid (pp_hj grids fetch)
 //! cargo run --release -p pp_hj --example grid_growth -- DIR line 200 2 8
 //! cargo run --release -p pp_hj --example grid_growth -- DIR random 200 2 8
+//! cargo run --release -p pp_hj --example grid_growth -- DIR random 200 5 8 new
+//! cargo run --release -p pp_hj --example grid_growth -- DIR random 200 5 8 new 8   # min_charts 8
 //! ```
+//!
+//! With `new`, every pass takes new points (the next ones of the same distribution), as a
+//! run that continues (`new@K`: starting with the points of pass K); otherwise every pass
+//! repeats the same points.
 //!
 //! `line`: `sqrt(s)` from 300 to 3000 GeV (geometric) at `z = 0.37`, the scan of
 //! `example/steer.py` with `n` points; `random`: `sqrt(s)` log-uniform in 300..3000 GeV and
@@ -18,12 +24,13 @@ use std::collections::BTreeMap;
 
 use pp_hj::calculator::{Calculator, NamedTerm};
 use pp_hj::masters::engine::VectorOrigin;
+use pp_hj::masters::grow::GrowthRule;
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
 use pp_hj::qcd::{QcdOptions, RenormalisationScale, Subprocess};
 
-fn points(kind: &str, n: usize) -> (Vec<f64>, Vec<f64>) {
+fn points(kind: &str, n: usize, pass: usize) -> (Vec<f64>, Vec<f64>) {
     let mh2 = 125.0f64 * 125.0;
-    let mut state = 0x2545_f491_4f6c_dd1du64;
+    let mut state = 0x2545_f491_4f6c_dd1du64 ^ (pass as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     let mut uniform = move || {
         state ^= state << 13;
         state ^= state >> 7;
@@ -33,7 +40,7 @@ fn points(kind: &str, n: usize) -> (Vec<f64>, Vec<f64>) {
     let (mut s, mut t) = (Vec::new(), Vec::new());
     for i in 0..n {
         let (root, z) = match kind {
-            "line" => (300.0 * 10f64.powf(i as f64 / (n.max(2) - 1) as f64), 0.37),
+            "line" => (300.0 * 10f64.powf((i as f64 + pass as f64 / 7.0) / (n.max(2) - 1) as f64), 0.37),
             _ => (300.0 * 10f64.powf(uniform()), 0.05 + 0.9 * uniform()),
         };
         s.push(root * root);
@@ -49,15 +56,23 @@ fn main() -> pp_hj::Result<()> {
     let n: usize = arguments.get(3).map_or(200, |a| a.parse().expect("n"));
     let passes: usize = arguments.get(4).map_or(2, |a| a.parse().expect("passes"));
     let threads: usize = arguments.get(5).map_or(8, |a| a.parse().expect("threads"));
-    let (s, t) = points(&kind, n);
+    let new = arguments.get(6).is_some_and(|a| a.starts_with("new"));
+    // `new@K`: the passes take the points of passes K, K+1, ... of `new`
+    let first: usize = arguments.get(6).and_then(|a| a.strip_prefix("new@")).map_or(1, |k| k.parse().expect("K"));
+    let rule = match arguments.get(7) {
+        Some(charts) => GrowthRule { min_charts: charts.parse().expect("min charts"), ..GrowthRule::default() },
+        None => GrowthRule::default(),
+    };
     let terms = [NamedTerm::parse("2Re(qcd2l qcd1l*)")?];
     for pass in 1..=passes {
+        let (s, t) = points(&kind, n, if new { pass + first - 2 } else { 0 });
         let clock = std::time::Instant::now();
         let calculator = Calculator::builder()
             .qcd_options(QcdOptions { nf: 4, ..QcdOptions::default() })
             .threads(threads)
             .grown_dir(&layer)
             .grow_grid(true)
+            .growth_rule(rule)
             .build()?;
         let batch = calculator.invariants(s.clone(), t.clone())?;
         let evaluation = calculator.evaluate_subprocess_detailed(

@@ -266,7 +266,8 @@ against the archive's `SHA256SUMS` and the identity compiled into pp_hj, opens e
 (its family and fingerprint must be this build's), puts the files into place and deletes
 the download (`--keep` keeps it). Nothing unchecked is ever put into place, and an
 installation interrupted in its last step is finished by the next run. It needs about
-5.5 GB free while it runs (the archive and the extracted files). It installs into
+5.5 GB free while it runs (the archive and the extracted files) and took 85 s on our host
+(the checks and the extraction about 16 s of it, 130 MB of memory). It installs into
 
 * `$PP_HJ_CACHE_DIR` if that variable is set, else
 * `~/.local/share/pp_hj/grids` (`$XDG_DATA_HOME/pp_hj/grids`), which pp_hj searches by
@@ -326,7 +327,15 @@ useful transported results, so that later points of the run, and later runs, sta
     two charts and adds nothing, so the grown records stay apart and their number is bounded
     by the region a run explores, not by its number of points. One-loop vectors (a few
     milliseconds to transport) and vectors at masses other than the grid's are not kept.
-    GROWTH_MEASUREMENT
+    Measured with the official grid (`g g > H g`, `2Re(qcd2l qcd1l*)`, `nf = 4`): over the
+    scan of `example/steer.py` extended to 200 points (`sqrt(s)` = 300..3000 GeV at
+    `z = 0.37`) 9 of the 400 two-loop transports were kept, 0.045 records per point, and a
+    second pass over the same points added 1; over 1,000 points spread at random over
+    `sqrt(s)` = 300..3000 GeV and `z` = 0.05..0.95, 207 were kept, 0.2 per point (about
+    40 kB each), most of them next to the singular loci of the two-loop system (`z = 1/2`,
+    `z = (3 -+ sqrt 3)/6`), where a transport needs many charts however dense the grid. A
+    calculator keeps at most 10,000 records (512 MB); Rust programs can change the rule
+    (`CalculatorBuilder::growth_rule`).
   * *accuracy*: the transport met its target, and the record (its errors rounded up to the
     binary grid it is stored on, as the grid stores its own) claims at least the grid's
     standard of verified digits for its bank: the fewest that an official record of that bank

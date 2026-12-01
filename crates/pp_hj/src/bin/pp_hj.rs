@@ -1194,22 +1194,21 @@ fn eval(global: &Global, args: &EvalArgs) -> Outcome<()> {
     )?;
     let seconds = start.elapsed().as_secs_f64();
     if calculator.grows_grid() {
+        // written at the end of the evaluation already; this writes anything left
         let saved = calculator.save_grid()?;
-        for file in saved.qcd.iter().chain(&saved.electroweak) {
-            eprintln!(
-                "pp_hj: wrote {} grown {} records to {} ({} new, {} in the file)",
-                file.written,
-                file.bank,
-                file.path.display(),
-                file.added,
-                file.records
-            );
-        }
-        if let Some(growth) = &saved.growth {
-            eprintln!(
-                "pp_hj: QCD growth: {} transported vectors, {} kept, {} near a record, {} below the grid's accuracy",
-                growth.offered, growth.kept, growth.short, growth.inaccurate
-            );
+        let layer = calculator.growth_layer().map(|p| p.display().to_string()).unwrap_or_default();
+        let electroweak = calculator.grown_records().map(|[p, n]| p + n).unwrap_or(0);
+        match &saved.growth {
+            Some(growth) => eprintln!(
+                "pp_hj: grew the grid in {layer}: {} QCD records ({} two-loop transports kept of {}; {} near a record, \
+                 {} below the grid's accuracy) and {electroweak} electroweak records",
+                growth.written,
+                growth.kept,
+                growth.offered - growth.one_loop - growth.other_mass,
+                growth.short,
+                growth.inaccurate
+            ),
+            None => eprintln!("pp_hj: grew the grid in {layer}: {electroweak} electroweak records"),
         }
     }
     let keys: Vec<String> = quantities

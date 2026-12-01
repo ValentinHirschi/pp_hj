@@ -635,6 +635,7 @@ pub struct CalculatorBuilder {
     momentum_tolerance: f64,
     grow_grid: bool,
     grown_dir: Option<PathBuf>,
+    growth_rule: crate::masters::grow::GrowthRule,
 }
 
 impl Default for CalculatorBuilder {
@@ -656,6 +657,7 @@ impl Default for CalculatorBuilder {
             momentum_tolerance: DEFAULT_TOLERANCE,
             grow_grid: false,
             grown_dir: None,
+            growth_rule: crate::masters::grow::GrowthRule::default(),
         }
     }
 }
@@ -888,6 +890,14 @@ impl CalculatorBuilder {
         self.grow_grid(grow)
     }
 
+    /// The rule by which the QCD engine keeps transported vectors when the grid grows
+    /// ([`crate::masters::grow::GrowthRule`]; default: transports of at least
+    /// [`crate::masters::grow::DEFAULT_MIN_CHARTS`] Taylor charts, at most 10,000 records).
+    pub fn growth_rule(mut self, rule: crate::masters::grow::GrowthRule) -> Self {
+        self.growth_rule = rule;
+        self
+    }
+
     /// The grown layer that growth writes to, and that is read in addition to the grid's
     /// own (`<grid>/grown`): for example one directory per Monte Carlo campaign, or a
     /// writable directory next to a grid installed read-only.
@@ -1003,7 +1013,7 @@ impl CalculatorBuilder {
                 }
                 options.engine.growth = Some(crate::masters::grow::GrowthOptions {
                     layer: layer.clone(),
-                    rule: crate::masters::grow::GrowthRule::default(),
+                    rule: self.growth_rule,
                 });
             }
             // the calculator's threads bound the transports too (one thread: one after

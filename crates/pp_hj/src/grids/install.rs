@@ -697,6 +697,7 @@ pub fn fetch(options: &FetchOptions) -> Result<InstallReport> {
     let deleted = downloaded && !options.keep;
     if deleted {
         std::fs::remove_file(&archive)?;
+        let _ = std::fs::remove_dir(&downloads);
         report.notes.push(format!("deleted the download ({}); --keep keeps it", human_bytes(bytes)));
     }
     report.archive = Some(ArchiveFile { path: archive, bytes, sha256, deleted });
@@ -750,6 +751,9 @@ pub fn install(source: &str, options: &InstallOptions) -> Result<InstallReport> 
     let deleted = url && !options.keep;
     if deleted {
         std::fs::remove_file(&archive)?;
+        if let Some(parent) = archive.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
     }
     report.archive = Some(ArchiveFile { path: archive, bytes, sha256, deleted });
     Ok(report)

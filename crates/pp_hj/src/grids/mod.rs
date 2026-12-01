@@ -60,7 +60,7 @@ mod install;
 mod pack;
 
 pub use install::{FetchOptions, InstallOptions, InstallReport, InstalledBank, fetch, install};
-pub use pack::{PackOptions, PackReport, pack};
+pub use pack::{DEFAULT_LEVEL, PackOptions, PackReport, pack};
 
 /// One file of the official package.
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -635,7 +635,10 @@ pub(crate) fn resolve(directory: Option<&Path>) -> Result<PathBuf> {
 
 /// The kind and identity of the base layer of `directory` from its `SHA256SUMS` and
 /// manifest: `(kind, name, digest, manifest)`.
-pub(crate) fn identify(directory: &Path) -> Result<(String, Option<String>, Option<String>, Option<PackManifest>)> {
+/// The identity of a base layer: kind, name, digest and manifest ([`identify`]).
+pub(crate) type Identity = (String, Option<String>, Option<String>, Option<PackManifest>);
+
+pub(crate) fn identify(directory: &Path) -> Result<Identity> {
     if directory.join(WORK).join(install::JOURNAL).is_file() {
         return Ok(("incomplete".into(), None, None, None));
     }

@@ -728,8 +728,11 @@ fn grown_records_are_saved_and_served() {
     symbolic(|| {
         let directory = std::env::temp_dir().join(format!("pp_hj_api_grow_{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
+        // grow_bank is grow_grid under its earlier name; the grown layer is a scratch
+        // directory (not the grid's own, which the tests leave untouched)
         let grower = Calculator::builder()
             .grow_bank(true)
+            .grown_dir(directory.join("grown"))
             .precision_target(1e-6)
             .build()
             .unwrap();
@@ -746,6 +749,15 @@ fn grown_records_are_saved_and_served() {
         let grown = grower.grown_records().unwrap();
         println!("grown records (planar, non-planar): {grown:?}");
         assert!(grown[0] + grown[1] > 0);
+        // written into the grown layer when the evaluation returned
+        let layer: usize = ["planar", "nonplanar"]
+            .iter()
+            .map(|family| directory.join(format!("grown/grown_{family}.pphj")))
+            .filter(|path| path.exists())
+            .map(|path| pp_hj::calculator::verify_bank(&path, true).unwrap().live_records)
+            .sum();
+        assert_eq!(layer, grown[0] + grown[1]);
+        assert_eq!(grower.save_grid().unwrap().electroweak.len(), 0, "nothing new to write");
         let saved = grower.save_grown(&directory, "job0").unwrap();
         assert_eq!(
             saved.iter().map(|(f, _)| f.records).sum::<usize>(),

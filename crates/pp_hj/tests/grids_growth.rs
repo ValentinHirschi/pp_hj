@@ -47,9 +47,9 @@ fn target(sqrt_s: (i64, i64), m: i64) -> VectorRequest {
     VectorRequest { system: System::TwoLoop, mass, point: [mass.pp4(), &s / &m2, &t / &m2] }
 }
 
-fn engine(bank: &PathBuf, grown: Vec<PathBuf>, growth: Option<GrowthOptions>) -> MasterEngine {
+fn engine(bank: &std::path::Path, grown: Vec<PathBuf>, growth: Option<GrowthOptions>) -> MasterEngine {
     MasterEngine::new(
-        EngineOptions { directories: Vec::new(), files: vec![bank.clone()], grown, growth, ..EngineOptions::default() },
+        EngineOptions { directories: Vec::new(), files: vec![bank.to_path_buf()], grown, growth, ..EngineOptions::default() },
         Arc::new(KernelTransport::default()),
     )
 }
