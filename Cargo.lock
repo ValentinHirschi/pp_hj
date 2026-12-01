@@ -3348,7 +3348,7 @@ dependencies = [
 [[package]]
 name = "symbolica-amflow"
 version = "0.1.0"
-source = "git+https://github.com/alphal00p/RustFlow?rev=d68b338a623c79177d9e39d5d436f25da261a5bf#d68b338a623c79177d9e39d5d436f25da261a5bf"
+source = "git+https://github.com/alphal00p/RustFlow?rev=681d581d5e2ccdc6b2e3d71e4f00ef489bbda735#681d581d5e2ccdc6b2e3d71e4f00ef489bbda735"
 dependencies = [
  "ahash 0.8.12",
  "bincode",
