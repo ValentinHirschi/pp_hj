@@ -50,9 +50,14 @@
 //! `2Re((ytqcd+ytmt) top*)`, `2Re(qcd2l qcd1l*)`, `|qcd1l|^2` or `qcd1l2`. The plugin's
 //! coupling orders select the corresponding terms: `GGHG1LQCD^2==2` (or `QQHG1LQCD`) is
 //! `|qcd1l|^2`, `GGHG1LQCD^2==1 GGHG2LQCD^2==1` is `2Re(qcd2l qcd1l*)` and
-//! `GGHG2LQCD^2==2` is `|qcd2l|^2` (`PPHJ^2==2`, present in the plugin's commands, is
-//! accepted). Sums with QCD pieces are kept as the listed terms (no merging), and their
-//! coupling orders are not reported ([`NamedTerm::orders`] gives `None`).
+//! `GGHG2LQCD^2==2` is `|qcd2l|^2`. Every constraint applies: each of the plugin's
+//! amplitudes carries `PPHJ=1`, `QCD=5` and `QED=1`, so `PPHJ^2==2` (present in the
+//! plugin's commands), `QCD^2==10` and `QED^2==2` are accepted and other values select
+//! nothing (an error), as do contradicting repeats (`GGHG1LQCD` and `QQHG1LQCD` are one
+//! order); an omitted one- or two-loop order is 0. A coherent sum names each amplitude
+//! once (`|qcd1l+bottom|^2` is an error). Sums with QCD pieces are kept as the listed
+//! terms (no merging), and their coupling orders are not reported ([`NamedTerm::orders`]
+//! gives `None`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -478,7 +483,10 @@ fn cover(
 }
 
 /// The fewest [`Term`]s whose sum is the sum of the given products of amplitudes (each
-/// counted once).
+/// counted once). Products of the four `g g > H g` amplitudes of [`CONTRIBUTIONS`] are
+/// merged into the fewest squares and interferences; as soon as a product involves a QCD
+/// piece beyond `top` (`bottom`, the two-loop pieces), every product is kept as its own
+/// term (`|a|^2` or `2Re(a b*)`), as for the other sums with QCD pieces.
 ///
 /// # Errors
 /// [`Error::InvalidInput`] for an empty set.
@@ -487,6 +495,21 @@ pub fn decompose(pairs: &BTreeSet<Pair>) -> Result<Vec<Term>> {
         return Err(Error::InvalidInput(
             "the selection contains no product of amplitudes".into(),
         ));
+    }
+    if pairs
+        .iter()
+        .any(|&(a, b)| !CONTRIBUTIONS.contains(&a) || !CONTRIBUTIONS.contains(&b))
+    {
+        return pairs
+            .iter()
+            .map(|&(a, b)| {
+                if a == b {
+                    Term::squared(&[a])
+                } else {
+                    canonical_interference(BTreeSet::from([a]), BTreeSet::from([b]))
+                }
+            })
+            .collect();
     }
     let target = pairs.iter().fold(0u16, |mask, &p| mask | pair_bit(p));
     let candidates = candidates();
@@ -503,6 +526,13 @@ pub fn decompose(pairs: &BTreeSet<Pair>) -> Result<Vec<Term>> {
 /// one exists.
 pub fn orders_for(pairs: &BTreeSet<Pair>) -> Option<String> {
     const FREE: [&str; 5] = ["GGGHQCD", "GGGHEW", "ZZ", "WW", "GGGHEFT"];
+    // The old model's orders describe the four amplitudes of CONTRIBUTIONS only.
+    if pairs
+        .iter()
+        .any(|&(a, b)| !CONTRIBUTIONS.contains(&a) || !CONTRIBUTIONS.contains(&b))
+    {
+        return None;
+    }
     let mut best: Option<Vec<OrderConstraint>> = None;
     for code in 0..4u32.pow(FREE.len() as u32) {
         let mut constraints = Vec::new();
@@ -563,25 +593,14 @@ fn parse_side(text: &str) -> Result<BTreeSet<Contribution>> {
     let mut side = BTreeSet::new();
     for name in inner.split('+') {
         let name = name.trim().to_ascii_lowercase();
-        match name.as_str() {
-            "heft" => {
-                side.insert(Contribution::Heft);
-            }
-            "top" | "toploop" | "top-loop" | "top_loop" => {
-                side.insert(Contribution::TopLoop);
-            }
-            "w" => {
-                side.insert(Contribution::EwW);
-            }
-            "z" => {
-                side.insert(Contribution::EwZ);
-            }
-            "ew" => {
-                side.insert(Contribution::EwW);
-                side.insert(Contribution::EwZ);
-            }
+        let members = match name.as_str() {
+            "heft" => vec![Contribution::Heft],
+            "top" | "toploop" | "top-loop" | "top_loop" => vec![Contribution::TopLoop],
+            "w" => vec![Contribution::EwW],
+            "z" => vec![Contribution::EwZ],
+            "ew" => vec![Contribution::EwW, Contribution::EwZ],
             other => match qcd_name(other) {
-                Some(members) => side.extend(members),
+                Some(members) => members,
                 None => {
                     return Err(Error::InvalidInput(format!(
                         "unknown amplitude '{}' in '{text}' (known: HEFT, top, W, Z, EW, \
@@ -591,6 +610,17 @@ fn parse_side(text: &str) -> Result<BTreeSet<Contribution>> {
                     )));
                 }
             },
+        };
+        // A coherent sum has each amplitude once: a repeated one (|qcd1l+bottom|^2, whose
+        // qcd1l already holds bottom) is an error, not silently dropped.
+        for contribution in members {
+            if !side.insert(contribution) {
+                return Err(Error::InvalidInput(format!(
+                    "'{text}' names the amplitude {} more than once (a group such as qcd1l, \
+                     qcd2l or EW already contains its members)",
+                    short_name(contribution)
+                )));
+            }
         }
     }
     Ok(side)
@@ -697,8 +727,12 @@ fn parse_qcd_orders(text: &str) -> Result<Option<Term>> {
     {
         return Ok(None);
     }
-    let mut one = None;
-    let mut two = None;
+    // The orders of every amplitude of the plugin (`UFO_model_gggH/couplings.py`): one of
+    // `*1LQCD` and `*2LQCD` is 1, and `PPHJ`, `QCD` and `QED` are 1, 5 and 1. Every
+    // constraint applies to the products of two amplitudes, as in MadGraph; the gluon
+    // (`GGHG`) and quark (`QQHG`) spellings are the same order here.
+    const PRODUCT_ORDERS: [(&str, u32); 3] = [("PPHJ", 2), ("QCD", 10), ("QED", 2)];
+    let mut given: BTreeMap<&'static str, (u32, String)> = BTreeMap::new();
     for token in upper.split_whitespace() {
         let normalised = token.replace("^2", "").replace("==", "=");
         let Some((order, value)) = normalised.split_once('=') else {
@@ -709,21 +743,42 @@ fn parse_qcd_orders(text: &str) -> Result<Option<Term>> {
         let value: u32 = value.parse().map_err(|_| {
             Error::InvalidInput(format!("'{token}' in '{text}' is not a coupling-order constraint"))
         })?;
-        match order {
-            "GGHG1LQCD" | "QQHG1LQCD" => one = Some(value),
-            "GGHG2LQCD" | "QQHG2LQCD" => two = Some(value),
-            "PPHJ" | "QCD" | "QED" => {}
+        let key = match order {
+            "GGHG1LQCD" | "QQHG1LQCD" => "1LQCD",
+            "GGHG2LQCD" | "QQHG2LQCD" => "2LQCD",
+            "PPHJ" => "PPHJ",
+            "QCD" => "QCD",
+            "QED" => "QED",
             other => {
                 return Err(Error::InvalidInput(format!(
                     "the coupling order {other} cannot be combined with the plugin's QCD orders \
                      in '{text}'"
                 )));
             }
+        };
+        if let Some((previous, first)) = given.get(key)
+            && *previous != value
+        {
+            return Err(Error::InvalidInput(format!(
+                "contradicting constraints {first} and {token} in '{text}'"
+            )));
+        }
+        given.insert(key, (value, token.to_string()));
+    }
+    for (order, required) in PRODUCT_ORDERS {
+        if let Some((value, token)) = given.get(order)
+            && *value != required
+        {
+            return Err(Error::InvalidInput(format!(
+                "'{text}' selects no QCD term: every product of two of the plugin's amplitudes \
+                 has {order}^2=={required}, not {token}"
+            )));
         }
     }
+    let order = |key: &str| given.get(key).map_or(0, |(value, _)| *value);
     let one_loop: Vec<Contribution> = vec![Contribution::TopLoop, Contribution::BottomLoop];
     let two_loop: Vec<Contribution> = Contribution::QCD_TWO_LOOP.to_vec();
-    let term = match (one.unwrap_or(0), two.unwrap_or(0)) {
+    let term = match (order("1LQCD"), order("2LQCD")) {
         (2, 0) => Term::squared(&one_loop)?,
         (1, 1) => Term::interference(&two_loop, &one_loop)?,
         (0, 2) => Term::squared(&two_loop)?,
@@ -825,7 +880,8 @@ impl NamedTerm {
         }
     }
 
-    /// The sum of the given products of amplitudes (each once), as the fewest terms.
+    /// The sum of the given products of amplitudes (each once), as the fewest terms
+    /// ([`decompose`]: products with QCD pieces beyond `top` stay one term each).
     ///
     /// # Errors
     /// [`Error::InvalidInput`] for an empty set.
@@ -1105,5 +1161,71 @@ mod tests {
         assert!(NamedTerm::parse("|top|^2 + |qcd1l|^2").is_err());
         // The four old terms are unchanged.
         assert_eq!(NamedTerm::parse("GGGHQCD^2==2").unwrap().name(), "|top|^2");
+    }
+
+    #[test]
+    fn every_plugin_order_constraint_applies() {
+        let one_loop = NamedTerm::parse("qcd1l2").unwrap();
+        for text in [
+            "GGHG1LQCD^2==2",
+            "GGHG1LQCD^2==2 GGHG2LQCD^2==0 PPHJ^2==2",
+            "GGHG1LQCD^2==2 PPHJ^2==2 QCD^2==10 QED^2==2",
+            "GGHG1LQCD^2==2 QQHG1LQCD^2==2",
+            "PPHJ^2==2 GGHG1LQCD^2==2 PPHJ^2==2",
+        ] {
+            assert_eq!(NamedTerm::parse(text).unwrap().terms(), one_loop.terms(), "{text}");
+        }
+        // Unsatisfiable constraints and contradicting repeats select nothing.
+        for text in [
+            "GGHG1LQCD^2==2 PPHJ^2==0",
+            "GGHG1LQCD^2==2 PPHJ^2==4",
+            "GGHG1LQCD^2==2 QCD^2==6",
+            "GGHG1LQCD^2==1 GGHG2LQCD^2==1 QED^2==4",
+            "GGHG1LQCD^2==2 GGHG1LQCD^2==1",
+            "GGHG1LQCD^2==2 QQHG1LQCD^2==0",
+            "GGHG2LQCD^2==2 PPHJ^2==2 PPHJ^2==1",
+        ] {
+            let error = NamedTerm::parse(text).unwrap_err();
+            assert!(matches!(error, Error::InvalidInput(_)), "{text}: {error}");
+        }
+    }
+
+    #[test]
+    fn pairs_with_qcd_pieces_keep_their_contributions() {
+        let bottom = (Contribution::BottomLoop, Contribution::BottomLoop);
+        let single = NamedTerm::from_pairs(&BTreeSet::from([bottom])).unwrap();
+        assert_eq!(single.name(), "|bottom|^2");
+        assert_eq!(single.contributions(), BTreeSet::from([Contribution::BottomLoop]));
+        let pairs = BTreeSet::from([
+            bottom,
+            pair(Contribution::TopLoop, Contribution::BottomLoop),
+            pair(Contribution::Heft, Contribution::TopTwoLoopQcd),
+            (Contribution::Heft, Contribution::Heft),
+        ]);
+        let sum = NamedTerm::from_pairs(&pairs).unwrap();
+        assert_eq!(sum.terms().len(), 4);
+        assert!(sum.pairs().values().all(|&count| count == 1));
+        assert_eq!(sum.pairs().keys().copied().collect::<BTreeSet<_>>(), pairs);
+        assert_eq!(sum.orders(), None);
+        // The four g g > H g amplitudes are still merged into the fewest terms.
+        let ew = NamedTerm::from_pairs(&NamedTerm::ew_squared().pairs().keys().copied().collect()).unwrap();
+        assert_eq!(ew.name(), "|EW|^2");
+    }
+
+    #[test]
+    fn a_sum_names_each_amplitude_once() {
+        for text in [
+            "|qcd1l+bottom|^2",
+            "|top+top|^2",
+            "|EW+W|^2",
+            "2Re((qcd1l+bottom) ytqcd*)",
+            "2Re(qcd2l (ytqcd+qcd2lt)*)",
+            "top_top2",
+        ] {
+            let error = NamedTerm::parse(text).unwrap_err();
+            assert!(matches!(error, Error::InvalidInput(_)), "{text}: {error}");
+        }
+        assert_eq!(NamedTerm::parse("|qcd1l|^2").unwrap().name(), "|qcd1l|^2");
+        assert_eq!(NamedTerm::parse("|W+Z|^2").unwrap().name(), "|EW|^2");
     }
 }

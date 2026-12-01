@@ -61,7 +61,7 @@ use pp_hj::calculator::terms::Pair;
 use pp_hj::calculator::{
     Calculator, CalculatorBuilder, GgHOptions, NamedTerm, Points, licence_status,
 };
-use pp_hj::ggh::{EpsOrder, EwLoops};
+use pp_hj::ggh::{EpsOrder, EwLoops, GgHHelicity};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
 use pp_hj::params::{SmInputs, decimal};
 use pp_hj::qcd::{QcdOptions, QcdOutput, RenormalisationScale, Scheme, Subprocess};
@@ -269,7 +269,8 @@ enum Command {
     QcdFormFactors(QcdFormFactorArgs),
     /// Print the QCD plugin's validation numbers next to pp_hj's (the two-loop rows
     /// transport the master integrals to the validation card's top mass, off the grid: a
-    /// few seconds with the kernel, several minutes on RustFlow's general route)
+    /// few seconds with the kernel, several minutes on RustFlow's general route); exits
+    /// with status 1 after the table when a row could not be computed
     QcdCheck,
 }
 
@@ -284,6 +285,10 @@ struct QcdFormFactorArgs {
     /// t = (p1 - p4)^2 in GeV^2
     #[arg(long, allow_hyphen_values = true)]
     t: f64,
+    /// u = (p2 - p4)^2 in GeV^2 [default: MH^2 - s - t]; give it next to a collinear edge,
+    /// where MH^2 - s - t loses digits (as for eval and form-factors)
+    #[arg(long, allow_hyphen_values = true)]
+    u: Option<f64>,
     /// The QCD piece: top, bottom, ytqcd, ytmt, ytmb, ybqcd, ybmb, ybmt or heft
     #[arg(long, default_value = "top")]
     contribution: String,
@@ -307,7 +312,8 @@ struct CheckArgs {
     #[arg(long, default_value = DEFAULT_PROCESS)]
     process: String,
     /// One helicity configuration (index 0..7 in MadGraph order, or a pattern such as
-    /// "+-+" for l1 l2 l4), or "all" for each of the eight
+    /// "+-+" for l1 l2 l4; for g g > H index 0..3 or two signs such as "++" for l1 l2), or
+    /// "all" for each of them
     #[arg(long, value_name = "SELECTION")]
     helicity: Option<String>,
     /// Another g g > H g point: 16 comma-separated numbers (p1, p2, pH, pg; E, px, py,
@@ -317,12 +323,12 @@ struct CheckArgs {
     /// g g > H: renormalisation scale (default MH; the old constants need MU_R = MH)
     #[arg(long, value_name = "GEV", allow_hyphen_values = true)]
     mu_r: Option<f64>,
-    /// g g > H: eps_order_HEFT (0, -1 or -2)
-    #[arg(long, default_value_t = 0, allow_hyphen_values = true)]
-    eps_order: i32,
-    /// g g > H: n_loops_EW (2, 3 or 99)
-    #[arg(long, default_value_t = 99)]
-    ew_loops: u32,
+    /// g g > H: eps_order_HEFT (0, -1 or -2) [default: the card's, else 0]
+    #[arg(long, allow_hyphen_values = true)]
+    eps_order: Option<i32>,
+    /// g g > H: n_loops_EW (2, 3 or 99) [default: the card's, else 99]
+    #[arg(long)]
+    ew_loops: Option<u32>,
 }
 
 #[derive(Clone, Copy, ValueEnum, PartialEq, Eq)]
@@ -669,35 +675,83 @@ fn check(global: &Global, args: &CheckArgs) -> Outcome<()> {
     let mh = calculator.parameters().mh();
     match process {
         Process::GgH => {
-            if args.helicity.is_some() || args.point.is_some() {
-                return fail("--helicity and --point apply to g g > H g only");
+            if args.point.is_some() {
+                return fail("--point applies to g g > H g only");
             }
-            let mut options = GgHOptions {
+            // An option given on the command line wins over the card, as for every other
+            // input; the card's value wins over the default.
+            let options = GgHOptions {
                 mu_r: args.mu_r.or(card.as_ref().and_then(|c| c.mu_r)),
-                eps_order: eps_order(args.eps_order)?,
-                ew_loops: ew_loops(args.ew_loops)?,
+                eps_order: eps_order(
+                    args.eps_order
+                        .or(card.as_ref().and_then(|c| c.eps_order_heft).map(|o| o.round() as i32))
+                        .unwrap_or(0),
+                )?,
+                ew_loops: ew_loops(
+                    args.ew_loops
+                        .or(card.as_ref().and_then(|c| c.n_loops_ew).map(|l| l.round() as u32))
+                        .unwrap_or(99),
+                )?,
                 alpha_s: None,
             };
-            if let Some(card) = &card {
-                if let Some(loops) = card.n_loops_ew {
-                    options.ew_loops = ew_loops(loops.round() as u32)?;
-                }
-                if let Some(order) = card.eps_order_heft {
-                    options.eps_order = eps_order(order.round() as i32)?;
-                }
-            }
+            // The gluon helicities: summed, one configuration or each of the four.
+            let selections: Vec<Option<GgHHelicity>> = match args.helicity.as_deref() {
+                None => vec![None],
+                Some("all") => GgHHelicity::ALL.into_iter().map(Some).collect(),
+                Some(text) => vec![Some(GgHHelicity::parse(text)?)],
+            };
+            let chosen: Vec<(usize, usize)> = listing
+                .entries
+                .iter()
+                .filter(|entry| entry.chosen)
+                .flat_map(|entry| entry.pairs.iter().copied())
+                .collect();
             let mut text = momentum_table(&check_point_ggh(mh));
-            let mut total = 0.0;
-            for (index, entry) in listing.entries.iter().enumerate() {
-                let value = calculator.ggh_pairs(&entry.pairs, &options)?;
-                if entry.chosen {
-                    total += value;
+            let mut sums = vec![0.0; listing.entries.len()];
+            for helicity in &selections {
+                if let Some(h) = helicity {
+                    text.push_str(&format!(
+                        " Helicity configuration {h} (index {}, l1 l2 = {} {})\n",
+                        h.index(),
+                        h.l1(),
+                        h.l2()
+                    ));
                 }
-                text.push_str(&matrix_element_line(index + 1, &entry.label, value));
-                text.push('\n');
+                let mut total = 0.0;
+                for (index, entry) in listing.entries.iter().enumerate() {
+                    let value = calculator.ggh_pairs_detailed(&entry.pairs, &options, *helicity)?.value;
+                    sums[index] += value;
+                    if entry.chosen {
+                        total += value;
+                    }
+                    text.push_str(&matrix_element_line(index + 1, &entry.label, value));
+                    text.push('\n');
+                }
+                text.push_str(&total_lines(total, process.external()));
+                // The error estimate of the total (rounding of the closed forms).
+                let estimate = calculator.ggh_pairs_detailed(&chosen, &options, *helicity)?;
+                text.push_str(&format!(
+                    " Estimated error of the total = {:.2e} GeV^2 (relative {:.2e}; precision target {:e} {})\n",
+                    estimate.error,
+                    estimate.relative_error,
+                    estimate.precision_target,
+                    if estimate.met { "met" } else { "missed" }
+                ));
+                text.push_str(" -----------------------------\n");
+                if !estimate.met {
+                    eprintln!(
+                        "pp_hj: the precision target {:e} was not met (estimated relative error: {:.2e})",
+                        estimate.precision_target, estimate.relative_error
+                    );
+                }
             }
-            text.push_str(&total_lines(total, process.external()));
-            text.push_str(" -----------------------------\n");
+            if selections.len() == 4 {
+                text.push_str(" Sum over the four helicity configurations:\n");
+                for (index, entry) in listing.entries.iter().enumerate() {
+                    text.push_str(&matrix_element_line(index + 1, &entry.label, sums[index]));
+                    text.push('\n');
+                }
+            }
             emit(&text)
         }
         Process::GgHg => {
@@ -1321,6 +1375,23 @@ fn form_factors(global: &Global, args: &FormFactorArgs) -> Outcome<()> {
     emit(&text)
 }
 
+/// The works to cite, printed by `pp_hj licence` after the licence lines (DOCUMENTATION.md,
+/// "Licence, acknowledgements and citation").
+const CITATIONS: &str = concat!(
+    "please cite:\n",
+    "  higgsew (g g > H g and g g > H: HEFT, the top loop, the electroweak amplitudes and ",
+    "point banks): M. Becchetti, R. Bonciani, V. Del Duca, V. Hirschi, F. Moriello and ",
+    "A. Schweitzer, Phys. Rev. D 103 (2021) 054037, arXiv:2010.09451\n",
+    "  the electroweak g g > H constants: M. Bonetti, K. Melnikov and L. Tancredi, ",
+    "Phys. Rev. D 97 (2018) 034004, arXiv:1711.11113, and Phys. Rev. D 97 (2018) 056017, ",
+    "arXiv:1801.10403\n",
+    "  linlo_pp_hj (the QCD amplitudes with exact top and bottom masses): R. Bonciani, ",
+    "V. Del Duca, H. Frellesvig, M. Hidding, V. Hirschi, F. Moriello, G. Salvatori, ",
+    "G. Somogyi and F. Tramontano, arXiv:2206.10490, and its boundary conditions, ",
+    "V. Hirschi, LINLO_pp_hj_boundary_conditions, UCLouvain Dataverse (2022), ",
+    "doi:10.14428/DVN/046TAO\n",
+);
+
 fn terms() -> Outcome<()> {
     let mut text = format!(
         "{:<20} {:<14} {}\n",
@@ -1390,7 +1461,7 @@ fn run(cli: &Cli) -> Outcome<()> {
         Command::Eval(args) => eval(&cli.global, args),
         Command::FormFactors(args) => form_factors(&cli.global, args),
         Command::Terms => terms(),
-        Command::Licence => licence(),
+        Command::Licence => licence().and_then(|()| emit(CITATIONS)),
         Command::Bank => bank(&cli.global),
         Command::QcdFormFactors(args) => qcd_form_factors(&cli.global, args),
         Command::QcdCheck => qcd_check(&cli.global),
@@ -1423,7 +1494,10 @@ fn qcd_form_factors(global: &Global, args: &QcdFormFactorArgs) -> Outcome<()> {
     let contribution = qcd_contribution(&args.contribution)?;
     let (builder, _) = global.builder()?;
     let calculator = builder.build()?;
-    let points = calculator.invariants(vec![args.s], vec![args.t])?;
+    let points = match args.u {
+        Some(u) => calculator.invariants_with_u(vec![args.s], vec![args.t], vec![u])?,
+        None => calculator.invariants(vec![args.s], vec![args.t])?,
+    };
     let evaluation = if args.remainder {
         calculator.qcd_finite_remainder(contribution, subprocess, &points, args.plugin)?
     } else {
@@ -1447,7 +1521,7 @@ fn qcd_form_factors(global: &Global, args: &QcdFormFactorArgs) -> Outcome<()> {
         "normalisation": if args.plugin { "plugin" } else { "pp_hj" },
         "s": args.s,
         "t": args.t,
-        "u": parameters.mh2() - args.s - args.t,
+        "u": args.u.unwrap_or(parameters.mh2() - args.s - args.t),
         "MH": parameters.mh(),
         "MT": parameters.mt(),
         "MB": parameters.mb(),
@@ -1523,6 +1597,7 @@ fn qcd_check(global: &Global) -> Outcome<()> {
         ("P30 d g > h d", Subprocess::QgHq, "2Re((ytqcd+ytmt) top*)", 6.9332482079887978E-005),
         ("P40 g d > h d", Subprocess::GqHq, "2Re((ytqcd+ytmt) top*)", 1.6113997560826668E-005),
     ];
+    let (mut failed, count) = (Vec::new(), rows.len());
     for (label, subprocess, term, reference) in rows {
         let quantity = NamedTerm::parse(term)?;
         let line = match calculator.evaluate_subprocess(
@@ -1540,11 +1615,25 @@ fn qcd_check(global: &Global) -> Outcome<()> {
                     value / reference - 1.0
                 )
             }
-            Err(error) => format!("{label:<15} {term:<31} {:<25} {reference:<25.16e} ({error})\n", "-"),
+            Err(error) => {
+                failed.push(label);
+                format!("{label:<15} {term:<31} {:<25} {reference:<25.16e} ({error})\n", "-")
+            }
         };
         text.push_str(&line);
     }
-    emit(&text)
+    emit(&text)?;
+    // The table is printed in full; a row that could not be computed fails the command.
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        fail(format!(
+            "{} of the {} validation rows could not be computed: {}",
+            failed.len(),
+            count,
+            failed.join(", ")
+        ))
+    }
 }
 
 fn main() -> ExitCode {

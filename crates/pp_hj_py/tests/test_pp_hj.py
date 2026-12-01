@@ -129,6 +129,31 @@ def test_gg_to_h(old_card):
         old_card.ggh("nonsense")
 
 
+def test_gg_to_h_at_the_default_masses_detailed_and_per_helicity():
+    calc = pp_hj.Calculator()
+    # HEFT needs no electroweak constants: the coupling orders work at MH = 125.
+    for piece, orders in [("heft_born", "GGHEFT^2==2 QCD^2==4"), ("heft_virtual", "GGHEFT^2==2 QCD^2==6")]:
+        value = calc.ggh(piece)
+        assert calc.ggh_orders(orders) == value, orders
+        detailed = calc.ggh(piece, detailed=True)
+        assert detailed["value"] == value and detailed["helicity"] == "summed"
+        assert detailed["met"] and 0 < detailed["relative_error"] < 1e-13
+        assert detailed["precision_target"] == calc.precision_target
+        assert calc.ggh_orders(orders, detailed=True) == detailed
+        parts = [calc.ggh(piece, helicity=h) for h in range(4)]
+        assert parts[1] == parts[2] == 0.0 and parts[0] == parts[3] and parts[0] + parts[3] == value
+        assert calc.ggh(piece, helicity="++") == calc.ggh(piece, helicity=(1, 1)) == parts[3]
+        assert calc.ggh_orders(orders, helicity="--", detailed=True)["helicity"] == "--"
+    with pytest.raises(pp_hj.UnsupportedError):
+        calc.ggh_orders("GGHEFT^2==1 GGHEW^2==1 QCD^2==4")
+    for bad in (4, "+-+", (1, 0), True):
+        with pytest.raises(ValueError):
+            calc.ggh("heft_born", helicity=bad)
+    strict = pp_hj.Calculator(precision_target=1e-30)
+    missed = strict.ggh("heft_born", detailed=True)
+    assert not missed["met"] and missed["value"] == calc.ggh("heft_born")
+
+
 def test_form_factors(old_card):
     old_w = [1.4975814776786e-14, 8.165537650467662e-15, -2.0295037707602994e-14,
              2.337502335716104e-14, -6.85770425950888e-14, -1.6960500322174485e-14,

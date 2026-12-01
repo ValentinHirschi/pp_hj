@@ -1,10 +1,12 @@
 """Type stubs of the extension module pp_hj._pp_hj (re-exported by pp_hj)."""
 
 from os import PathLike
-from typing import Any, Callable, Literal, Sequence, TypedDict
+from typing import Any, Callable, Literal, Sequence, TypedDict, overload
 
 import numpy as np
 import numpy.typing as npt
+
+from .results import Evaluation, FormFactors, Inputs, PoleCheck, Values
 
 __version__: str
 
@@ -15,10 +17,19 @@ _BoolArray = npt.NDArray[np.bool_]
 _ComplexArray = npt.NDArray[np.complex128]
 _ArrayLike = npt.ArrayLike
 _Helicity = None | int | tuple[int, int, int] | str
-_Contribution = Literal["heft", "top", "w", "z"]
+_Contribution = Literal["heft", "top", "bottom", "w", "z"]
+_GgHHelicity = None | int | tuple[int, int] | str
 # None: the calculator's progress; True: pp_hj.progress.default_display; False: none; or a
 # callable that receives the progress state (a dict, see pp_hj.progress).
 _Progress = bool | Callable[[dict[str, Any]], object] | None
+
+class _GgHDetailed(TypedDict):
+    value: float
+    error: float
+    relative_error: float
+    met: bool
+    precision_target: float
+    helicity: str
 
 class PpHjError(Exception):
     """A computation of pp_hj failed (base of CacheError, AccuracyError, UnsupportedError;
@@ -144,8 +155,8 @@ class Parameters:
 class QcdOptions:
     """Options of the QCD pieces.
 
-    ``nf``: light flavours (default 5; a bottom-mass piece with nf = 5 records a warning,
-    ``Calculator.warnings``); ``mu_r``: renormalisation scale in GeV (None: MH; the
+    ``nf``: light flavours (default 5; a bottom-mass piece with nf = 5 or 6, or a top-mass
+    piece with nf = 6, records a warning, ``Calculator.warnings``); ``mu_r``: renormalisation scale in GeV (None: MH; the
     ``mu_r`` of ``Calculator.evaluate`` replaces it per call or per point); ``mu_m``:
     scale of the MSbar masses and Yukawa couplings in GeV (None: the renormalisation
     scale); ``mass_scheme``, ``yukawa_scheme``: ``"msbar"`` (default) or ``"on-shell"``
@@ -198,28 +209,6 @@ class QcdOptions:
     ) -> QcdOptions:
         """The options with a param_card's MU_R (Block LOOP 1) and PPHJ_nf (Block PPHJ
         10010) where the keywords do not give them."""
-
-class _QcdFormFactors(TypedDict):
-    values: _ComplexArray
-    errors: _FloatArray
-    failures: list[str | None]
-
-class _Detailed(TypedDict):
-    values: dict[str, _FloatArray]
-    errors: dict[str, _FloatArray]
-    relative_errors: dict[str, _FloatArray]
-    met: dict[str, _BoolArray]
-    point_met: _BoolArray
-    failures: list[str | None]
-    names: dict[str, str]
-    precision_target: float
-    rerequested_points: int
-
-class _FormFactors(TypedDict):
-    values: _ComplexArray
-    relative_errors: _FloatArray
-    failures: list[str | None]
-    tolerance: float
 
 class Calculator:
     """The pp_hj calculator: parameters, the HEFT, top-loop and electroweak providers,
@@ -294,6 +283,7 @@ class Calculator:
         transports (1: one after the other). The errors of transported masters are those of
         their source record carried along the path, coefficient by coefficient, plus the
         transport's own."""
+    @overload
     def evaluate(
         self,
         momenta: _ArrayLike | None = None,
@@ -304,11 +294,11 @@ class Calculator:
         terms: str | Sequence[str],
         alpha_s: float | _ArrayLike | None = None,
         helicity: _Helicity = None,
-        detailed: bool = False,
+        detailed: Literal[False] = False,
         process: str = "g g > h g",
         mu_r: float | _ArrayLike | None = None,
         progress: _Progress = None,
-    ) -> Any:
+    ) -> Values:
         """Evaluate quantities over a batch to the precision target.
 
         ``process``: the partonic subprocess (``"g g > h g"``, ``"d d~ > h g"``,
@@ -340,7 +330,46 @@ class Calculator:
         the process and the seconds of the call as attributes, displayed as tables by
         marimo and Jupyter). ``progress``: as in ``Calculator``; KeyboardInterrupt after
         Ctrl-C.
+
+        Terms with the W or Z amplitudes (``W``, ``Z``, ``EW``) and terms with two-loop QCD
+        pieces cannot share one call (UnsupportedError): evaluate them in separate calls.
+        Their interference (``"2Re(W ytqcd*)"``, ``"|EW+ytqcd|^2"``) is not available, as
+        neither old plugin had it.
         """
+    @overload
+    def evaluate(
+        self,
+        momenta: _ArrayLike | None = None,
+        *,
+        s: _ArrayLike | None = None,
+        t: _ArrayLike | None = None,
+        u: _ArrayLike | None = None,
+        terms: str | Sequence[str],
+        alpha_s: float | _ArrayLike | None = None,
+        helicity: _Helicity = None,
+        detailed: Literal[True],
+        process: str = "g g > h g",
+        mu_r: float | _ArrayLike | None = None,
+        progress: _Progress = None,
+    ) -> Evaluation:
+        """``evaluate`` with ``detailed=True``: a ``pp_hj.Evaluation``."""
+    @overload
+    def evaluate(
+        self,
+        momenta: _ArrayLike | None = None,
+        *,
+        s: _ArrayLike | None = None,
+        t: _ArrayLike | None = None,
+        u: _ArrayLike | None = None,
+        terms: str | Sequence[str],
+        alpha_s: float | _ArrayLike | None = None,
+        helicity: _Helicity = None,
+        detailed: bool = False,
+        process: str = "g g > h g",
+        mu_r: float | _ArrayLike | None = None,
+        progress: _Progress = None,
+    ) -> Values | Evaluation:
+        """``evaluate`` with ``detailed`` known at run time only."""
     def form_factors(
         self,
         contribution: _Contribution,
@@ -351,9 +380,11 @@ class Calculator:
         u: _ArrayLike | None = None,
         tolerance: float | None = None,
         progress: _Progress = None,
-    ) -> Any:
+    ) -> FormFactors:
         """Form factors F1..F4 (complex, shape (n, 4)) in the old scripts' normalisation,
-        with the relative error of the amplitude in the helicity-summed Gram norm."""
+        with the relative error of the amplitude in the helicity-summed Gram norm (a
+        ``pp_hj.FormFactors``: ``values``, ``relative_errors``, ``failures``,
+        ``tolerance``)."""
     def qcd_form_factors(
         self,
         contribution: str,
@@ -367,7 +398,7 @@ class Calculator:
         plugin: bool = False,
         remainder: bool = False,
         progress: _Progress = None,
-    ) -> Any:
+    ) -> FormFactors:
         """Form factors of a QCD piece (``"top"``, ``"bottom"``, ``"ytqcd"``, ...,
         ``"heft"``) for ``process`` at ``eps^eps_order``, or with ``remainder=True`` the
         finite remainder of the amplitude (Catani-subtracted, eps -> 0): pp_hj's
@@ -384,7 +415,7 @@ class Calculator:
         u: _ArrayLike | None = None,
         process: str = "g g > h g",
         progress: _Progress = None,
-    ) -> Any:
+    ) -> PoleCheck:
         """The poles eps^-2, eps^-1 of a two-loop QCD piece against Catani's prediction from
         the one-loop amplitude of its Yukawa coupling (a ``pp_hj.PoleCheck``): ``relative``
         (shape (n, 2), relative to the form factors' scale), ``against_bounds`` (over the
@@ -402,6 +433,7 @@ class Calculator:
         to the helicity sum, which meets the precision target; a configuration is
         accurate to about the target times that sum (``evaluate(helicity=...)`` gets
         more precise form factors for a strongly suppressed one)."""
+    @overload
     def ggh(
         self,
         piece: Literal["heft_born", "heft_virtual", "ew_heft_born", "ew_heft_virtual"],
@@ -411,9 +443,33 @@ class Calculator:
         eps_order: int = 0,
         ew_loops: int = 99,
         alpha_s: float | None = None,
+        helicity: _GgHHelicity = None,
+        detailed: Literal[False] = False,
         progress: _Progress = None,
     ) -> float:
-        """One of the old g g > H processes in GeV^2 (valid at mu_r = mH only)."""
+        """One of the old g g > H processes in GeV^2. The HEFT pieces hold at any masses
+        (the one-loop one at mu_r = mH), the electroweak ones only at the masses of
+        ``Parameters.electroweak_reference()`` and mu_r = mH (else UnsupportedError).
+        ``helicity``: None (summed over the gluon helicities), an index 0..3, ``(l1, l2)``
+        or a pattern such as ``"++"``: ``--`` and ``++`` carry half of the sum each, ``-+``
+        and ``+-`` nothing. ``detailed=True`` returns a dict with ``value``, ``error``
+        (estimated: the binary64 rounding of the closed forms), ``relative_error``, ``met``,
+        ``precision_target`` and ``helicity``."""
+    @overload
+    def ggh(
+        self,
+        piece: Literal["heft_born", "heft_virtual", "ew_heft_born", "ew_heft_virtual"],
+        *,
+        bosons: Literal["both", "w", "z"] = "both",
+        mu_r: float | None = None,
+        eps_order: int = 0,
+        ew_loops: int = 99,
+        alpha_s: float | None = None,
+        helicity: _GgHHelicity = None,
+        detailed: Literal[True],
+        progress: _Progress = None,
+    ) -> _GgHDetailed: ...
+    @overload
     def ggh_orders(
         self,
         orders: str,
@@ -422,15 +478,32 @@ class Calculator:
         eps_order: int = 0,
         ew_loops: int = 99,
         alpha_s: float | None = None,
+        helicity: _GgHHelicity = None,
+        detailed: Literal[False] = False,
         progress: _Progress = None,
     ) -> float:
-        """The g g > H quantity selected by old coupling orders, in GeV^2."""
+        """The g g > H quantity selected by old coupling orders, in GeV^2 (only the
+        amplitudes it selects are evaluated); ``helicity`` and ``detailed`` as for
+        ``ggh``."""
+    @overload
+    def ggh_orders(
+        self,
+        orders: str,
+        *,
+        mu_r: float | None = None,
+        eps_order: int = 0,
+        ew_loops: int = 99,
+        alpha_s: float | None = None,
+        helicity: _GgHHelicity = None,
+        detailed: Literal[True],
+        progress: _Progress = None,
+    ) -> _GgHDetailed: ...
     def bank_sources(self) -> list[dict[str, Any]]:
         """What was loaded into the point bank (loads it if needed)."""
     def bank_skipped(self) -> list[dict[str, str]]:
         """The files of the bank directories that were skipped because they are point banks
         of another schema version (QCD banks belong in the ``qcd/`` subdirectory):
-        ``path`` and ``reason`` (each also recorded in ``warnings()``)."""
+        ``path`` and ``reason`` (each also recorded in ``warnings``)."""
     def bank_statistics(self) -> list[dict[str, Any]]:
         """Record counts of the point bank per family."""
     def load_bank(self, path: _Path) -> list[dict[str, Any]]:
@@ -445,7 +518,10 @@ class Calculator:
         """Save every record of one family of the bank."""
     @property
     def precision_target(self) -> float:
-        """The relative precision target on every quantity."""
+        """The relative precision target on every quantity. The two-loop QCD form factors
+        do not depend on it: their coefficients are evaluated to a fixed relative 1e-11 and
+        their masters carry the grid's and the transports' errors; a two-loop term whose
+        estimate exceeds the target is flagged as missed, not re-requested."""
     def set_precision_target(self, target: float) -> None:
         """Change the precision target (waits for running evaluations, with the GIL
         released)."""
@@ -468,15 +544,16 @@ class Calculator:
     def bank_ready(self) -> bool: ...
     @property
     def warnings(self) -> list[str]:
-        """Warnings recorded so far (licence, electroweak engine, a bottom-mass QCD piece
-        at nf = 5, plain evaluations whose points missed the precision target: at most
-        100)."""
+        """Warnings recorded so far, at most 100: the licence, the electroweak engine, a
+        heavy quark counted twice (a bottom-mass QCD piece at nf = 5 or 6, a top-mass one at
+        nf = 6), bank files that were skipped (``bank_skipped``) and plain evaluations
+        whose points missed the precision target."""
     @property
     def qcd(self) -> QcdOptions:
         """The QCD options."""
-    def inputs(self) -> dict[str, Any]:
-        """The masses and inputs in use (MH, MT, ymt, MB, ymb, MZ, MW, aEWM1, Gf, aS) and
-        the QCD options (``qcd``: nf, mu_r, mu_m, mass_scheme, yukawa_scheme,
+    def inputs(self) -> Inputs:
+        """The masses and inputs in use, as a ``pp_hj.Inputs`` (a dict; ``to_text()`` gives
+        one line): MH, MT, ymt, MB, ymb, MZ, MW, aEWM1, Gf, aS and the QCD options (``qcd``: nf, mu_r, mu_m, mass_scheme, yukawa_scheme,
         bottom_mass_scheme, bottom_yukawa_scheme, output: keywords of ``QcdOptions``,
         with the bottom quark's schemes in effect, so that ``QcdOptions(**inputs()["qcd"])``
         gives the same options; ``mu_r`` is left out for a per-point scale, ``mu_m`` when it

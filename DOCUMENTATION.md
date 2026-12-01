@@ -4,7 +4,7 @@ The reference for `pp_hj`. [README.md](README.md) has the overview, a short inst
 and the examples.
 
 > **Status:** [`docs/benchmark.pdf`](docs/benchmark.pdf) has the final benchmark against the
-> old code. The two-loop QCD amplitudes are available at any
+> old code. The two-loop quantum chromodynamics (QCD) amplitudes are available at any
 > physical point; off the nodes of their boundary grid their master integrals are
 > transported with RustFlow's single-pass kernel, about half a second per two-loop
 > transport in the bulk of the grid and a few seconds in its corners and outside it.
@@ -149,6 +149,18 @@ symbolica = { git = "https://github.com/symbolica-dev/symbolica", rev = "4b15efe
 numerica = { git = "https://github.com/symbolica-dev/symbolica", rev = "4b15efef7baa286e41eddf02f72b1088eed0a26b" }
 graphica = { git = "https://github.com/symbolica-dev/symbolica", rev = "4b15efef7baa286e41eddf02f72b1088eed0a26b" }
 symbolica-typst-plugin = { git = "https://github.com/symbolica-dev/symbolica-typst-plugin", rev = "57b7455b37c30f4f87353c0073e49f5225e937ab" }
+```
+
+RustFlow's build script fingerprints the dependency graph that the embedding workspace
+resolves, and finds that workspace's manifest through `RUSTFLOW_WORKSPACE_MANIFEST`.
+Cargo reads the `.cargo/config.toml` of the project it builds, not those of its
+dependencies, so set the variable in your project's `.cargo/config.toml`, as this
+repository's own does:
+
+```toml
+[env]
+# RustFlow fingerprints the dependency graph resolved by the workspace that embeds it.
+RUSTFLOW_WORKSPACE_MANIFEST = { value = "Cargo.toml", relative = true }
 ```
 
 The default features are `native` (GMP/MPFR and the threaded RustFlow engine) and
@@ -505,7 +517,21 @@ MadGraph order `p1 p2 > H j`, `s = (p1+p2)^2`, `t = (p1-p4)^2`.
 Groups: `qcd1l = top + bottom`, `qcd2l` (all six two-loop pieces), `qcd2lt`, `qcd2lb`. So
 `2Re((ytqcd+ytmt) top*)` is the plugin's validation card and `2Re(qcd2l qcd1l*)` its
 two-loop output with every switch on; the plugin's coupling orders (`GGHG1LQCD^2==2`,
-`QQHG1LQCD^2==1 QQHG2LQCD^2==1`, ...) are accepted too.
+`QQHG1LQCD^2==1 QQHG2LQCD^2==1`, ...) are accepted too. Every constraint applies, as in
+MadGraph: each of the plugin's amplitudes carries `PPHJ=1`, `QCD=5` and `QED=1`, so
+`PPHJ^2==2`, `QCD^2==10` and `QED^2==2` hold for every term. Constraints that select
+nothing, such as `GGHG1LQCD^2==2 PPHJ^2==0`, are refused, and so is an order given twice
+with different values (`GGHG1LQCD` and `QQHG1LQCD` count as the same order). An unnamed
+one- or two-loop order counts as `0`, so the two must add up to 2. A sum names each
+amplitude once: `|qcd1l+bottom|^2` is refused because `qcd1l` already contains `bottom`.
+
+**Electroweak and two-loop QCD terms.** The W and Z amplitudes (`W`, `Z`, `EW`) do not
+interfere with the two-loop QCD pieces here. Neither old plugin had these interferences,
+and this release does not include them, so `2Re(W ytqcd*)` and `|EW+ytqcd|^2` raise
+`Unsupported`. Separate terms of the two kinds, such as `2Re(EW HEFT*)` and
+`2Re(ytqcd top*)`, also cannot share one call (`Unsupported`; the electroweak terms are
+evaluated at `eps^0` by the generic `g g > H g` evaluator, the two-loop QCD terms by the QCD
+evaluator). Evaluate them in two calls, which give the same values.
 
 **Steering** (`QcdOptions`; command line `--nf`, `--qcd-mu-r`, `--qcd-mu-m`,
 `--mass-scheme`, `--yukawa-scheme`, `--bottom-mass-scheme`, `--bottom-yukawa-scheme`,
@@ -528,9 +554,10 @@ loop and Catani's `I^(1)` (prefactor `e^(eps gammaE)/Gamma(1-eps)`, phase
 Gamma(1-eps)` per extra loop beyond that convention, which cancels the prefactor exactly,
 so `F^(2)` subtracts `Ihat` (the operator without its prefactor) from the plugin's
 amplitude. Details: the module documentation of `pp_hj::qcd::ir`. A bottom-mass piece
-(`bottom`, `ytmb`, `ybqcd`, `ybmb`, `ybmt`) with `nf = 5` counts the bottom quark both as
-a massless flavour and as a massive loop; pp_hj then records a warning (printed once,
-`Calculator::warnings`).
+(`bottom`, `ytmb`, `ybqcd`, `ybmb`, `ybmt`) with `nf = 5` or `6` counts the bottom quark
+both as a massless flavour and as a massive loop. A top-mass piece (`top`, `ytqcd`, `ytmt`,
+`ytmb`, `ybmt`) with `nf = 6` counts the top quark twice in the same way. pp_hj then records
+a warning (printed once, `Calculator::warnings`).
 
 **Scale variations.** `mu_r` costs nothing (the amplitudes are polynomials in
 `ln(mu_r^2/MH^2)`, also per point). A separate `mu_m` keeps the masses `m(mu_m)` and so the
@@ -829,7 +856,9 @@ reproduced to `2e-15`; note that they were produced with `MT = ymt = 173.0547` G
 with the `173.05466381079324` of the `restrict_validation.dat` printed next to them (which
 moves them by `-2.6e-7`..`-5.4e-7`; `pp_hj --MT 173.05466381079324 --ymt
 173.05466381079324 qcd-check` shows them, single inputs apply on top of the validation
-card). Helicity-resolved values are available for every
+card). A row that cannot be computed, such as a two-loop row with `--qcd-region nodes`,
+which forbids its transport, shows its error in the table, and `qcd-check` then exits with
+status 1. Helicity-resolved values are available for every
 subprocess (the configuration `(l1, l2, l4)` gives the helicities of `p1`, `p2`, `p4`).
 Conventions: the module documentation of `pp_hj::qcd`.
 
@@ -855,17 +884,36 @@ The first four are the entries of the old interface. A coupling-order constraint
 of two amplitudes whose orders `X` add up to `n`, as MadGraph's squared-order
 constraints did, with the amplitude orders of the old UFO model (HEFT `GGGHEFT=1`, top
 `GGGHQCD=1`, W `GGGHEW=1 WW=1`, Z `GGGHEW=1 ZZ=1`; `QCD=3` for all). Names of sums such
-as `2Re((HEFT+top) EW*)` and sums of names such as `|HEFT|^2 + |top|^2` work as well.
+as `2Re((HEFT+top) EW*)` and sums of names such as `|HEFT|^2 + |top|^2` work as well. A
+coherent sum names each amplitude once (`|EW+W|^2` is refused), and a sum of names counts
+each product of amplitudes once.
 
 `g g > H` (two-to-one kinematics) has the pieces of the old interface: HEFT at tree level
 (`GGHEFT^2==2 QCD^2==4`) and one loop (`QCD^2==6`), and the interference of the
 electroweak two- and three-loop amplitudes with HEFT (`GGHEFT^2==1 GGHEW^2==1` with
 `QCD^2==4` or `QCD^2==6`, optionally `WW^2==1` or `ZZ^2==1`), with the old switches
-`eps_order_HEFT` and `n_loops_EW`. They use the old analytic constants, valid at the
-masses `mH = 125.09`, `mW = 80.385`, `mZ = 91.1876` (to 1e-4) and at `muR = mH` only;
-elsewhere they return an `Unsupported` error. The default `MH = 125` is outside: use
+`eps_order_HEFT` and `n_loops_EW` (`--eps-order` and `--ew-loops` of `pp_hj check`; given
+on the command line they take precedence over a `--param-card`'s values). The HEFT pieces
+hold at any masses, the one-loop piece at `muR = mH` (to 1e-4). The electroweak pieces use
+the old analytic constants, which are valid only at the masses `mH = 125.09`, `mW = 80.385`
+and `mZ = 91.1876` (to 1e-4) and at `muR = mH` (to 1e-5). Elsewhere they return an
+`Unsupported` error. The default `MH = 125` is outside that range, so use
 `--electroweak-reference` (`SmInputs::electroweak_reference`,
-`pp_hj.Parameters.electroweak_reference()`) for the electroweak `g g > H` pieces.
+`pp_hj.Parameters.electroweak_reference()`) for the electroweak `g g > H` pieces. Only the
+amplitudes that a request selects are evaluated, so the HEFT pieces work at the default
+masses, also through coupling orders (`GGHEFT^2==2 QCD^2==6`).
+
+The helicities `l1 l2` of the two gluons are indexed `2[l1=+] + [l2=+]` (`--`, `-+`, `+-`,
+`++`). The Higgs boson is a scalar and couples only gluons of equal helicity, so `--` and
+`++` each carry half of the helicity sum and `-+`, `+-` are exact zeros (Rust
+`GgHHelicity`, Python `helicity=` of `ggh` and `ggh_orders`, `pp_hj check --helicity` with
+an index 0..3, two signs or `all`). The pieces are closed forms of the parameters and of
+the old constants, so their error estimate bounds the binary64 rounding of the evaluation,
+about `1e-14` relative. It does not include the accuracy of the constants themselves.
+`Calculator::ggh_detailed`, `ggh_orders_detailed` and `ggh_pairs_detailed` (Python
+`detailed=True`, the `Estimated error of the total` line of `pp_hj check`) return it with
+the target flag, which follows the rule of the H + jet terms. A target below the rounding
+is reported as missed.
 
 ## Conventions
 
@@ -877,7 +925,9 @@ elsewhere they return an `Unsupported` error. The default `MH = 125` is outside:
   relative tolerance of 1e-6 by default) and converted with cancellation-free products.
 - **Invariants**: `s = (p1+p2)^2`, `t = (p1-p4)^2`, `u = (p2-p4)^2`, with
   `s + t + u = mH^2`; `mH` is the Higgs mass of the parameters, not `p3^2`. Give `u`
-  explicitly near the soft and collinear limits, where `mH^2 - s - t` loses digits.
+  explicitly near the soft and collinear limits, where `mH^2 - s - t` loses digits (the
+  `u` column or array of `eval` and `evaluate`, `--u` of `form-factors` and
+  `qcd-form-factors`, the `u` argument of Python's form-factor methods).
 - **Amplitude**: `f^{abc} A(l1, l2, l4)` with `A = sum_i C_i S_i`, where `S_1..S_4` are the
   tensor structures `gggHTensStruc1..4` of the old UFO model contracted with the
   polarisation vectors, `C_i = prefactor * F_i`, and `F_i` the form factors in the
@@ -897,8 +947,15 @@ elsewhere they return an `Unsupported` error. The default `MH = 125` is outside:
   by 4, i.e. averaged over colours only). No symmetry factor or flux is included.
 - **Units**: GeV. `g g > H g` matrix elements are dimensionless (`GeV^0`), `g g > H` ones
   are in `GeV^2`.
-- **Strong coupling**: every amplitude is proportional to `aS^(3/2)`; give `aS` per point
-  (`AlphaS::PerPoint`, the `alpha_s` argument or column) or use the reference value.
+- **Strong coupling**: the H + jet amplitudes of HEFT, of the one-loop top and bottom
+  loops and of the two-loop mixed QCD-electroweak W and Z exchange are proportional to
+  `aS^(3/2)`, and the two-loop QCD pieces (`ytqcd`, `ytmt`, `ytmb`, `ybqcd`, `ybmb`,
+  `ybmt`) to `aS^(5/2)`. So `|top|^2` scales as `aS^3` and `2Re(ytqcd top*)` as `aS^4`.
+  Give `aS` per point (`AlphaS::PerPoint`, the `alpha_s` argument or column) or use the
+  reference value. The `g g > H` amplitudes are proportional to `aS` (HEFT at tree level,
+  the electroweak two-loop amplitude) or `aS^2` (HEFT at one loop, the electroweak
+  three-loop amplitude). They use the reference value unless `GgHOptions::alpha_s` (the
+  `alpha_s` argument of Python's `ggh`) gives another.
 
 ## Parameters and mass ratios
 
@@ -994,6 +1051,21 @@ without `detailed`) raises such a failure instead. It also raises `Error::Accura
 relative error of 1 or more, naming the point; values that miss the target by less are
 returned with one warning per call (Rust `Calculator::warnings`, which keeps 100 of them,
 Python a `pp_hj.PrecisionWarning`; the command line reports misses on standard error).
+
+**What the target governs in the QCD pieces.** In the QCD evaluator (the quark
+subprocesses, the two-loop QCD pieces and the QCD output modes other than `eps^0`) the
+one-loop amplitudes are evaluated to `0.25 * target`, escalating the arithmetic where
+binary64 does not reach it, and HEFT is a closed form (rounding only). The two-loop QCD form
+factors do not depend on the target. Their rational coefficients are evaluated to a fixed
+relative `1e-11` of each form factor's scale (raising the MPFR precision up to 848 bits),
+and their master integrals come from the grid's records or from transports that aim at
+`1e-16`. The errors of both enter the estimate. So a two-loop term has the same value and
+the same estimate at every target, at least as accurate as the target asks wherever it is
+flagged as met. Its flags follow the rule of every term: `met` when its estimated relative
+error is at most the target, otherwise missed (the plain API warns). It is never
+re-requested at a tighter tolerance (`rerequested_points` is 0 for an evaluation through
+the QCD evaluator). Targets below about `1e-11` are therefore generally missed by the two-loop
+terms, and a looser target does not make them faster.
 
 **The error estimates are estimates, not proofs.** They combine rounding analysis with
 bounds calibrated on measurements, and they were checked against independent

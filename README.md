@@ -6,11 +6,15 @@ with a command-line tool and a Python module. It re-implements two MadGraph plug
 without Mathematica, MadGraph or Fortran:
 
 - `higgsew`: the Higgs effective field theory (HEFT), the one-loop amplitude with the exact top
-  mass, and the two-loop mixed QCD-electroweak amplitudes (light quarks, W and Z);
+  mass, and the two-loop mixed quantum chromodynamics (QCD) and electroweak amplitudes
+  (light quarks, W and Z);
 - `linlo_pp_hj`: the one- and two-loop QCD amplitudes with exact top and bottom masses.
 
 Every square and interference is available, summed over helicities or per helicity, to
-a chosen relative precision (default `1e-5`), with an error estimate at every point.
+a chosen relative precision (default `1e-5`), with an error estimate at every point. The
+one exception is the interference of the W and Z amplitudes with the two-loop QCD
+pieces, which neither plugin had. Evaluate W or Z terms and two-loop QCD terms in
+separate calls.
 
 | two-loop amplitudes | speed-up over the old Mathematica code (per point, one core) |
 |---|---|

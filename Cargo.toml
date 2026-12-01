@@ -5,6 +5,7 @@ default-members = ["crates/pp_hj"]
 
 [workspace.package]
 version = "0.1.0"
+authors = ["Valentin Hirschi"]
 edition = "2024"
 rust-version = "1.96"
 # The code and the data it ships or fetches (data/qcd, data/cache, the QCD grid) are 0BSD.

@@ -6,6 +6,7 @@ build-backend = "maturin"
 name = "pp_hj"
 description = "Squared matrix elements of p p > H j and g g > H: HEFT, finite-top one loop, two-loop mixed QCD-electroweak, and one- and two-loop QCD with exact top and bottom masses"
 readme = "README.md"
+authors = [{ name = "Valentin Hirschi" }]
 # The code and the data the module embeds are 0BSD. LICENSE is a copy of the repository's
 # file (a test keeps them equal); the wheel carries it in its dist-info/licenses.
 license = "0BSD"

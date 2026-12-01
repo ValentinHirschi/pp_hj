@@ -45,9 +45,10 @@ use pp_hj::cache::{
 };
 use pp_hj::calculator::madgraph::{CHECK_SQRT_S, check_point, parse_param_card};
 use pp_hj::calculator::{
-    self, Calculator, GgHOptions, GgHPiece, NamedTerm, Points, Shortfall, is_quick, licence_status,
+    self, Calculator, GgHEvaluation, GgHOptions, GgHPiece, NamedTerm, Points, Shortfall, is_quick,
+    licence_status,
 };
-use pp_hj::ggh::{EpsOrder, EwBosons, EwLoops};
+use pp_hj::ggh::{EpsOrder, EwBosons, EwLoops, GgHHelicity};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
 use pp_hj::params::{Parameters, SmInputs, decimal, decimal_from_f64};
 use pp_hj::progress::{Monitor, Snapshot};
@@ -888,6 +889,46 @@ fn helicity_text(helicity: HelicitySelection) -> String {
     }
 }
 
+/// The gluon helicities of `g g > H`: None (summed), an index 0..3, a tuple `(l1, l2)` or a
+/// pattern such as `"++"`.
+fn ggh_helicity_of(value: Option<&Bound<'_, PyAny>>) -> PyResult<Option<GgHHelicity>> {
+    let message = "helicity must be None, an index 0..3, a tuple (l1, l2) or a pattern such as '++'";
+    let Some(value) = value.filter(|v| !v.is_none()) else {
+        return Ok(None);
+    };
+    if value.is_instance_of::<PyBool>() {
+        return Err(PyValueError::new_err(format!("{message}, not a bool")));
+    }
+    let configuration = if let Ok(index) = value.extract::<usize>() {
+        GgHHelicity::from_index(index)
+    } else if let Ok(text) = value.cast::<PyString>() {
+        GgHHelicity::parse(text.to_str()?)
+    } else if let Ok((l1, l2)) = value.extract::<(i8, i8)>() {
+        GgHHelicity::new(l1, l2)
+    } else {
+        return Err(PyValueError::new_err(message));
+    };
+    Ok(Some(configuration.py_err()?))
+}
+
+/// A `g g > H` result: the value, or with `detailed` a dict with its error estimate.
+fn ggh_result<'py>(py: Python<'py>, evaluation: &GgHEvaluation, detailed: bool) -> PyResult<Bound<'py, PyAny>> {
+    if !detailed {
+        return Ok(evaluation.value.into_pyobject(py)?.into_any());
+    }
+    let result = PyDict::new(py);
+    result.set_item("value", evaluation.value)?;
+    result.set_item("error", evaluation.error)?;
+    result.set_item("relative_error", evaluation.relative_error)?;
+    result.set_item("met", evaluation.met)?;
+    result.set_item("precision_target", evaluation.precision_target)?;
+    result.set_item(
+        "helicity",
+        evaluation.helicity.map_or_else(|| "summed".to_string(), |h| h.to_string()),
+    )?;
+    Ok(result.into_any())
+}
+
 /// Reject input that numpy would cast to binary64 with a loss of meaning: booleans and
 /// complex numbers (numpy only warns when it drops an imaginary part).
 fn require_real(value: &Bound<'_, PyAny>, name: &str) -> PyResult<()> {
@@ -1254,6 +1295,10 @@ impl PyCalculator {
     /// (also in ``warnings``). ``detailed=True`` returns every point with its errors and
     /// flags.
     ///
+    /// Terms with the W or Z amplitudes (``W``, ``Z``, ``EW``) and terms with two-loop QCD
+    /// pieces cannot share one call (``UnsupportedError``): evaluate them in separate calls.
+    /// Their interference (``"2Re(W ytqcd*)"``) is not available: neither old plugin had it.
+    ///
     /// Returns ``{term: values}`` (a ``pp_hj.results.Values``, a dict); with
     /// ``detailed=True`` a ``pp_hj.results.Evaluation`` (a dict) with ``values``,
     /// ``errors``, ``relative_errors`` and ``met`` (each ``{term: array}``),
@@ -1599,20 +1644,26 @@ impl PyCalculator {
     /// One of the old g g > H processes in GeV^2: ``"heft_born"``, ``"heft_virtual"``,
     /// ``"ew_heft_born"``, ``"ew_heft_virtual"`` (``bosons``: ``"both"``, ``"w"``,
     /// ``"z"``), with the old switches ``eps_order`` (0, -1, -2) and ``ew_loops``
-    /// (2, 3, 99).
-    #[pyo3(signature = (piece, *, bosons="both", mu_r=None, eps_order=0, ew_loops=99, alpha_s=None, progress=None))]
+    /// (2, 3, 99). ``helicity``: None (summed over the gluon helicities), an index 0..3, a
+    /// tuple ``(l1, l2)`` or a pattern such as ``"++"`` (``--`` and ``++`` carry half of the
+    /// sum each, ``-+`` and ``+-`` nothing). With ``detailed=True`` a dict: ``value``,
+    /// ``error`` (estimated, absolute), ``relative_error``, ``met``, ``precision_target``,
+    /// ``helicity``.
+    #[pyo3(signature = (piece, *, bosons="both", mu_r=None, eps_order=0, ew_loops=99, alpha_s=None, helicity=None, detailed=false, progress=None))]
     #[allow(clippy::too_many_arguments)]
-    fn ggh(
+    fn ggh<'py>(
         &self,
-        py: Python<'_>,
+        py: Python<'py>,
         piece: &str,
         bosons: &str,
         mu_r: Option<f64>,
         eps_order: i32,
         ew_loops: u32,
         alpha_s: Option<f64>,
-        progress: Option<Bound<'_, PyAny>>,
-    ) -> PyResult<f64> {
+        helicity: Option<Bound<'py, PyAny>>,
+        detailed: bool,
+        progress: Option<Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
         let label = piece;
         let bosons = match bosons.to_ascii_lowercase().as_str() {
             "both" => EwBosons::Both,
@@ -1636,38 +1687,47 @@ impl PyCalculator {
             }
         };
         let options = ggh_options(mu_r, eps_order, ew_loops, alpha_s)?;
+        let helicity = ggh_helicity_of(helicity.as_ref())?;
         let calculator = self.read(py);
         let calc: &Calculator = &calculator;
         let report = Report::of(py, progress.as_ref(), self.progress.as_ref(), || format!("{label} · g g > h"))?;
-        if report.display.is_none() {
+        let evaluation = if report.display.is_none() {
             // a few operations on constants: no thread, no monitor
-            return calc.ggh(piece, &options).py_err();
-        }
-        monitored(py, &report, || calc.ggh(piece, &options))
+            calc.ggh_detailed(piece, &options, helicity).py_err()?
+        } else {
+            monitored(py, &report, || calc.ggh_detailed(piece, &options, helicity))?
+        };
+        ggh_result(py, &evaluation, detailed)
     }
 
     /// The g g > H quantity selected by old coupling orders, e.g.
-    /// ``"GGHEFT^2==1 GGHEW^2==1 QCD^2==6"``, in GeV^2.
-    #[pyo3(signature = (orders, *, mu_r=None, eps_order=0, ew_loops=99, alpha_s=None, progress=None))]
+    /// ``"GGHEFT^2==1 GGHEW^2==1 QCD^2==6"``, in GeV^2; ``helicity`` and ``detailed`` as
+    /// for ``ggh``.
+    #[pyo3(signature = (orders, *, mu_r=None, eps_order=0, ew_loops=99, alpha_s=None, helicity=None, detailed=false, progress=None))]
     #[allow(clippy::too_many_arguments)]
-    fn ggh_orders(
+    fn ggh_orders<'py>(
         &self,
-        py: Python<'_>,
+        py: Python<'py>,
         orders: &str,
         mu_r: Option<f64>,
         eps_order: i32,
         ew_loops: u32,
         alpha_s: Option<f64>,
-        progress: Option<Bound<'_, PyAny>>,
-    ) -> PyResult<f64> {
+        helicity: Option<Bound<'py, PyAny>>,
+        detailed: bool,
+        progress: Option<Bound<'py, PyAny>>,
+    ) -> PyResult<Bound<'py, PyAny>> {
         let options = ggh_options(mu_r, eps_order, ew_loops, alpha_s)?;
+        let helicity = ggh_helicity_of(helicity.as_ref())?;
         let calculator = self.read(py);
         let calc: &Calculator = &calculator;
         let report = Report::of(py, progress.as_ref(), self.progress.as_ref(), || format!("{orders} · g g > h"))?;
-        if report.display.is_none() {
-            return calc.ggh_orders(orders, &options).py_err();
-        }
-        monitored(py, &report, || calc.ggh_orders(orders, &options))
+        let evaluation = if report.display.is_none() {
+            calc.ggh_orders_detailed(orders, &options, helicity).py_err()?
+        } else {
+            monitored(py, &report, || calc.ggh_orders_detailed(orders, &options, helicity))?
+        };
+        ggh_result(py, &evaluation, detailed)
     }
 
     /// What was loaded into the point bank (loads it if needed).
@@ -1683,7 +1743,7 @@ impl PyCalculator {
 
     /// The files of the bank directories that were skipped because they are point banks of
     /// another schema version (QCD banks belong in the ``qcd/`` subdirectory): a list of
-    /// dicts with ``path`` and ``reason`` (each also recorded in ``warnings()``).
+    /// dicts with ``path`` and ``reason`` (each also recorded in ``warnings``).
     fn bank_skipped<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyList>> {
         let calculator = self.read(py);
         let skipped = py.detach(|| calculator.bank_skipped()).py_err()?;
@@ -1786,7 +1846,10 @@ impl PyCalculator {
         save_report(py, &path, Some(family_name(family)), &report)
     }
 
-    /// The precision target.
+    /// The relative precision target on every quantity. The two-loop QCD form factors do
+    /// not depend on it: their coefficients are evaluated to a fixed relative 1e-11 and
+    /// their masters carry the grid's and the transports' errors; a two-loop term whose
+    /// estimate exceeds the target is flagged as missed, not re-requested.
     #[getter]
     fn precision_target(&self, py: Python<'_>) -> f64 {
         self.read(py).precision_target()
@@ -1848,8 +1911,10 @@ impl PyCalculator {
         self.read(py).bank_ready()
     }
 
-    /// Warnings recorded so far (licence, electroweak engine, a bottom-mass QCD piece at
-    /// nf = 5).
+    /// Warnings recorded so far, at most 100: the licence, the electroweak engine, a heavy
+    /// quark counted twice (a bottom-mass QCD piece at nf = 5 or 6, a top-mass one at
+    /// nf = 6), bank files that were skipped (``bank_skipped``) and plain evaluations whose
+    /// points missed the precision target.
     #[getter]
     fn warnings(&self, py: Python<'_>) -> Vec<String> {
         self.read(py).warnings()
