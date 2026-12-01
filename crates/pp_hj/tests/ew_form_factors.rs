@@ -146,6 +146,7 @@ fn assert_matches_old_code(
                 .iter()
                 .fold(0.0f64, |a, &b| a.max(b));
             let steps: Vec<_> = result.transports.iter().map(|t| t.steps).collect();
+            let rejected: Vec<_> = result.transports.iter().map(|t| t.rejected_steps).collect();
             let cpu: Vec<_> = result
                 .transports
                 .iter()
@@ -161,7 +162,7 @@ fn assert_matches_old_code(
                 .map(|t| (t.distance * 100.0).round() / 100.0)
                 .collect();
             eprintln!(
-                "s={:e} t={:e} {boson}: max |value/old - 1| = {worst:.2e}; estimated relative error {estimate:.1e}; steps {steps:?}; distance {distance:?}; transport cpu seconds {cpu:?} (sum {:.0}); projection {:.2}s",
+                "s={:e} t={:e} {boson}: max |value/old - 1| = {worst:.2e}; estimated relative error {estimate:.1e}; steps {steps:?}; rejected {rejected:?}; distance {distance:?}; transport cpu seconds {cpu:?} (sum {:.0}); projection {:.2}s",
                 point.s,
                 point.t,
                 cpu.iter().sum::<f64>(),
@@ -500,11 +501,26 @@ fn rustflow_validated_destination_reproduces() {
 /// The mass ratio is a coordinate of the canonical systems: with only the W seeds in the
 /// source, the Z form factors at the check_sa point are obtained by transporting in `b`
 /// from 13074/5399 to 14631/7775, and agree with the old code.
+///
+/// That move lies at `transport_distance` 25.2 (the `b` term carries the weight
+/// `MASS_RATIO_WEIGHT` = 100), ten times the default reach
+/// `EwOptions::max_transport_distance` = 2.5. With default options the evaluator
+/// therefore refuses it at once, as documented (checked first). The transport itself
+/// is requested with a reach that admits it.
 #[test]
 #[ignore = "seven long transports in the mass ratio: about 25 CPU-minutes"]
 fn z_form_factors_from_w_seeds_transport_in_the_mass_ratio() {
+    /// Reach that admits the move from the W seeds to the Z point (distance 25.2).
+    const MASS_RATIO_REACH: f64 = 30.0;
     let source = Arc::new(MemoryBoundarySource::new());
-    let evaluator = EwEvaluator::new(source.clone(), parallel_options()).unwrap();
+    let evaluator = EwEvaluator::new(
+        source.clone(),
+        EwOptions {
+            max_transport_distance: MASS_RATIO_REACH,
+            ..parallel_options()
+        },
+    )
+    .unwrap();
     let records = load_seeds(
         evaluator.system(Family::Planar),
         evaluator.system(Family::Nonplanar),
@@ -517,22 +533,42 @@ fn z_form_factors_from_w_seeds_transport_in_the_mass_ratio() {
     }
     assert_eq!(source.len(Family::Planar), 4);
     assert_eq!(source.len(Family::Nonplanar), 4);
-    let result = evaluator
-        .evaluate(&old_code::grid_point_rationalised(
-            CHECK_SA.s,
-            CHECK_SA.t,
-            MH * MH,
-            MZ * MZ,
-        ))
-        .unwrap();
+    let point = old_code::grid_point_rationalised(CHECK_SA.s, CHECK_SA.t, MH * MH, MZ * MZ);
+    // The default reach refuses the move before anything is transported.
+    let default_reach = EwOptions::default().max_transport_distance;
+    let refusing = EwEvaluator::new(source.clone(), EwOptions::default()).unwrap();
+    for refusal in [
+        refusing.reachable(&point),
+        refusing.evaluate(&point).map(|_| ()),
+    ] {
+        let Err(Error::Cache(message)) = refusal else {
+            panic!("expected a cache error, got {refusal:?}");
+        };
+        assert!(
+            message.contains(&format!("beyond the transport distance {default_reach}")),
+            "{message}"
+        );
+    }
+    assert_eq!(source.len(Family::Planar), 4);
+    assert_eq!(source.len(Family::Nonplanar), 4);
+    let result = evaluator.evaluate(&point).unwrap();
     assert_eq!(result.point.mass_ratio(), &MassRatio::Z.value());
     for transport in &result.transports {
         assert_eq!(transport.source[2], MassRatio::W.value());
         assert_eq!(transport.target[2], MassRatio::Z.value());
+        assert!(
+            transport.distance > default_reach && transport.distance < MASS_RATIO_REACH,
+            "distance {}",
+            transport.distance
+        );
     }
     let worst = worst_deviation(&result, &CHECK_SA.z);
     let steps: Vec<_> = result.transports.iter().map(|t| t.steps).collect();
-    eprintln!("Z from W seeds: max |value/old - 1| = {worst:.2e}; steps {steps:?}");
+    let rejected: Vec<_> = result.transports.iter().map(|t| t.rejected_steps).collect();
+    let distance: Vec<_> = result.transports.iter().map(|t| t.distance).collect();
+    eprintln!(
+        "Z from W seeds: max |value/old - 1| = {worst:.2e}; steps {steps:?}; rejected {rejected:?}; distance {distance:.2?}"
+    );
     assert!(worst < 1e-11, "{worst:e}");
     // The four crossings of the evaluated point are those of the stored convention.
     assert_eq!(
@@ -798,10 +834,20 @@ const ORACLE_FAR: [OldCode; 5] = [
 ];
 
 /// Agreement with the old code away from the check_sa point.
+///
+/// The transports to `sqrt(s) = 2 TeV` (`s = 4e6`, distance 2.41 from the seeds, just
+/// inside the default reach) are the longest from the seeds. The non-planar ones take 78
+/// accepted and 294 to 300 rejected steps, beyond the default `EwOptions::max_steps` of
+/// 300 proposals (also the production engine's checked rung). The test gives them the
+/// budget of 1,000 proposals they were first measured with.
 #[test]
 #[ignore = "seventy long transports from the shipped seeds: about 3 CPU-hours"]
 fn further_points_match_the_old_code() {
-    let evaluator = EwEvaluator::with_seeds(parallel_options()).unwrap();
+    let evaluator = EwEvaluator::with_seeds(EwOptions {
+        max_steps: 1000,
+        ..parallel_options()
+    })
+    .unwrap();
     let points: Vec<&OldCode> = ORACLE.iter().collect();
     assert_matches_old_code(&evaluator, &points, 1e-11);
 }
