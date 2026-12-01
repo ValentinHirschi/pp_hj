@@ -15,18 +15,23 @@
 //!   kept (their transports take milliseconds), nor vectors at a mass ratio other than the
 //!   grid's (`MT`, `MB` off the grid: the banks hold one mass ratio each).
 //! * **Accuracy.** The transport ran at the default target ([`super::engine::DEFAULT_TRANSPORT_TARGET`],
-//!   1e-16, or a tighter one, whatever precision the caller asked for) and met it; every
-//!   master's largest error is at most [`GrowthRule::max_excess`] (1000) times the official
-//!   accuracy of that master, `rho` times its largest coefficient ([`excess`]; official
-//!   records have at most 2); and the record, its errors rounded up to the binary grid it is
-//!   stored on, claims at least the grid's standard of verified digits
-//!   ([`crate::grids::qcd_standard`]: 17 for the two-loop top bank, 11 for the bottom one).
-//!   The per-master test is what keeps out the vectors next to the singular loci (`z = 1/2`,
-//!   `z = (3 -+ sqrt 3)/6`), whose small masters inherited the errors of large ones: a record
-//!   there would pass the global digit count yet make the transports that start from it far
-//!   less accurate than from the official grid. Records read from a grown layer that fall
-//!   below the standard are ignored, and every record read is checked against its accuracy
-//!   claim.
+//!   1e-16, or a tighter one, whatever precision the caller asked for) and met it; the
+//!   record, its errors rounded up to the binary grid it is stored on, claims at least the
+//!   grid's standard of verified digits ([`crate::grids::qcd_standard`]: 17 for the two-loop
+//!   top bank, 11 for the bottom one); and no master's largest error exceeds
+//!   [`GrowthRule::max_excess`] (1e6) times the official accuracy of that master, `rho` times
+//!   its largest coefficient ([`excess`]; official records have at most 2). A transported
+//!   vector carries the errors of its official source along the path, amplified where the
+//!   masters cancel: 4e3 to 1.4e7 times `rho` in a random scan (median 8e4), and a tighter
+//!   transport target does not lower that (it is the source's error, not the transport's),
+//!   so no transported record comes near the official accuracy; the test drops the noisiest.
+//!   Records read from a grown layer that fall below the standard are ignored, and every
+//!   record read is checked against its accuracy claim.
+//! * **Away from the singular loci.** No record within [`GrowthRule::locus_margin`] (0.01) in
+//!   `z` of `z = 1/2` or `z = (3 -+ sqrt 3)/6` ([`LOCI_Z`]): there the masters cancel, and a
+//!   target next to the locus transported from a grown record comes out far less accurate
+//!   than from the official grid (13 to 190 times larger errors, enough to miss the default
+//!   precision), while its own errors look like any other record's.
 //! * **The guarantee.** Whatever a grown layer holds, the `Calculator` re-evaluates from the
 //!   official banks alone every point that misses its precision target while grown records
 //!   are in use, and keeps the official result when it meets the target or is more accurate
@@ -69,8 +74,18 @@ pub const DEFAULT_MIN_CHARTS: usize = 4;
 
 /// The default of [`GrowthRule::max_excess`]: a grown record's error of every master may be
 /// at most this many times the official bank's accuracy of that master (`rho` times its
-/// largest coefficient, [`crate::grids::OfficialFile::rho`]).
-pub const DEFAULT_MAX_EXCESS: f64 = 1e3;
+/// largest coefficient, [`crate::grids::OfficialFile::rho`]). A transported vector carries
+/// the official source's errors along its path: 4e3 to 1.4e7 times `rho` in a random scan
+/// (median 8e4), whatever the transport's own target; the default keeps all but the
+/// noisiest few per cent.
+pub const DEFAULT_MAX_EXCESS: f64 = 1e6;
+
+/// The default of [`GrowthRule::locus_margin`].
+pub const DEFAULT_LOCUS_MARGIN: f64 = 0.01;
+
+/// The angles `z` of the singular loci that cross the grid at every energy, for both masses:
+/// `t = u` (`z = 1/2`) and `z = (3 -+ sqrt 3)/6` ([`super::singular`]).
+pub const LOCI_Z: [f64; 3] = [0.211_324_865_405_187_1, 0.5, 0.788_675_134_594_812_9];
 
 /// The default of [`GrowthRule::max_records`].
 pub const DEFAULT_MAX_RECORDS: usize = 10_000;
@@ -90,6 +105,10 @@ pub struct GrowthRule {
     /// The largest error of a kept record relative to the official accuracy of each master
     /// ([`DEFAULT_MAX_EXCESS`]; [`excess`]).
     pub max_excess: f64,
+    /// No record is kept within this distance in `z` of the singular loci [`LOCI_Z`]
+    /// ([`DEFAULT_LOCUS_MARGIN`]): there the masters cancel, and a transport that starts from
+    /// a record that is not official comes out far less accurate than from the official grid.
+    pub locus_margin: f64,
     /// The most records one engine keeps.
     pub max_records: usize,
     /// The most bytes (encoded records) one engine keeps.
@@ -101,6 +120,7 @@ impl Default for GrowthRule {
         GrowthRule {
             min_charts: DEFAULT_MIN_CHARTS,
             max_excess: DEFAULT_MAX_EXCESS,
+            locus_margin: DEFAULT_LOCUS_MARGIN,
             max_records: DEFAULT_MAX_RECORDS,
             max_bytes: DEFAULT_MAX_BYTES,
         }
@@ -129,6 +149,8 @@ pub struct GrowthStatistics {
     pub one_loop: usize,
     /// Not kept: a mass ratio other than the grid's.
     pub other_mass: usize,
+    /// Not kept: within [`GrowthRule::locus_margin`] of a singular locus.
+    pub near_locus: usize,
     /// Not kept: the transport missed its target or ran at a looser target than the default,
     /// or the errors of a master exceed [`GrowthRule::max_excess`] times the official
     /// accuracy, or the record falls below the grid's standard of verified digits.
@@ -331,10 +353,16 @@ impl Growth {
             if outcome.charts.charts < rule.min_charts {
                 return Err("short");
             }
-            if !outcome.target_met || !(target <= super::engine::DEFAULT_TRANSPORT_TARGET) {
+            // z = -t/(s - mH^2), in units of the loop mass (mH^2/m^2 = pp4)
+            let z = -(point[2].to_f64()) / (point[1].to_f64() - point[0].to_f64());
+            if !LOCI_Z.iter().all(|locus| (z - locus).abs() >= rule.locus_margin) {
+                return Err("near_locus");
+            }
+            if !outcome.target_met || target > super::engine::DEFAULT_TRANSPORT_TARGET || target.is_nan() {
                 return Err("inaccurate");
             }
-            if !(excess(system, mass, &outcome.values, &outcome.errors) <= rule.max_excess) {
+            let largest = excess(system, mass, &outcome.values, &outcome.errors);
+            if largest > rule.max_excess || largest.is_nan() {
                 return Err("inaccurate");
             }
             Ok(mass)
@@ -358,6 +386,7 @@ impl Growth {
                         "one_loop" => statistics.one_loop += 1,
                         "other_mass" => statistics.other_mass += 1,
                         "short" => statistics.short += 1,
+                        "near_locus" => statistics.near_locus += 1,
                         _ => statistics.inaccurate += 1,
                     }
                     None

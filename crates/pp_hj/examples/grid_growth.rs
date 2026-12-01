@@ -10,6 +10,7 @@
 //! cargo run --release -p pp_hj --example grid_growth -- DIR random 200 2 8
 //! cargo run --release -p pp_hj --example grid_growth -- DIR random 200 5 8 new
 //! cargo run --release -p pp_hj --example grid_growth -- DIR random 200 5 8 new 8   # min_charts 8
+//! cargo run --release -p pp_hj --example grid_growth -- DIR file:points.txt 0 1 8 - 4 inf
 //! ```
 //!
 //! With `new`, every pass takes new points (the next ones of the same distribution), as a
@@ -18,7 +19,12 @@
 //!
 //! `line`: `sqrt(s)` from 300 to 3000 GeV (geometric) at `z = 0.37`, the scan of
 //! `example/steer.py` with `n` points; `random`: `sqrt(s)` log-uniform in 300..3000 GeV and
-//! `z` uniform in 0.05..0.95 (a fixed seed).
+//! `z` uniform in 0.05..0.95 (a fixed seed); `file:PATH`: the points of PATH, one
+//! `sqrt(s) z` per line (`n` is ignored).
+//!
+//! The rule is the default one ([`GrowthRule::default`]); the seventh argument changes its
+//! least number of charts, the eighth its largest error excess (`inf`: none, only the
+//! grid's standard of verified digits, the acceptance of the first rule, for comparison).
 
 use std::collections::BTreeMap;
 
@@ -30,6 +36,17 @@ use pp_hj::qcd::{QcdOptions, RenormalisationScale, Subprocess};
 
 fn points(kind: &str, n: usize, pass: usize) -> (Vec<f64>, Vec<f64>) {
     let mh2 = 125.0f64 * 125.0;
+    if let Some(path) = kind.strip_prefix("file:") {
+        let text = std::fs::read_to_string(path).expect("the points file");
+        let (mut s, mut t) = (Vec::new(), Vec::new());
+        for line in text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#')) {
+            let mut fields = line.split_whitespace().map(|f| f.parse::<f64>().expect("sqrt(s) z"));
+            let (root, z) = (fields.next().expect("sqrt(s)"), fields.next().expect("z"));
+            s.push(root * root);
+            t.push(-z * (root * root - mh2));
+        }
+        return (s, t);
+    }
     let mut state = 0x2545_f491_4f6c_dd1du64 ^ (pass as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
     let mut uniform = move || {
         state ^= state << 13;
@@ -59,13 +76,17 @@ fn main() -> pp_hj::Result<()> {
     let new = arguments.get(6).is_some_and(|a| a.starts_with("new"));
     // `new@K`: the passes take the points of passes K, K+1, ... of `new`
     let first: usize = arguments.get(6).and_then(|a| a.strip_prefix("new@")).map_or(1, |k| k.parse().expect("K"));
-    let rule = match arguments.get(7) {
-        Some(charts) => GrowthRule { min_charts: charts.parse().expect("min charts"), ..GrowthRule::default() },
-        None => GrowthRule::default(),
-    };
+    let mut rule = GrowthRule::default();
+    if let Some(charts) = arguments.get(7) {
+        rule.min_charts = charts.parse().expect("min charts");
+    }
+    if let Some(excess) = arguments.get(8) {
+        rule.max_excess = if excess == "inf" { f64::INFINITY } else { excess.parse().expect("max excess") };
+    }
     let terms = [NamedTerm::parse("2Re(qcd2l qcd1l*)")?];
     for pass in 1..=passes {
         let (s, t) = points(&kind, n, if new { pass + first - 2 } else { 0 });
+        let n = s.len();
         let clock = std::time::Instant::now();
         let calculator = Calculator::builder()
             .qcd_options(QcdOptions { nf: 4, ..QcdOptions::default() })
@@ -107,7 +128,7 @@ fn main() -> pp_hj::Result<()> {
         let total: usize = charts.iter().sum();
         println!(
             "{kind} pass {pass}: {n} points ({failed} failed), {} two-loop transports, charts mean {:.2} median {} max {} \
-             (total {total}), {from_grown} from grown records; growth: offered {}, kept {}, short {}, inaccurate {}, \
+             (total {total}), {from_grown} from grown records; growth: offered {}, kept {}, short {}, near a locus {}, inaccurate {}, \
              other mass {}, written {} => {:.3} records per point; {:.0} s",
             charts.len(),
             total as f64 / charts.len().max(1) as f64,
@@ -116,6 +137,7 @@ fn main() -> pp_hj::Result<()> {
             growth.offered,
             growth.kept,
             growth.short,
+            growth.near_locus,
             growth.inaccurate,
             growth.other_mass,
             growth.written,

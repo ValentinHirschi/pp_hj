@@ -1798,7 +1798,7 @@ impl PyCalculator {
     /// calculator does this at the end of every evaluation already). Returns a dict: the
     /// ``layer``, the ``qcd`` and ``electroweak`` files written (``bank``, ``path``,
     /// ``written``, ``added``, ``records``) and the QCD engine's ``growth`` counts
-    /// (``offered``, ``kept``, ``short``, ``inaccurate``, ...).
+    /// (``offered``, ``kept``, ``short``, ``near_locus``, ``inaccurate``, ...).
     fn save_grid<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
         let calculator = self.read(py);
         let saved = py.detach(|| calculator.save_grid()).py_err()?;

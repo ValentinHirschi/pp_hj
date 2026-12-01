@@ -57,6 +57,25 @@ def test_status_pack_install_verify(small_grid, tmp_path):
         pp_hj.grids.install(tmp_path / "small.tar.zst", "0" * 64, dir=tmp_path / "other", progress=False)
     with pytest.raises(ValueError, match="grown records"):
         pp_hj.grids.pack(tmp_path / "overlay.tar.zst", dir=small_grid, grown_only=True, progress=False)
+    # a grown layer elsewhere is packed from where it is named (and, empty, refused alike)
+    with pytest.raises(ValueError, match="grown records"):
+        pp_hj.grids.pack(
+            tmp_path / "overlay.tar.zst", dir=small_grid, grown_dir=tmp_path / "layer", grown_only=True, progress=False
+        )
+    # the reports keep their operation through pickle, and say whether it succeeded
+    import pickle
+
+    for result in (packed, report, checked):
+        copy = pickle.loads(pickle.dumps(result))
+        assert copy.operation == result.operation and copy.to_text() == result.to_text()
+        assert copy.ok and result.ok
+    assert pickle.loads(pickle.dumps(status)).to_text() == status.to_text()
+
+
+def test_the_status_of_a_missing_grid_names_the_command(tmp_path):
+    status = pp_hj.grids.status(tmp_path / "nothing")
+    assert status["kind"] == "none" and not status.ok
+    assert "pp_hj grids fetch" in status.to_text()
 
 
 def test_a_calculator_without_growth_writes_nothing(tmp_path):

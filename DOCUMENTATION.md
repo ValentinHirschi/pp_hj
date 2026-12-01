@@ -321,27 +321,37 @@ useful transported results, so that later points of the run, and later runs, sta
 
 * **QCD.** A transported two-loop master vector becomes a record of the grown QCD bank of
   its loop mass, with its per-coefficient errors, its root sheets and its provenance (pp_hj's
-  version and commit, the source record, the path and its Taylor charts). Two rules decide
-  (`pp_hj::masters::grow`):
+  version and commit, the source record, the path and its Taylor charts). Three rules decide
+  (`pp_hj::masters::grow`), and a guarantee covers what the records are used for:
   * *usefulness*: only a transport that built at least 4 Taylor charts is kept (the nearest
     record of its cell was far). A target next to a node or to a grown record takes one or
     two charts and adds nothing, so the grown records stay apart and their number is bounded
     by the region a run explores, not by its number of points. One-loop vectors (a few
     milliseconds to transport) and vectors at masses other than the grid's are not kept.
-    GROWTH_MEASUREMENT
+    Measured on the official grid (`g g > H g`, two-loop pieces, 8 threads,
+    `examples/grid_growth.rs`): along `example/steer.py`'s line (200 points, `z = 0.37`)
+    9 of 400 two-loop transports were kept, and running the line again took 14 % fewer
+    Taylor charts; over 1,000 random points (`sqrt(s)` 300-3000 GeV, `z` 0.05-0.95) about
+    0.1 records per point were kept (98 records, 3.3 MB), after which new points took 5 %
+    fewer charts than on the official grid alone and revisited points 15 % fewer.
     A calculator keeps at most 10,000 records (512 MiB); Rust programs can change the rule
     (`CalculatorBuilder::growth_rule`).
   * *accuracy*: the transport ran at the default target (1e-16, whatever precision the
-    caller asked for) and met it; every master's largest error is at most 1000 times the
-    official accuracy of that master (the official banks give every coefficient of a master
-    the error `rho` times its largest coefficient, `rho` = 4.6e-25 for the two-loop top bank,
-    1.8e-20 for the bottom one); and the record claims at least the grid's standard of
-    verified digits (17 for the two-loop top bank, 11 for the bottom one). The per-master
-    test keeps out the vectors next to the singular loci (`z = 1/2`,
-    `z = (3 -+ sqrt 3)/6`), whose small masters inherited the errors of large ones: such a
-    record passes a global digit count, yet the transports that start from it are far less
-    accurate than from the official grid. Grown records below the standard are ignored when
-    read, and every grown record read is checked against its accuracy claim.
+    caller asked for) and met it; the record claims at least the grid's standard of verified
+    digits (17 for the two-loop top bank, 11 for the bottom one); and no master's largest
+    error exceeds 1e6 times the official accuracy of that master (the official banks give
+    every coefficient of a master the error `rho` times its largest coefficient, `rho` =
+    4.6e-25 for the two-loop top bank, 1.8e-20 for the bottom one). A transported vector
+    carries the errors of its official source along its path, 4e3 to 1.4e7 times `rho`
+    (median 8e4) in a random scan, whatever the transport's own target, so no grown record
+    is as accurate as an official one; this test drops the noisiest few per cent. Grown
+    records below the standard are ignored when read, and every grown record read is
+    checked against its accuracy claim.
+  * *away from the singular loci*: no record within 0.01 in `z` of `z = 1/2` or
+    `z = (3 -+ sqrt 3)/6`. There the masters cancel: a target next to the locus transported
+    from a grown record comes out far less accurate than from the official grid (13 to 190
+    times larger errors, enough to miss the default precision), although the record's own
+    errors look like any other's.
   * *the guarantee*: whatever a grown layer holds, a point that misses its precision target
     while grown records are in use is evaluated again from the official banks alone, and the
     official result is kept when it meets the target or is more accurate. A value served from

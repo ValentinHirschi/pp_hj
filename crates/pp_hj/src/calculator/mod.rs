@@ -1854,7 +1854,12 @@ impl Calculator {
                 })
                 .fold(0.0, f64::max)
         };
-        let missed: Vec<usize> = (0..result.failures.len()).filter(|&i| !(worst(result, i) <= target)).collect();
+        let missed: Vec<usize> = (0..result.failures.len())
+            .filter(|&i| {
+                let worst = worst(result, i);
+                worst > target || worst.is_nan()
+            })
+            .collect();
         if missed.is_empty() {
             return Ok(());
         }

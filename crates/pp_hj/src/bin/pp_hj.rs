@@ -1212,11 +1212,12 @@ fn eval(global: &Global, args: &EvalArgs) -> Outcome<()> {
         match &saved.growth {
             Some(growth) => eprintln!(
                 "pp_hj: grew the grid in {layer}: {} QCD records ({} two-loop transports kept of {}; {} near a record, \
-                 {} below the grid's accuracy) and {electroweak} electroweak records",
+                 {} next to a singular locus, {} below the grid's accuracy) and {electroweak} electroweak records",
                 growth.written,
                 growth.kept,
                 growth.offered - growth.one_loop - growth.other_mass,
                 growth.short,
+                growth.near_locus,
                 growth.inaccurate
             ),
             None => eprintln!("pp_hj: grew the grid in {layer}: {electroweak} electroweak records"),

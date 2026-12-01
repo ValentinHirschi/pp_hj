@@ -281,8 +281,10 @@ fn pack_and_install_round_trip_full_and_overlay() {
     assert_eq!(records(&base), expected);
     // again: nothing new
     assert_eq!(install(&overlay, &base, None).unwrap().banks.iter().map(|b| b.added).sum::<usize>(), 0);
-    // on the enhanced grid made from the same base it is accepted (nothing new either)
+    // on the enhanced grid made from the same base it is accepted (nothing new either), and
+    // no grown file is written for it
     assert_eq!(install(&overlay, &target, None).unwrap().banks.iter().map(|b| b.added).sum::<usize>(), 0);
+    assert!(grids_files(&target).iter().all(|f| !f.starts_with("grown")), "{:?}", grids_files(&target));
     std::fs::remove_dir_all(&root).unwrap();
 }
 
@@ -549,13 +551,16 @@ fn untrusted_archives_are_refused_before_anything_is_written() {
             .into_bytes()
     };
     let readme = b"a grid\n".as_slice();
-    let cases: Vec<(&str, Vec<(&str, Option<Vec<u8>>)>, &str)> = vec![
+    // (what, entries (a directory: None), what the error says)
+    type Case<'a> = (&'a str, Vec<(&'a str, Option<Vec<u8>>)>, &'a str);
+    let cases: Vec<Case> = vec![
         ("dotfile", vec![(".bashrc", Some(b"echo".to_vec()))], "refused"),
         ("work directory", vec![(".pp_hj-grids", None), (".pp_hj-grids/commit.json", Some(b"{}".to_vec()))], "refused"),
         ("grown file in a full grid", vec![("grown", None), ("grown/evil.txt", Some(b"x".to_vec()))], "refused"),
         ("case collision", vec![("README.txt", Some(readme.to_vec())), ("readme.txt", Some(readme.to_vec()))], "refused"),
         ("upper-case bank", vec![("planar-full.PPHJ", Some(b"x".to_vec()))], "refused"),
         ("bank in a subdirectory", vec![("sub", None), ("sub/planar-full.pphj", Some(b"x".to_vec()))], "refused"),
+        ("directory and file of one name", vec![("qcd", None), ("qcd", Some(b"x".to_vec()))], "refused"),
         ("oversized metadata", vec![("README.txt", Some(vec![b'x'; (2 << 20) as usize]))], "allowed"),
         (
             "unlisted file after SHA256SUMS",
@@ -571,6 +576,12 @@ fn untrusted_archives_are_refused_before_anything_is_written() {
         assert!(error.contains(expected), "{what}: {error}");
         untouched(&target);
     }
+    // a top directory with a terminal escape in its name
+    let archive = root.join("escape.tar.zst");
+    craft(&archive, "evil\x1b[31mRED", &[("README.txt", Some(readme))], 23);
+    let error = install(&archive, &target, None).unwrap_err().to_string();
+    assert!(error.contains("not a plain relative path"), "{error}");
+    untouched(&target);
     // too many entries
     let many: Vec<String> = (0..70).map(|i| format!("planar-x{i}.pphj")).collect();
     let entries: Vec<(&str, Option<&[u8]>)> = many.iter().map(|n| (n.as_str(), Some(b"x".as_slice()))).collect();
@@ -802,5 +813,178 @@ fn urls_are_checked_and_their_downloads_kept_apart() {
         let fetched = grids::fetch(&grids::FetchOptions { directory: Some(root.join("fetch")), url: Some(bad.into()), ..Default::default() });
         assert!(fetched.unwrap_err().to_string().contains("http"), "{bad}");
     }
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn two_packs_to_one_output_both_succeed() {
+    let root = scratch("two_packs");
+    let source = root.join("source");
+    test_grid(&source, true);
+    let output = root.join("out/grid.tar.zst");
+    let reports: Vec<grids::PackReport> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..2).map(|_| scope.spawn(|| pack(&source, &output, false, 1))).collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    assert_eq!(reports[0].sha256, reports[1].sha256);
+    assert_eq!(sha256(&output), reports[0].sha256);
+    let names: Vec<String> =
+        std::fs::read_dir(root.join("out")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert_eq!(names, ["grid.tar.zst"], "nothing but the archive is left");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// A pack that waits for the grown layer while another base is installed packs the base it
+/// started with, under that base's digest (the install waits for it).
+#[test]
+fn a_pack_keeps_the_base_it_started_with() {
+    let root = scratch("pack_race");
+    let (a_source, b_source) = (root.join("a"), root.join("b"));
+    test_grid(&a_source, true);
+    test_grid(&b_source, false);
+    // B: without the half of the one-loop top records
+    let bank = b_source.join("qcd/qcd-1l-top.pphj");
+    let file = BankFile::open(&bank).unwrap();
+    let keep: Vec<_> = (0..file.len() / 2)
+        .map(|i| {
+            let p = &file.index[i].head.point;
+            [p[0].clone(), p[1].clone(), p[2].clone()]
+        })
+        .collect();
+    drop(file);
+    let half = root.join("half.pphj");
+    pp_hj::masters::release::write_subset(&BankFile::open(&bank).unwrap(), &keep, &half).unwrap();
+    std::fs::rename(&half, &bank).unwrap();
+    seal(&b_source);
+    let (a, b) = (root.join("a.tar.zst"), root.join("b.tar.zst"));
+    pack(&a_source, &a, false, 2);
+    pack(&b_source, &b, false, 2);
+    let grid = root.join("grid");
+    install(&a, &grid, None).unwrap();
+    let (records_a, digest_a) = (records(&grid), grids::grid_digest(&grid).unwrap().unwrap());
+    let held = grids::grown::lock(&grid.join("grown"), true).unwrap();
+    let output = root.join("out.tar.zst");
+    let (packed, installed) = std::thread::scope(|scope| {
+        let packer = scope.spawn(|| pack(&grid, &output, false, 2));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let installer = scope.spawn(|| install(&b, &grid, None));
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        drop(held);
+        (packer.join().unwrap(), installer.join().unwrap())
+    });
+    assert_eq!(installed.unwrap().action, "installed");
+    assert_eq!(packed.manifest.base.digest, digest_a);
+    let unpacked = root.join("unpacked");
+    install(&output, &unpacked, Some(&packed.sha256)).unwrap();
+    assert_eq!(records(&unpacked), records_a, "the pack holds the base it names");
+    assert!(grids::verify(Some(&unpacked), true).unwrap().ok);
+    assert_ne!(records(&grid), records_a, "and the other base was installed after it");
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_grown_only_pack_needs_a_base_its_recipients_can_have() {
+    let root = scratch("no_base");
+    let source = root.join("source");
+    test_grid(&source, true);
+    std::fs::remove_file(source.join("SHA256SUMS")).unwrap();
+    let output = root.join("overlay.tar.zst");
+    let error = grids::pack(&PackOptions { directory: Some(source.clone()), grown_only: true, ..PackOptions::new(&output) })
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("no base grid"), "{error}");
+    assert!(!output.exists());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// A pack cancelled while it compresses stops at once (a cancelled read is not retried) and
+/// leaves nothing behind.
+#[test]
+fn a_pack_cancelled_while_it_compresses_stops() {
+    use pp_hj::progress::Monitor;
+    let root = scratch("cancel_compressing");
+    let source = root.join("source");
+    test_grid(&source, true);
+    let output = root.join("slow.tar.zst");
+    let monitor = Monitor::new();
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let watcher = monitor.clone();
+    let cancelled_at = std::thread::spawn(move || {
+        while watcher.snapshot().bytes_done == 0 {
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        watcher.cancel();
+        std::time::Instant::now()
+    });
+    {
+        let (source, output, monitor) = (source.clone(), output.clone(), monitor.clone());
+        std::thread::spawn(move || {
+            let options =
+                PackOptions { directory: Some(source), level: Some(19), threads: Some(1), ..PackOptions::new(&output) };
+            let _ = sender.send(monitor.run(|| grids::pack(&options)));
+        });
+    }
+    let result = receiver.recv_timeout(std::time::Duration::from_secs(120)).expect("the cancelled pack returns");
+    let returned = std::time::Instant::now();
+    assert!(matches!(result, Err(pp_hj::Error::Cancelled(_))), "{result:?}");
+    let delay = returned.duration_since(cancelled_at.join().unwrap());
+    assert!(delay < std::time::Duration::from_secs(10), "{delay:?}");
+    assert!(!output.exists());
+    assert!(std::fs::read_dir(&root).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with('.')));
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// Ctrl-C (SIGINT) stops `pp_hj grids fetch` cleanly with status 130, here during a
+/// download that stalls.
+#[test]
+fn ctrl_c_interrupts_the_command_line() {
+    use std::io::{BufRead, BufReader};
+    if std::process::Command::new("curl").arg("--version").output().is_err() {
+        eprintln!("no curl; skipped");
+        return;
+    }
+    let root = scratch("sigint");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            // a large archive that sends a little, then nothing
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100000000\r\n\r\n");
+            let _ = stream.write_all(&[0u8; 4096]);
+            std::thread::sleep(std::time::Duration::from_secs(300));
+        }
+    });
+    let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_pp_hj"))
+        .args(["grids", "fetch", "--url", &format!("http://127.0.0.1:{port}/grid.tar.zst"), "--dir"])
+        .arg(root.join("grid"))
+        .env_remove("PP_HJ_CACHE_DIR")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    let killed = std::process::Command::new("kill").args(["-INT", &child.id().to_string()]).status().unwrap();
+    assert!(killed.success());
+    let started = std::time::Instant::now();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(30), "pp_hj did not stop");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut stderr).unwrap();
+    assert_eq!(status.code(), Some(130), "{stderr}");
+    assert!(stderr.contains("interrupted"), "{stderr}");
+    assert_eq!(grids::status(Some(&root.join("grid"))).unwrap().kind, "none");
     std::fs::remove_dir_all(&root).unwrap();
 }

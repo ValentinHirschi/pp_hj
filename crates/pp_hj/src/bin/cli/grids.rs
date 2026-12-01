@@ -150,7 +150,7 @@ fn interruptible<T: Send>(monitor: &Monitor, work: impl FnOnce() -> pp_hj::Resul
 fn with_progress<T: Send>(work: impl FnOnce() -> pp_hj::Result<T> + Send) -> pp_hj::Result<T> {
     let monitor = Monitor::new();
     if !std::io::stderr().is_terminal() {
-        return interruptible(&monitor, work);
+        return interrupted(interruptible(&monitor, work));
     }
     let watcher = monitor.clone();
     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -185,6 +185,16 @@ fn with_progress<T: Send>(work: impl FnOnce() -> pp_hj::Result<T> + Send) -> pp_
     let result = interruptible(&monitor, work);
     done.store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = printer.join();
+    interrupted(result)
+}
+
+/// A run that Ctrl-C cancelled ends the program with status 130 (what it left behind:
+/// nothing, or a partial download the next call resumes).
+fn interrupted<T>(result: pp_hj::Result<T>) -> pp_hj::Result<T> {
+    if let Err(Error::Cancelled(_)) = &result {
+        eprintln!("pp_hj: interrupted");
+        std::process::exit(130);
+    }
     result
 }
 

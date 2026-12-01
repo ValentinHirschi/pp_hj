@@ -15,8 +15,10 @@ fn main() {
     println!("cargo:rerun-if-env-changed=PP_HJ_GIT_COMMIT");
     println!("cargo:rerun-if-changed=build.rs");
     let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
-    // rebuild when HEAD moves: the HEAD file, the branch it names, and the packed refs
-    let mut watched = vec!["HEAD".to_owned(), "packed-refs".to_owned()];
+    // rebuild when HEAD moves: the HEAD file, the branch it names, the packed refs, and the
+    // checkout's reflog (written on every commit, checkout and reset, also when the branch's
+    // ref is packed and has no file of its own)
+    let mut watched = vec!["HEAD".to_owned(), "packed-refs".to_owned(), "logs/HEAD".to_owned()];
     if let Some(branch) = git(&["symbolic-ref", "-q", "HEAD"]) {
         watched.push(branch);
     }

@@ -209,6 +209,15 @@ fn growth_admission_keeps_its_limits_under_contention() {
     other.offer(System::TwoLoop, &point, &outcome(System::TwoLoop, 1.0, 1e-15, 128, 5), 1e-16, || "noisy".into());
     let statistics = other.statistics();
     assert_eq!((statistics.kept, statistics.inaccurate), (0, 2), "{statistics:?}");
+    // nor a vector next to a singular locus (here z = 0.499, next to t = u)
+    let root_s = Rational::from(1002);
+    let s = &root_s * &root_s;
+    let t = -(&Rational::from((499, 1000)) * &(&s - &grid_mh2()));
+    let m2 = Mass::Top.mass_squared();
+    let near = [Mass::Top.pp4(), &s / &m2, &t / &m2];
+    other.offer(System::TwoLoop, &near, &good, 1e-16, || "near the locus".into());
+    let statistics = other.statistics();
+    assert_eq!((statistics.kept, statistics.near_locus), (0, 1), "{statistics:?}");
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -235,10 +244,9 @@ fn the_official_banks_overrule_a_grown_record_that_misses_the_target() {
     let honest = BankFile::open(&grids::grown::qcd_path(&layer, System::TwoLoop, mass)).unwrap().record(0).unwrap();
     // its errors as much larger as the grid's standard allows, its claim lowered to match
     let standard = grids::qcd_standard(System::TwoLoop, mass);
-    let mut record = honest.clone();
     let mut factor = 1u64 << 40;
-    loop {
-        record = honest.clone();
+    let record = loop {
+        let mut record = honest.clone();
         for error in record.errors.iter_mut().flatten() {
             *error = error.clone() * symbolica::domains::float::Float::with_val(error.prec(), factor as f64);
         }
@@ -246,10 +254,10 @@ fn the_official_banks_overrule_a_grown_record_that_misses_the_target() {
             record.verified_digits -= 1;
         }
         if record.verified_digits >= standard {
-            break;
+            break record;
         }
         factor >>= 2;
-    }
+    };
     println!("errors x{factor}: {} verified digits (standard {standard}, honest {})", record.verified_digits, honest.verified_digits);
     let degraded = root.join("degraded");
     grids::grown::merge_qcd(&degraded, System::TwoLoop, mass, &[record]).unwrap();

@@ -2328,7 +2328,8 @@ impl MasterEngine {
 
     /// The vector of a request from the official banks only, without the grown layers (and
     /// without the vectors kept from requests served with them): what the engine serves
-    /// without growth. Kept in a cache of its own; failures are not remembered.
+    /// without growth. A kept vector that came from the official banks is reused; the others
+    /// are kept in a cache of their own; failures are not remembered.
     ///
     /// # Errors
     /// As [`Self::vector`].
@@ -2338,7 +2339,12 @@ impl MasterEngine {
         if let Some(hit) = self.official.lock().unwrap_or_else(|e| e.into_inner()).get(request) {
             return Ok(hit);
         }
-        let vector = Arc::new(self.compute(request, true)?);
+        // a vector the engine obtained from the official banks already serves as it is
+        let kept = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(request).filter(|hit| !hit.grown);
+        let vector = match kept {
+            Some(hit) => hit,
+            None => Arc::new(self.compute(request, true)?),
+        };
         self.official
             .lock()
             .unwrap_or_else(|e| e.into_inner())

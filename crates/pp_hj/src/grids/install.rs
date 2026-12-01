@@ -604,7 +604,7 @@ fn base_qcd_digits(directory: &Path, slot: Slot) -> HashMap<Vec<u8>, u32> {
 }
 
 fn identity_key(point: &[symbolica::domains::rational::Rational], sheets: &[u8]) -> Vec<u8> {
-    let mut key: Vec<u8> = point.iter().flat_map(|p| p.to_string().into_bytes().into_iter().chain([b';'])).collect();
+    let mut key: Vec<u8> = point.iter().flat_map(|p| p.to_string().into_bytes().into_iter().chain(*b";")).collect();
     key.extend_from_slice(sheets);
     key
 }
@@ -640,6 +640,11 @@ fn merge_overlay(directory: &Path, staging: &Path, banks: &mut [InstalledBank]) 
                                 .is_none_or(|&digits| digits < r.head.verified_digits)
                         })
                         .collect();
+                    if incoming.is_empty() {
+                        // nothing the grid lacks: no file is written
+                        bank.added = 0;
+                        continue;
+                    }
                     let existing = match BankFile::open(&target) {
                         Ok(file) if file.layout == layout => grown::read_all(&file)?,
                         Ok(_) => return Err(Error::Cache(format!("{}: not a bank of this build's {system} system", target.display()))),
@@ -1026,7 +1031,7 @@ mod tests {
     fn only_http_urls_are_downloaded_and_their_files_are_distinct() {
         assert!(check_url("https://example.org/a.tar.zst").is_ok());
         assert!(check_url("HTTP://example.org/a.tar.zst").is_ok());
-        for bad in ["-V", "--url=-V", "file:///etc/hosts", "ftp://x/y", "https://x/\\ny"] {
+        for bad in ["-V", "--url=-V", "file:///etc/hosts", "ftp://x/y", "https://x/\ny", "https://x/\u{1b}[31m"] {
             assert!(check_url(bad).is_err(), "{bad}");
         }
         let d = Path::new("/d");
