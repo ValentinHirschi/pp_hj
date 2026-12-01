@@ -41,6 +41,17 @@
 //! * **Limits.** At most [`GrowthRule::max_records`] records and
 //!   [`GrowthRule::max_bytes`] bytes per engine.
 //!
+//! A vector served through complex kinematics ([`super::singular::complex_path`]: a target in
+//! a cell that no record shares) is kept under the same rules but the excess test: the path
+//! ends at the real target on its principal sheets, and the record then gives later targets
+//! of that cell a real path instead of another bridge (at (346.5 GeV, z = 0.0051), next to
+//! the top threshold, 5 charts instead of 28; a bridge costs a transport's worth of charts,
+//! 20-40 s of one core for the two-loop kernel). Its errors carry the official source's,
+//! amplified across the locus it bridged (there 2.8e7 times `rho`), but so do those of the
+//! official banks' own alternative in that cell, a path through complex kinematics too, so a
+//! test against the official records' accuracy would refuse every such vector for nothing.
+//! Its provenance names the loci the path passed.
+//!
 //! A kept vector becomes a record of schema version 2 at its own point (the target, or the
 //! crossed target when that was transported): its values rounded to the binary grid
 //! `2^(E - 24)` of each coefficient's error `E` (rounded up to a power of two), with the
@@ -286,20 +297,31 @@ pub fn grown_record(system: System, point: &[Rational; 3], outcome: &TransportOu
 }
 
 /// The provenance text of a grown record: pp_hj and its commit, then (after the first `:`)
-/// the transport, the source record and the path.
+/// the transport, the source record and the path (for a path through complex kinematics its
+/// real parts and the loci it passes, [`super::singular::Bridge`]).
 pub fn provenance(
     route: &str,
     bank: &str,
     record: usize,
     start: &[Rational; 3],
     path: &[[Rational; 3]],
+    bridges: &[super::singular::Bridge],
     outcome: &TransportOutcome,
 ) -> String {
     let made = crate::grids::MadeWith::this_build();
     let file = std::path::Path::new(bank).file_name().map_or_else(|| bank.to_owned(), |n| n.to_string_lossy().into_owned());
     let point = |p: &[Rational; 3]| format!("({}, {}, {})", p[0], p[1], p[2]);
+    // a path through complex kinematics: its real parts, and the loci it passes off the real section
+    let complex = if bridges.is_empty() {
+        String::new()
+    } else {
+        format!(
+            " (real parts), through complex kinematics around {}",
+            bridges.iter().map(ToString::to_string).collect::<Vec<_>>().join(" and ")
+        )
+    };
     format!(
-        "grown by pp_hj {} ({}): {route} transport from record {record} of {file} at (pp4, s, t) = {} via {}; {} charts, {} bits, own error {:.1e}",
+        "grown by pp_hj {} ({}): {route} transport from record {record} of {file} at (pp4, s, t) = {} via {}{complex}; {} charts, {} bits, own error {:.1e}",
         made.pp_hj,
         made.commit,
         point(start),
@@ -335,13 +357,15 @@ impl Growth {
     /// records wait for [`Self::flush`]. `target` is the transport's target
     /// ([`super::engine::TransportJob::target`]): records are kept only from transports at
     /// the default target or a tighter one, whatever the precision a caller asked for.
-    /// `provenance` is called only for a record that is kept.
+    /// `complex`: the path went through complex kinematics (a cell without a record; the
+    /// excess test does not apply). `provenance` is called only for a record that is kept.
     pub fn offer(
         &self,
         system: System,
         point: &[Rational; 3],
         outcome: &TransportOutcome,
         target: f64,
+        complex: bool,
         provenance: impl FnOnce() -> String,
     ) {
         let rule = self.options.rule;
@@ -361,7 +385,9 @@ impl Growth {
             if !outcome.target_met || target > super::engine::DEFAULT_TRANSPORT_TARGET || target.is_nan() {
                 return Err("inaccurate");
             }
-            let largest = excess(system, mass, &outcome.values, &outcome.errors);
+            // in a cell without a record the official banks' own alternative goes through
+            // complex kinematics too, with the same amplified errors: no excess test there
+            let largest = if complex { 0.0 } else { excess(system, mass, &outcome.values, &outcome.errors) };
             if largest > rule.max_excess || largest.is_nan() {
                 return Err("inaccurate");
             }

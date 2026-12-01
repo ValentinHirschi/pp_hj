@@ -194,7 +194,7 @@ fn growth_admission_keeps_its_limits_under_contention() {
     let good = outcome(System::TwoLoop, 1.0, 1e-30, 128, 5);
     std::thread::scope(|scope| {
         for _ in 0..8 {
-            scope.spawn(|| growth.offer(System::TwoLoop, &point, &good, 1e-16, || "contention".into()));
+            scope.spawn(|| growth.offer(System::TwoLoop, &point, &good, 1e-16, false, || "contention".into()));
         }
     });
     let statistics = growth.statistics();
@@ -205,8 +205,8 @@ fn growth_admission_keeps_its_limits_under_contention() {
     // a looser transport target, or errors far beyond the official accuracy of a master,
     // are not kept
     let other = pp_hj::masters::grow::Growth::new(GrowthOptions { layer: root.join("other"), rule: GrowthRule::default() });
-    other.offer(System::TwoLoop, &point, &good, 1e-12, || "loose".into());
-    other.offer(System::TwoLoop, &point, &outcome(System::TwoLoop, 1.0, 1e-15, 128, 5), 1e-16, || "noisy".into());
+    other.offer(System::TwoLoop, &point, &good, 1e-12, false, || "loose".into());
+    other.offer(System::TwoLoop, &point, &outcome(System::TwoLoop, 1.0, 1e-15, 128, 5), 1e-16, false, || "noisy".into());
     let statistics = other.statistics();
     assert_eq!((statistics.kept, statistics.inaccurate), (0, 2), "{statistics:?}");
     // nor a vector next to a singular locus (here z = 0.499, next to t = u)
@@ -215,9 +215,13 @@ fn growth_admission_keeps_its_limits_under_contention() {
     let t = -(&Rational::from((499, 1000)) * &(&s - &grid_mh2()));
     let m2 = Mass::Top.mass_squared();
     let near = [Mass::Top.pp4(), &s / &m2, &t / &m2];
-    other.offer(System::TwoLoop, &near, &good, 1e-16, || "near the locus".into());
+    other.offer(System::TwoLoop, &near, &good, 1e-16, false, || "near the locus".into());
     let statistics = other.statistics();
     assert_eq!((statistics.kept, statistics.near_locus), (0, 1), "{statistics:?}");
+    // a vector served through complex kinematics is not held to the official accuracy
+    let noisy = outcome(System::TwoLoop, 1.0, 1e-18, 128, 5);
+    other.offer(System::TwoLoop, &point, &noisy, 1e-16, true, || "through complex kinematics".into());
+    assert_eq!(other.statistics().kept, 1, "{:?}", other.statistics());
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -289,5 +293,69 @@ fn the_official_banks_overrule_a_grown_record_that_misses_the_target() {
     assert!(strict.met[0], "{:?}", strict.relative_errors);
     assert_eq!(strict.values[0][0].to_bits(), official.values[0][0].to_bits());
     assert_eq!(strict.errors[0][0].to_bits(), official.errors[0][0].to_bits());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Growth through complex kinematics: the two-loop top masters at (346.5 GeV, z = 0.0051), in
+/// the sliver next to the top threshold that no record of the grid shares, are transported
+/// through complex kinematics and kept (their errors, about 3e7 times the official accuracy
+/// after the threshold, are not held to the excess cap: the official banks' alternative in
+/// that cell goes through complex kinematics too), with a provenance naming the bridge; a
+/// later target of that cell, (346.4 GeV, z = 0.0049), then starts from the grown record on a
+/// real path (5 charts instead of 28) and agrees with the official banks' value (through
+/// complex kinematics) within the errors.
+#[test]
+#[ignore = "needs the full QCD grid ($PP_HJ_CACHE_DIR/qcd); a few minutes"]
+fn growth_keeps_vectors_served_through_complex_kinematics() {
+    let root = scratch("complex");
+    let request = |root_s: (i64, i64), z: (i64, i64)| {
+        let root_s = Rational::from(root_s);
+        let s = &root_s * &root_s;
+        let t = -(&Rational::from(z) * &(&s - &grid_mh2()));
+        let m2 = Mass::Top.mass_squared();
+        VectorRequest { system: System::TwoLoop, mass: Mass::Top, point: [Mass::Top.pp4(), &s / &m2, &t / &m2] }
+    };
+    let (first, second) = (request((3465, 10), (51, 10000)), request((3464, 10), (49, 10000)));
+    let grower = |layer: &PathBuf, rule: GrowthRule| {
+        MasterEngine::new(
+            EngineOptions {
+                grown: vec![layer.clone()],
+                growth: Some(GrowthOptions { layer: layer.clone(), rule }),
+                ..EngineOptions::default()
+            },
+            Arc::new(KernelTransport::default()),
+        )
+    };
+    let layer = root.join("grown");
+    let engine = grower(&layer, GrowthRule::default());
+    let served = engine.vector(&first).unwrap();
+    let VectorOrigin::Transported { complex, charts, .. } = &served.origin else { panic!("{:?}", served.origin) };
+    let statistics = engine.growth_statistics().unwrap();
+    println!("first: {} charts through {complex:?}; growth {statistics:?}", charts.charts);
+    assert!(!complex.is_empty(), "the target lies in a cell without a record");
+    assert_eq!((statistics.offered, statistics.kept), (1, 1), "{statistics:?}");
+    engine.flush_growth().unwrap();
+    let record = BankFile::open(&grids::grown::qcd_path(&layer, System::TwoLoop, Mass::Top)).unwrap().record(0).unwrap();
+    assert!(record.provenance.contains("through complex kinematics around s - 4 = 0"), "{}", record.provenance);
+    let reader = MasterEngine::new(EngineOptions { grown: vec![layer.clone()], ..EngineOptions::default() }, Arc::new(KernelTransport::default()));
+    let near = reader.vector(&second).unwrap();
+    let VectorOrigin::Transported { complex, charts, .. } = &near.origin else { panic!("{:?}", near.origin) };
+    println!("second: {} charts, from a grown record: {}, through {complex:?}", charts.charts, near.grown);
+    assert!(near.grown && complex.is_empty());
+    let official = reader.vector_official(&second).unwrap();
+    let VectorOrigin::Transported { complex, charts, .. } = &official.origin else { panic!("{:?}", official.origin) };
+    println!("second, official banks only: {} charts through {complex:?}", charts.charts);
+    assert!(!complex.is_empty());
+    let mut worst = 0f64;
+    for (i, (a, b)) in near.vector.values.iter().zip(&official.vector.values).enumerate() {
+        for k in 0..a.len() {
+            let difference = (a[k].re.to_f64() - b[k].re.to_f64()).hypot(a[k].im.to_f64() - b[k].im.to_f64());
+            let bound = near.vector.errors[i][k] + official.vector.errors[i][k];
+            let scale = a[k].re.to_f64().hypot(a[k].im.to_f64()).max(1e-300);
+            assert!(difference <= bound + 4.0 * f64::EPSILON * scale, "master {i}, order {k}: {difference:e} > {bound:e}");
+            worst = worst.max(difference / bound.max(f64::MIN_POSITIVE));
+        }
+    }
+    println!("largest difference / error bound: {worst:.2e}");
     std::fs::remove_dir_all(&root).ok();
 }

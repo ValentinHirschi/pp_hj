@@ -2511,8 +2511,16 @@ impl MasterEngine {
         let segments = plan.plan.path.len();
         let destination = if crossed { crossed_request.point.clone() } else { request.point.clone() };
         if let Some(growth) = &self.growth {
-            growth.offer(request.system, &destination, &outcome, self.transport_target(), || {
-                super::grow::provenance(self.transport.name(), &bank.name, plan.plan.source, &plan.plan.start, &plan.plan.path, &outcome)
+            growth.offer(request.system, &destination, &outcome, self.transport_target(), !plan.plan.bridges.is_empty(), || {
+                super::grow::provenance(
+                    self.transport.name(),
+                    &bank.name,
+                    plan.plan.source,
+                    &plan.plan.start,
+                    &plan.plan.path,
+                    &plan.plan.bridges,
+                    &outcome,
+                )
             });
         }
         let vector = transported_vector(destination, &outcome);

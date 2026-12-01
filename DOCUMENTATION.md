@@ -321,7 +321,7 @@ useful transported results, so that later points of the run, and later runs, sta
 
 * **QCD.** A transported two-loop master vector becomes a record of the grown QCD bank of
   its loop mass, with its per-coefficient errors, its root sheets and its provenance (pp_hj's
-  version and commit, the source record, the path and its Taylor charts). Three rules decide
+  version and commit, the source record, the path and its Taylor charts). These rules decide
   (`pp_hj::masters::grow`), and a guarantee covers what the records are used for:
   * *usefulness*: only a transport that built at least 4 Taylor charts is kept (the nearest
     record of its cell was far). A target next to a node or to a grown record takes one or
@@ -352,6 +352,14 @@ useful transported results, so that later points of the run, and later runs, sta
     from a grown record comes out far less accurate than from the official grid (13 to 190
     times larger errors, enough to miss the default precision), although the record's own
     errors look like any other's.
+  * *through complex kinematics*: a vector served that way (a target in a cell without a
+    record, see **Cells without a record** below) is kept under the same rules but the
+    excess test: its path ends at the real target, and the record gives later targets of
+    that cell a real path instead of another bridge (at 346.5 GeV, `z = 0.0051`, next to the
+    top threshold: 5 charts instead of 28, the values within the errors of the official
+    ones). Its errors carry the official source's, amplified across the locus (there 2.8e7
+    times `rho`), as do those of the official banks' own alternative in that cell, also a
+    path through complex kinematics. Its provenance names the loci the path passed.
   * *the guarantee*: whatever a grown layer holds, a point that misses its precision target
     while grown records are in use is evaluated again from the official banks alone, and the
     official result is kept when it meets the target or is more accurate. A value served from
