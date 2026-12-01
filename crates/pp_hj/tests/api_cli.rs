@@ -69,6 +69,20 @@ fn stdout(output: &Output) -> String {
     String::from_utf8(output.stdout.clone()).unwrap()
 }
 
+/// The table of `qcd-check` with transports switched off (`--qcd-region nodes`): the
+/// one-loop rows are computed, the four two-loop rows cannot be, so the command prints the
+/// whole table and exits with status 1.
+fn qcd_check_without_transports(arguments: &[&str]) -> String {
+    let output = run(arguments);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{arguments:?}: {stderr}");
+    assert!(
+        stderr.contains("4 of the 8 validation rows could not be computed"),
+        "{arguments:?}: {stderr}"
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
 fn scratch(name: &str) -> PathBuf {
     let directory =
         std::env::temp_dir().join(format!("pp_hj_api_cli_{}_{name}", std::process::id()));
@@ -633,6 +647,128 @@ fn listing_commands_and_error_exits() {
 }
 
 #[test]
+fn gg_to_h_at_the_default_masses_with_the_card_and_helicities() {
+    // Pure HEFT at the default MH = 125, which the electroweak constants do not allow:
+    // only the selected amplitudes are evaluated (closeout review S1).
+    for (process, label, reference) in [
+        ("g g > H GGHEFT^2==2 QCD^2==4", "QCD=4 GGHEFT=2", 9.863717450345926e-3),
+        ("g g > H GGHEFT^2==2 QCD^2==6", "QCD=6 GGHEFT=2", 7.522514950949994e-3),
+    ] {
+        let text = stdout(&run(&["check", "--process", process]));
+        assert!(relative(matrix_element(&text, label), reference) < 1e-15, "{process}\n{text}");
+        assert!(text.contains("Estimated error of the total = ") && text.contains(" met)"), "{text}");
+    }
+    fails_with(
+        &["check", "--process", "g g > H GGHEFT^2==1 GGHEW^2==1 QCD^2==4"],
+        "electroweak g g -> H constants exist only",
+    );
+    // Explicit --eps-order and --ew-loops win over the card's eps_order_HEFT and n_loops_EW
+    // (closeout review S2); the card's values win over the defaults.
+    let directory = scratch("ggh_card");
+    let card_with = |loops: &str, order: &str| -> PathBuf {
+        let path = directory.join(format!("card_{loops}_{order}.dat"));
+        write(
+            &path,
+            &format!(
+                "Block SMINPUTS\n    1 1.322319e+02 # aEWM1\n    2 1.166390e-05 # Gf\n    3 1.180000e-01 # aS\nBlock MASS\n    6 1.730000e+02 # MT\n   23 9.118760e+01 # MZ\n   25 1.250900e+02 # MH\nBlock YUKAWA\n    6 1.730000e+02 # ymt\nBlock GGHEW\n  22011 {loops} # n_loops_EW\nBlock GGHHEFT\n  19999 {order} # eps_order_HEFT\n"
+            ),
+        );
+        path
+    };
+    let virtual_ew = "g g > H GGHEFT^2==1 GGHEW^2==1 QCD^2==6";
+    let label = "QCD=6 GGHEW=1 GGHEFT=1";
+    let value = |arguments: &[&str]| matrix_element(&stdout(&run(arguments)), label);
+    let plain = |extra: &[&str]| {
+        let mut arguments = vec!["check", OLD_CARD[0], OLD_CARD[1], OLD_CARD[2], "--process", virtual_ew];
+        arguments.extend_from_slice(extra);
+        value(&arguments)
+    };
+    let (all, two, three) = (plain(&[]), plain(&["--ew-loops", "2"]), plain(&["--ew-loops", "3"]));
+    assert!(relative(all, 3.6824078313995917e-4) < 1e-12 && relative(two + three, all) < 1e-14);
+    let card = card_with("9.900000e+01", "0.000000e+00");
+    let card = card.to_str().unwrap();
+    let with_card = |extra: &[&str]| {
+        let mut arguments = vec!["--param-card", card, "check", "--process", virtual_ew];
+        arguments.extend_from_slice(extra);
+        value(&arguments)
+    };
+    assert_eq!(with_card(&[]), all);
+    assert_eq!(with_card(&["--ew-loops", "2"]), two);
+    assert_eq!(with_card(&["--ew-loops", "3"]), three);
+    let two_loop_card = card_with("2.000000e+00", "0.000000e+00");
+    let two_loop_card = two_loop_card.to_str().unwrap();
+    let from_card = |extra: &[&str]| {
+        let mut arguments = vec!["--param-card", two_loop_card, "check", "--process", virtual_ew];
+        arguments.extend_from_slice(extra);
+        value(&arguments)
+    };
+    assert_eq!(from_card(&[]), two);
+    assert_eq!(from_card(&["--ew-loops", "99"]), all);
+    let heft_virtual = |arguments: &[&str]| matrix_element(&stdout(&run(arguments)), "QCD=6 GGHEFT=2");
+    assert_eq!(
+        heft_virtual(&["--param-card", card, "check", "--process", "g g > H GGHEFT^2==2 QCD^2==6", "--eps-order", "-1"]),
+        0.0
+    );
+    let pole_card = card_with("9.900000e+01", "-1.000000e+00");
+    let pole_card = pole_card.to_str().unwrap();
+    assert_eq!(heft_virtual(&["--param-card", pole_card, "check", "--process", "g g > H GGHEFT^2==2 QCD^2==6"]), 0.0);
+    assert!(
+        heft_virtual(&["--param-card", pole_card, "check", "--process", "g g > H GGHEFT^2==2 QCD^2==6", "--eps-order", "0"]) > 0.0
+    );
+    // The two gluon helicity configurations of the scalar carry half of the sum each.
+    let text = stdout(&run(&["check", "--process", "g g > H GGHEFT^2==2 QCD^2==4", "--helicity", "all"]));
+    assert!(text.contains(" Helicity configuration ++ (index 3, l1 l2 = 1 1)"), "{text}");
+    assert!(text.contains(" Sum over the four helicity configurations:"), "{text}");
+    let summed = 9.863717450345926e-3;
+    let plus = matrix_element(&stdout(&run(&["check", "--process", "g g > H GGHEFT^2==2 QCD^2==4", "--helicity", "++"])), "QCD=4 GGHEFT=2");
+    let mixed = matrix_element(&stdout(&run(&["check", "--process", "g g > H GGHEFT^2==2 QCD^2==4", "--helicity", "1"])), "QCD=4 GGHEFT=2");
+    assert!(relative(2.0 * plus, summed) < 1e-15 && mixed == 0.0, "{plus} {mixed}");
+    fails_with(&["check", "--process", "g g > H GGHEFT^2==2 QCD^2==4", "--helicity", "+-+"], "g g > H helicity");
+    fails_with(&["check", "--process", "g g > H GGHEFT^2==2 QCD^2==4", "--point", "1"], "--point applies to g g > H g only");
+    // A target below the rounding of the closed forms is reported as missed.
+    let strict = run(&["--precision", "1e-30", "check", "--process", "g g > H GGHEFT^2==2 QCD^2==4"]);
+    assert!(stdout(&strict).contains("precision target 1e-30 missed"));
+    assert!(String::from_utf8_lossy(&strict.stderr).contains("was not met"));
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn qcd_terms_orders_u_and_failed_validation_rows() {
+    let directory = scratch("qcd_terms");
+    let points = directory.join("points.json");
+    write(&points, r#"{"s": [998001.0], "t": [-282783.94857142857]}"#);
+    let points = points.to_str().unwrap();
+    // Unsatisfiable or contradicting plugin orders and repeated amplitudes are refused
+    // (closeout review A).
+    fails_with(&["eval", points, "--term", "GGHG1LQCD^2==2 PPHJ^2==0"], "selects no QCD term");
+    fails_with(&["eval", points, "--term", "GGHG1LQCD^2==2 GGHG1LQCD^2==1"], "contradicting");
+    fails_with(&["eval", points, "--term", "|qcd1l+bottom|^2"], "more than once");
+    // W and Z with two-loop QCD pieces: not available as an interference, separate calls
+    // for separate terms (closeout review S4).
+    fails_with(&["eval", points, "--term", "2Re(W ytqcd*)"], "not available");
+    fails_with(&["eval", points, "--term", "2Re(W HEFT*)", "--term", "2Re(ytqcd top*)"], "separate calls");
+    // qcd-form-factors takes u, as eval and form-factors do (closeout review S8).
+    let form_factors = |extra: &[&str]| -> Value {
+        let mut arguments = vec!["qcd-form-factors", "--s", "1e6", "--t", "-2.9575e5", "--contribution", "top"];
+        arguments.extend_from_slice(extra);
+        serde_json::from_str(&stdout(&run(&arguments))).unwrap()
+    };
+    let inferred = form_factors(&[]);
+    let given = form_factors(&["--u", "-688625"]);
+    assert_eq!(given["u"], -688625.0);
+    assert_eq!(given["form_factors"], inferred["form_factors"]);
+    // qcd-check prints its whole table and fails when a row could not be computed
+    // (closeout review C): two-loop rows need transports, which --qcd-region nodes forbids.
+    let output = run(&["--qcd-region", "nodes", "qcd-check"]);
+    let table = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{table}\n{stderr}");
+    assert!(table.contains("P50 g g > h g") && table.contains("P40 g d > h d"), "{table}");
+    assert!(stderr.contains("4 of the 8 validation rows could not be computed: P10 g g > h g, P20"), "{stderr}");
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
 fn eval_rejects_malformed_input_before_evaluating() {
     let directory = scratch("malformed");
     let file = |name: &str, text: &str| {
@@ -1011,7 +1147,7 @@ fn qcd_check_subprocesses_and_form_factors() {
     // printed numbers, MT = ymt = 173.0547); the two-loop rows need a transport of the
     // masters to that top mass (minutes), switched off here (the ignored tests of
     // qcd_provider.rs run it).
-    let text = stdout(&run(&["--qcd-region", "nodes", "qcd-check"]));
+    let text = qcd_check_without_transports(&["--qcd-region", "nodes", "qcd-check"]);
     assert!(text.contains("MT = 173.0547"), "{text}");
     for label in ["P50 g g > h g", "P60 d d~ > h g", "P70 d g > h d", "P80 g d > h d"] {
         let line = text.lines().find(|line| line.starts_with(label)).unwrap();
@@ -1102,7 +1238,7 @@ fn one_default_parameter_set_and_echoed_inputs() {
     assert_eq!(one["inputs"]["ymt"], 173.05466381079322);
     // qcd-check with the card's top mass: single inputs apply on top of the validation card
     // (the two-loop rows need a transport to the validation point: switched off here).
-    let text = stdout(&run(&["--MT", "173.05466381079324", "--ymt", "173.05466381079324", "--qcd-region", "nodes", "qcd-check"]));
+    let text = qcd_check_without_transports(&["--MT", "173.05466381079324", "--ymt", "173.05466381079324", "--qcd-region", "nodes", "qcd-check"]);
     assert!(text.contains("MH = 125,"), "{text}");
     for label in ["P50 g g > h g", "P60 d d~ > h g", "P70 d g > h d", "P80 g d > h d"] {
         let line = text.lines().find(|line| line.starts_with(label)).unwrap();

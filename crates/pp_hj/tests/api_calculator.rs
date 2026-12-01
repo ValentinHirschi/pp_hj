@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 
 use pp_hj::calculator::madgraph::check_point;
 use pp_hj::calculator::{Calculator, GgHOptions, GgHPiece, NamedTerm, Points, licence_status};
-use pp_hj::ggh::{EpsOrder, EwBosons, EwLoops};
+use pp_hj::ggh::{EpsOrder, EwBosons, EwLoops, GgHHelicity};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection, MatrixElement};
 use pp_hj::tensor::HelicityConfiguration;
 use pp_hj::{Contribution, Error};
@@ -423,6 +423,70 @@ fn gg_to_h_pieces_through_the_facade() {
             calculator.ggh(GgHPiece::EwHeftBorn(EwBosons::Both), &off_scale),
             Err(Error::Unsupported(_))
         ));
+    });
+}
+
+#[test]
+fn gg_to_h_heft_at_the_default_masses_and_detailed() {
+    symbolic(|| {
+        // The default MH = 125 is outside the electroweak constants' mass point, which the
+        // HEFT pieces do not need: also through coupling orders (closeout review S1).
+        let calculator = Calculator::builder().build().unwrap();
+        let options = GgHOptions::default();
+        for (piece, orders) in [
+            (GgHPiece::HeftBorn, "GGHEFT^2==2 QCD^2==4"),
+            (GgHPiece::HeftVirtual, "GGHEFT^2==2 QCD^2==6"),
+        ] {
+            let direct = calculator.ggh(piece, &options).unwrap();
+            assert_eq!(calculator.ggh_orders(orders, &options).unwrap(), direct, "{orders}");
+            // as for the old card, the orders give the direct piece
+            let detailed = calculator.ggh_detailed(piece, &options, None).unwrap();
+            assert_eq!(detailed.value, direct, "{orders}");
+            assert!(detailed.met && detailed.relative_error > 0.0 && detailed.relative_error < 1e-13, "{detailed:?}");
+            assert_eq!(calculator.ggh_orders_detailed(orders, &options, None).unwrap().value, direct);
+            // Two gluon helicity configurations carry the value, half each; they add up.
+            let parts: Vec<f64> = GgHHelicity::ALL
+                .into_iter()
+                .map(|h| calculator.ggh_detailed(piece, &options, Some(h)).unwrap().value)
+                .collect();
+            assert_eq!((parts[1], parts[2]), (0.0, 0.0), "{orders}");
+            assert_eq!(parts[0], parts[3], "{orders}");
+            assert_eq!(parts[0] + parts[3], direct, "{orders}");
+            let plus = calculator.ggh_orders_detailed(orders, &options, Some(GgHHelicity::parse("++").unwrap())).unwrap();
+            assert_eq!(plus.value, parts[3]);
+            assert_eq!(plus.relative_error, detailed.relative_error);
+        }
+        assert_eq!(
+            calculator.ggh(GgHPiece::HeftBorn, &options).unwrap(),
+            9.863717450345926e-3
+        );
+        // The electroweak pieces still refuse the default masses, through either interface.
+        for orders in ["GGHEFT^2==1 GGHEW^2==1 QCD^2==4", "GGHEFT^2==1 GGHEW^2==1 QCD^2==6"] {
+            assert!(
+                matches!(calculator.ggh_orders(orders, &options), Err(Error::Unsupported(m)) if m.contains("mH")),
+                "{orders}"
+            );
+        }
+        assert!(calculator.ggh_coefficients(&options).is_err());
+        // The one-loop HEFT piece needs muR = mH, the tree does not.
+        let off_scale = GgHOptions { mu_r: Some(200.0), ..options };
+        assert!(calculator.ggh_orders("GGHEFT^2==2 QCD^2==4", &off_scale).is_ok());
+        assert!(calculator.ggh_orders("GGHEFT^2==2 QCD^2==6", &off_scale).is_err());
+        // A target below the rounding of the closed forms is missed, with the same value.
+        let strict = Calculator::builder().precision_target(1e-30).build().unwrap();
+        let missed = strict.ggh_detailed(GgHPiece::HeftVirtual, &options, None).unwrap();
+        assert!(!missed.met && missed.precision_target == 1e-30);
+        assert_eq!(missed.value, calculator.ggh(GgHPiece::HeftVirtual, &options).unwrap());
+        // At the electroweak mass point every piece has a bound; a zero is exact.
+        let old = old_card();
+        for piece in [GgHPiece::EwHeftBorn(EwBosons::Both), GgHPiece::EwHeftVirtual(EwBosons::W)] {
+            let detailed = old.ggh_detailed(piece, &options, None).unwrap();
+            assert_eq!(detailed.value, old.ggh(piece, &options).unwrap());
+            assert!(detailed.met && detailed.error > 0.0 && detailed.relative_error < 1e-13, "{detailed:?}");
+        }
+        let three_only = GgHOptions { ew_loops: EwLoops::ThreeLoop, ..options };
+        let zero = old.ggh_detailed(GgHPiece::EwHeftBorn(EwBosons::Both), &three_only, None).unwrap();
+        assert_eq!((zero.value, zero.error, zero.met), (0.0, 0.0, true));
     });
 }
 

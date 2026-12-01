@@ -28,8 +28,7 @@
 //!   nothing: the two-loop form factors are polynomials in `L = ln(mu_r^2/mH^2)` and the
 //!   one-loop ones at `eps^1, eps^2` follow from `(mu^2/m^2)^eps`; a per-point scale is
 //!   free as well.
-//! * `mu_m`, a separate scale of the MSbar masses and Yukawa couplings (critic finding 11
-//!   of the design): the masses stay the given `m(mu_m)`, so the master integrals are
+//! * `mu_m`, a separate scale of the MSbar masses and Yukawa couplings: the masses stay the given `m(mu_m)`, so the master integrals are
 //!   the same; the two-loop `ytqcd` and `ybqcd` change by the difference of their MSbar and
 //!   on-shell counterterms (linear in `ln(mu_m^2/m^2)`), which costs one more evaluation of
 //!   their coefficients (no transport) when `mu_m` differs from `mu_r`.
@@ -224,13 +223,24 @@ impl RenormalisationScale<'_> {
     }
 }
 
+/// Whether a QCD contribution has a massive top quark in a loop: the Higgs on a top loop
+/// (`top`, `ytqcd`, `ytmt`, `ytmb`) or a closed top loop (`ybmt`).
+fn has_massive_top(contribution: &crate::Contribution) -> bool {
+    use crate::Contribution as C;
+    matches!(
+        contribution,
+        C::TopLoop | C::TopTwoLoopQcd | C::TopTwoLoopTopBubble | C::TopTwoLoopBottomBubble | C::BottomTwoLoopTopBubble
+    )
+}
+
 /// The options of the QCD pieces (module documentation).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct QcdOptions {
     /// Number of massless quark flavours `n_l` in the strong coupling and the loops
     /// (`PPHJ_nf`): the heavy quarks are decoupled. With a bottom-mass piece and `nf = 5`
-    /// the bottom quark is counted twice (massless and massive), as in the plugin's
-    /// validation card; [`crate::calculator::Calculator`] warns about it
+    /// (or 6) the bottom quark is counted twice (massless and massive), as in the plugin's
+    /// validation card, and with a top-mass piece and `nf = 6` the top quark;
+    /// [`crate::calculator::Calculator`] warns about it
     /// ([`QcdOptions::bottom_counted_twice`]).
     pub nf: u8,
     /// Renormalisation scale in GeV; `None` means `MH`. A per-point scale
@@ -356,32 +366,63 @@ impl QcdOptions {
         }
     }
 
-    /// The warning for terms with a bottom-mass piece ([`crate::Contribution::has_massive_bottom`])
-    /// at `nf = 5`: the bottom quark is then also one of the massless flavours (possible
-    /// double counting, DESIGN 1.5); `None` otherwise.
+    /// The warning for terms with a heavy quark that is also one of the `nf` massless
+    /// flavours (possible double counting): a bottom-mass piece
+    /// ([`crate::Contribution::has_massive_bottom`]) at `nf = 5` or `6`, and a top-mass piece
+    /// (the Higgs on a top loop, or a closed top loop) at `nf = 6`; `None` otherwise.
     pub fn bottom_counted_twice(
         &self,
         contributions: impl IntoIterator<Item = crate::Contribution>,
     ) -> Option<String> {
-        if self.nf != 5 {
+        if self.nf < 5 {
             return None;
         }
-        let pieces: Vec<&str> = {
+        let contributions: Vec<crate::Contribution> = contributions.into_iter().collect();
+        let pieces = |massive: fn(&crate::Contribution) -> bool| -> Vec<&'static str> {
             let mut list: Vec<&str> = contributions
-                .into_iter()
-                .filter(|c| c.has_massive_bottom())
-                .filter_map(|c| c.plugin_switch().map(|s| if s == "yb" { "bottom" } else { s }))
+                .iter()
+                .copied()
+                .filter(massive)
+                .filter_map(|c| {
+                    c.plugin_switch().map(|s| match s {
+                        "yb" => "bottom",
+                        "yt" => "top",
+                        other => other,
+                    })
+                })
                 .collect();
             list.sort_unstable();
             list.dedup();
             list
         };
-        (!pieces.is_empty()).then(|| {
+        let flavours = if self.nf == 5 { "five" } else { "six" };
+        let mut clauses = Vec::new();
+        let bottom = pieces(|c| c.has_massive_bottom());
+        if !bottom.is_empty() {
+            clauses.push(format!(
+                "the bottom-mass piece(s) {} are used with nf = {}: the bottom quark is then both \
+                 one of the {flavours} massless flavours and a massive loop (possible double \
+                 counting)",
+                bottom.join(", "),
+                self.nf
+            ));
+        }
+        if self.nf >= 6 {
+            let top = pieces(has_massive_top);
+            if !top.is_empty() {
+                clauses.push(format!(
+                    "the top-mass piece(s) {} are used with nf = {}: the top quark is then both \
+                     one of the six massless flavours and a massive loop (possible double \
+                     counting)",
+                    top.join(", "),
+                    self.nf
+                ));
+            }
+        }
+        (!clauses.is_empty()).then(|| {
             format!(
-                "the bottom-mass piece(s) {} are used with nf = 5: the bottom quark is then both \
-                 one of the five massless flavours and a massive loop (possible double \
-                 counting); use nf = 4 for a consistent four-flavour treatment",
-                pieces.join(", ")
+                "{}; use nf = 4 for a consistent four-flavour treatment",
+                clauses.join("; ")
             )
         })
     }
@@ -443,6 +484,40 @@ mod tests {
         );
         for (_, name) in mixed.scheme_entries() {
             assert!(Scheme::parse(name).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn heavy_quarks_counted_twice_are_flagged_from_their_flavour_on() {
+        use crate::Contribution as C;
+        let at = |nf: u8, contributions: &[C]| {
+            QcdOptions { nf, ..QcdOptions::default() }.bottom_counted_twice(contributions.iter().copied())
+        };
+        let bottom = [C::TopLoop, C::BottomLoop, C::BottomTwoLoopQcd];
+        // nf = 5: the bottom quark only, with the unchanged message.
+        assert_eq!(
+            at(5, &bottom).as_deref(),
+            Some(
+                "the bottom-mass piece(s) bottom, ybqcd are used with nf = 5: the bottom quark is \
+                 then both one of the five massless flavours and a massive loop (possible double \
+                 counting); use nf = 4 for a consistent four-flavour treatment"
+            )
+        );
+        assert_eq!(at(5, &[C::TopLoop, C::TopTwoLoopQcd, C::Heft]), None);
+        // nf = 6 includes the bottom quark too (it was missed), and the top quark.
+        let six = at(6, &bottom).expect("nf = 6 flags the bottom pieces");
+        assert!(six.contains("bottom, ybqcd are used with nf = 6") && six.contains("six massless"), "{six}");
+        assert!(six.contains("the top-mass piece(s) top are used with nf = 6"), "{six}");
+        let top = at(6, &[C::TopTwoLoopQcd, C::TopTwoLoopTopBubble, C::Heft]).expect("top pieces at nf = 6");
+        assert!(top.contains("piece(s) ytmt, ytqcd are") && !top.contains("bottom-mass"), "{top}");
+        // ybmt has both a massive bottom and a closed top loop.
+        let both = at(6, &[C::BottomTwoLoopTopBubble]).expect("ybmt at nf = 6");
+        assert!(both.contains("bottom-mass piece(s) ybmt") && both.contains("top-mass piece(s) ybmt"), "{both}");
+        assert!(top.ends_with("use nf = 4 for a consistent four-flavour treatment"), "{top}");
+        assert_eq!(at(6, &[C::Heft, C::EwW]), None);
+        for nf in 0..5 {
+            assert_eq!(at(nf, &bottom), None);
+            assert_eq!(at(nf, &[C::TopLoop]), None);
         }
     }
 }

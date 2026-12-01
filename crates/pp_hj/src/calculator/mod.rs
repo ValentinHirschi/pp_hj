@@ -101,7 +101,7 @@ use crate::cache::{
 use crate::ew::Family;
 use crate::ew::engine::{EngineOptions, WriteBack};
 use crate::ew::provider::EwProvider;
-use crate::ggh::{self, EpsOrder, EwBosons, EwLoops};
+use crate::ggh::{self, EpsOrder, EwBosons, EwLoops, GgHHelicity};
 use crate::kinematics::{DEFAULT_TOLERANCE, KinematicsBatch, MomentumBatch};
 use crate::matrix_element::{
     AlphaS, DEFAULT_PRECISION_TARGET, DetailedEvaluation, HelicitySelection, MatrixElement, Term,
@@ -452,6 +452,111 @@ impl Default for GgHOptions {
 /// [`GgHOptions::ew_loops`] are zero.
 pub type GgHCoefficients = [Complex<f64>; 6];
 
+/// A `g g -> H` value with its error estimate ([`Calculator::ggh_detailed`],
+/// [`Calculator::ggh_pairs_detailed`], [`Calculator::ggh_orders_detailed`]).
+///
+/// The pieces are closed forms of the parameters and of the old analytic constants (read
+/// as binary64), so the error estimate is a bound on the binary64 rounding of their
+/// evaluation ([`GGH_COEFFICIENT_ROUNDINGS`], [`GGH_PRODUCT_ROUNDINGS`]); the accuracy of
+/// the constants themselves (40 digits) is not part of it. The precision target applies as
+/// for `g g > H g`: `error <= target * scale` with `scale = |value|`, or 1% of the
+/// Cauchy-Schwarz bound `2 |a| |b| mH^4/64` of the interferences when that is larger.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GgHEvaluation {
+    /// The value in GeV^2.
+    pub value: f64,
+    /// The estimated absolute error in GeV^2.
+    pub error: f64,
+    /// `error / scale` (0 for an exact zero).
+    pub relative_error: f64,
+    /// Whether the value meets the precision target.
+    pub met: bool,
+    /// The precision target that applied.
+    pub precision_target: f64,
+    /// The helicity configuration of the gluons, `None` for the helicity sum.
+    pub helicity: Option<GgHHelicity>,
+}
+
+/// Rounded binary64 operations charged to every `g g -> H` coefficient, in unit roundoffs
+/// of its modulus: the derived parameters, the coupling, the constant and the form factor
+/// take about a dozen, counted generously.
+pub const GGH_COEFFICIENT_ROUNDINGS: f64 = 32.0;
+
+/// Rounded binary64 operations charged to every product of two coefficients (the square or
+/// interference and the tensor square `mH^4/64`), in unit roundoffs of its bound; the sum
+/// of the products adds one per product.
+pub const GGH_PRODUCT_ROUNDINGS: f64 = 8.0;
+
+/// The estimated error and the scale of the target of a sum of `g g -> H` products
+/// ([`GgHEvaluation`]).
+fn ggh_error(pairs: &[(usize, usize)], coefficients: &[Option<Complex<f64>>; 6], mh: f64, value: f64) -> (f64, f64) {
+    let modulus = |index: usize| coefficients[index].map_or(0.0, |a| a.re.hypot(a.im));
+    let tensor = ggh::tensor_square(mh);
+    let (mut bounds, mut interferences) = (0.0, 0.0);
+    for &(i, j) in pairs {
+        let bound = modulus(i) * modulus(j) * tensor * if i == j { 1.0 } else { 2.0 };
+        bounds += bound;
+        if i != j {
+            interferences += bound;
+        }
+    }
+    let roundings = 2.0 * GGH_COEFFICIENT_ROUNDINGS + GGH_PRODUCT_ROUNDINGS + pairs.len() as f64;
+    let error = roundings * (f64::EPSILON / 2.0) * bounds;
+    (error, value.abs().max(0.01 * interferences))
+}
+
+/// The products of `g g -> H` coefficients (indices into [`madgraph::GGH_AMPLITUDES`]) that
+/// a piece adds up ([`crate::ggh`]).
+fn ggh_piece_pairs(piece: GgHPiece) -> Vec<(usize, usize)> {
+    // W first, Z second, as in GGH_AMPLITUDES (two loops: 2, 3; three loops: 4, 5).
+    let bosons = |bosons: EwBosons| -> &'static [usize] {
+        match bosons {
+            EwBosons::Both => &[0, 1],
+            EwBosons::W => &[0],
+            EwBosons::Z => &[1],
+        }
+    };
+    match piece {
+        GgHPiece::HeftBorn => vec![(0, 0)],
+        GgHPiece::HeftVirtual => vec![(0, 1)],
+        GgHPiece::EwHeftBorn(b) => bosons(b).iter().map(|&k| (0, 2 + k)).collect(),
+        GgHPiece::EwHeftVirtual(b) => bosons(b).iter().flat_map(|&k| [(0, 4 + k), (1, 2 + k)]).collect(),
+    }
+}
+
+/// One `g g -> H` coefficient (index into [`madgraph::GGH_AMPLITUDES`]). Only the
+/// electroweak ones need the mass point of the old constants, and only the one-loop ones
+/// need `muR = mH`.
+fn ggh_coefficient(
+    index: usize,
+    parameters: &Parameters,
+    mu_r: f64,
+    options: &GgHOptions,
+) -> Result<Complex<f64>> {
+    let zero = Complex::new(0.0, 0.0);
+    let two = matches!(options.ew_loops, EwLoops::TwoLoop | EwLoops::Both);
+    let three = matches!(options.ew_loops, EwLoops::ThreeLoop | EwLoops::Both);
+    let two_loop = |boson| -> Result<Complex<f64>> {
+        let value = ggh::ew_two_loop(parameters, boson, mu_r)?;
+        Ok(if two { value } else { zero })
+    };
+    let three_loop = |boson| -> Result<Complex<f64>> {
+        let value = ggh::ew_three_loop(parameters, boson, mu_r)?;
+        Ok(if three { value } else { zero })
+    };
+    match index {
+        0 => Ok(ggh::heft_tree(parameters)),
+        1 => ggh::heft_one_loop(parameters, mu_r, options.eps_order),
+        2 => two_loop(ggh::Boson::W),
+        3 => two_loop(ggh::Boson::Z),
+        4 => three_loop(ggh::Boson::W),
+        5 => three_loop(ggh::Boson::Z),
+        _ => Err(Error::InvalidInput(format!(
+            "g g > H has six amplitudes (0..5), got {index}"
+        ))),
+    }
+}
+
 /// One family's records that the calculator's bank gained since it was loaded (the
 /// electroweak engine's write-back, [`CalculatorBuilder::grow_bank`]).
 #[derive(Clone, Debug)]
@@ -652,7 +757,14 @@ impl CalculatorBuilder {
         Ok(self)
     }
 
-    /// The relative precision requested on every evaluated quantity.
+    /// The relative precision requested on every evaluated quantity (DOCUMENTATION.md,
+    /// "Precision target and error estimates"). It sets the tolerance of HEFT, the one-loop
+    /// and the electroweak amplitudes and the flags of every term. The two-loop QCD form
+    /// factors do not depend on it: their coefficients are evaluated to a fixed relative
+    /// `1e-11` ([`crate::qcd::grid_provider::DEFAULT_TARGET`]) and their master integrals
+    /// carry the errors of the grid and the transports, all propagated into the estimates.
+    /// A two-loop term whose estimate exceeds the target is flagged as missed, not
+    /// re-requested.
     pub fn precision_target(mut self, target: f64) -> Self {
         self.precision_target = target;
         self
@@ -941,6 +1053,40 @@ impl Plan {
                 .any(|c| matches!(c, Contribution::EwW | Contribution::EwZ))
         })
     }
+
+    /// The error for the W and Z amplitudes in a request that goes to the QCD evaluator
+    /// because of two-loop QCD pieces: their interference with a two-loop QCD piece is not
+    /// available (in any subprocess), and in `g g > H g` W or Z terms and two-loop QCD terms
+    /// are evaluated in separate calls. `None` when neither applies.
+    fn ew_with_two_loop_qcd(&self, subprocess: Subprocess) -> Option<Error> {
+        let ew = |term: &Term| {
+            term.contributions()
+                .iter()
+                .any(|c| matches!(c, Contribution::EwW | Contribution::EwZ))
+        };
+        let two_loop = |term: &Term| term.contributions().iter().any(|c| c.is_qcd_two_loop());
+        if let Some(term) = self.terms.iter().find(|term| ew(term) && two_loop(term)) {
+            return Some(Error::Unsupported(format!(
+                "{}: the interference of the W and Z amplitudes with the two-loop QCD pieces is \
+                 not available (neither old plugin computed it, and this release does not \
+                 include it)",
+                terms::term_name(term)
+            )));
+        }
+        let names = |select: &dyn Fn(&Term) -> bool| -> Vec<String> {
+            self.terms.iter().filter(|term| select(term)).map(terms::term_name).collect()
+        };
+        let (ew_terms, two_loop_terms) = (names(&ew), names(&two_loop));
+        (subprocess == Subprocess::GgHg && !ew_terms.is_empty() && !two_loop_terms.is_empty()).then(|| {
+            Error::Unsupported(format!(
+                "the W and Z terms ({}) and the two-loop QCD terms ({}) cannot share a call: \
+                 the former are evaluated at eps^0 by the generic g g > H g evaluator, the latter \
+                 by the QCD evaluator; evaluate them in separate calls",
+                ew_terms.join(", "),
+                two_loop_terms.join(", ")
+            ))
+        })
+    }
 }
 
 impl Calculator {
@@ -967,7 +1113,8 @@ impl Calculator {
         self.base.precision_target()
     }
 
-    /// Change the precision target.
+    /// Change the precision target ([`CalculatorBuilder::precision_target`]: the two-loop
+    /// QCD form factors keep their fixed target, and are flagged against the new one).
     ///
     /// # Errors
     /// [`Error::InvalidInput`] unless positive and finite.
@@ -1250,13 +1397,16 @@ impl Calculator {
     /// only, fail with `--qcd-output laurent:1` or `orders:1,0` with [`Error::Unsupported`]
     /// instead of returning their `eps^0` values as before the QCD pieces existed; ask for
     /// them with the default output (or `laurent:0`, or `remainder`, whose one-loop orders
-    /// are `eps^0`).
+    /// are `eps^0`). For the same reason electroweak quantities and quantities with
+    /// two-loop QCD pieces cannot share one call: evaluate them in separate calls. Their
+    /// interference (`2Re(W ytqcd*)`, `|EW+ytqcd|^2`) is not available: neither old plugin
+    /// computed it.
     ///
     /// # Errors
     /// Invalid input (named point), a missing provider, or a provider failure at a point
     /// (named point and contribution); [`Error::Unsupported`] for quantities without the
-    /// order the QCD output mode asks for (above); [`Error::Accuracy`] for a value without
-    /// a significant digit.
+    /// order the QCD output mode asks for, and for electroweak quantities with two-loop QCD
+    /// ones (above); [`Error::Accuracy`] for a value without a significant digit.
     pub fn evaluate(
         &self,
         quantities: &[NamedTerm],
@@ -1362,13 +1512,15 @@ impl Calculator {
             .with_tolerance(0.25 * self.precision_target())
     }
 
-    /// [`QcdOptions::bottom_counted_twice`], unless the bottom quark is massless (`MB = 0`:
-    /// no bottom loop, nothing counted twice).
+    /// [`QcdOptions::bottom_counted_twice`], without the bottom-mass pieces when the bottom
+    /// quark is massless (`MB = 0`: no bottom loop, no bottom counted twice).
     fn flavour_warning(&self, contributions: impl IntoIterator<Item = Contribution>) -> Option<String> {
-        if self.parameters.mb() == 0.0 {
-            return None;
-        }
-        self.qcd.bottom_counted_twice(contributions)
+        let massless_bottom = self.parameters.mb() == 0.0;
+        self.qcd.bottom_counted_twice(
+            contributions
+                .into_iter()
+                .filter(|c| !(massless_bottom && c.has_massive_bottom())),
+        )
     }
 
     /// A warning (printed once, [`Self::warnings`]) for every bank file that was skipped
@@ -1409,8 +1561,11 @@ impl Calculator {
     ///
     /// # Errors
     /// As [`Self::evaluate`] (a failure at a point is raised with its kind; a value without a
-    /// significant digit raises [`Error::Accuracy`]); [`Error::Unsupported`] for pieces or
-    /// orders that are not available yet (the two-loop QCD pieces).
+    /// significant digit raises [`Error::Accuracy`]); [`Error::Unsupported`] for orders a
+    /// piece does not have (e.g. `eps^1` of a two-loop piece, or the electroweak pieces
+    /// beyond `eps^0`), for an interference of W or Z with a two-loop QCD piece (neither
+    /// plugin had it), and for W or Z terms requested together with two-loop QCD terms
+    /// (evaluate them in separate calls).
     pub fn evaluate_subprocess(
         &self,
         subprocess: Subprocess,
@@ -1450,6 +1605,9 @@ impl Calculator {
         if crate::qcd::generic_evaluator_suffices(subprocess, contributions, &self.qcd) {
             mu_r.check(points.len())?;
             return self.evaluate_with_shortfall(quantities, points, alpha_s, helicity);
+        }
+        if let Some(error) = plan.ew_with_two_loop_qcd(subprocess) {
+            return Err(error);
         }
         let result = self.qcd_evaluate(subprocess, &plan, points, alpha_s, mu_r, helicity)?;
         crate::progress::check()?;
@@ -1502,6 +1660,9 @@ impl Calculator {
         if crate::qcd::generic_evaluator_suffices(subprocess, contributions, &self.qcd) {
             mu_r.check(points.len())?;
             return self.evaluate_detailed(quantities, points, alpha_s, helicity);
+        }
+        if let Some(error) = plan.ew_with_two_loop_qcd(subprocess) {
+            return Err(error);
         }
         let result = self.qcd_evaluate(subprocess, &plan, points, alpha_s, mu_r, helicity)?;
         crate::progress::check()?;
@@ -1885,42 +2046,82 @@ impl Calculator {
     /// As [`Self::ggh`].
     pub fn ggh_coefficients(&self, options: &GgHOptions) -> Result<GgHCoefficients> {
         let (parameters, mu_r) = self.ggh_parameters(options)?;
-        let zero = Complex::new(0.0, 0.0);
-        let two = matches!(options.ew_loops, EwLoops::TwoLoop | EwLoops::Both);
-        let three = matches!(options.ew_loops, EwLoops::ThreeLoop | EwLoops::Both);
-        let two_loop = |boson| -> Result<Complex<f64>> {
-            let value = ggh::ew_two_loop(&parameters, boson, mu_r)?;
-            Ok(if two { value } else { zero })
-        };
-        let three_loop = |boson| -> Result<Complex<f64>> {
-            let value = ggh::ew_three_loop(&parameters, boson, mu_r)?;
-            Ok(if three { value } else { zero })
-        };
-        Ok([
-            ggh::heft_tree(&parameters),
-            ggh::heft_one_loop(&parameters, mu_r, options.eps_order)?,
-            two_loop(ggh::Boson::W)?,
-            two_loop(ggh::Boson::Z)?,
-            three_loop(ggh::Boson::W)?,
-            three_loop(ggh::Boson::Z)?,
-        ])
+        let mut coefficients = [Complex::new(0.0, 0.0); 6];
+        for (index, slot) in coefficients.iter_mut().enumerate() {
+            *slot = ggh_coefficient(index, &parameters, mu_r, options)?;
+        }
+        Ok(coefficients)
     }
 
     /// A sum of products of `g g -> H` amplitudes (indices into
     /// [`madgraph::GGH_AMPLITUDES`], first `<=` second): `|a_i|^2 mH^4/64` for `i == j`,
-    /// `2 Re(a_i conj a_j) mH^4/64` otherwise, in GeV^2.
+    /// `2 Re(a_i conj a_j) mH^4/64` otherwise, in GeV^2. Only the amplitudes of `pairs`
+    /// are evaluated, so the HEFT pieces need no electroweak constants (they hold at any
+    /// masses).
     ///
     /// # Errors
-    /// As [`Self::ggh`]; [`Error::InvalidInput`] for an index beyond 5.
+    /// As [`Self::ggh`] for the amplitudes of `pairs`; [`Error::InvalidInput`] for an index
+    /// beyond 5.
     pub fn ggh_pairs(&self, pairs: &[(usize, usize)], options: &GgHOptions) -> Result<f64> {
-        let coefficients = self.ggh_coefficients(options)?;
+        Ok(self.ggh_pairs_detailed(pairs, options, None)?.value)
+    }
+
+    /// The coefficients of the amplitudes that `pairs` name (the others stay `None`).
+    fn ggh_selected(&self, pairs: &[(usize, usize)], options: &GgHOptions) -> Result<[Option<Complex<f64>>; 6]> {
+        if let Some(&(i, j)) = pairs.iter().find(|&&(i, j)| i > 5 || j > 5) {
+            return Err(Error::InvalidInput(format!(
+                "g g > H has six amplitudes, got the pair ({i}, {j})"
+            )));
+        }
+        let (parameters, mu_r) = self.ggh_parameters(options)?;
+        let mut coefficients: [Option<Complex<f64>>; 6] = [None; 6];
+        for index in pairs.iter().flat_map(|&(i, j)| [i, j]) {
+            if coefficients[index].is_none() {
+                coefficients[index] = Some(ggh_coefficient(index, &parameters, mu_r, options)?);
+            }
+        }
+        Ok(coefficients)
+    }
+
+    /// The detailed result of a value: its error estimate and flag, and the helicity
+    /// configuration's share ([`GgHHelicity::fraction`]).
+    fn ggh_evaluation(&self, value: f64, error: f64, scale: f64, helicity: Option<GgHHelicity>) -> GgHEvaluation {
+        let fraction = helicity.map_or(1.0, GgHHelicity::fraction);
+        let (value, error, scale) = if fraction == 0.0 {
+            (0.0, 0.0, 0.0)
+        } else {
+            (value * fraction, error * fraction, scale * fraction)
+        };
+        let relative_error = if error == 0.0 { 0.0 } else { error / scale };
+        let target = self.precision_target();
+        GgHEvaluation {
+            value,
+            error,
+            relative_error,
+            met: value.is_finite() && relative_error <= target,
+            precision_target: target,
+            helicity,
+        }
+    }
+
+    /// [`Self::ggh_pairs`] with its error estimate and target flag ([`GgHEvaluation`]),
+    /// summed over the gluon helicities (`None`) or for one configuration (half of the sum
+    /// for `--` and `++`, zero for `-+` and `+-`).
+    ///
+    /// # Errors
+    /// As [`Self::ggh_pairs`].
+    pub fn ggh_pairs_detailed(
+        &self,
+        pairs: &[(usize, usize)],
+        options: &GgHOptions,
+        helicity: Option<GgHHelicity>,
+    ) -> Result<GgHEvaluation> {
+        let coefficients = self.ggh_selected(pairs, options)?;
         let mh = self.parameters.mh();
         let mut total = 0.0;
         for &(i, j) in pairs {
-            let (Some(a), Some(b)) = (coefficients.get(i), coefficients.get(j)) else {
-                return Err(Error::InvalidInput(format!(
-                    "g g > H has six amplitudes, got the pair ({i}, {j})"
-                )));
+            let (Some(a), Some(b)) = (coefficients[i].as_ref(), coefficients[j].as_ref()) else {
+                unreachable!("every coefficient of the pairs was evaluated");
             };
             total += if i == j {
                 ggh::squared(*a, mh)
@@ -1928,7 +2129,27 @@ impl Calculator {
                 ggh::interference(*a, *b, mh)
             };
         }
-        Ok(total)
+        let (error, scale) = ggh_error(pairs, &coefficients, mh, total);
+        Ok(self.ggh_evaluation(total, error, scale, helicity))
+    }
+
+    /// [`Self::ggh`] with its error estimate and target flag ([`GgHEvaluation`]), summed over
+    /// the gluon helicities (`None`) or for one configuration ([`GgHHelicity`]). The value
+    /// of the helicity sum is that of [`Self::ggh`].
+    ///
+    /// # Errors
+    /// As [`Self::ggh`].
+    pub fn ggh_detailed(
+        &self,
+        piece: GgHPiece,
+        options: &GgHOptions,
+        helicity: Option<GgHHelicity>,
+    ) -> Result<GgHEvaluation> {
+        let value = self.ggh(piece, options)?;
+        let pairs = ggh_piece_pairs(piece);
+        let coefficients = self.ggh_selected(&pairs, options)?;
+        let (error, scale) = ggh_error(&pairs, &coefficients, self.parameters.mh(), value);
+        Ok(self.ggh_evaluation(value, error, scale, helicity))
     }
 
     /// The `g g -> H` quantity selected by old coupling orders, e.g.
@@ -1937,6 +2158,20 @@ impl Calculator {
     /// # Errors
     /// As [`madgraph::split_orders`] and [`Self::ggh`].
     pub fn ggh_orders(&self, orders: &str, options: &GgHOptions) -> Result<f64> {
+        Ok(self.ggh_orders_detailed(orders, options, None)?.value)
+    }
+
+    /// [`Self::ggh_orders`] with its error estimate and target flag ([`GgHEvaluation`]),
+    /// summed over the gluon helicities (`None`) or for one configuration.
+    ///
+    /// # Errors
+    /// As [`Self::ggh_orders`].
+    pub fn ggh_orders_detailed(
+        &self,
+        orders: &str,
+        options: &GgHOptions,
+        helicity: Option<GgHHelicity>,
+    ) -> Result<GgHEvaluation> {
         let constraints = parse_order_constraints(orders)?;
         let listing = madgraph::split_orders(madgraph::Process::GgH, &constraints)?;
         let pairs: Vec<(usize, usize)> = listing
@@ -1945,7 +2180,7 @@ impl Calculator {
             .filter(|entry| entry.chosen)
             .flat_map(|entry| entry.pairs.iter().copied())
             .collect();
-        self.ggh_pairs(&pairs, options)
+        self.ggh_pairs_detailed(&pairs, options, helicity)
     }
 
     /// The point bank, loading it if needed (it is shared with the electroweak engine).

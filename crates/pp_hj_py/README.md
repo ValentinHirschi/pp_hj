@@ -21,3 +21,18 @@ repository's DOCUMENTATION.md documents the licence (the code, the QCD data embe
 module and the QCD point banks are 0BSD; as a courtesy, cite the boundary conditions of the
 QCD data, doi:10.14428/DVN/046TAO, and arXiv:2206.10490), the conventions, the precision
 target, threads, the point banks and the QCD grid.
+
+If you use pp_hj, please cite the works it re-implements:
+
+- the MadGraph plugin `higgsew` (`g g > H g` and `g g > H`: HEFT, the top loop, the mixed
+  QCD-electroweak amplitudes and their point banks): M. Becchetti, R. Bonciani,
+  V. Del Duca, V. Hirschi, F. Moriello and A. Schweitzer, Phys. Rev. D 103 (2021) 054037,
+  arXiv:2010.09451;
+- the electroweak `g g > H` constants: M. Bonetti, K. Melnikov and L. Tancredi,
+  Phys. Rev. D 97 (2018) 034004, arXiv:1711.11113, and Phys. Rev. D 97 (2018) 056017,
+  arXiv:1801.10403;
+- the MadGraph plugin `linlo_pp_hj` (the QCD amplitudes with exact top and bottom masses):
+  R. Bonciani, V. Del Duca, H. Frellesvig, M. Hidding, V. Hirschi, F. Moriello,
+  G. Salvatori, G. Somogyi and F. Tramontano, arXiv:2206.10490, and its boundary
+  conditions, V. Hirschi, "LINLO_pp_hj_boundary_conditions", UCLouvain Dataverse (2022),
+  doi:10.14428/DVN/046TAO.

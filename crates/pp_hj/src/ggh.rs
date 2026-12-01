@@ -105,6 +105,100 @@ pub enum EwLoops {
     Both,
 }
 
+/// A helicity configuration `(l1, l2)` of the two incoming gluons of `g g -> H`, indexed
+/// `2 [l1 = +] + [l2 = +]`: MadGraph order `--`, `-+`, `+-`, `++` (physical helicities, as
+/// for `g g > H g`).
+///
+/// The Higgs boson is a scalar, so the tensor structure couples only gluons of equal
+/// helicity: `|T_{++}|^2 = |T_{--}|^2 = mH^4/4` and `T_{-+} = T_{+-} = 0`. Each of `--` and
+/// `++` therefore carries half of the helicity sum ([`Self::fraction`]), and the four
+/// configurations add up to it exactly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct GgHHelicity(u8);
+
+impl GgHHelicity {
+    /// The four configurations in MadGraph order.
+    pub const ALL: [GgHHelicity; 4] = [GgHHelicity(0), GgHHelicity(1), GgHHelicity(2), GgHHelicity(3)];
+
+    /// The configuration of the helicities `l1`, `l2` (each `+1` or `-1`).
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] for a helicity other than `+1` or `-1`.
+    pub fn new(l1: i8, l2: i8) -> Result<Self> {
+        let bit = |l: i8| match l {
+            1 => Ok(1u8),
+            -1 => Ok(0u8),
+            other => Err(Error::InvalidInput(format!(
+                "a gluon helicity is +1 or -1, got {other}"
+            ))),
+        };
+        Ok(Self(2 * bit(l1)? + bit(l2)?))
+    }
+
+    /// The configuration with the given index (0..3, MadGraph order).
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] for an index beyond 3.
+    pub fn from_index(index: usize) -> Result<Self> {
+        if index > 3 {
+            return Err(Error::InvalidInput(format!(
+                "g g > H has four helicity configurations (0..3), got {index}"
+            )));
+        }
+        Ok(Self(index as u8))
+    }
+
+    /// Parse an index (`0`..`3`) or two signs (`"+-"`, also `"+,-"`).
+    ///
+    /// # Errors
+    /// [`Error::InvalidInput`] for anything else.
+    pub fn parse(text: &str) -> Result<Self> {
+        let trimmed = text.trim();
+        if let Ok(index) = trimmed.parse::<usize>() {
+            return Self::from_index(index);
+        }
+        let signs: Vec<char> = trimmed.chars().filter(|c| !c.is_whitespace() && *c != ',').collect();
+        match signs.as_slice() {
+            [a, b] if [*a, *b].iter().all(|c| matches!(c, '+' | '-')) => {
+                let sign = |c: char| if c == '+' { 1 } else { -1 };
+                Self::new(sign(*a), sign(*b))
+            }
+            _ => Err(Error::InvalidInput(format!(
+                "'{text}' is not a g g > H helicity configuration (an index 0..3 or two signs \
+                 such as ++)"
+            ))),
+        }
+    }
+
+    /// The index (0..3, MadGraph order).
+    pub fn index(self) -> usize {
+        usize::from(self.0)
+    }
+
+    /// The helicity of the first gluon (`+1` or `-1`).
+    pub fn l1(self) -> i8 {
+        if self.0 & 2 != 0 { 1 } else { -1 }
+    }
+
+    /// The helicity of the second gluon (`+1` or `-1`).
+    pub fn l2(self) -> i8 {
+        if self.0 & 1 != 0 { 1 } else { -1 }
+    }
+
+    /// The fraction of the helicity sum this configuration carries: `1/2` for equal
+    /// helicities, `0` for opposite ones (type documentation).
+    pub fn fraction(self) -> f64 {
+        if self.l1() == self.l2() { 0.5 } else { 0.0 }
+    }
+}
+
+impl std::fmt::Display for GgHHelicity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let sign = |l: i8| if l > 0 { '+' } else { '-' };
+        write!(f, "{}{}", sign(self.l1()), sign(self.l2()))
+    }
+}
+
 /// Higgs mass at which the electroweak constants were computed, in GeV.
 pub const EW_MH: f64 = 125.09;
 /// W mass at which the electroweak constants were computed, in GeV.
@@ -490,6 +584,25 @@ mod tests {
             virt(EwBosons::Both, EwLoops::Both, EpsOrder::DoublePole),
             virt(EwBosons::Both, EwLoops::ThreeLoop, EpsOrder::Finite)
         );
+    }
+
+    #[test]
+    fn gluon_helicities_of_the_scalar() {
+        let labels: Vec<String> = GgHHelicity::ALL.iter().map(ToString::to_string).collect();
+        assert_eq!(labels, ["--", "-+", "+-", "++"]);
+        for (index, h) in GgHHelicity::ALL.into_iter().enumerate() {
+            assert_eq!(h.index(), index);
+            assert_eq!(GgHHelicity::parse(&index.to_string()).unwrap(), h);
+            assert_eq!(GgHHelicity::parse(&h.to_string()).unwrap(), h);
+            assert_eq!(GgHHelicity::new(h.l1(), h.l2()).unwrap(), h);
+        }
+        let fractions: Vec<f64> = GgHHelicity::ALL.iter().map(|h| h.fraction()).collect();
+        assert_eq!(fractions, [0.5, 0.0, 0.0, 0.5]);
+        assert_eq!(fractions.iter().sum::<f64>(), 1.0);
+        for bad in ["4", "+", "+-+", "ab", ""] {
+            assert!(GgHHelicity::parse(bad).is_err(), "{bad}");
+        }
+        assert!(GgHHelicity::new(0, 1).is_err());
     }
 
     #[test]
