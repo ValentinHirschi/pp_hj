@@ -67,7 +67,7 @@ fn evaluation_routes_agree_over_phase_space() {
         let p = point(
             rs,
             cos_theta,
-            6.283 * random.next(),
+            std::f64::consts::TAU * random.next(),
             -0.95 + 1.9 * random.next(),
         );
         let k = p.mandelstam(&(MH * MH)).unwrap();

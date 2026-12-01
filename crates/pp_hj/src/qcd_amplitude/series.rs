@@ -215,6 +215,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[allow(clippy::approx_constant)] // Euler's constant and zeta(3), written out on purpose
     fn gamma_kernel_series() {
         let logs = KernelLogs::new(&0.0f64, &1.0, &1.0);
         let k = Kernel {

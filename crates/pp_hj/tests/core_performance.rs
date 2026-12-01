@@ -33,7 +33,7 @@ fn points(count: usize) -> Vec<PhaseSpacePoint<f64>> {
         .map(|_| {
             let rs = MH * (1.01 + 60.0 * uniform());
             let cos_theta = -0.999 + 1.998 * uniform();
-            let phi = 6.28 * uniform();
+            let phi = std::f64::consts::TAU * uniform();
             let boost = -0.9 + 1.8 * uniform();
             let (e, k) = (rs / 2.0, (rs * rs - MH * MH) / (2.0 * rs));
             let sin_theta = (1.0 - cos_theta * cos_theta).sqrt();

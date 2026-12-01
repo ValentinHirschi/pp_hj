@@ -9,7 +9,7 @@
 //! ```
 //!
 //! `PP_HJ_EW_THREADS` (default 14) sets the worker threads of those tests; with 14 threads
-//! the five of them take about 25 minutes of wall time.
+//! the six of them take about 20 minutes of wall time.
 
 use std::sync::Arc;
 
