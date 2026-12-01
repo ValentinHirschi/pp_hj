@@ -36,7 +36,7 @@
 //! which run with 4 guard digits in double-double arithmetic; up to 23 digits do
 //! ([`guard_digits`]), more run with 10 guard digits in multiprecision arithmetic (30 + 10
 //! is the general route's accuracy); a path through complex kinematics runs with
-//! [`PIECE_GUARD_DIGITS`] more. Where the transport's own error misses its target,
+//! [`COMPLEX_GUARD_DIGITS`] more. Where the transport's own error misses its target,
 //! the transport is repeated with more working digits, at most
 //! [`KernelSettings::escalations`] times; a transport that still misses it returns its
 //! values with their honest errors and a note ([`TransportOutcome::target_met`] false). So
@@ -58,35 +58,25 @@
 //!
 //! # Complex kinematics
 //!
-//! The kernel transports along straight segments between real points. A path through
-//! complex kinematics ([`TransportJob::imaginary`], planned by
-//! [`super::singular::complex_path`] where no record shares the target's cell) has segments
-//! with a complex end. Each such segment `x(l) = a + l (b - a)` is a system of its own: the
-//! system's matrices restricted to it (`A(x(l)) dx/dl`, the radicands `R(x(l))`), with
-//! Gaussian rational coefficients in the real parameter `0 <= l <= 1`, which the kernel takes
-//! as it is (its documented scope includes Gaussian coefficients and complex radicands, whose
-//! roots it follows along the segment and whose sheets it reports). Its exact data are
-//! extracted once per segment (20-40 s on one thread for the two-loop system, kept for the
-//! most recent [`LINE_KERNELS`] segments; the time is reported with the kernel's own
-//! construction, outside the wall-clock cap), and the transport along it takes a second or
-//! two. The real segments of the path run on the system's kernel as before; the values, their
-//! errors and the sheets of the roots pass from one piece to the next, and the destination
-//! must be on the principal sheets. The transport's own error of a path of several pieces is
-//! carried by a second pass of every piece after the first with the own errors so far as
-//! the boundary errors (a kernel request takes one set of boundary errors), so complex paths
-//! run their transports twice; real paths are transported exactly as before.
+//! A path through complex kinematics ([`TransportJob::imaginary`], planned by
+//! [`super::singular::complex_path`] where no record shares the target's cell) has points with
+//! complex coordinates. The system's kernel transports along its straight complex segments as
+//! along real ones (RustFlow's complex segments: the polynomials restricted exactly to Gaussian
+//! lines, every root followed by its value, the sheets at the destination reported), in one
+//! call with the real segments of the path; the destination must be on the principal sheets.
+//! Its local budget has [`COMPLEX_GUARD_DIGITS`] more digits, since the charts of one segment
+//! do not see how the segments after it amplify their errors. Real paths are transported
+//! exactly as before.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use serde::Serialize;
-use symbolica::atom::{Atom, AtomCore, AtomView, Symbol};
+use symbolica::atom::{Atom, Symbol};
 use symbolica::domains::float::{Complex, Float, RealLike};
 use symbolica::domains::rational::Rational;
-use symbolica_amflow::algebraic::{
-    AlgebraicKernel, AlgebraicKinematicSystem, KernelRequest, KernelSolution, SquareRoot,
-};
+use symbolica_amflow::algebraic::{AlgebraicKernel, KernelRequest, KernelSolution};
 use symbolica_amflow::transport_cache::{RootGerm, RootSheet};
 use symbolica_amflow::{FlowOptions, RunContext};
 
@@ -121,10 +111,11 @@ pub const MAX_WORKING_DIGITS: u32 = 270;
 /// safety net behind the chart count, which binds first.
 const PROPOSALS_PER_CHART: usize = 32;
 
-/// More guard digits for a path through complex kinematics: its pieces are separate kernel
-/// runs, and the local budget of one does not see how the pieces after it amplify its
-/// errors (24 working digits for 16 digits, still double-double arithmetic).
-pub const PIECE_GUARD_DIGITS: u32 = 4;
+/// More guard digits for a path through complex kinematics: the local budget of a chart does
+/// not see how the segments after it amplify its errors, and the bridges next to a locus
+/// amplify more than real segments (24 working digits for 16 digits, still double-double
+/// arithmetic; without them L001's two-loop bottom path needed a multiprecision repetition).
+pub const COMPLEX_GUARD_DIGITS: u32 = 4;
 
 /// The guard digits of the local error budget of every chart for a transport to `digits`
 /// digits: 4 while digits and guard digits fit double-double arithmetic (at most 23
@@ -216,106 +207,6 @@ struct KernelRoute {
     kernel: AlgebraicKernel,
     variables: Vec<Symbol>,
     roots: Vec<Symbol>,
-    system: System,
-    /// The namespace of the system's symbols (its roots name the sheets of a germ).
-    namespace: String,
-    /// The system as RustFlow takes it, loaded again on the first complex segment (to be
-    /// restricted to it).
-    restrictable: OnceLock<std::result::Result<AlgebraicKinematicSystem, String>>,
-}
-
-/// The kernel of one complex segment `x(l) = a + l (b - a)` of a path: the system restricted
-/// to it (module documentation, "Complex kinematics").
-struct LineKernel {
-    kernel: AlgebraicKernel,
-    parameter: Symbol,
-}
-
-/// The kernels of complex segments kept by a transport.
-pub const LINE_KERNELS: usize = 16;
-
-/// A line kernel, built on first use by the first transport that needs it.
-type LineSlot = Arc<Mutex<Option<Arc<LineKernel>>>>;
-
-/// The most recent line kernels (oldest evicted first).
-#[derive(Default)]
-struct LineCache {
-    slots: HashMap<String, LineSlot>,
-    order: VecDeque<String>,
-}
-
-/// One piece of a path: real straight segments through these points on the system's
-/// kernel, or one complex segment on its own kernel.
-enum Piece {
-    Real(Vec<[Rational; 3]>),
-    Line(Arc<LineKernel>),
-}
-
-/// The system restricted to the straight segment from `a` to `b` (each `(real parts,
-/// imaginary parts)` of `(pp4, s, t)`): one variable, `parameter`, with `x(l) = a + l (b - a)`,
-/// the matrices `sum_v A_v(x(l)) (b_v - a_v)` and the radicands `R(x(l))`.
-fn restricted_system(
-    full: &AlgebraicKinematicSystem,
-    variables: &[Symbol],
-    a: (&[Rational; 3], &[Rational; 3]),
-    b: (&[Rational; 3], &[Rational; 3]),
-    parameter: Symbol,
-) -> AlgebraicKinematicSystem {
-    let number = |re: &Rational, im: &Rational| -> Atom {
-        if im.is_zero() {
-            Atom::num(re.clone())
-        } else {
-            Atom::num(Complex::new(re.clone(), im.clone()))
-        }
-    };
-    let l = Atom::var(parameter);
-    let mut rules: HashMap<Symbol, Atom> = HashMap::new();
-    let mut directions = Vec::with_capacity(3);
-    for (v, &variable) in variables.iter().enumerate().take(3) {
-        let start = number(&a.0[v], &a.1[v]);
-        let direction = number(&(&b.0[v] - &a.0[v]), &(&b.1[v] - &a.1[v]));
-        rules.insert(variable, if direction.is_zero() { start } else { &start + &(&l * &direction) });
-        directions.push(direction);
-    }
-    let substitute = |x: &Atom| -> Atom {
-        x.replace_map(|view, _, out| {
-            if let AtomView::Var(var) = view
-                && let Some(value) = rules.get(&var.get_symbol())
-            {
-                **out = value.clone();
-            }
-        })
-    };
-    let n = full.derivatives.values().next().map_or(0, Vec::len);
-    let mut matrix = vec![vec![Atom::new(); n]; n];
-    for (variable, direction) in variables.iter().zip(&directions) {
-        let Some(source) = full.derivatives.get(variable) else {
-            continue;
-        };
-        if direction.is_zero() {
-            continue;
-        }
-        for (row, out) in source.iter().zip(matrix.iter_mut()) {
-            for (entry, target) in row.iter().zip(out.iter_mut()) {
-                if !entry.is_zero() {
-                    *target = &*target + &(&substitute(entry) * direction);
-                }
-            }
-        }
-    }
-    let roots = full
-        .roots
-        .iter()
-        .map(|root| SquareRoot {
-            symbol: root.symbol,
-            radicand: substitute(&root.radicand).expand(),
-        })
-        .collect();
-    AlgebraicKinematicSystem {
-        epsilon: full.epsilon,
-        derivatives: BTreeMap::from([(parameter, matrix)]),
-        roots,
-    }
 }
 
 impl KernelRoute {
@@ -354,27 +245,7 @@ impl KernelRoute {
             kernel,
             variables: parsed.variables.clone(),
             roots: parsed.roots.iter().map(|root| root.symbol).collect(),
-            system,
-            namespace,
-            restrictable: OnceLock::new(),
         })
-    }
-
-    /// The system as RustFlow takes it, in the namespace of the kernel (loaded on first use).
-    fn restrictable(&self) -> Result<&AlgebraicKinematicSystem> {
-        self.restrictable
-            .get_or_init(|| {
-                ParsedSystem::load(self.system, &self.namespace)
-                    .map(|parsed| parsed.kinematic_system())
-                    .map_err(|e| e.to_string())
-            })
-            .as_ref()
-            .map_err(|e| Error::InvalidInput(e.clone()))
-    }
-
-    /// The parameter of the restricted systems.
-    fn parameter(&self) -> Symbol {
-        symbolica::symbol!(&format!("{}::segment_parameter", self.namespace))
     }
 
     fn coordinates(&self, point: &[Rational; 3]) -> BTreeMap<Symbol, Atom> {
@@ -383,6 +254,23 @@ impl KernelRoute {
             .zip(point)
             .map(|(symbol, value)| (*symbol, Atom::num(value.clone())))
             .collect()
+    }
+
+    /// The coordinates of a point with imaginary parts (none: a real point).
+    fn complex_coordinates(&self, point: &[Rational; 3], imaginary: Option<&[Rational; 3]>) -> BTreeMap<Symbol, Atom> {
+        match imaginary {
+            Some(imaginary) if imaginary.iter().any(|x| !x.is_zero()) => self
+                .variables
+                .iter()
+                .zip(point.iter().zip(imaginary))
+                .map(|(symbol, (re, im))| {
+                    let value =
+                        if im.is_zero() { Atom::num(re.clone()) } else { Atom::num(Complex::new(re.clone(), im.clone())) };
+                    (*symbol, value)
+                })
+                .collect(),
+            _ => self.coordinates(point),
+        }
     }
 
     /// The principal sheet of every root (`None` for a system without roots).
@@ -422,7 +310,6 @@ type RouteSlot = Arc<Mutex<Option<Arc<KernelRoute>>>>;
 pub struct KernelTransport {
     settings: KernelSettings,
     routes: Mutex<HashMap<System, RouteSlot>>,
-    lines: Mutex<LineCache>,
 }
 
 impl Default for KernelTransport {
@@ -445,7 +332,6 @@ impl KernelTransport {
         KernelTransport {
             settings,
             routes: Mutex::new(HashMap::new()),
-            lines: Mutex::new(LineCache::default()),
         }
     }
 
@@ -480,98 +366,6 @@ impl KernelTransport {
         }
     }
 
-    /// The kernel of the complex segment from `a` to `b` (each `(real parts, imaginary
-    /// parts)`), built on first use; returns it and the seconds spent building.
-    fn line(
-        &self,
-        route: &KernelRoute,
-        a: (&[Rational; 3], &[Rational; 3]),
-        b: (&[Rational; 3], &[Rational; 3]),
-    ) -> Result<(Arc<LineKernel>, f64)> {
-        let key = [a.0, a.1, b.0, b.1]
-            .iter()
-            .flat_map(|point| point.iter().map(ToString::to_string))
-            .fold(route.system.name().to_string(), |key, x| format!("{key};{x}"));
-        let slot = {
-            let mut lines = self.lines.lock().unwrap_or_else(|e| e.into_inner());
-            if !lines.slots.contains_key(&key) {
-                lines.order.push_back(key.clone());
-                while lines.order.len() > LINE_KERNELS {
-                    if let Some(old) = lines.order.pop_front() {
-                        lines.slots.remove(&old);
-                    }
-                }
-            }
-            lines.slots.entry(key).or_insert_with(|| Arc::new(Mutex::new(None))).clone()
-        };
-        let mut guard = crate::progress::lock(&slot)?;
-        if let Some(line) = guard.as_ref() {
-            return Ok((line.clone(), 0.0));
-        }
-        let clock = Instant::now();
-        crate::symbolic_guard::enter("building the kernel of a complex segment")?;
-        let parameter = route.parameter();
-        let system = restricted_system(route.restrictable()?, &route.variables, a, b, parameter);
-        let workers = if crate::symbolic_guard::is_licensed() { self.settings.workers.max(1) } else { 1 };
-        let context = RunContext::default();
-        let monitor = crate::progress::current();
-        let stage = monitor.as_ref().map(|m| (m.stage(), m.snapshot().detail));
-        if let Some(monitor) = &monitor {
-            monitor.link(&context.cancellation.flag());
-            monitor.set_stage(
-                Stage::Setup,
-                format!("building the {} kernel of a segment through complex kinematics", route.system),
-            );
-        }
-        let built = AlgebraicKernel::new(&system, ORDERS, workers, &context);
-        if let (Some(monitor), Some((stage, detail))) = (&monitor, stage) {
-            monitor.set_stage(stage, detail);
-        }
-        let kernel = match built {
-            Err(_) if monitor.as_ref().is_some_and(crate::progress::Monitor::is_cancelled) => {
-                return Err(Error::Cancelled(
-                    "the construction of the kernel of a complex segment was cancelled".into(),
-                ));
-            }
-            other => other?,
-        };
-        let line = Arc::new(LineKernel { kernel, parameter });
-        *guard = Some(line.clone());
-        Ok((line, clock.elapsed().as_secs_f64()))
-    }
-
-    /// The pieces of a job's path through complex kinematics: runs of real segments, and
-    /// every complex segment with its kernel; with the seconds spent building those.
-    fn pieces(&self, route: &KernelRoute, job: &TransportJob<'_>) -> Result<(Vec<Piece>, f64)> {
-        let zero: [Rational; 3] = std::array::from_fn(|_| Rational::zero());
-        let mut points: Vec<(&[Rational; 3], &[Rational; 3])> = vec![(job.start, &zero)];
-        points.extend(job.path.iter().zip(job.imaginary));
-        let real = |im: &[Rational; 3]| im.iter().all(Rational::is_zero);
-        let mut pieces = Vec::new();
-        let mut run: Vec<[Rational; 3]> = Vec::new();
-        let mut seconds = 0.0;
-        for pair in points.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            if real(a.1) && real(b.1) {
-                if run.is_empty() {
-                    run.push(a.0.clone());
-                }
-                run.push(b.0.clone());
-            } else {
-                if !run.is_empty() {
-                    pieces.push(Piece::Real(std::mem::take(&mut run)));
-                }
-                let (line, built) = self.line(route, a, b)?;
-                seconds += built;
-                pieces.push(Piece::Line(line));
-            }
-        }
-        if !run.is_empty() {
-            pieces.push(Piece::Real(run));
-        }
-        Ok((pieces, seconds))
-    }
-
     /// The working digits of the attempt after one with `working` working digits whose own
     /// error missed its target by the factor `miss` (`None`: the kernel refused the
     /// attempt).
@@ -586,20 +380,16 @@ impl KernelTransport {
     /// One attempt: the kernel's transport along the job's path with the local budget of
     /// `attempt`, the source's errors included. The request's digits are 1 (the kernel
     /// measures them against the errors at the destination, the source's included): the
-    /// transport's own errors are checked against the job's target by the caller. A path
-    /// through complex kinematics runs on its `pieces`.
+    /// transport's own errors are checked against the job's target by the caller. The points
+    /// of a path through complex kinematics carry their imaginary parts.
     fn attempt(
         &self,
         route: &KernelRoute,
-        pieces: Option<&[Piece]>,
         job: &TransportJob<'_>,
         attempt: Attempt,
         max_steps: usize,
         context: &RunContext,
     ) -> Result<KernelSolution> {
-        if let Some(pieces) = pieces {
-            return self.attempt_pieces(route, pieces, job, attempt, max_steps, context);
-        }
         let Some((destination, waypoints)) = job.path.split_last() else {
             return Err(Error::InvalidInput("an empty transport path".into()));
         };
@@ -611,8 +401,10 @@ impl KernelTransport {
             ..Default::default()
         };
         let source = route.coordinates(job.start);
-        let end = route.coordinates(destination);
-        let stops: Vec<_> = waypoints.iter().map(|p| route.coordinates(p)).collect();
+        let imaginary = |index: usize| job.imaginary.get(index);
+        let end = route.complex_coordinates(destination, imaginary(waypoints.len()));
+        let stops: Vec<_> =
+            waypoints.iter().enumerate().map(|(index, p)| route.complex_coordinates(p, imaginary(index))).collect();
         let germ = route.principal();
         let errors: Vec<Vec<Float>> = job
             .errors
@@ -625,99 +417,6 @@ impl KernelTransport {
         if solution.germ != germ {
             return Err(Error::Unsupported("the segment ends on a root sheet other than the physical one".into()));
         }
-        Ok(solution)
-    }
-
-    /// One attempt along a path through complex kinematics (module documentation, "Complex
-    /// kinematics"): every piece with the values, errors and root sheets the one before left;
-    /// every piece after the first a second time with the transport's own errors so far as
-    /// its boundary errors, which carries them along. The second pass repeats charts of the
-    /// first; it shares the cancellation (the wall-clock cap, a cancelled monitor) but not the
-    /// count of charts, which measures the first pass. The solution is the last piece's,
-    /// with the own errors of the whole path, its largest working precision and the steps of
-    /// the first pass.
-    fn attempt_pieces(
-        &self,
-        route: &KernelRoute,
-        pieces: &[Piece],
-        job: &TransportJob<'_>,
-        attempt: Attempt,
-        max_steps: usize,
-        context: &RunContext,
-    ) -> Result<KernelSolution> {
-        let flow = FlowOptions {
-            digits: 1,
-            guard_digits: attempt.working - 1,
-            series_order: self.settings.series_order,
-            max_steps,
-            ..Default::default()
-        };
-        let germ = route.principal();
-        let errors: Vec<Vec<Float>> = job
-            .errors
-            .iter()
-            .map(|row| row.iter().map(|&e| Float::with_val(53, e)).collect())
-            .collect();
-        let quiet = RunContext {
-            cancellation: context.cancellation.clone(),
-            progress: None,
-        };
-        let run = |piece: &Piece,
-                   values: &[Vec<Complex<Float>>],
-                   errors: &[Vec<Float>],
-                   germ: Option<&RootGerm>,
-                   complete: bool,
-                   context: &RunContext|
-         -> Result<KernelSolution> {
-            Ok(match piece {
-                Piece::Real(points) => {
-                    let (first, rest) = points.split_first().expect("a run has two points");
-                    let (last, middle) = rest.split_last().expect("a run has two points");
-                    let (source, end) = (route.coordinates(first), route.coordinates(last));
-                    let stops: Vec<_> = middle.iter().map(|p| route.coordinates(p)).collect();
-                    let request = KernelRequest::new(&source, &end, germ, values, errors, BOUNDARY_DIGITS)
-                        .with_complete_errors(complete);
-                    route.kernel.transport_path(&request, &stops, &flow, context)?
-                }
-                Piece::Line(line) => {
-                    let source = BTreeMap::from([(line.parameter, Atom::num(0))]);
-                    let end = BTreeMap::from([(line.parameter, Atom::num(1))]);
-                    let request = KernelRequest::new(&source, &end, germ, values, errors, BOUNDARY_DIGITS)
-                        .with_complete_errors(complete);
-                    line.kernel.transport_path(&request, &[], &flow, context)?
-                }
-            })
-        };
-        let mut current: Option<KernelSolution> = None;
-        let mut own: Option<Vec<Vec<Float>>> = None;
-        let (mut steps, mut rejected, mut bits) = (0, 0, 0);
-        for piece in pieces {
-            let (values, total, start) = match &current {
-                None => (job.values, &errors[..], germ.as_ref()),
-                Some(previous) => (&previous.coefficients[..], &previous.errors[..], previous.germ.as_ref()),
-            };
-            let next = run(piece, values, total, start, current.is_some(), context)?;
-            let next_own = match &own {
-                None => next.transport_errors.clone(),
-                Some(so_far) => run(piece, values, so_far, start, true, &quiet)?.errors,
-            };
-            steps += next.diagnostics.steps;
-            rejected += next.diagnostics.rejected_steps;
-            bits = bits.max(next.working_bits);
-            own = Some(next_own);
-            current = Some(next);
-        }
-        let mut solution = current.ok_or_else(|| Error::InvalidInput("an empty transport path".into()))?;
-        // The roots must arrive on the principal sheet of the destination.
-        if solution.germ != germ {
-            return Err(Error::Unsupported(
-                "the path through complex kinematics ends on a root sheet other than the physical one".into(),
-            ));
-        }
-        solution.transport_errors = own.expect("a path has a piece");
-        solution.working_bits = bits;
-        solution.diagnostics.steps = steps;
-        solution.diagnostics.rejected_steps = rejected;
         Ok(solution)
     }
 }
@@ -749,16 +448,7 @@ impl MasterTransport for KernelTransport {
         job.budget.validate()?;
         job.check()?;
         crate::progress::check()?;
-        let (route, mut route_seconds) = self.route(job.system)?;
-        // the kernels of the complex segments, built before the clock of the budget starts,
-        // as the system's kernel is
-        let pieces = if job.is_complex() {
-            let (pieces, seconds) = self.pieces(&route, job)?;
-            route_seconds += seconds;
-            Some(pieces)
-        } else {
-            None
-        };
+        let (route, route_seconds) = self.route(job.system)?;
         crate::symbolic_guard::enter("running a QCD transport")?;
         let limit = job.chart_limit();
         let digits = self.digits_for(job);
@@ -794,9 +484,9 @@ impl MasterTransport for KernelTransport {
                 None
             }
         };
-        let pieces_guard = if pieces.is_some() { PIECE_GUARD_DIGITS } else { 0 };
+        let complex_guard = if job.is_complex() { COMPLEX_GUARD_DIGITS } else { 0 };
         let mut attempt = Attempt {
-            working: (digits + guard_digits(digits) + pieces_guard).min(MAX_WORKING_DIGITS),
+            working: (digits + guard_digits(digits) + complex_guard).min(MAX_WORKING_DIGITS),
         };
         let mut notes = Vec::new();
         let mut escalations = 0;
@@ -806,7 +496,7 @@ impl MasterTransport for KernelTransport {
         let mut finished: Option<(KernelSolution, u32, f64)> = None;
         let (solution, target_met) = loop {
             let max_steps = limit.saturating_mul(PROPOSALS_PER_CHART);
-            let miss = match self.attempt(&route, pieces.as_deref(), job, attempt, max_steps, context) {
+            let miss = match self.attempt(&route, job, attempt, max_steps, context) {
                 Ok(solution) => {
                     // the transport's own error against its target
                     let mut worst = 0.0f64;
