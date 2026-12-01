@@ -31,17 +31,22 @@
 //!    ([`QcdTransport`]). If the bank of the requested grid mass offers no path, the other
 //!    grid mass's bank is tried.
 //!
-//! Where no record shares the target's cell, the error ([`Error::Cache`]) names the loci
-//! that separate the target from the nearest records: reaching it needs a path through
-//! complex kinematics, which neither transport provides. Such cells lie below the
-//! grid's lowest energy, `sqrt(s) = 129 GeV` (for the two-loop top system where `z > 0.79`
-//! and `t > -545 GeV^2`, or `z < 0.21` and `u > -545 GeV^2`: below `sqrt(s)` = 127.2-127.7
-//! GeV, depending on `z`), and in thin slivers just above the top threshold at the edge angles;
-//! two of the slivers reach into the grid's range, for the two-loop top system:
-//! `sqrt(s)` = 346.11..346.90 GeV at `z < 0.00524` and at `z > 0.99476` (see
-//! [`super::singular`]). The one-loop systems and the bottom mass have no such cells
-//! there; beyond the grid's angles the two-loop bottom system has some too (at 1 TeV, for
-//! example, at `z = 0.001` and `z = 0.999`).
+//! Where no record shares the target's cell, the plan goes through complex kinematics
+//! ([`super::singular::complex_path`]): from a nearby record whose straight segment crosses
+//! the loci in between at simple points (one, else two), every crossing is passed off the
+//! real section on the side of its `+i0` prescription and the path returns to the real
+//! target ([`super::singular`], "Complex kinematics"); both transports carry such paths
+//! (the kernel builds a kernel of its own for every complex segment, 20-40 s of one core for
+//! the two-loop system, [`super::kernel`]). Such cells lie below the grid's lowest energy,
+//! `sqrt(s) = 129 GeV` (for the two-loop top system where `z > 0.79` and `t > -545 GeV^2`, or
+//! `z < 0.21` and `u > -545 GeV^2`: below `sqrt(s)` = 127.2-127.7 GeV, depending on `z`; for
+//! the two-loop bottom system below `sqrt(s) = mH^2/sqrt(mH^2 - MB^2)` = 125.07 GeV), in thin
+//! slivers just above the top threshold at the edge angles, two of which reach into the
+//! grid's range for the two-loop top system (`sqrt(s)` = 346.11..346.90 GeV at `z < 0.00524`
+//! and at `z > 0.99476`), and beyond the grid's angles for the two-loop bottom system
+//! (`z < 0.00113` and `z > 0.99887`, `z (1 - z) < MB^2/mH^2`). The one-loop systems have none.
+//! Where no such path can be planned (more than two loci between the target and every
+//! nearby record), the error ([`Error::Cache`]) names the loci in between.
 //!
 //! # Errors of transported vectors
 //!
@@ -114,13 +119,16 @@
 //! principal root sheets at the start, which is a bank record) with their absolute errors
 //! `errors[k][i]` along the straight segments from `start` through `path` (each already
 //! admitted by the exact singular-set test, the coordinates exact rationals
-//! `(pp4, s, t)`, `pp4` constant or not), return the values at the destination on its
+//! `(pp4, s, t)`, `pp4` constant or not; with [`TransportJob::imaginary`] the points of a
+//! path through complex kinematics, whose roots are followed continuously from segment to
+//! segment; a transport that cannot follow such a path refuses it with an error), return
+//! the values at the destination on its
 //! principal sheets, the error of every value (the source's errors carried along the path
 //! plus the transport's own), the transport's own largest relative error and the seconds
 //! of its stages; refuse a segment it cannot do with an error rather than return an
 //! unverified value; and stop with [`Error::Budget`] once it would exceed
 //! [`TransportJob::budget`] (its own deterministic unit of work, at most
-//! [`TransportBudget::charts_for`] the system, and the wall-clock cap): the budget stays
+//! [`TransportJob::chart_limit`], and the wall-clock cap): the budget stays
 //! the safeguard against pathological targets with any transport.
 //! [`MasterTransport::uses_symbolic_kernel`] says whether the one-thread rule of an
 //! unlicensed Symbolica applies.
@@ -663,6 +671,10 @@ pub enum VectorOrigin {
         target_met: bool,
         /// Notes of the transport (repetitions at a higher precision).
         notes: Vec<String>,
+        /// The loci the path passed through complex kinematics, each with the side of its
+        /// `+i0` prescription (empty for a real path).
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        complex: Vec<String>,
     },
 }
 
@@ -728,11 +740,15 @@ pub struct TransportJob<'a> {
     /// `errors[k][i]`: the absolute error of `values[k][i]` (the source record's per
     /// coefficient; finite, not negative).
     pub errors: &'a [Vec<f64>],
-    /// The points after the start: waypoints, then the destination.
+    /// The points after the start: waypoints, then the destination (their real parts).
     pub path: &'a [[Rational; 3]],
+    /// The imaginary parts of the points of `path`: empty for a real path; otherwise one per
+    /// point, zero for the destination (a path through complex kinematics,
+    /// [`super::singular::SourcePlan::imaginary`]).
+    pub imaginary: &'a [[Rational; 3]],
     /// The budget of the transport: an implementation stops with [`Error::Budget`] when it
     /// would build more charts (or its own deterministic unit of work) than
-    /// [`TransportBudget::charts_for`] the system, or run beyond `budget.seconds`.
+    /// [`TransportJob::chart_limit`], or run beyond `budget.seconds`.
     pub budget: TransportBudget,
     /// The accuracy that the transport's own error should reach, relative to
     /// `max(1, |coefficient|)` ([`EngineOptions::transport_target`]): the kernel chooses its
@@ -754,7 +770,29 @@ impl TransportJob<'_> {
         if self.errors.iter().flatten().any(|e| !(e.is_finite() && *e >= 0.0)) {
             return Err(Error::InvalidInput("a transport's source errors must be finite and not negative".into()));
         }
+        if !self.imaginary.is_empty()
+            && (self.imaginary.len() != self.path.len()
+                || self.imaginary.last().is_some_and(|last| last.iter().any(|x| !x.is_zero())))
+        {
+            return Err(Error::InvalidInput(
+                "the imaginary parts of a transport's path need one per point, and the destination is real".into(),
+            ));
+        }
         Ok(())
+    }
+
+    /// Whether the path leaves the real section.
+    pub fn is_complex(&self) -> bool {
+        self.imaginary.iter().flatten().any(|x| !x.is_zero())
+    }
+
+    /// The Taylor charts this job may build: [`TransportBudget::charts_for`] the system, times
+    /// one plus the number of complex points of its path (each bridge of a path through
+    /// complex kinematics adds two segments next to a locus, about a transport's worth of
+    /// charts; a real path keeps the budget as it is).
+    pub fn chart_limit(&self) -> usize {
+        let bridges = self.imaginary.iter().filter(|p| p.iter().any(|x| !x.is_zero())).count();
+        self.budget.charts_for(self.system).saturating_mul(1 + bridges)
     }
 }
 
@@ -1002,11 +1040,11 @@ impl MasterTransport for GeneralRouteTransport {
                 job.budget.seconds_text()
             )));
         }
-        let fixed = job.path.iter().all(|p| p[0] == job.start[0]);
+        let fixed = job.path.iter().all(|p| p[0] == job.start[0]) && job.imaginary.iter().all(|p| p[0].is_zero());
         let (route, route_seconds) = self.route(job.system, fixed.then(|| job.start[0].clone()))?;
         let mut settings = self.settings(job.system, job.mass);
         let mut notes = Vec::new();
-        let limit = job.budget.charts_for(job.system);
+        let limit = job.chart_limit();
         // RustFlow announces every chart it is about to build (a progress event, then a
         // cancellation check before the chart): the count over every segment and attempt,
         // and a cancellation once it would exceed the limit or the monitor is cancelled
@@ -1041,7 +1079,12 @@ impl MasterTransport for GeneralRouteTransport {
                 max_steps: limit.saturating_mul(32),
                 ..Default::default()
             };
-            match route.transport_path(job.start, job.values, job.path, &flow, context) {
+            let transported = if job.is_complex() {
+                route.transport_complex_path(job.start, job.values, job.path, job.imaginary, &flow, context)
+            } else {
+                route.transport_path(job.start, job.values, job.path, &flow, context)
+            };
+            match transported {
                 Ok(done) => {
                     // the general route's own error on each master's scale, and the
                     // source's errors as the kernel carried them
@@ -1305,8 +1348,16 @@ pub struct PlanReport {
     pub record: usize,
     /// The source point `(pp4, s, t)`.
     pub start: [String; 3],
-    /// Waypoints and target.
+    /// Waypoints and target (their real parts).
     pub path: Vec<[String; 3]>,
+    /// The imaginary parts of the points of `path` for a path through complex kinematics
+    /// (empty for a real path).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub imaginary: Vec<[String; 3]>,
+    /// The loci a path through complex kinematics passes, with the sides of their `+i0`
+    /// prescriptions.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bridges: Vec<super::singular::Bridge>,
     /// Log-scaled distance.
     pub distance: f64,
     /// Whether the target is a node (then no path).
@@ -1337,12 +1388,7 @@ fn plan_other_ratio(
             let point = &bank.index[index].head.point;
             let start = [point[0].clone(), point[1].clone(), point[2].clone()];
             if set.check_segment(&start, target).is_ok() {
-                return Ok(SourcePlan {
-                    source: index,
-                    start,
-                    path: vec![target.clone()],
-                    distance,
-                });
+                return Ok(SourcePlan::real(index, start, vec![target.clone()], distance));
             }
         }
     }
@@ -1356,7 +1402,7 @@ fn plan_other_ratio(
         ))
     })?;
     let mut plan = select_source(bank, set, &image, search)?;
-    plan.path.push(target.clone());
+    plan.push_real(target.clone());
     Ok(plan)
 }
 
@@ -1905,6 +1951,8 @@ impl MasterEngine {
                     record: index,
                     start: text_point(&start),
                     path: Vec::new(),
+                    imaginary: Vec::new(),
+                    bridges: Vec::new(),
                     distance: 0.0,
                     node: true,
                     crossed,
@@ -1925,6 +1973,8 @@ impl MasterEngine {
                 record: index,
                 start: text_point(&start),
                 path: Vec::new(),
+                imaginary: Vec::new(),
+                bridges: Vec::new(),
                 distance: 0.0,
                 node: true,
                 crossed,
@@ -1937,6 +1987,8 @@ impl MasterEngine {
             record: plan.plan.source,
             start: text_point(&plan.plan.start),
             path: plan.plan.path.iter().map(text_point).collect(),
+            imaginary: plan.plan.imaginary.iter().map(text_point).collect(),
+            bridges: plan.plan.bridges.clone(),
             distance: plan.plan.distance,
             node: false,
             crossed,
@@ -2221,6 +2273,7 @@ impl MasterEngine {
                 values: &values,
                 errors: &errors,
                 path: &plan.plan.path,
+                imaginary: &plan.plan.imaginary,
                 budget: self.options.budget,
                 target: self.transport_target(),
             })
@@ -2258,6 +2311,7 @@ impl MasterEngine {
                 charts: outcome.charts,
                 target_met: outcome.target_met,
                 notes: outcome.notes,
+                complex: plan.plan.bridges.iter().map(ToString::to_string).collect(),
             },
             seconds,
         })
@@ -2286,6 +2340,14 @@ impl MasterEngine {
         let (root_s, z) = physical(&request.point);
         let approx = |p: &[Rational; 3]| format!("({:.6}, {:.6}, {:.6})", p[0].to_f64(), p[1].to_f64(), p[2].to_f64());
         let segments = plan.path.len();
+        let complex = if plan.bridges.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ", through complex kinematics around {}",
+                plan.bridges.iter().map(ToString::to_string).collect::<Vec<_>>().join(" and ")
+            )
+        };
         let what = format!(
             "the {} masters of the {} loop at (sqrt(s)/mH, z) = ({root_s:.6}, {z:.6}) [(pp4, s, t) = {} in units \
              of the loop mass squared]",
@@ -2294,7 +2356,7 @@ impl MasterEngine {
             approx(&request.point)
         );
         let route = format!(
-            "plan: {segments} straight segment{} from record {} of {bank} ({} grid mass) at (pp4, s, t) = {} to {}{} \
+            "plan: {segments} straight segment{} from record {} of {bank} ({} grid mass) at (pp4, s, t) = {} to {}{}{complex} \
              (log-distance {:.4}), transport '{}'",
             if segments == 1 { "" } else { "s" },
             plan.source,
@@ -2330,8 +2392,13 @@ impl MasterEngine {
                 };
                 Error::Budget(format!(
                     "{what} were not reached within the transport budget: {detail}; {route}. {why}; to try \
-                     anyway, {}",
-                    self.options.budget.how_to_raise()
+                     anyway, {}{}",
+                    self.options.budget.how_to_raise(),
+                    if plan.bridges.is_empty() {
+                        ""
+                    } else {
+                        " (a path through complex kinematics may build one plus its bridges times as many charts)"
+                    }
                 ))
             }
             other => Error::Transport(format!("{what} could not be transported: {other}; {route}")),
@@ -2454,6 +2521,7 @@ mod tests {
                 values: &values,
                 errors,
                 path: &path,
+                imaginary: &[],
                 budget: TransportBudget::default(),
                 target: DEFAULT_TRANSPORT_TARGET,
             }

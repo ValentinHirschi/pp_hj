@@ -198,7 +198,8 @@ fn sources_across_the_threshold_and_in_empty_cells() {
         let plan = select_source(&bank, set, &target, SourceSearch::default()).unwrap();
         assert_eq!(plan.start[1], grid_point(Mass::Top, 348, 6)[1], "{system}: {:?}", plan.start);
         // A bank with the records below the threshold only: no record in the target's
-        // cell, and the error names the threshold.
+        // cell; the plan passes the threshold through complex kinematics on the side of
+        // s + i0, where sqrt(s - 4) arrives on its principal sheet.
         let directory = std::env::temp_dir().join(format!("pp_hj_qcd_cells_{}_{}", std::process::id(), system.name()));
         std::fs::create_dir_all(&directory).unwrap();
         let below = directory.join("below.pphj");
@@ -209,8 +210,12 @@ fn sources_across_the_threshold_and_in_empty_cells() {
         )
         .unwrap();
         let small = BankFile::open(&below).unwrap();
-        let message = select_source(&small, set, &target, SourceSearch::default()).unwrap_err().to_string();
-        assert!(message.contains("no record") && message.contains("s - 4 = 0"), "{message}");
+        let plan = select_source(&small, set, &target, SourceSearch::default()).unwrap();
+        assert!(plan.is_complex(), "{system}: {plan:?}");
+        assert_eq!(plan.bridges.len(), 1);
+        assert_eq!((plan.bridges[0].text.as_str(), plan.bridges[0].side), ("s - 4", 1));
+        assert_eq!(plan.path.last(), Some(&target));
+        assert!(set.check_complex_path(&plan.start, &plan.path, &plan.imaginary).is_ok());
         // A target on a singular locus is refused.
         let on = point(Mass::Top, rational(2002, 1), rational(1, 2));
         if system == System::TwoLoop {

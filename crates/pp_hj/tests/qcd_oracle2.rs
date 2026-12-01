@@ -13,11 +13,14 @@
 //! included), or the larger bound the file gives for a point and piece where the old code is
 //! demonstrably less precise (its own Bose symmetry, Catani's double pole or the vacuum-polarisation
 //! relation of `ytmt` fail there, or pp_hj's kernel and RustFlow's general route agree where it does
-//! not; the file names the evidence). The pieces the file lists as refused (cells of the singular
-//! set that no transport reaches) must be refused. The old code's He normalisation of the quark
+//! not, or pp_hj's value is the same along independent paths and at tighter targets where it
+//! differs; the file names the evidence). The pieces the file lists as refused (`pp_hj_refusals`: 14
+//! point x piece pairs at 6 points, in cells of the singular set that no record shares) are served
+//! since, through complex kinematics ([`pp_hj::masters::singular::complex_path`]), and compared like
+//! every other value; no piece may be refused. The old code's He normalisation of the quark
 //! channels' `ytmb`, `ybmt` (`data/qcd/README.md`) is converted. Needs the full QCD grid
-//! (`$PP_HJ_CACHE_DIR/qcd`, `pp_hj_cache qcd fetch`) and takes about 15-20 minutes on 8 threads (at a
-//! host load of 400-600):
+//! (`$PP_HJ_CACHE_DIR/qcd`, `pp_hj_cache qcd fetch`) and takes about 20-35 minutes on 8 threads (at a
+//! host load of 300-700):
 //!
 //! ```text
 //! cargo test --release -p pp_hj --test qcd_oracle2 -- --ignored --nocapture
@@ -120,13 +123,14 @@ fn the_old_codes_oracle2_points() {
         .iter()
         .map(|e| ((e[0].as_str().unwrap().to_string(), e[1].as_str().unwrap().to_string()), e[2].as_f64().unwrap()))
         .collect();
-    let refusals: HashSet<(String, String)> = data["pp_hj_refusals"]
+    // the pairs that were refused before paths through complex kinematics: compared now
+    let formerly_refused: HashSet<(String, String)> = data["pp_hj_refusals"]
         .as_array()
         .unwrap()
         .iter()
         .map(|e| (e[0].as_str().unwrap().to_string(), e[1].as_str().unwrap().to_string()))
         .collect();
-    let mut refused = 0usize;
+    let mut formerly = (0usize, 0.0f64, 0.0f64, String::new());
     // entries grouped by (point, orientation, piece, variant): order -> form factors
     let mut groups: HashMap<(usize, usize, usize, usize), Vec<(i8, Vec<Complex<f64>>)>> = HashMap::new();
     for e in data["entries"].as_array().unwrap() {
@@ -184,11 +188,7 @@ fn the_old_codes_oracle2_points() {
                     };
                     match result.and_then(|mut r| r.remove(0)) {
                         Ok(laurent) => Some(laurent),
-                        Err(e) => {
-                            let piece = c.plugin_switch().unwrap().to_string();
-                            assert!(refusals.contains(&(id.to_string(), piece)), "{id} {name} {c:?} {variant}: {e}");
-                            None
-                        }
+                        Err(e) => panic!("{id} {name} {c:?} {variant}: {e}"),
                     }
                 })
                 .clone()
@@ -196,10 +196,8 @@ fn the_old_codes_oracle2_points() {
         let c = PIECES[ci];
         let piece = c.plugin_switch().unwrap();
         let y = if piece.starts_with("yb") { point["yb"].as_f64().unwrap() } else { point["yt"].as_f64().unwrap() };
-        let Some(laurent) = laurent_of(c, &inputs) else {
-            refused += 1;
-            continue;
-        };
+        let laurent = laurent_of(c, &inputs).expect("every piece is served");
+        let former = formerly_refused.contains(&(id.to_string(), piece.to_string()));
         let old_bound = old_precision.get(&(id.to_string(), piece.to_string())).copied().unwrap_or(old_default).max(old_default);
         // the old code's He normalisation of the quark channels' ytmb, ybmt at eps^0
         let he = match (piece, subprocess.has_quarks()) {
@@ -254,6 +252,16 @@ fn the_old_codes_oracle2_points() {
                 if deviation / allowed > tally.worst_ratio.0 {
                     tally.worst_ratio = (deviation / allowed, where_.clone());
                 }
+                if former {
+                    formerly.0 += 1;
+                    if deviation / scale > formerly.1 {
+                        formerly.1 = deviation / scale;
+                    }
+                    if deviation / allowed > formerly.2 {
+                        formerly.2 = deviation / allowed;
+                        formerly.3 = where_.clone();
+                    }
+                }
                 let entry = tally.by_category.entry(category.clone()).or_default();
                 entry.0 += 1;
                 entry.1 = entry.1.max(deviation / scale);
@@ -270,7 +278,15 @@ fn the_old_codes_oracle2_points() {
     for (category, (n, worst, ratio)) in categories {
         println!("{category}: {n} values, largest deviation {worst:.2e} of the scale, largest deviation/estimate {ratio:.2}");
     }
-    println!("{refused} groups of values refused as expected (cells no transport reaches)");
+    println!(
+        "the {} formerly refused point x piece pairs (through complex kinematics): {} values, largest deviation {:.2e} of the \
+         scale, largest deviation/estimate {:.2} ({})",
+        formerly_refused.len(),
+        formerly.0,
+        formerly.1,
+        formerly.2,
+        formerly.3
+    );
     println!(
         "{} values in {:.0} s; largest deviation {:.2e} ({}), largest deviation/estimate {:.2} ({})",
         tally.compared,
@@ -281,6 +297,7 @@ fn the_old_codes_oracle2_points() {
         tally.worst_ratio.1
     );
     assert!(tally.compared > 100_000, "{}", tally.compared);
+    assert!(formerly.0 > 0, "the formerly refused pairs were compared");
     let examples = tally.failures[..tally.failures.len().min(20)].join("\n");
     assert!(tally.failures.is_empty(), "{} values outside the estimates, e.g.\n{examples}", tally.failures.len());
 }

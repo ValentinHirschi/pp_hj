@@ -69,15 +69,16 @@
 //! * Points on another singular locus of the masters' differential equations (for example
 //!   `s = 4 mt^2`) are refused with [`Error::Kinematics`] by the engine.
 //! * The region policy ([`RegionPolicy`]) decides about points outside the grid's range.
-//! * Where no record of a system shares the target's cell of its singular set, the
-//!   pieces that need that system fail with [`Error::Cache`] naming the loci in the way:
-//!   below the grid's lowest energy at large angles (two-loop top: where `z > 0.79` and
-//!   `t > -545 GeV^2`, or `z < 0.21` and `u > -545 GeV^2`, i.e. below `sqrt(s)` =
-//!   127.2-127.7 GeV depending on `z`), and, for the two-loop top system, in two
-//!   slivers inside the grid's range (`sqrt(s)` = 346.11..346.90 GeV at `z < 0.00524` and
-//!   `z > 0.99476`, [`crate::masters::singular`]), where `ytqcd` and `ytmt` fail and the
-//!   other pieces are served; beyond the grid's angles also for the two-loop bottom system
-//!   (at 1 TeV, for example, at `z = 0.001` and `z = 0.999`).
+//! * Where no record of a system shares the target's cell of its singular set (below the
+//!   grid's lowest energy at large angles, for the two-loop top system where `z > 0.79` and
+//!   `t > -545 GeV^2` or `z < 0.21` and `u > -545 GeV^2`; for the two-loop bottom system below
+//!   125.07 GeV; two slivers of the two-loop top system inside the grid's range,
+//!   `sqrt(s)` = 346.11..346.90 GeV at `z < 0.00524` and `z > 0.99476`; beyond the grid's
+//!   angles for the two-loop bottom system, `z < 0.00113` and `z > 0.99887`), the masters
+//!   are transported along a path through complex kinematics with the `+i0` continuation
+//!   ([`crate::masters::singular`], "Complex kinematics"). Only where no such path can be
+//!   planned do the pieces that need that system fail with [`Error::Cache`] naming the loci
+//!   in the way.
 //! * A transport that uses up its budget fails with [`Error::Budget`] for its point
 //!   ([`crate::masters::engine::TransportBudget`]). The kernel serves every point of the
 //!   grid's range and outside it within its default budget; on the general route the

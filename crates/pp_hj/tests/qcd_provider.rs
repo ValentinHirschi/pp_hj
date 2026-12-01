@@ -318,7 +318,7 @@ fn points_are_refused_where_they_must_be() {
 }
 
 #[test]
-fn the_engine_refuses_singular_targets_and_names_the_loci_of_empty_cells() {
+fn the_engine_refuses_singular_targets_and_plans_empty_cells_through_complex_kinematics() {
     symbolic(|| {
         let engine = MasterEngine::new(subset_engine(RegionPolicy::Anywhere), Arc::new(KernelTransport::default()));
         let pp4 = Mass::Top.pp4();
@@ -337,8 +337,10 @@ fn the_engine_refuses_singular_targets_and_names_the_loci_of_empty_cells() {
             ..threshold.clone()
         };
         assert_eq!(engine.vector(&unphysical).unwrap_err().kind(), ErrorKind::Kinematics);
-        // at z = 0.9 below sqrt(s) = 127.4 GeV (t > -545 GeV^2) the two-loop top cell has no record: the error
-        // names the loci in between
+        // at z = 0.9 below sqrt(s) = 127.4 GeV (t > -545 GeV^2) the two-loop top cell has no record:
+        // the plan passes the locus in between, (t - mH^2)^2 + 16 MT^2 t = 0 (the branch locus of
+        // r17), through complex kinematics on the side of its +i0 prescription (m^2 - i0) from the
+        // corner record at 129 GeV
         let m2 = Mass::Top.mass_squared();
         let s = &Rational::from(127 * 127) / &m2;
         let t = -(&Rational::from((9, 10)) * &(&s - &pp4));
@@ -346,16 +348,22 @@ fn the_engine_refuses_singular_targets_and_names_the_loci_of_empty_cells() {
             point: [pp4, s, t],
             ..threshold
         };
-        let error = engine.plan(&empty).unwrap_err();
-        assert!(error.to_string().contains("complex kinematics"), "{error}");
+        let plan = engine.plan(&empty).unwrap();
+        assert_eq!(plan.imaginary.len(), plan.path.len());
+        assert_eq!(plan.bridges.len(), 1);
+        assert_eq!(plan.bridges[0].text, "pp4^2 - 2*pp4*t + t^2 + 16*t");
+        assert_eq!((plan.bridges[0].side, plan.bridges[0].radicand_of.clone()), (1, vec!["r17".to_string()]));
         // inside the grid's range: the two slivers just above the top threshold at the edge
         // angles (sqrt(s) = 346.11..346.90 GeV, z < 0.00524 or z > 0.99476) have no record
         // of the two-loop top system (no grid node lies in their cells: checked here for
-        // every integer sqrt(s) from 300 to 400 GeV and every angle); the error is
-        // Error::Cache naming the loci, and the one-loop systems are served there
+        // every integer sqrt(s) from 300 to 400 GeV and every angle). With the shipped subset
+        // both are reached through complex kinematics from the corner record at 132 GeV,
+        // z = 0.995 (two loci: pp4^2 - pp4*t + t = 0, then the threshold s + i0), the one at
+        // z < 0.00524 at its crossed target (t <-> u); the one-loop systems are served there
         let pp4 = Mass::Top.pp4();
         let set = pp_hj::masters::singular::SingularSet::of(System::TwoLoop).unwrap();
         let s = &Rational::from((3465 * 3465, 100)) / &m2;
+        let half = Rational::from((1, 2));
         for z in [Rational::from((51, 10000)), Rational::from((9949, 10000))] {
             let t = -(&z * &(&s - &pp4));
             let point = [pp4.clone(), s.clone(), t];
@@ -371,9 +379,11 @@ fn the_engine_refuses_singular_targets_and_names_the_loci_of_empty_cells() {
                 mass: Mass::Top,
                 point: point.clone(),
             };
-            let error = engine.plan(&sliver).unwrap_err();
-            assert_eq!(error.kind(), ErrorKind::Cache, "{error}");
-            assert!(error.to_string().contains("complex kinematics"), "{error}");
+            let plan = engine.plan(&sliver).unwrap();
+            let loci: Vec<&str> = plan.bridges.iter().map(|b| b.text.as_str()).collect();
+            assert_eq!(loci, ["pp4^2 - pp4*t + t", "s - 4"]);
+            assert!(plan.bridges.iter().all(|b| b.side == 1));
+            assert_eq!(plan.crossed, z < half);
             let one_loop = VectorRequest {
                 system: System::OneLoop,
                 ..sliver

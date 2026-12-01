@@ -23,6 +23,13 @@
 //! transport budget of [`super::engine::TransportBudget::general_route`]): an independent
 //! check of the values of the default transport, RustFlow's single-pass kernel
 //! ([`super::kernel`]), at the cost of minutes per two-loop segment.
+//!
+//! The pullback takes exact complex coordinates as well:
+//! [`GeneralRoute::transport_complex_path`] runs a path through complex kinematics
+//! ([`super::singular::complex_path`]), checking every segment with
+//! [`super::singular::SingularSet::check_complex_segment`]; the roots start on the principal
+//! sheets at the (real) source, are seeded at every later segment with the values the one
+//! before arrived at, and must arrive on the principal sheets at the (real) destination.
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -185,6 +192,42 @@ impl GeneralRoute {
             .collect()
     }
 
+    /// The coordinates of a point of complex kinematics (real and imaginary parts).
+    fn complex_coordinates(&self, point: (&[Rational; 3], &[Rational; 3])) -> BTreeMap<Symbol, Atom> {
+        self.parsed
+            .variables
+            .iter()
+            .zip(point.0.iter().zip(point.1))
+            .filter(|(symbol, _)| self.kinematic.derivatives.contains_key(symbol))
+            .map(|(symbol, (re, im))| {
+                let value = if im.is_zero() {
+                    Atom::num(re.clone())
+                } else {
+                    Atom::num(Complex::new(re.clone(), im.clone()))
+                };
+                (*symbol, value)
+            })
+            .collect()
+    }
+
+    /// [`GeneralRoute::check_segment`] for a segment between points of complex kinematics.
+    pub fn check_complex_segment(
+        &self,
+        source: (&[Rational; 3], &[Rational; 3]),
+        destination: (&[Rational; 3], &[Rational; 3]),
+    ) -> Result<()> {
+        if let Some(pp4) = &self.fixed_pp4
+            && (source.0[0] != *pp4 || destination.0[0] != *pp4 || !source.1[0].is_zero() || !destination.1[0].is_zero())
+        {
+            return Err(Error::InvalidInput(format!(
+                "this route is fixed at pp4 = {pp4}; the segment changes it"
+            )));
+        }
+        SingularSet::of(self.parsed.system)?
+            .check_complex_segment((source.0, source.1), (destination.0, destination.1))
+            .map_err(Error::from)
+    }
+
     /// Check a segment before any exact work: the mass ratio of a fixed route, and the
     /// singular set of the system ([`SingularSet::check_segment`]: no factor of a
     /// denominator or radicand may vanish at either end or on the segment).
@@ -213,13 +256,37 @@ impl GeneralRoute {
         progress: &dyn Fn(&str, f64),
     ) -> Result<(CompiledAlgebraicSystem, StageSeconds)> {
         self.check_segment(source, destination)?;
+        let (start, end) = (self.coordinates(source), self.coordinates(destination));
+        self.compile_line(&start, &end, flow, context, progress)
+    }
+
+    /// [`GeneralRoute::compile_segment`] for a segment between points of complex kinematics,
+    /// after [`GeneralRoute::check_complex_segment`].
+    pub fn compile_complex_segment(
+        &self,
+        source: (&[Rational; 3], &[Rational; 3]),
+        destination: (&[Rational; 3], &[Rational; 3]),
+        flow: &FlowOptions,
+        context: &RunContext,
+        progress: &dyn Fn(&str, f64),
+    ) -> Result<(CompiledAlgebraicSystem, StageSeconds)> {
+        self.check_complex_segment(source, destination)?;
+        let (start, end) = (self.complex_coordinates(source), self.complex_coordinates(destination));
+        self.compile_line(&start, &end, flow, context, progress)
+    }
+
+    /// Steps 1-3 along the straight line between two checked points.
+    fn compile_line(
+        &self,
+        start: &BTreeMap<Symbol, Atom>,
+        end: &BTreeMap<Symbol, Atom>,
+        flow: &FlowOptions,
+        context: &RunContext,
+        progress: &dyn Fn(&str, f64),
+    ) -> Result<(CompiledAlgebraicSystem, StageSeconds)> {
         crate::symbolic_guard::enter("preparing a QCD transport")?;
         let precision = Precision::decimal(flow.digits + flow.guard_digits)?;
-        let path = KinematicPath::straight_line(
-            self.parameter,
-            &self.coordinates(source),
-            &self.coordinates(destination),
-        )?;
+        let path = KinematicPath::straight_line(self.parameter, start, end)?;
         let mut seconds = StageSeconds::default();
         let clock = Instant::now();
         let pulled = self.kinematic.pullback(&path, self.parsed.orders - 1)?;
@@ -258,8 +325,32 @@ impl GeneralRoute {
         values: &[Vec<ComplexFloat>],
         flow: &FlowOptions,
         context: &RunContext,
-        mut seconds: StageSeconds,
+        seconds: StageSeconds,
     ) -> Result<Transported> {
+        let seeds: BTreeMap<Symbol, RootSeed> = self
+            .parsed
+            .roots
+            .iter()
+            .map(|root| (root.symbol, RootSeed::Principal))
+            .collect();
+        self.transport_seeded(compiled, values, &seeds, true, flow, context, seconds)
+            .map(|(transported, _)| transported)
+    }
+
+    /// Step 4 with the roots seeded by `seeds` at the start; with `principal`, the roots
+    /// must arrive on the principal sheet at the end. Returns the seeds of the roots' values
+    /// at the end, for the next segment.
+    #[allow(clippy::too_many_arguments)]
+    fn transport_seeded(
+        &self,
+        compiled: &CompiledAlgebraicSystem,
+        values: &[Vec<ComplexFloat>],
+        seeds: &BTreeMap<Symbol, RootSeed>,
+        principal: bool,
+        flow: &FlowOptions,
+        context: &RunContext,
+        mut seconds: StageSeconds,
+    ) -> Result<(Transported, BTreeMap<Symbol, RootSeed>)> {
         crate::symbolic_guard::enter("running a QCD transport")?;
         let orders = self.parsed.orders;
         if values.len() != orders || values.iter().any(|row| row.len() != self.parsed.dimension) {
@@ -269,12 +360,6 @@ impl GeneralRoute {
             )));
         }
         let precision = Precision::decimal(flow.digits + flow.guard_digits)?;
-        let seeds: BTreeMap<Symbol, RootSeed> = self
-            .parsed
-            .roots
-            .iter()
-            .map(|root| (root.symbol, RootSeed::Principal))
-            .collect();
         let boundary = EpsilonBoundary {
             point: precision.zero(),
             leading: 0,
@@ -284,25 +369,38 @@ impl GeneralRoute {
                 .collect(),
         };
         let clock = Instant::now();
-        let result = compiled.transport(&boundary, &[precision.i(1)], &seeds, flow, context, false)?;
+        let result = compiled.transport(&boundary, &[precision.i(1)], seeds, flow, context, false)?;
         seconds.transport = clock.elapsed().as_secs_f64();
-        // The roots must arrive on the principal sheet of the destination.
-        let reference = compiled.branch_state_at(&result.branches.point, &seeds)?;
-        for ((_, value), (_, principal)) in result.branches.roots.iter().zip(&reference.roots) {
-            let scale = precision.norm(principal);
-            if precision.norm(&precision.sub(value, principal)) * 4 >= scale {
-                return Err(Error::Unsupported(
-                    "the segment ends on a root sheet other than the physical one".into(),
-                ));
+        if principal {
+            // The roots must arrive on the principal sheet of the destination.
+            let principal_seeds: BTreeMap<Symbol, RootSeed> =
+                seeds.keys().map(|&symbol| (symbol, RootSeed::Principal)).collect();
+            let reference = compiled.branch_state_at(&result.branches.point, &principal_seeds)?;
+            for ((_, value), (_, principal)) in result.branches.roots.iter().zip(&reference.roots) {
+                let scale = precision.norm(principal);
+                if precision.norm(&precision.sub(value, principal)) * 4 >= scale {
+                    return Err(Error::Unsupported(
+                        "the segment ends on a root sheet other than the physical one".into(),
+                    ));
+                }
             }
         }
-        Ok(Transported {
-            values: result.solution.coefficients,
-            seconds,
-            charts: ChartCounts::of(&result.solution.diagnostics),
-            diagnostics: result.solution.diagnostics,
-            bits: precision.bits,
-        })
+        let next: BTreeMap<Symbol, RootSeed> = result
+            .branches
+            .roots
+            .iter()
+            .map(|(symbol, value)| (*symbol, RootSeed::Value(value.clone())))
+            .collect();
+        Ok((
+            Transported {
+                values: result.solution.coefficients,
+                seconds,
+                charts: ChartCounts::of(&result.solution.diagnostics),
+                diagnostics: result.solution.diagnostics,
+                bits: precision.bits,
+            },
+            next,
+        ))
     }
 
     /// Transport `values` (`values[k][i]`, `eps^0..eps^5` of every master, on the physical
@@ -374,6 +472,74 @@ impl GeneralRoute {
         }
         let mut result = result.expect("at least one segment");
         debug_assert!(points.last() == Some(last));
+        result.seconds = seconds;
+        result.charts = charts;
+        Ok(result)
+    }
+}
+
+impl GeneralRoute {
+    /// Transport `values` from the real `source` along the straight segments through
+    /// `path`, whose points have the imaginary parts `imaginary` (one per point; the
+    /// destination is real): a path through complex kinematics
+    /// ([`super::singular::complex_path`]). The whole path is checked before the first
+    /// segment is prepared; the roots start on the principal sheets, are seeded on every
+    /// later segment with the values the one before arrived at, and must arrive on the
+    /// principal sheets at the destination. Budget and timings as for
+    /// [`GeneralRoute::transport_path`].
+    pub fn transport_complex_path(
+        &self,
+        source: &[Rational; 3],
+        values: &[Vec<ComplexFloat>],
+        path: &[[Rational; 3]],
+        imaginary: &[[Rational; 3]],
+        flow: &FlowOptions,
+        context: &RunContext,
+    ) -> Result<Transported> {
+        if path.is_empty() || imaginary.len() != path.len() {
+            return Err(Error::InvalidInput(
+                "a path through complex kinematics needs the imaginary part of every point".into(),
+            ));
+        }
+        let zero: [Rational; 3] = std::array::from_fn(|_| Rational::zero());
+        let mut points: Vec<(&[Rational; 3], &[Rational; 3])> = vec![(source, &zero)];
+        points.extend(path.iter().zip(imaginary));
+        if points.last().is_some_and(|last| last.1.iter().any(|x| !x.is_zero())) {
+            return Err(Error::InvalidInput("a path through complex kinematics ends at a real point".into()));
+        }
+        for pair in points.windows(2) {
+            self.check_complex_segment(pair[0], pair[1])?;
+        }
+        let mut seeds: BTreeMap<Symbol, RootSeed> =
+            self.parsed.roots.iter().map(|root| (root.symbol, RootSeed::Principal)).collect();
+        let mut current = values.to_vec();
+        let mut seconds = StageSeconds::default();
+        let mut charts = ChartCounts::default();
+        let mut result = None;
+        let mut segment_flow = flow.clone();
+        let last = points.len() - 2;
+        for (k, pair) in points.windows(2).enumerate() {
+            let left = flow.max_steps.saturating_sub(charts.proposals);
+            if left == 0 {
+                return Err(Error::RustFlow(symbolica_amflow::Error::Limit(format!(
+                    "Taylor continuation step budget exhausted ({} proposals over the earlier segments)",
+                    charts.proposals
+                ))));
+            }
+            segment_flow.max_steps = left;
+            let (compiled, stage) = self.compile_complex_segment(pair[0], pair[1], &segment_flow, context, &|_, _| {})?;
+            let (step, next) =
+                self.transport_seeded(&compiled, &current, &seeds, k == last, &segment_flow, context, stage)?;
+            seconds.pullback += step.seconds.pullback;
+            seconds.prepare += step.seconds.prepare;
+            seconds.compile += step.seconds.compile;
+            seconds.transport += step.seconds.transport;
+            charts = charts.plus(step.charts);
+            current = step.values.clone();
+            seeds = next;
+            result = Some(step);
+        }
+        let mut result = result.expect("at least one segment");
         result.seconds = seconds;
         result.charts = charts;
         Ok(result)
