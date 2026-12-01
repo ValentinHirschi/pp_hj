@@ -1,9 +1,11 @@
-"""Per-amplitude numbers of the report (used by reduce.py): results/amplitudes.json, the old code's references and the
-provisional two-loop QCD numbers, as rows amplitude x subprocess x point class. The one-loop amplitudes have a memory row only:
-pp_hj evaluates closed forms there and the old code transports numerically, so they are not compared.
+"""Per-amplitude numbers of the report (used by reduce.py): results/amplitudes.json, the old code's references and its
+two-loop QCD times (docs/benchmark/data/qcd.json, qcd_reference.py), as rows amplitude x subprocess x point class. The one-loop
+amplitudes have a memory row only: pp_hj evaluates closed forms there and the old code transports numerically, so they are not
+compared.
 
-A cell holds the distributions of both codes' time per point (seconds, one core) and their ratio of medians. The subprocess
-"quarks" of the two-loop QCD groups pools the points of q qbar > H g and q g > H q.
+A cell holds the distributions of both codes' time per point (seconds of one core: CPU seconds where the run recorded them, else
+wall) and their ratio of medians. The two-loop QCD groups have the subprocesses "all" (the points of all three pooled), "gg" and
+"quarks" (q qbar > H g and q g > H q pooled). Points a run refused (entry "refused") are left out.
 """
 
 import json
@@ -12,8 +14,7 @@ import common
 from measure_amplitudes import region
 
 SUBS = ("gg", "qqbar", "qg")
-CLASSES = ("node", "bulk", "edge", "outside", "threshold", "mass")
-MEASURED = {"bulk": ("bulk",), "edge": ("edge",), "outside": ("below", "beyond"), "threshold": ("threshold",), "mass": ("mass",)}
+CLASSES = ("node", "near", "bulk", "edge", "threshold", "below", "beyond", "mass")
 PROCESS = {"g g > h g": "gg", "d d~ > h g": "qqbar", "d g > h d": "qg"}
 REGIONS = ("bulk", "soft", "collinear")
 
@@ -32,15 +33,22 @@ def cell(new, old):
 
 
 def per_point(entry):
-    """Wall time per point (one core): {id: median over the rounds}."""
+    """Time per point (one core; CPU seconds where recorded, else wall): {id: median over the rounds}."""
     values = {}
+    refused = set(entry.get("refused") or ())
     for run in entry["one_core"]:
         if "error" in run:
             continue
-        for row in run["wall_s"]:
-            for pid, wall in zip(run["ids"], row):
-                values.setdefault(pid, []).append(wall)
+        for row in run.get("cpu_s") or run["wall_s"]:
+            for pid, t in zip(run["ids"], row):
+                if pid not in refused:
+                    values.setdefault(pid, []).append(t)
     return {pid: common.median(v) for pid, v in values.items()}
+
+
+def first_use(entry):
+    """The first call on one thread (kernels built, coefficients compiled), seconds."""
+    return common.median([r["first_call_s"] for r in entry["one_core"] if "error" not in r and r.get("first_call_s") is not None])
 
 
 def batch(entry):
@@ -68,43 +76,9 @@ def old_references():
     return out
 
 
-def old_two_loop(path):
-    """The old code's time of every two-loop group, subprocess and point class, from its campaign's JSON lines (one per
-    point, mass mode and process): the transports that the group's pieces need (first_2L_transports, first_1L_transports of
-    the point and mode) and one plug-in evaluation (first_2L_benchmark, IntegralsWritten->FormFactorsComputed)."""
-    cls_of = {c: k for k, v in MEASURED.items() for c in v}
-    plug, stages = {}, {}
-    for line in open(path):
-        d = json.loads(line)
-        cls = cls_of.get(d.get("category"))
-        if cls is None or d.get("point_status") != "ok":
-            continue
-        key = (cls, d["point"]["id"], d["mode"])
-        timing = d.get("timing") or {}
-        for field in ("first_2L_transports", "first_1L_transports"):
-            for t in timing.get(field) or []:
-                stages.setdefault(key, {})[(t["system"], t["stage_s"])] = t["stage_s"]
-        sub = PROCESS.get(d["process"])
-        # the plug-in time: from the worker's own account, or (transports already cached) the whole first request
-        value = (timing.get("first_2L_benchmark") or {}).get("IntegralsWritten->FormFactorsComputed")
-        if value is None and not timing.get("first_2L_transports"):
-            value = timing.get("first_2L_request_s")
-        if sub and value is not None:
-            plug[(*key, sub)] = value
-    out = {}
-    need = {"top2": ("top", ("1L", "2L")), "bot2": ("topbottom", ("1L", "2L")), "mix2": ("topbottom", ("1L", "He"))}
-    for (cls, pid, mode, sub), value in plug.items():
-        for group, (want, systems) in need.items():
-            if mode == want:
-                transports = sum(v for (system, _), v in stages.get((cls, pid, mode), {}).items() if system in systems)
-                out.setdefault(group, {}).setdefault(sub, {}).setdefault(cls, []).append(transports + value)
-    return out
-
-
-def reduce_amplitudes(results, provisional, campaign=None):
+def reduce_amplitudes(results, qcd):
     entries = results["amplitudes"]["entries"]
     old = old_references()
-    two = provisional["two_loop"]
     rows = []
 
     def add(group, amplitude, sub, cells, key):
@@ -119,29 +93,31 @@ def reduce_amplitudes(results, provisional, campaign=None):
         for sub in SUBS:
             entry = entries[f"{name}/{sub}"]
             rows.append({"group": "one", "amplitude": name, "sub": sub, "memory": {"one_point": peak(entry, "rss_one_point"), "batch": peak(entry, "rss_batch")}})
-    def two_loop_times(group, sub, cls):
-        key = f"{group}/{sub}"
-        sixteen = two[group][sub].get(cls, {"new": [], "old": []})
-        if cls == "node":
-            new = list(per_point(entries[key]).values())
-        else:  # measured with pp_hj's transport where the classes were run, else the provisional campaign
-            measured = [f"{key}@{c}" for c in MEASURED[cls] if f"{key}@{c}" in entries]
-            new = [t for m in measured for t in per_point(entries[m]).values()] or sixteen["new"]
-        return new, (campaign or {}).get(group, {}).get(sub, {}).get(cls) or sixteen["old"]
-
+    counts = qcd["old_points"]
     for group in ("top2", "bot2", "mix2"):
-        for sub, parts in (("gg", ("gg",)), ("quarks", ("qqbar", "qg"))):
+        for sub, parts in (("all", SUBS), ("gg", ("gg",)), ("quarks", ("qqbar", "qg"))):
             cells = {}
+            keys_all = []
             for cls in CLASSES:
-                pairs = [two_loop_times(group, part, cls) for part in parts]
-                new, reference = [t for n, _ in pairs for t in n], [t for _, o in pairs for t in o]
+                keys = [f"{group}/{p}" + ("" if cls == "node" else f"@{cls}") for p in parts]
+                keys = [k for k in keys if k in entries]
+                keys_all += keys
+                new = [t for k in keys for t in per_point(entries[k]).values()]
+                reference = [t for p in parts for t in qcd["old_times"].get(group, {}).get(p, {}).get(cls, {}).get("cpu_s", [])]
                 if new or reference:
-                    cells[cls] = cell(new, reference)
-            keys = [f"{group}/{part}" for part in parts]
+                    c = cell(new, reference)
+                    c.update({"old_points": counts["finished"].get(cls, 0), "old_timeouts": counts["timeouts"].get(cls, 0),
+                              "refused": sorted({i for k in keys for i in entries[k].get("refused") or ()}),
+                              "t16": stats([w for k in keys for w in batch(entries[k])]),
+                              "memory": {f: max(peak(entries[k], f"rss_{f}") for k in keys) for f in ("one_point", "batch")} if keys else None,
+                              "first_use": common.median([first_use(entries[k]) for k in keys]) if keys else None})
+                    cells[cls] = c
+            node = [f"{group}/{p}" for p in parts]
             rows.append({"group": "two", "amplitude": group, "sub": sub, "cells": cells,
-                         "t16": stats([w for k in keys for w in batch(entries[k])]),
-                         "one_core": stats([t for k in keys for t in per_point(entries[k]).values()]),
-                         "memory": {f: max(peak(entries[k], f"rss_{f}") for k in keys) for f in ("one_point", "batch")}})
+                         "t16": stats([w for k in node for w in batch(entries[k])]),
+                         "one_core": stats([t for k in node for t in per_point(entries[k]).values()]),
+                         "memory": {f: max(peak(entries[k], f"rss_{f}") for k in keys_all) for f in ("one_point", "batch")},
+                         "first_use": [min(first_use(entries[k]) for k in keys_all), max(first_use(entries[k]) for k in keys_all)]})
     for name in ("w", "z"):
         key = f"{name}/gg"
         times = per_point(entries[key])

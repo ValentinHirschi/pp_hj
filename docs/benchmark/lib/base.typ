@@ -67,7 +67,6 @@
 #let none-mark = text(fill: ink3, "–")
 #let dot(c, r: 1.7pt) = box(width: 2 * r, height: 2 * r, baseline: 0pt, circle(radius: r, fill: c, stroke: none))
 #let chip(body, col: ink2) = box(inset: (x: 2pt, y: 0.6pt), outset: (y: 0.6pt), radius: 1.5pt, baseline: 0.4pt, stroke: 0.4pt + col, text(0.8em, fill: col, weight: "medium", body))
-#let provisional-chip = chip(col: amber, [provisional])
 #let sw(c, w: 7pt, h: 4.4pt) = box(width: w, height: h, baseline: 0.3pt, rect(width: w, height: h, fill: c, stroke: none, radius: 0.8pt))
 #let lg(..xs) = text(tiny, fill: ink2, xs.pos().map(x => box(x)).join(h(8pt)))
 #let hd(body, a: right) = align(a + bottom, pad(bottom: 2pt, text(tiny, fill: ink2, body)))

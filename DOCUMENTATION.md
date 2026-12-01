@@ -3,8 +3,8 @@
 The reference for `pp_hj`. [README.md](README.md) has the overview, a short installation
 and the examples.
 
-> **Status:** the numbers in [`docs/benchmark.pdf`](docs/benchmark.pdf) are provisional
-> until the final benchmark campaign. The two-loop QCD amplitudes are available at any
+> **Status:** [`docs/benchmark.pdf`](docs/benchmark.pdf) has the final benchmark against the
+> old code. The two-loop QCD amplitudes are available at any
 > physical point; off the nodes of their boundary grid their master integrals are
 > transported with RustFlow's single-pass kernel, about half a second per two-loop
 > transport in the bulk of the grid and a few seconds in its corners and outside it.

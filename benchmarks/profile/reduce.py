@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
 """Reduce measurements to the numbers of the report: docs/benchmark/data/report.json.
 
-    python3 benchmarks/profile/reduce.py [--results DIR] [--old-qcd DIR] [--out FILE]
+    python3 benchmarks/profile/reduce.py [--results DIR] [--out FILE]
 
 Inputs, in the repository:
 
 * benchmarks/profile/results/*.json   measurements: amplitudes.json (measure_amplitudes.py), ew_full.json and ew_shipped.json
                                       (measure.py), stability.json (stability.py), ew_stage_split.json (ew_engine_bench)
 * benchmarks/reference/*.json         the old code's measurements and its stage profile
-* docs/benchmark/data/qcd_provisional.json   two-loop QCD until the final campaigns
-* --old-qcd DIR                       the old code's QCD campaign (campaign2.jsonl), replaces its provisional numbers
+* docs/benchmark/data/qcd.json        the old code's two-loop QCD times and the validation against it (qcd_reference.py)
 
 Statistics: medians and quantiles over the points; a point's time is the median over the rounds.
 """
@@ -22,7 +21,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import common  # noqa: E402
-from reduce_amplitudes import old_two_loop, reduce_amplitudes  # noqa: E402
+from reduce_amplitudes import reduce_amplitudes  # noqa: E402
 
 ABOVE_ROUNDING = 1e-14
 DIGIT_EDGES = (3, 5, 8, 10, 12, 14, 15)
@@ -115,7 +114,7 @@ def factors(results, amplitudes, profile):
     g, n = ref["qcd_transport_old_s"], ref["qcd_kernel_s"]
     add("kernel_qcd", g["min"] / n["max"], g["max"] / n["min"])
     add("precision", ref["mpfr_over_dd"]["min"], ref["mpfr_over_dd"]["max"])
-    ratios = [c["ratio"] for r in amplitudes["rows"] if r["group"] == "two" and r["amplitude"] == "mix2" for c in r["cells"].values() if c["ratio"]]
+    ratios = [c["ratio"] for r in amplitudes["rows"] if r["group"] == "two" and r["amplitude"] == "mix2" and r["sub"] == "all" for c in r["cells"].values() if c["ratio"]]
     add("products", min(ratios), max(ratios))
     if "ew_full" in results and "ew_shipped" in results:
         full, full_many = median_times(results["ew_full"])
@@ -136,14 +135,12 @@ def main():
     data = common.REPOSITORY / "docs" / "benchmark" / "data"
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--results", default=str(common.RESULTS))
-    parser.add_argument("--old-qcd", help="directory of the old QCD campaign (campaign2.jsonl)")
     parser.add_argument("--out", default=str(data / "report.json"))
     args = parser.parse_args()
     results = load_results(args.results)
-    provisional = json.load(open(data / "qcd_provisional.json"))
+    qcd = json.load(open(data / "qcd.json"))
     profile = json.load(open(common.REFERENCE / "old_profile.json"))
-    campaign = old_two_loop(Path(args.old_qcd) / "campaign2.jsonl") if args.old_qcd else None
-    amplitudes = reduce_amplitudes(results, provisional, campaign)
+    amplitudes = reduce_amplitudes(results, qcd)
     document = {
         "schema": "pp_hj.report.v2",
         "amplitudes": amplitudes,
@@ -152,7 +149,7 @@ def main():
         "old_profile": {"ew": old_stage_split(profile, "W+Z")},
         "ew_stage_split": stage_split(results["ew_stage_split"]),
         "factors": factors(results, amplitudes, profile),
-        "qcd_provisional": provisional,
+        "qcd": {k: v for k, v in qcd.items() if k != "old_times"},
         "hosts": {k: v["host"] for k, v in results.items() if "host" in v},
     }
     common.write_json(args.out, document)

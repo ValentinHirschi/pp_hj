@@ -13,7 +13,9 @@ numbers of `docs/benchmark.pdf`. Standard library, numpy and the `pp_hj` module;
 | `stability.py` | digits against the old code's values and exact arithmetic |
 | `stability_qcd.py` | digits of the QCD form factors against the old code's campaign (JSON lines) |
 | `worker.py`, `common.py` | the measured child process (fresh, pinned with `taskset`) and helpers |
-| `reduce.py`, `reduce_amplitudes.py` | `results/*.json` and `benchmarks/reference` to `docs/benchmark/data/report.json` |
+| `merge_amplitudes.py` | merges `amplitudes.json` files (the two-loop QCD class runs into the main one) |
+| `qcd_reference.py` | the old code's two-loop QCD times and the comparison of every QCD form factor, to `docs/benchmark/data/qcd.json` |
+| `reduce.py`, `reduce_amplitudes.py` | `results/*.json`, `benchmarks/reference` and `qcd.json` to `docs/benchmark/data/report.json` |
 | `kernel_reference.json` | constants of the causes figure, with their sources |
 | `test_profile.py` | unit tests (`python3 -m unittest discover -s benchmarks/profile`) |
 | `results/` | the measurements of the report |
@@ -26,10 +28,11 @@ benchmarks/profile/run_all.sh --smoke              # then without --smoke
 docs/benchmark/build.sh                            # reduce and typeset
 ```
 
-The old code's numbers and the provisional two-loop QCD ones are read from `benchmarks/reference` and
-`docs/benchmark/data/qcd_provisional.json`. `measure_amplitudes.py --groups two --classes ...` can also run the two-loop QCD point
-classes off the grid nodes; `--transport NAME` is passed to the calculator as its QCD transport keyword, which the module needs to
-know (it has none yet).
+The old code's numbers are read from `benchmarks/reference` and `docs/benchmark/data/qcd.json` (two-loop QCD; written by
+`qcd_reference.py --oracle2 DIR` from the old code's validation campaign). `run_all.sh` runs the two-loop QCD point classes off the
+grid nodes (`measure_amplitudes.py --groups two --classes CLASS --rounds 1`) and merges them into `amplitudes.json`
+(`merge_amplitudes.py`); `--transport NAME` is passed to the calculator as its QCD transport keyword.
 Output formats: `pp_hj.amplitudes.v1` (`measure_amplitudes.py`: per entry `amplitude/subprocess[@class]` the points and the runs:
-`one_core[*].wall_s` per point, `threads[*].wall_s` per point of a batch, `rss_one_point`, `rss_batch`), `pp_hj.profile.v1`
+`one_core[*].wall_s` and `cpu_s` per point, `threads[*].wall_s` per point of a batch, `rss_one_point`, `rss_batch`; an entry's
+optional `refused` lists points left out of the one-core statistics), `pp_hj.profile.v1`
 (`measure.py`) and `pp_hj.stability.v2` (per amplitude and tolerance: `rows` of id, deviation, estimate).
