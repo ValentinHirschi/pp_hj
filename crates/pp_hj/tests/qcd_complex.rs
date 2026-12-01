@@ -19,9 +19,11 @@
 //!   - `points_below_the_grid_are_self_consistent`: L001, L013 (125.02 and 125.60 GeV, no
 //!     reference) are served, and the default evaluation agrees with one at a transport
 //!     target of `1e-20` within its estimates (about 20 minutes on 8 threads);
-//!   - `the_general_route_agrees_through_complex_kinematics`: at L013 (top) and B029 (top,
-//!     across the branch locus of r17) RustFlow's general route along the same path gives
-//!     the kernel's masters (an hour and more per point).
+//!   - `the_general_route_agrees_through_complex_kinematics`: at L013 (top), B029 (top, across
+//!     the branch locus of r17) and the sliver at 346.5 GeV, `z = 0.0051` (top, across the
+//!     threshold) RustFlow's general route along the same path gives the kernel's masters
+//!     (`PP_HJ_COMPLEX_GENERAL` names the points; hours per point next to the soft corner and the
+//!     collinear edges).
 //!
 //! ```text
 //! cargo test --release -p pp_hj --test qcd_complex -- --ignored --nocapture
@@ -494,6 +496,7 @@ fn the_general_route_agrees_through_complex_kinematics() {
         let cases = [
             ("L013", Mass::Top, point(Mass::Top, "98602908121/6250000", "-46696362716200269/312500000000000")),
             ("B029", Mass::Top, point(Mass::Top, "40052025996889/25000000", "-19828368130436075948577/12500000000000000")),
+            ("S1", Mass::Top, point(Mass::Top, "480249/4", "-21305199/40000")),
         ];
         let mut failures = Vec::new();
         for (name, mass, target) in cases.into_iter().filter(|c| names.iter().any(|n| n == c.0)) {
