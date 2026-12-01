@@ -115,7 +115,7 @@ use super::{BoundarySource, Family};
 use crate::cache::{PointBank, RecordInfo};
 use crate::kinematics::Mandelstam;
 use crate::progress::Stage;
-use crate::tensor::helicity_weights;
+use crate::tensor::{binary64_rounding_errors, gram_relative_bound, helicity_weights};
 use crate::types::FormFactors;
 use crate::{Error, Result};
 
@@ -757,8 +757,15 @@ pub struct EwEstimate {
     pub projection: Projected,
     /// The tolerance that was requested.
     pub tolerance: f64,
-    /// Whether the estimate ([`EwEstimate::relative_error`]) meets the tolerance.
+    /// Whether the estimate ([`EwEstimate::relative_error`]) meets the tolerance. It
+    /// includes the rounding of [`EwEstimate::form_factors`] to binary64
+    /// ([`EwEstimate::conversion`]), so a tolerance below binary64 precision (about
+    /// `1e-16` and above, depending on the point) is never met.
     pub met: bool,
+    /// Bound on the relative error, in the helicity-summed Gram norm, that rounding the
+    /// projection to the binary64 [`EwEstimate::form_factors`] adds
+    /// ([`binary64_rounding`]). Part of [`EwEstimate::relative_error`].
+    pub conversion: f64,
     /// The highest rung any of the seven vectors needed.
     pub rung: Rung,
     /// The seven vectors, in the order of [`NEEDED`].
@@ -781,10 +788,18 @@ pub struct EwEstimate {
 }
 
 impl EwEstimate {
-    /// Estimated relative error of the amplitude in the helicity-summed Gram norm: that
-    /// of the evaluation ([`Projected::relative_error`]) plus that of a displacement (an
-    /// `s + t + u` inconsistency of the input, [`EwEstimate::displacement`]).
+    /// Estimated relative error of the binary64 [`EwEstimate::form_factors`] in the
+    /// helicity-summed Gram norm of the amplitude: that of the evaluation
+    /// ([`Projected::relative_error`]), that of a displacement (an `s + t + u`
+    /// inconsistency of the input, [`EwEstimate::displacement`]) and the rounding of the
+    /// values to binary64 ([`EwEstimate::conversion`]).
     pub fn relative_error(&self) -> f64 {
+        self.precise_error() + self.conversion
+    }
+
+    /// The estimate of the full-precision values ([`Projected::values`]): evaluation and
+    /// displacement, without the rounding to binary64.
+    fn precise_error(&self) -> f64 {
         self.projection.relative_error + self.displacement.relative
     }
 
@@ -802,6 +817,24 @@ impl EwEstimate {
             .plus(self.projection_time)
             .plus(self.discarded)
     }
+}
+
+/// Bound on the relative change of the amplitude, in the helicity-summed Gram norm, that
+/// rounding full-precision form factors to the binary64 `values` causes, at
+/// `point = (s, t, b)` (any common unit): the bounds of
+/// [`crate::tensor::binary64_rounding_errors`] (`2^-53` of each component) in the norm of
+/// [`Projected::relative_error`] ([`crate::tensor::gram_relative_bound`]). Infinite for a
+/// vanishing amplitude.
+pub fn binary64_rounding(values: &[Complex<f64>; 4], point: &[Rational; 3]) -> f64 {
+    let [s, t, b] = point;
+    let u = &(b - s) - t;
+    let k = Mandelstam {
+        s: s.to_f64(),
+        t: t.to_f64(),
+        u: u.to_f64(),
+        mh2: b.to_f64(),
+    };
+    gram_relative_bound(values, &binary64_rounding_errors(values), &k)
 }
 
 /// `||A_a - A_b|| / ||A_b||` in the helicity-summed Gram norm at `point = (s, t, b)`
@@ -2909,11 +2942,13 @@ impl EwEngine {
                 estimate.discarded = estimate.discarded.plus(reference.spent());
                 Displacement {
                     cost,
+                    // full-precision values: their estimate, without the rounding
+                    // to binary64
                     relative: gram_relative_difference(
                         &estimate.projection.values,
                         &reference.projection.values,
                         described.point(),
-                    ) + reference.relative_error(),
+                    ) + reference.precise_error(),
                     evaluated: true,
                 }
             }
@@ -3244,10 +3279,21 @@ impl EwEngine {
                 )
             }),
         };
+        // The values are returned in binary64: their rounding is part of the estimate,
+        // and a tolerance below it cannot be met whatever the precision of the projection.
+        let conversion = binary64_rounding(&form_factors.values, point.point());
+        let mut escalations = escalations;
+        if conversion > tolerance {
+            escalations.push(format!(
+                "the tolerance {tolerance:.2e} is below the rounding of the binary64 values \
+                 ({conversion:.2e}): binary64 form factors cannot meet it"
+            ));
+        }
         EwEstimate {
             point: point.clone(),
             form_factors,
-            met: projected.relative_error <= tolerance,
+            met: projected.relative_error + conversion <= tolerance,
+            conversion,
             tolerance,
             rung,
             transports: slots.into_iter().map(|s| s.report).collect(),

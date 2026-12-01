@@ -486,11 +486,12 @@ fn form_factors_reproduce_the_old_scripts() {
             assert!(at_old < 1e-12, "{contribution:?}");
             assert!(estimate.relative_error() <= 1e-13);
         }
-        // HEFT: the closed form F1 = -4/t, F2 = 4/s, F3 = -4/s, rounding only.
+        // HEFT: the closed form F1 = -4/t, F2 = 4/s, F3 = -4/s; its estimate is the bound
+        // on its binary64 rounding (and that of the u completed from s and t).
         let heft = calculator
             .form_factors(Contribution::Heft, &points, None)
             .unwrap();
-        assert_eq!(heft.relative_errors[0], 0.0);
+        assert!(heft.relative_errors[0] > 0.0 && heft.relative_errors[0] < 4e-15, "{}", heft.relative_errors[0]);
         assert!(relative(heft.values[0][0].re, -4.0 / T) < 1e-15);
         assert!(relative(heft.values[0][1].re, 4.0 / S) < 1e-15);
         assert!(relative(heft.values[0][2].re, -4.0 / S) < 1e-15);
@@ -826,5 +827,149 @@ fn errors_name_what_is_wrong() {
             .unwrap();
         assert!(missing.bank().is_err());
         assert!(matches!(one, Points::Invariants(_)));
+    });
+}
+
+/// The binary64 values of `form_factors` and their Bose image, compared exactly: the
+/// reported errors must cover the difference (CLOSEOUT-FIX2, Astra's `ewbose.py`). At
+/// `(s, t, u) = (640000, -280000, -344375)` the two orientations are exact binary64
+/// points of one closed phase-space point, the estimates of the projection are about
+/// `1e-22`, and the binary64 values agree with their Bose image only to about `5e-17`:
+/// before the fix the reported errors left out the rounding to binary64 and the
+/// difference was 5.4e5 (W) and 1.2e4 (Z) times their sum.
+#[test]
+fn public_electroweak_form_factors_include_their_binary64_rounding() {
+    use pp_hj::symbolica::domains::rational::Rational;
+    symbolic(|| {
+        let calculator = Calculator::builder().threads(4).build().unwrap();
+        let (s, t, u) = (640000.0, -280000.0, -344375.0);
+        assert_eq!(s + t + u, calculator.parameters().mh2());
+        let points = calculator
+            .invariants_with_u(vec![s, s], vec![t, u], vec![u, t])
+            .unwrap();
+        let exact = |x: f64| Rational::try_from(x).unwrap();
+        let (rs, rt, ru) = (exact(s), exact(t), exact(u));
+        // the helicity coefficients (s/u) F1, ..., at (s, t, u), exactly
+        let classes = |f: [Rational; 4]| -> [Rational; 4] {
+            let x = &(&f[0] * &rs) / &ru;
+            let y = &(&f[1] * &ru) / &rt;
+            let z = &(&f[2] * &rt) / &ru;
+            let outgoing = &(&(&x - &y) + &z) + &(&Rational::from(2) * &f[3]);
+            [x, outgoing, y, z]
+        };
+        for contribution in [Contribution::EwW, Contribution::EwZ] {
+            let evaluation = calculator.form_factors(contribution, &points, Some(1e-10)).unwrap();
+            assert!(evaluation.failures.iter().all(Option::is_none));
+            let (a, b) = (&evaluation.values[0], &evaluation.values[1]);
+            let (ea, eb) = (evaluation.relative_errors[0], evaluation.relative_errors[1]);
+            let (mut difference, mut norm_a, mut norm_b) = (Rational::zero(), Rational::zero(), Rational::zero());
+            type Part = fn(&symbolica::domains::float::Complex<f64>) -> f64;
+            let parts: [Part; 2] = [|z| z.re, |z| z.im];
+            for part in parts {
+                let fa: [Rational; 4] = std::array::from_fn(|i| exact(part(&a[i])));
+                let fb: [Rational; 4] = std::array::from_fn(|i| exact(part(&b[i])));
+                // Bose image of the exchanged orientation: C1 -> (u/t) C1, C2 <-> -C3, C4
+                let image = [&(&fb[0] * &ru) / &rt, -fb[2].clone(), -fb[1].clone(), fb[3].clone()];
+                let (ha, hb) = (classes(fa), classes(image));
+                for (x, y) in ha.iter().zip(&hb) {
+                    let d = x - y;
+                    difference = &difference + &(&d * &d);
+                    norm_a = &norm_a + &(x * x);
+                    norm_b = &norm_b + &(y * y);
+                }
+            }
+            let delta = (&difference / &norm_a).to_f64().sqrt();
+            let combined = ea + eb * (&norm_b / &norm_a).to_f64().sqrt();
+            println!(
+                "{contribution:?}: Bose difference {delta:.3e}, reported errors {ea:.3e} + {eb:.3e}, \
+                 ratio {:.3}",
+                delta / combined
+            );
+            // the rounding to binary64 is part of the estimate (it was about 1e-22)
+            assert!(ea > 1e-17 && eb > 1e-17, "{ea:e} {eb:e}");
+            assert!(delta <= combined, "{contribution:?}: {delta:e} > {combined:e}");
+        }
+        // A tolerance below binary64 precision cannot be met by binary64 values, and the
+        // engine says so; an ordinary one is met.
+        let provider = calculator.ew_provider().unwrap();
+        let Points::Invariants(batch) = &points else { unreachable!() };
+        let one = batch.select(&[0]);
+        let tight = provider.evaluate(Contribution::EwW, &one, &[1e-17]).unwrap().remove(0).unwrap();
+        assert!(!tight.met);
+        assert!(tight.conversion > 1e-17 && tight.relative_error() >= tight.conversion);
+        assert!(tight.escalations.iter().any(|e| e.contains("cannot meet")), "{:?}", tight.escalations);
+        let loose = provider.evaluate(Contribution::EwW, &one, &[1e-10]).unwrap().remove(0).unwrap();
+        assert!(loose.met && loose.conversion < 1e-15);
+        assert_eq!(loose.relative_error(), loose.projection.relative_error + loose.conversion);
+    });
+}
+
+/// `heft2` from the two invariants `s`, `t` next to the collinear limit (CLOSEOUT-FIX2,
+/// Astra's `collinear.py`): at `s = 1e6`, `t = -984351.4919` GeV^2 (MH = 125.09) the old
+/// completion `u = MH^2 - s - t` in binary64 rounded `MH^2 - s` to the units of `s` and
+/// lost about `2e-11` of `u ~ -1`: the value missed the closed form by 8,529 reported
+/// errors while marked met at the target `1e-13`. `u` is now completed exactly from the
+/// exact `MH^2` and the binary64 `s`, `t`, and its remaining rounding is propagated.
+#[test]
+fn two_invariant_input_completes_u_without_cancellation() {
+    use pp_hj::symbolica::domains::float::{Float, RealLike, SingleFloat};
+    use pp_hj::symbolica::domains::rational::Rational;
+    symbolic(|| {
+        let calculator = Calculator::builder()
+            .inputs(pp_hj::params::SmInputs::electroweak_reference())
+            .precision_target(1e-13)
+            .build()
+            .unwrap();
+        let parameters = calculator.parameters().clone();
+        let s = 1.0e6;
+        let t = -984351.4919;
+        let points = calculator.invariants(vec![s], vec![t]).unwrap();
+        let Points::Invariants(batch) = &points else { unreachable!() };
+        // u is the binary64 number nearest to MH^2 - s - t (MH^2 = 125.09^2 exactly)
+        let mh2 = &parameters.inputs().mh * &parameters.inputs().mh;
+        let exact_u = &(&mh2 - &Rational::try_from(s).unwrap()) - &Rational::try_from(t).unwrap();
+        let below = Rational::try_from(batch.u[0]).unwrap();
+        let ulp = Rational::try_from(f64::EPSILON * batch.u[0].abs()).unwrap();
+        assert!((&exact_u - &below).abs() <= ulp, "u = {} vs {}", batch.u[0], exact_u.to_f64());
+        let heft2 = [NamedTerm::parse("heft2").unwrap()];
+        let detailed = calculator
+            .evaluate_detailed(&heft2, &points, AlphaS::Reference, HelicitySelection::Summed)
+            .unwrap();
+        let (value, error) = (detailed.values[0][0], detailed.errors[0][0]);
+        // the closed form at 200 bits from the exact point
+        let bits = 200;
+        let high = parameters.values_at(&Float::with_val(bits, 0)).unwrap();
+        let float = |x: &Rational| Float::with_val(bits, 0).from_rational(x);
+        let k = pp_hj::kinematics::Mandelstam {
+            s: float(&Rational::try_from(s).unwrap()),
+            t: float(&Rational::try_from(t).unwrap()),
+            u: float(&exact_u),
+            mh2: float(&mh2),
+        };
+        let alpha_s = float(&parameters.inputs().alpha_s);
+        let reference = pp_hj::heft::squared_closed_form(&k, &alpha_s, &high.vev).to_f64();
+        println!(
+            "heft2 at u = {}: {value} (error {error:.3e}, met {}), closed form {reference}, \
+             {:.3} errors",
+            batch.u[0],
+            detailed.met[0],
+            (value - reference).abs() / error
+        );
+        assert!((value - reference).abs() <= error, "{value} vs {reference} (error {error:e})");
+        assert!(detailed.met[0]);
+        // the same with the completed u given explicitly: the same point and value
+        let explicit = calculator.invariants_with_u(vec![s], vec![t], vec![batch.u[0]]).unwrap();
+        let again = calculator
+            .evaluate_detailed(&heft2, &explicit, AlphaS::Reference, HelicitySelection::Summed)
+            .unwrap();
+        assert_eq!(again.values[0][0], value);
+        // the rounding of the completed u is part of the estimate
+        let plain = calculator
+            .invariants_with_u(vec![s], vec![t], vec![batch.u[0] * (1.0 + f64::EPSILON)])
+            .unwrap();
+        let shifted = calculator
+            .evaluate_detailed(&heft2, &plain, AlphaS::Reference, HelicitySelection::Summed)
+            .unwrap();
+        assert!(error > shifted.errors[0][0], "{error:e} vs {:e}", shifted.errors[0][0]);
     });
 }

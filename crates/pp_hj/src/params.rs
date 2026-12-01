@@ -663,6 +663,23 @@ impl Parameters {
         self.values.mh * self.values.mh
     }
 
+    /// The exact squared Higgs mass of the inputs (`MH^2`, not its binary64 [`Self::mh2`])
+    /// as a double-double `(high, low, low_error)`: `MH^2 = high + low + d` with
+    /// `|d| <= low_error` (a few units of roundoff of `low`, at most about `1e-28` of
+    /// `MH^2`). [`crate::Calculator::invariants`] completes `u = MH^2 - s - t` with it
+    /// ([`crate::kinematics::closing_invariant`]).
+    pub fn mh2_parts(&self) -> (f64, f64, f64) {
+        let exact = &self.inputs.mh * &self.inputs.mh;
+        let high = exact.to_f64();
+        let low = match Rational::try_from(high) {
+            Ok(high) => (&exact - &high).to_f64(),
+            Err(_) => return (high, 0.0, f64::INFINITY),
+        };
+        // `Rational::to_f64` divides the binary64 roundings of numerator and denominator
+        // (or rounds an MPFR quotient): three roundings at most.
+        (high, low, 4.0 * f64::EPSILON * low.abs())
+    }
+
     /// W-boson mass in GeV.
     pub fn mw(&self) -> f64 {
         self.values.mw

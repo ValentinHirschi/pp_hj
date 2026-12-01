@@ -100,7 +100,7 @@ use symbolica::domains::float::{Complex, DoubleFloat, Float};
 use super::gg_basis;
 use super::integrals::{Arithmetic, OneScale, cabs, size};
 use super::subprocess::{Channel, Subprocess};
-use crate::types::{HeavyQuark, Invariants};
+use crate::types::HeavyQuark;
 use crate::{Contribution, Error, Result};
 
 type C = Complex<f64>;
@@ -727,7 +727,7 @@ pub fn form_factors_to_tolerance(
     match subprocess.slot_invariants(s, t, u) {
         None => {
             let mut top_loop = crate::top_loop::TopLoop::new()?;
-            let list = gg_form_factors(contribution, &mut top_loop, s, t, inputs.mh2, m, max_order, tolerance)?;
+            let list = gg_form_factors(contribution, &mut top_loop, t, u, inputs.mh2, m, max_order, tolerance)?;
             Ok((list, Precision::Double))
         }
         Some(slots) => {
@@ -750,7 +750,11 @@ pub(crate) fn quark_list(list: &[(C, f64)]) -> Vec<OneLoopFormFactors> {
 }
 
 /// The `g g > H g` one-loop form factors at `eps^0` with the evaluator `top_loop` (reused
-/// across points) for a loop of mass `m` (zero: no amplitude).
+/// across points) for a loop of mass `m` (zero: no amplitude), at the point `(mH^2, t, u)`
+/// ([`crate::top_loop::Point::MassAndTransfers`], as the generic top-loop provider): both
+/// transfers are taken as given, so a supplied `u` is not re-derived from `s` and `t`, which
+/// cancels in the collinear limit `u -> 0`, and `s = mH^2 - t - u` is a sum of three
+/// positive numbers.
 ///
 /// # Errors
 /// [`Error::Unsupported`] beyond `eps^0`; the errors of [`crate::top_loop::TopLoop`].
@@ -758,8 +762,8 @@ pub(crate) fn quark_list(list: &[(C, f64)]) -> Vec<OneLoopFormFactors> {
 pub(crate) fn gg_form_factors(
     contribution: Contribution,
     top_loop: &mut crate::top_loop::TopLoop,
-    s: f64,
     t: f64,
+    u: f64,
     mh2: f64,
     m: f64,
     max_order: u8,
@@ -779,11 +783,11 @@ pub(crate) fn gg_form_factors(
             errors: [0.0; 4],
         }]);
     }
-    let invariants = Invariants { s, t, mh2 };
+    let point = crate::top_loop::Point::MassAndTransfers { mh2, t, u };
     let evaluation = if tolerance.is_finite() {
-        top_loop.evaluate_with(&invariants, m, tolerance)?
+        top_loop.evaluate_with(point, m, tolerance)?
     } else {
-        top_loop.evaluate(&invariants, m)?
+        top_loop.evaluate(point, m)?
     };
     Ok(vec![OneLoopFormFactors {
         values: evaluation.form_factors.values,

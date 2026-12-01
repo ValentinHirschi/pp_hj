@@ -144,7 +144,9 @@ def test_form_factors(old_card):
     assert 1e-10 < deviation < GRID_RATIO_SHIFT
     assert out["relative_errors"][0] <= 1e-13
     heft = old_card.form_factors("heft", s=[S, 4e5], t=[T, -1e5])
-    assert heft["relative_errors"].tolist() == [0.0, 0.0]
+    # the closed form's estimate: the bound on its binary64 rounding (and on that of the
+    # u completed from s and t)
+    assert all(0.0 < e < 4e-15 for e in heft["relative_errors"].tolist()), heft["relative_errors"]
     assert heft["values"].shape == (2, 4)
     assert relative(heft["values"][0, 0].real, -4.0 / T) < 1e-15
 

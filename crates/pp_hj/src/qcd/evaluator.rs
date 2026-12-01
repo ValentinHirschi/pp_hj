@@ -64,7 +64,7 @@ use super::provider::{LaurentFormFactors, QcdFormFactorProvider, TwoLoopInputs, 
 use super::quark_tensor::{configuration_weights, gram_diagonal};
 use super::subprocess::Subprocess;
 use crate::heft::HeftFormFactors;
-use crate::kinematics::{DEFAULT_TOLERANCE, KinematicsBatch, Mandelstam};
+use crate::kinematics::{DEFAULT_TOLERANCE, KinematicsBatch, Mandelstam, RECONSTRUCTION_SENSITIVITY};
 use crate::matrix_element::{
     AlphaS, FormFactorProvider, HelicitySelection, MH2_TOLERANCE, Term, product,
 };
@@ -517,11 +517,13 @@ impl QcdEvaluator {
                                 )
                                 .map(|(list, _)| one_loop::quark_list(&list))
                         }
+                        // both transfers as given (the point is (mH^2, t, u)): a
+                        // supplied u is not re-derived from s and t
                         (None, Some(top_loop)) => one_loop::gg_form_factors(
                             contribution,
                             top_loop,
-                            k.s,
                             k.t,
+                            k.u,
                             points.mh2,
                             m,
                             0,
@@ -716,6 +718,8 @@ impl QcdEvaluator {
         self.check(points)?;
         alpha_s.check(points.len())?;
         mu_r.check(points.len())?;
+        // a u reconstructed from s and t is uncertain by its rounding: propagated below
+        let kinematic = points.reconstruction_uncertainties(self.parameters.mh2_parts());
         let points = points.closed();
         let points = points.as_ref();
         let n = points.len();
@@ -872,7 +876,12 @@ impl QcdEvaluator {
                         error += weight * (dx * ny + nx * dy + dx * dy);
                         bound += weight * nx * ny;
                     }
-                    let rounding = 16.0 * f64::EPSILON * bound;
+                    let mut rounding = 16.0 * f64::EPSILON * bound;
+                    // each amplitude moves by at most RECONSTRUCTION_SENSITIVITY times the
+                    // relative uncertainty of a reconstructed u, to first order
+                    if let Some(kinematic) = &kinematic {
+                        rounding += 2.0 * RECONSTRUCTION_SENSITIVITY * kinematic[i] * bound;
+                    }
                     let scale = if term.is_square() {
                         value.abs()
                     } else {
