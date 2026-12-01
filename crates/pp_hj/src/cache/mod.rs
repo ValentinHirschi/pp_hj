@@ -103,15 +103,15 @@ pub const EPSILON_ORDERS: usize = 5;
 /// Name of the environment variable that overrides [`default_bank_dir`].
 pub const BANK_DIR_VARIABLE: &str = "PP_HJ_CACHE_DIR";
 
-/// The directory named by the environment variable `PP_HJ_CACHE_DIR` if it is set,
-/// otherwise `data/cache` of the source tree this crate was built from, which holds the
-/// thinned bank shipped with the repository.
+/// The directory named by the environment variable `PP_HJ_CACHE_DIR` if it is set and not
+/// empty (as for the grid, [`crate::grids::active_dir`]), otherwise `data/cache` of the source
+/// tree this crate was built from, which holds the thinned bank shipped with the repository.
 ///
 /// The second path is fixed at compile time and exists only where the source tree does.
 /// Use [`default_banks`] to obtain the banks every computation should use: it also finds
 /// the shipped bank embedded in the library, so it works without the source tree.
 pub fn default_bank_dir() -> std::path::PathBuf {
-    match std::env::var_os(BANK_DIR_VARIABLE) {
+    match std::env::var_os(BANK_DIR_VARIABLE).filter(|directory| !directory.is_empty()) {
         Some(directory) => directory.into(),
         None => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/cache"),
     }
