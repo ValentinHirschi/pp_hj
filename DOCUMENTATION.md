@@ -658,7 +658,7 @@ banks:
   binary64 inputs; either orientation `t <-> u`) the masters are read from the bank: a
   piece costs about 2 ms (one loop) to 0.15 s (two loops) for the quark channels and up to
   0.6 s for `g g > h g` (`ytqcd`: its coefficients in double-double, MPFR where they
-  cancel); every piece of every subprocess at a point, about 5 s of one core.
+  cancel); every piece of every subprocess at a point, about 1.4 s of one core.
 * **Elsewhere** the masters are transported from the nearest record of the target's cell
   of the differential equations' singular set (or of the crossed target's, `t <-> u`) whose
   straight segment avoids every singular locus (exact test), else along two segments; at
@@ -669,14 +669,14 @@ banks:
   system; 15-25 s on 8 threads with a licence),
   then carries all masters and `eps` orders along the path in one numerical pass, in
   double-double arithmetic at the default 16 digits. A two-loop transport takes about
-  0.3-0.9 s next to a node and next to the collinear edges (one or two Taylor charts; C4,
-  450.1 GeV at `z = 0.0052`: one chart), 1-7 s between the nodes and in the 129 GeV
+  0.4-1.2 s next to a node and next to the collinear edges (one or two Taylor charts; C4,
+  450.1 GeV at `z = 0.0052`: one chart), 1-8 s between the nodes and in the 129 GeV
   corners (up to 12 charts), up to about 15 s outside the grid (21 charts at 2 TeV and
   `z = 0.997`), on our loaded host; a one-loop transport a few milliseconds. Every piece
-  of every subprocess at a point costs, on one thread with the kernels built: about 2 s at
-  a node (the coefficients), 3-5 s next to one, 7-11 s between the nodes and in the grid's
-  corners and 13 s outside the grid (the transports most of it); on 16 threads a batch
-  takes 0.6 s (nodes) to 4 s (corners, outside) per point.
+  of every subprocess at a point costs, on one thread with the kernels built: about 1.4 s at
+  a node (the coefficients), 3 s next to one, 5-6 s at the collinear edges and between the
+  nodes and 10 s in the grid's corners and outside the grid (the transports most of it); on
+  16 threads a batch takes 0.7 s (nodes) to 6 s (corners, outside) per point.
   The first use in a process adds the construction of the kernels and the compilation of
   the coefficients (half a minute to a minute and a half, depending on the threads; the
   compiled coefficients are cached on disk, see [the compiled projection](#the-compiled-projection)). A point needs at most two two-loop transports (top and bottom loop),
@@ -1170,24 +1170,25 @@ takes 21-23 core-us per point on one thread; a 200-point EW batch with the shipp
 takes 0.26-0.31 core-s per point.
 
 The QCD pieces with exact top and bottom masses (every piece of every subprocess at a
-point, the full QCD grid, `mu = 125` GeV; measured on the same host at load 300-360;
-per point, the two-loop masters transported with the kernel; machine-readable data with the
+point, the full QCD grid, `mu = 125` GeV; measured on the same host at load 210-470 with
+RustFlow main `681d581d`; per point, the two-loop masters transported with the kernel; machine-readable data with the
 benchmark data):
 
 | point (provider campaign) | old plugin, wall per point | general route, core-s per point | pp_hj (kernel), one thread | pp_hj, 16 threads: core-s per point | pp_hj, 16 threads: wall per point |
 |---|---|---|---|---|---|
-| grid node (N1-N4) | 204-263 s | 5 s (no transport) | 2.1 s | 2.0 s | 0.6 s |
-| next to a node (C1-C3, C5-C7) | 687-868 s | 762-829 s | 4.5 s | 3.5 s | 0.8 s |
-| between nodes (F1-F4) | 828-1114 s | 872-2277 s | 7.5 s | 6.6 s | 1.9 s |
-| collinear edge (C4, C8) | 794, 995 s | 4704 s; C8 not reached in 2 h | 3.3 s | 3.5 s | 1.9 s |
-| 129 GeV corner, outside the grid | not measured | budget used up | 11-13 s | 9.5-11 s | 3.6-3.7 s |
+| grid node (N1-N4) | 204-263 s | 5 s (no transport) | 1.4 s | 2.1 s | 0.7 s |
+| next to a node (C1-C3, C5-C7) | 687-868 s | 762-829 s | 3.0 s | 4.1 s | 1.0 s |
+| between nodes (F1-F4) | 828-1114 s | 872-2277 s | 6.0 s | 6.2 s | 2.1 s |
+| collinear edge (C4, C8) | 794, 995 s | 4704 s; C8 not reached in 2 h | 5.1 s | 3.7 s | 1.8 s |
+| 129 GeV corner, outside the grid | not measured | budget used up | 10 s | 9-13 s | 5.6-5.7 s |
 
 The kernel's columns are after the first use in the process (the kernels built, the
 coefficients compiled: half a minute to a minute and a half more for the first point);
 peak memory 0.8-1.0 GB on one thread and 0.8-1.6 GB on 16. Core-seconds per point (the cost
-measure) do not depend on the machine's load; the wall time of a batch on 16 threads does: it
-was measured at a load of 300-360 of 384 logical CPUs, and an independent run at a load of
-350-400 took 2.7 s per point next to a node instead of 0.8 s. The old plugin's and the
+measure) depend on the machine's load only through shared cores (tens of percent here); the
+wall time of a batch on 16 threads depends on it directly: these runs were made at a load of
+310-470 of 384 logical CPUs, and earlier runs at 300-400 gave 0.8-2.7 s per point next to a
+node. The old plugin's and the
 general route's numbers are those of the provider campaign (one old worker per point; the
 general route on 16 threads, core-seconds summed).
 
