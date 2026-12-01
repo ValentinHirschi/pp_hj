@@ -40,8 +40,7 @@ normalisations and coupling orders) and evaluates the masters with RustFlow's ca
 series kernel in Rust, with about 130 to 270 times fewer core-seconds per phase-space
 point: 130 with the shipped point bank only, against the old code with a persistent
 Mathematica kernel, up to 270 with the full grid, against the old code started
-once per call (provisional numbers, see
-[Performance and validation](#performance-and-validation)).
+once per call (see [Performance and validation](#performance-and-validation)).
 
 ## Contents
 
@@ -1165,7 +1164,7 @@ recorded there.
 
 ## Performance and validation
 
-*Provisional numbers of the earlier measurements over the whole old Monte Carlo table;
+*Earlier measurements over the whole old Monte Carlo table;
 [`docs/benchmark.pdf`](docs/benchmark.pdf) reports measured distributions on a sample of
 phase-space points, with the old code next to pp_hj.* Host: 2 x AMD EPYC 9754 (256 cores, 384 logical
 CPUs), shared and loaded (load average 80-260); cost in CPU core-seconds per

@@ -8,8 +8,16 @@
   "memory": "1133 GiB"
  },
  "measured": {
-  "two_loop_qcd": {"date": "2026-12-01", "commit": "244b2b1", "rustflow": "681d581d", "load": "170-570"},
-  "other": {"date": "2026-11-30", "commit": "8c373a8", "load": "220-340"}
- },
- "pending": ["edge", "below"]
+  "two_loop_qcd": {
+   "date": "2026-12-01",
+   "commit": "244b2b1",
+   "rustflow": "681d581d",
+   "load": "170-570"
+  },
+  "other": {
+   "date": "2026-11-30",
+   "commit": "8c373a8",
+   "load": "220-340"
+  }
+ }
 }

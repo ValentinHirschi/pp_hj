@@ -13,7 +13,6 @@
 #let rows-of(group, ..names) = rows.filter(r => r.group == group and (names.pos().len() == 0 or r.amplitude in names.pos()))
 #let two(g) = rows.find(r => r.group == "two" and r.amplitude == g and r.sub == "all")
 #let cat = D.catalog
-#let pending = M.at("pending", default: ())
 
 #set document(title: "pp_hj benchmark", author: "pp_hj developers")
 #set page(paper: "a4", margin: (x: 11mm, top: 14mm, bottom: 12mm),
@@ -39,7 +38,9 @@
 #let axis-ticks(ticks, lo, hi, w) = box(width: w, height: 8pt, { for (t, l) in ticks { place(top + left, dx: lx(t, lo, hi) * w - 14pt, dy: 1pt, box(width: 28pt, align(center, text(5.2pt, fill: ink2, l)))) } })
 #let axis-lines(ticks, lo, hi, w, h) = for (t, _) in ticks { place(top + left, dx: lx(t, lo, hi) * w, line(angle: 90deg, length: h, stroke: hair)) }
 #let group-label = (top2: ([ytqcd + ytmt], [Higgs on a top loop]), bot2: ([ybqcd + ybmb], [Higgs on a bottom loop]), mix2: ([ytmb + ybmt], [Higgs on one quark, other quark in a loop]))
-#let pending-chip = chip(col: amber, [re-measured tonight])
+// classes where pp_hj did not serve every point when measured (cells that need paths through complex kinematics)
+#let partial(c) = ("top2", "bot2", "mix2").any(g => two(g).cells.at(c, default: (refused: ())).refused.len() > 0)
+#let dagger = super(typographic: false, size: 0.8em)[†]
 #let timeout-text = [old code did not finish in 4 h]
 
 // ============================================================ 1 SPEED-UP ==
@@ -53,7 +54,6 @@
   place(top + left, rect(width: calc.max(lx(calc.clamp(q, r-lo, r-hi), r-lo, r-hi) * w, 0.8pt), height: h - 0.2mm, fill: navy, stroke: none, radius: 0.6pt))
 })
 #let times-pair(c, size: 6.6pt) = text(size)[#text(fill: navy, t-disp(c.new.median)) #h(1pt) #text(fill: old-col, t-disp(c.old.median))]
-#let mark-pending(cls, body) = if cls in pending { box(stroke: (paint: amber, thickness: 0.7pt, dash: (2pt, 1.4pt)), inset: (x: 1.2mm, y: 0.8mm), radius: 1.5pt, outset: (x: 0.6mm), body) } else { body }
 // a headline cell: large ratio, both medians, a log bar
 #let head-cell(c, w, h, size: 28pt) = box(width: w, height: h, {
   place(top + left, dy: 1.2mm, big-x(c.ratio, size: size))
@@ -71,10 +71,9 @@
     place(bottom + left, dy: -1.6mm, log-bar(c.ratio, w, h: 3mm))
   }
 })
-#let col-head(n, below: none, ticks: false, w: 10mm, chip: false) = align(left + bottom, pad(bottom: 2.5pt, {
+#let col-head(n, below: none, ticks: false, w: 10mm, mark: false) = align(left + bottom, pad(bottom: 2.5pt, {
   set par(leading: 0.35em)
-  if chip { text(5pt, pending-chip); linebreak() }
-  text(6.4pt, weight: "semibold", fill: ink, n)
+  text(6.4pt, weight: "semibold", fill: ink)[#n#if mark { dagger }]
   if below != none { linebreak(); text(5.6pt, fill: ink2, below) }
   if ticks { v(1pt, weak: true); axis-ticks(ratio-ticks, r-lo, r-hi, w) }
 }))
@@ -94,7 +93,7 @@
     ..for c in ("node", "near", "bulk", "edge", "threshold", "below", "mass", "beyond") {
       let cells = groups.map(g => two(g).cells.at(c, default: none))
       let done = cells.all(x => x != none and x.ratio != none)
-      (box(height: rh, align(left + horizon, text(6.6pt)[#class-name.at(c)#if c in pending [ #text(4.6pt, pending-chip)]])),
+      (box(height: rh, align(left + horizon, text(6.6pt)[#class-name.at(c)#if partial(c) { dagger }])),
        box(width: w, height: rh, {
          for (t, _) in ticks { place(top + left, dx: lx(t, lo, hi) * w, line(angle: 90deg, length: rh, stroke: hair)) }
          if done { for (g, x) in groups.zip(cells) { place(top + left, dx: lx(calc.clamp(x.ratio, lo, hi), lo, hi) * w - 2.3pt, dy: rh / 2 - 2.3pt, amp-mark(g)) } } else { place(horizon + left, dx: 2pt, text(6.2pt, fill: old-col, weight: "semibold", timeout-text)) }
@@ -120,7 +119,7 @@
   let mem-old = Q.old_memory_bytes.values()
   block-title([Two loops, QCD], extra: [memory per point: #text(fill: navy)[pp_hj ≤ #sig2(gib(mem-new))#thin#text(0.82em)[GiB]], #text(fill: old-col)[old code #sig2(gib(calc.min(..mem-old.map(m => m.at(0)))))–#sig2(gib(calc.max(..mem-old.map(m => m.at(1)))))#thin#text(0.82em)[GiB]]])
   table(columns: (label-w, hw, ..others.map(_ => sw)), column-gutter: (2.5mm, 3.5mm, 2mm, 2mm, 2mm, 2mm), align: left + horizon,
-    table.header(col-head([two-loop amplitude], below: [all three subprocesses]), col-head(class-name.bulk, ticks: true, w: hw), ..others.map(c => col-head(class-name.at(c), below: old-n(c), chip: c in pending)), table.hline(stroke: rule-line)),
+    table.header(col-head([two-loop amplitude], below: [all three subprocesses]), col-head(class-name.bulk, ticks: true, w: hw), ..others.map(c => col-head(class-name.at(c), below: old-n(c), mark: partial(c))), table.hline(stroke: rule-line)),
     ..for g in ("top2", "bot2", "mix2") {
       let r = two(g)
       (row-label(mono(group-label.at(g).at(0), size: 8.6pt), group-label.at(g).at(1), ch), head-cell(r.cells.bulk, hw, ch), ..others.map(c => small-cell(r.cells.at(c, default: none), sw, ch, cls: c)), table.hline(stroke: hair))
@@ -148,7 +147,10 @@
   v(3pt)
   note[*Points.* Grid node: a stored boundary point. Near: next to a node. Between the nodes: inside the grid. Collinear edge: |t| or |u| below 0.5 % of s − m#sub[H]#super[2], beyond the grid's angles. Below the grid: 125 < √s < 129 GeV. Beyond the grid: 30–60 TeV. Soft: √s close to m#sub[H].]
   linebreak()
-  note[*Two-loop QCD.* CPU seconds. pp_hj: 8 points per class (4 nodes), each in all three subprocesses. Old code: the points of its validation campaign (node 1, near 2, between 14, collinear edge 9, threshold 10, other top mass 10); per amplitude, its transports for that amplitude plus its form-factor evaluation, from its own stage times. #if pending.len() > 0 [#pending-chip collinear edge and below the grid: pp_hj is being re-measured with RustFlow's native complex segments; until then, only the points it served before.]]
+  note[*Two-loop QCD.* CPU seconds. pp_hj: 8 points per class (4 nodes), each in all three subprocesses. Old code: the points of its validation campaign (node 1, near 2, between 14, collinear edge 9, threshold 10, other top mass 10); per amplitude, its transports for that amplitude plus its form-factor evaluation, from its own stage times.]
+  linebreak()
+  let held(g, c) = two(g).cells.at(c).refused.len()
+  note[#dagger Medians over the points pp_hj served when measured; the points that need paths through complex kinematics are not in them (bottom loop: #held("bot2", "edge") of 8 collinear-edge and #held("bot2", "below") of 8 below-grid points; top loop: #held("top2", "below") of 8 below-grid points). pp_hj serves them now (page 4).]
   linebreak()
   note[*Not compared:* one loop (closed forms in pp_hj, numerical transport in the old code).]
 }
@@ -235,10 +237,10 @@
   ..for r in rows {
     if "title" in r { heading-row(r.title, 6) } else {
       let to = r.at("timeout", default: false)
-      (box(height: strip-h, align(left + horizon, r.name)), text(small, fill: ink2)[#r.label#if r.at("pending", default: false) [ #text(5pt, pending-chip)]], tcol(r.n), tcol(r.t), tcol(r.o, timeout: to), strip-cell(ax, r.o, r.n, r.t, timeout: to), table.hline(stroke: hair, start: if r.last { 0 } else { 1 }))
+      (box(height: strip-h, align(left + horizon, r.name)), text(small, fill: ink2)[#r.label#if r.at("partial", default: false) { dagger }], tcol(r.n), tcol(r.t), tcol(r.o, timeout: to), strip-cell(ax, r.o, r.n, r.t, timeout: to), table.hline(stroke: hair, start: if r.last { 0 } else { 1 }))
     }
   })
-#let sub-rows(name, items) = items.enumerate().map(((i, x)) => (name: if i == 0 { name } else { [] }, label: x.at(0), o: x.at(1), n: x.at(2), t: x.at(3), timeout: x.at(4, default: false), pending: x.at(5, default: false), last: i == items.len() - 1))
+#let sub-rows(name, items) = items.enumerate().map(((i, x)) => (name: if i == 0 { name } else { [] }, label: x.at(0), o: x.at(1), n: x.at(2), t: x.at(3), timeout: x.at(4, default: false), partial: x.at(5, default: false), last: i == items.len() - 1))
 #let qcd-classes = ("node", "near", "bulk", "edge", "threshold", "below", "beyond", "mass")
 #let fast-rows = {
   let out = ()
@@ -252,7 +254,7 @@
   let out = ((title: [two loops, QCD (all three subprocesses)]),)
   for g in ("top2", "bot2", "mix2") {
     let r = two(g)
-    let items = qcd-classes.filter(c => c in r.cells).map(c => { let x = r.cells.at(c); (class-name.at(c), x.old, x.new, x.t16, x.old == none and x.old_timeouts > 0, c in pending) })
+    let items = qcd-classes.filter(c => c in r.cells).map(c => { let x = r.cells.at(c); (class-name.at(c), x.old, x.new, x.t16, x.old == none and x.old_timeouts > 0, partial(c)) })
     out += sub-rows(mono(group-label.at(g).at(0), size: 6.4pt), items)
   }
   out.push((title: [two loops, mixed QCD–electroweak, g g → H g]))
@@ -264,7 +266,7 @@
 }
 #let page-time = {
   section[Running time per phase-space point]
-  lg([#mark-disc pp_hj, one core (two-loop QCD: CPU seconds)], [#mark-square pp_hj, 16 threads: wall time per point of a batch], [#mark-triangle() old code, one kernel], [#mark-triangle(hollow: true)#text(fill: old-col)[→] > 4 h: #timeout-text], [bar 25–75 %, line 5–95 % of the points, mark the median; up to 4 points: line from smallest to largest])
+  lg([#mark-disc pp_hj, one core (two-loop QCD: CPU seconds)], [#mark-square pp_hj, 16 threads: wall time per point of a batch], [#mark-triangle() old code, one kernel], [#mark-triangle(hollow: true)#text(fill: old-col)[→] > 4 h: #timeout-text], [bar 25–75 %, line 5–95 % of the points, mark the median; up to 4 points: line from smallest to largest], [#dagger not every point served when measured (page 1)])
   v(1pt)
   time-table(fast, fast-rows)
   v(4pt)
@@ -474,7 +476,7 @@
       code-title([Old code], extra: [(Mathematica 15, old plugins; W, Z and top only)])
       code-block(raw(block: true, "export WOLFRAM_KERNEL=/path/to/WolframKernel\nexport PP_HJ_OLD_CODE_DRIVERS=/path/to/drivers\n(cd benchmarks && python3 old_code/setup_runtree.py \\\n    --old-root /path/to/plugin --grid /path/to/old-grid)\n(cd benchmarks && python3 old_code/run_benchmark.py \\\n    --points points/mc200.json --mode persistent \\\n    --channels Z,W --name mc200_per)"))
     })
-  note[2× AMD EPYC 9754 (256 cores, 384 CPUs online, shared) · pp_hj #M.version: two-loop QCD at #M.measured.two_loop_qcd.commit (RustFlow #M.measured.two_loop_qcd.rustflow, #M.measured.two_loop_qcd.date, load #M.measured.two_loop_qcd.load)#if "native" in M.measured { let n = M.measured.native; [, its collinear edge and below the grid at #n.commit (RustFlow #n.rustflow, native complex segments, load #n.load)] }, the rest at #M.measured.other.commit (#M.measured.other.date, load #M.measured.other.load) · Symbolica licensed · Mathematica 15.0.1 · points: #mono(size: 6pt)[benchmarks/points] · sources of every number: #mono(size: 6pt)[docs/benchmark/SOURCES.md].]
+  note[2× AMD EPYC 9754 (256 cores, 384 CPUs online, shared) · pp_hj #M.version: two-loop QCD at #M.measured.two_loop_qcd.commit (RustFlow #M.measured.two_loop_qcd.rustflow, #M.measured.two_loop_qcd.date, load #M.measured.two_loop_qcd.load), the rest at #M.measured.other.commit (#M.measured.other.date, load #M.measured.other.load) · Symbolica licensed · Mathematica 15.0.1 · points: #mono(size: 6pt)[benchmarks/points] · sources of every number: #mono(size: 6pt)[docs/benchmark/SOURCES.md].]
 }
 #pagebreak()
 #page-causes

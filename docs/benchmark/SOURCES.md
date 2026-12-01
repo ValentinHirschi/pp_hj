@@ -33,8 +33,8 @@ times per call, so that the Python call costs nothing.
   the other classes: 8 points each, one round, kernels built at an off-node warm-up point first (their cost is the first use).
   One core: CPU seconds. Merged with `merge_amplitudes.py --prefix top2/ --prefix bot2/ --prefix mix2/ --refused summary.json`: the
   points that no transport reached at the time (bottom at 6 of 8 collinear-edge and 2 of 8 below-grid points, top at 1 of 8 below-grid
-  points) are left out of the one-core statistics. The classes `edge` and `below` are re-measured with RustFlow's native complex
-  segments (`$PP_HJ_WORKSPACE/SCRATCHPAD/work/native/perf/`), which serve every point; `meta.json` (`pending`) marks them until then.
+  points) are left out of the one-core statistics and marked † in the report. pp_hj serves those points now, through complex
+  kinematics; they were not timed again.
 * **Every other amplitude:** measured on 2026-11-30 with pp_hj `8c373a8`, load 220-340, three interleaved rounds, wall time of one-thread
   processes. The electroweak values are bitwise identical on RustFlow `681d581d`; its engine benchmark shows no slowdown (REPIN report,
   `$PP_HJ_WORKSPACE/SCRATCHPAD/work/repin/REPORT.md`, section 3).
