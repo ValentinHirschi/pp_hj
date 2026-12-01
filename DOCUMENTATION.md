@@ -767,16 +767,17 @@ banks:
   edges, `1 - 6z + 6z^2 = 0`, `s = mH^4/(mH^2 - MB^2)`), and a detour on their other side
   gives the same masters. Before any numerical work the path is planned and tested in
   exact arithmetic (every segment avoids the singular set; the detour encloses no other
-  zero of it; `pp_hj_cache qcd source` shows such a plan). The kernel restricts the system
-  to every complex segment and extracts its exact data (two segments per crossing, 20-40 s
-  of one core each for the two-loop system), then transports along it in a second or two,
-  with its error estimate per coefficient as everywhere; such a transport may build one plus
-  its crossings times the chart budget. Every piece of every subprocess at such a point
-  costs 120-525 core-s on one thread (median 165: the old code's points B002-L013 below and
-  a sliver), most of it the two segments' kernels (65-85 s) and the transport in both
-  passes of its own errors (50-75 s; more where it needs multiprecision arithmetic, next to
-  the collinear edge at 19.6 TeV and at 125.02 GeV), against 2-24 at the points served
-  before. RustFlow's general route takes the same paths, preparing each bridge once on the real
+  zero of it; `pp_hj_cache qcd source` shows such a plan). The kernel transports along the
+  complex segments of the path as along real ones (RustFlow's complex segments: the exact
+  restriction to a Gaussian line, every root followed by its value, the sheets at the end
+  reported), in one call with the path's real segments and with its error estimate per
+  coefficient as everywhere; such a transport may build one plus its crossings times the
+  chart budget, and it runs with 4 more working digits than a real path. Every piece of
+  every subprocess at such a point costs 43-86 core-s on one thread (median 53: the old
+  code's points B002-L013 below; 234 at B039, next to the collinear edge at 19.6 TeV, whose
+  bottom transport is repeated with 40 working digits; 25 at a sliver), against 2-24 at the
+  points served before; a kernel per complex segment, as before RustFlow's complex segments,
+  cost 120-525. RustFlow's general route takes the same paths, preparing each bridge once on the real
   line between its ends and following that line's parameter through the complex vertex; at
   B026 and at a sliver (346.5 GeV) it agrees with the kernel to `3e-26` or better (relative to
   `max(1, |value|)`), after four to six hours of one core (`tests/qcd_complex.rs`). Where no such path can be
@@ -1240,7 +1241,7 @@ the scale (L009 `ytqcd` below the grid, within its estimate), largest deviation/
 pp_hj's value is the same to 16 digits along two paths across different loci and at tighter targets. Next to the
 collinear edges, give `u` exactly (`KinematicsBatch`): `mH^2 - s - t` in binary64 moved values by `1e-13..1e-12`
 there. A point costs pp_hj 2-24 core-s on one thread (median 6) against the old code's 320-9,200 (median 1,900), a
-point reached through complex kinematics 120-525, and 8-120 core-s at the 15 points the old code did not finish in
+point reached through complex kinematics 43-234 (median 53), and 8-120 core-s at the 15 points the old code did not finish in
 four hours.
 
 Validation against the old code (all tests are in the repository):
