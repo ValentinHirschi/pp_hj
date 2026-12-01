@@ -25,7 +25,7 @@ def _():
     import pp_hj
 
     # pp_hj's defaults are the QCD grid's masses; four light flavours, 8 threads, and a live
-    # progress bar for every call.
+    # progress bar for every call (grow_grid=True would keep the useful transports in the grid).
     calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4), threads=8, progress=True)
     MH2 = calc.parameters.mh**2
     return MH2, calc, np, pp_hj
@@ -35,6 +35,13 @@ def _():
 def _(calc, show):
     # The calculator's inputs, folded.
     show.inputs(calc.inputs())
+    return
+
+
+@app.cell
+def _(pp_hj):
+    # The grid of master integrals: where it is, what it holds (pp_hj.grids.fetch() installs it).
+    pp_hj.grids.status()
     return
 
 

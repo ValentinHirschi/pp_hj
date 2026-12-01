@@ -13,7 +13,7 @@ pub enum Error {
     #[error("cache: {0}")]
     Cache(String),
     /// A bank of master integrals that the request needs is not installed (for example the
-    /// QCD grid before `pp_hj_cache qcd fetch`). It concerns every point of a request.
+    /// QCD grid before `pp_hj grids fetch`). It concerns every point of a request.
     #[error("missing bank: {0}")]
     MissingBank(String),
     /// A transport of master integrals could not carry the boundary values to the point

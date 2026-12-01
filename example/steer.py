@@ -6,28 +6,20 @@
 
 A live monitor runs on standard error when it is a terminal, and Ctrl-C stops the
 calculation cleanly at any time. The two-loop QCD pieces read their master integrals
-from the QCD grid: in a source checkout the shipped subset serves its nodes (used here);
-points off the nodes need the full grid: the archive of the pre-filled grids (1.64 GB,
-example/README.md),
+from the grid: in a source checkout the shipped subset serves its nodes (used here);
+points off the nodes need the official grid (1.64 GB download, 3.9 GB installed), which
+one command installs where every later run finds it:
 
-    curl -fL -C - -O https://github.com/ValentinHirschi/pp_hj/releases/download/grids-v1/pp_hj-grids-v1.tar.zst
-    tar -I zstd -xf pp_hj-grids-v1.tar.zst -C /a/directory/with/4.3GB/free
-    export PP_HJ_CACHE_DIR=/a/directory/with/4.3GB/free/pp_hj-grids-v1
+    pp_hj grids fetch                # or, in Python: pp_hj.grids.fetch()
 
-or the QCD grid alone (3.5 GB):
-
-    cargo build --release -p pp_hj --bins
-    export PP_HJ_CACHE_DIR=/a/directory/with/4GB/free
-    ./target/release/pp_hj_cache qcd fetch
-
-Without it the off-grid part is skipped with a note.
+(the manual download is in example/README.md). Without it the off-grid part is skipped
+with a note. pp_hj.grids.status() shows what is installed; Calculator(grow_grid=True)
+would add the useful transports of a run to the grid (pp_hj.grids).
 """
 
 import argparse
-import os
 import sys
 import time
-from pathlib import Path
 
 import numpy as np
 
@@ -63,11 +55,13 @@ OFF_GRID = [(750.0, 0.37), (1230.0, 0.62)]
 
 
 def full_grid() -> bool:
-    """Whether the full QCD grid is installed in $PP_HJ_CACHE_DIR/qcd (its two-loop banks
-    are 1.6-1.7 GB each; the shipped subset's are small)."""
-    root = os.environ.get("PP_HJ_CACHE_DIR")
-    banks = [Path(root or ".") / "qcd" / f"qcd-2l-{mass}.pphj" for mass in ("top", "bottom")]
-    return bool(root) and all(bank.exists() and bank.stat().st_size > 10**9 for bank in banks)
+    """Whether the grid is installed (pp_hj.grids.status(): the official grid, or an
+    enhanced one made from it, and its quick checks pass)."""
+    try:
+        status = pp_hj.grids.status()
+    except pp_hj.PpHjError:
+        return False
+    return status["kind"] in ("official", "enhanced") and status.ok
 
 
 def section(title):
@@ -79,6 +73,7 @@ def main(smoke: bool) -> None:
     # grid's masses), four light flavours (the bottom quark is the massive loop), a
     # precision target of 1e-6 on every quantity, 8 threads and a live monitor.
     # Ctrl-C stops a call within about a second; the calculator stays usable afterwards.
+    # (grow_grid=True would keep the useful transports in the grid's grown layer.)
     calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4), precision_target=1e-6, threads=8, progress=True)
     section("inputs")
     print(calc.inputs().to_text())
@@ -117,11 +112,10 @@ def main(smoke: bool) -> None:
     if not full_grid():
         section("off-grid points: skipped")
         print(
-            "  The full QCD grid is not installed (the shipped subset holds 44 nodes, from which other\n"
-            "  points take minutes). Unpack the pre-filled grids, pp_hj-grids-v1.tar.zst (see\n"
-            "  example/README.md), and point PP_HJ_CACHE_DIR at them, or fetch the QCD grid alone with\n"
-            "      export PP_HJ_CACHE_DIR=/a/directory/with/4GB/free; ./target/release/pp_hj_cache qcd fetch\n"
-            "  and run this script again."
+            "  The grid is not installed (the shipped subset holds 44 nodes, from which other points\n"
+            "  take minutes). Install it once (1.64 GB download, 3.9 GB on disk) with\n"
+            "      pp_hj grids fetch          # or in Python: pp_hj.grids.fetch()\n"
+            "  and run this script again (pp_hj.grids.status() shows what is installed)."
         )
         return
 

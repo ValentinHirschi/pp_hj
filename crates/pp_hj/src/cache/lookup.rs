@@ -71,12 +71,13 @@ fn load_path(bank: &PointBank, path: &Path, skipped: &mut Vec<SkippedFile>) -> R
 ///
 /// 1. every entry of `explicit`: a bank file, or a directory whose `*.pphj` files are
 ///    all loaded;
-/// 2. every `*.pphj` file of the directory named by the environment variable
-///    `PP_HJ_CACHE_DIR`, if it is set and not empty (this is where downloaded banks, such
-///    as the converted grid of the old implementation, and banks grown by earlier runs
-///    belong). A value that is not a directory is an [`Error::InvalidInput`]. Point banks
-///    of another schema version there (QCD banks, whose place is `$PP_HJ_CACHE_DIR/qcd/`)
-///    are skipped and listed in [`DefaultBanks::skipped`];
+/// 2. every `*.pphj` file of the grid directory ([`crate::grids::active_dir`]: the directory
+///    named by the environment variable `PP_HJ_CACHE_DIR` if it is set and not empty, else
+///    the data directory `~/.local/share/pp_hj/grids` if it exists; this is where
+///    `pp_hj grids fetch` installs the grid), then of its grown layer `grown/` (records
+///    grown by earlier runs). A variable that is not a directory is an
+///    [`Error::InvalidInput`]. Point banks of another schema version there (QCD banks, whose
+///    place is `qcd/`) are skipped and listed in [`DefaultBanks::skipped`];
 /// 3. the shipped bank embedded in the library (cargo feature `embedded-bank`, on by
 ///    default). Without the feature, `data/cache` of the source tree the crate was built
 ///    from takes its place if `PP_HJ_CACHE_DIR` is not set and the directory exists.
@@ -101,11 +102,20 @@ pub fn default_banks(explicit: &[PathBuf]) -> Result<DefaultBanks> {
                 directory.display()
             )));
         }
+    }
+    // the grid: $PP_HJ_CACHE_DIR, else the data directory where `pp_hj grids fetch`
+    // installs it, and its grown layer
+    let grid = crate::grids::active_dir();
+    if let Some(directory) = &grid {
         sources.extend(load_path(&bank, directory, &mut skipped)?);
+        let grown = crate::grids::grown_layer(directory);
+        if grown.is_dir() {
+            sources.extend(load_path(&bank, &grown, &mut skipped)?);
+        }
     }
     if EMBEDDED_BANK {
         sources.extend(load_embedded(&bank)?);
-    } else if environment.is_none() {
+    } else if grid.is_none() {
         let directory = default_bank_dir();
         if directory.is_dir() {
             sources.extend(load_path(&bank, &directory, &mut skipped)?);

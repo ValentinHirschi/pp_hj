@@ -43,6 +43,9 @@ blake3 = "1"
 sha2 = "0.10"
 bincode = { version = "2.0.1", features = ["serde"] }
 clap = { version = "4.6", features = ["derive"] }
+# The grid archives (pp_hj grids): streaming tar and multithreaded zstd.
+tar = { version = "0.4.44", default-features = false }
+zstd = { version = "0.13", features = ["zstdmt"] }
 
 # Cargo ignores the patch tables of dependencies: every crate of the graph must resolve
 # symbolica / numerica / graphica from the same Symbolica community commit as RustFlow

@@ -19,7 +19,7 @@
 //! since, through complex kinematics ([`pp_hj::masters::singular::complex_path`]), and compared like
 //! every other value; no piece may be refused. The old code's He normalisation of the quark
 //! channels' `ytmb`, `ybmt` (`data/qcd/README.md`) is converted. Needs the full QCD grid
-//! (`$PP_HJ_CACHE_DIR/qcd`, `pp_hj_cache qcd fetch`) and takes about 20-35 minutes on 8 threads (at a
+//! (`$PP_HJ_CACHE_DIR/qcd`, `pp_hj grids fetch`) and takes about 20-35 minutes on 8 threads (at a
 //! host load of 300-700):
 //!
 //! ```text

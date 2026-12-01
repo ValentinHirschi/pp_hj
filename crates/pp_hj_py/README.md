@@ -16,7 +16,7 @@ pip install <the wheel printed by maturin>
 
 The electroweak engine and the QCD transports use Symbolica: without
 `SYMBOLICA_LICENSE` they run on one thread. The two-loop QCD pieces need the QCD point
-banks (`pp_hj_cache qcd fetch` installs the full grid into `$PP_HJ_CACHE_DIR/qcd`). The
+banks of the grid (`pp_hj.grids.fetch()` or `pp_hj grids fetch` installs it). The
 repository's DOCUMENTATION.md documents the licence (the code, the QCD data embedded in the
 module and the QCD point banks are 0BSD; as a courtesy, cite the boundary conditions of the
 QCD data, doi:10.14428/DVN/046TAO, and arXiv:2206.10490), the conventions, the precision

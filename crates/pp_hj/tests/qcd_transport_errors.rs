@@ -18,7 +18,7 @@
 //!
 //! * fast: one- and two-loop, both masses, at points next to the shipped records
 //!   (`data/cache/qcd`), with the kernel; one loop with the general route;
-//! * ignored (the full grid in `$PP_HJ_CACHE_DIR/qcd`, `pp_hj_cache qcd fetch`): the
+//! * ignored (the grid in `$PP_HJ_CACHE_DIR/qcd`, `pp_hj grids fetch`): the
 //!   campaign's targets C1-C8 next to the grid's records, one and two loops, both masses,
 //!   with the kernel (about a minute), and with the general route (hours; its two-loop top
 //!   transports at C4 and C8, next to the collinear edge, take an hour and more each and
@@ -343,7 +343,7 @@ fn grid_masses() -> Vec<(Mass, Rational)> {
 fn full_grid() -> PathBuf {
     let dir = std::env::var_os(pp_hj::cache::BANK_DIR_VARIABLE)
         .map(|d| PathBuf::from(d).join(pp_hj::masters::banks::BANK_SUBDIRECTORY))
-        .expect("the full QCD grid: set PP_HJ_CACHE_DIR (pp_hj_cache qcd fetch installs it into $PP_HJ_CACHE_DIR/qcd)");
+        .expect("the full QCD grid: set PP_HJ_CACHE_DIR (pp_hj grids fetch installs the grid there)");
     assert!(dir.join("qcd-2l-top.pphj").exists(), "{} holds no full QCD grid", dir.display());
     dir
 }

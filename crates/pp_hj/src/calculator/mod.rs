@@ -571,6 +571,51 @@ pub struct GrownFile {
     pub records: usize,
 }
 
+/// What [`Calculator::save_grid`] wrote.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct GridSave {
+    /// The grown layer (`None` without growth).
+    pub layer: Option<PathBuf>,
+    /// The QCD files written.
+    pub qcd: Vec<GridSaveFile>,
+    /// The electroweak files appended to.
+    pub electroweak: Vec<GridSaveFile>,
+    /// The QCD engine's growth so far ([`crate::masters::grow::GrowthStatistics`]).
+    pub growth: Option<crate::masters::grow::GrowthStatistics>,
+    /// Electroweak records grown since the bank was loaded.
+    pub ew_grown: usize,
+}
+
+/// One file of a [`GridSave`].
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct GridSaveFile {
+    /// `qcd-2l-top`, `planar`, ...
+    pub bank: String,
+    /// The file.
+    pub path: PathBuf,
+    /// Records offered to it.
+    pub written: usize,
+    /// Records new to it.
+    pub added: usize,
+    /// Records in it afterwards.
+    pub records: usize,
+}
+
+/// Writes the grown records when an evaluation returns ([`Calculator::save_grid`]); a
+/// failure becomes a warning, the evaluation's result stands.
+struct GridOnReturn<'a>(&'a Calculator);
+
+impl Drop for GridOnReturn<'_> {
+    fn drop(&mut self) {
+        if self.0.growth_layer.is_none() || std::thread::panicking() {
+            return;
+        }
+        if let Err(error) = self.0.save_grid() {
+            self.0.warn_once(Some(format!("the grown records could not be written to the grid: {error}")));
+        }
+    }
+}
+
 /// Builder of a [`Calculator`].
 #[derive(Clone, Debug)]
 pub struct CalculatorBuilder {
@@ -588,6 +633,8 @@ pub struct CalculatorBuilder {
     default_banks: bool,
     engine_options: EngineOptions,
     momentum_tolerance: f64,
+    grow_grid: bool,
+    grown_dir: Option<PathBuf>,
 }
 
 impl Default for CalculatorBuilder {
@@ -607,6 +654,8 @@ impl Default for CalculatorBuilder {
             default_banks: true,
             engine_options: EngineOptions::default(),
             momentum_tolerance: DEFAULT_TOLERANCE,
+            grow_grid: false,
+            grown_dir: None,
         }
     }
 }
@@ -818,11 +867,32 @@ impl CalculatorBuilder {
         self
     }
 
-    /// Let the electroweak engine insert its verified transport results into the bank
-    /// ([`WriteBack`] defaults), so that later points start nearer; save them with
-    /// [`Calculator::save_grown`] or [`Calculator::append_grown`].
-    pub fn grow_bank(mut self, grow: bool) -> Self {
+    /// Grow the grid during the run (off by default; [`crate::grids`]): both engines keep
+    /// their useful transported results, so that later points start nearer, and the
+    /// calculator writes them into the grid's grown layer (`<grid>/grown`, or
+    /// [`Self::grown_dir`]) at the end of every evaluation (also an interrupted one) and on
+    /// [`Calculator::save_grid`]. The electroweak engine stores its verified results under
+    /// the [`WriteBack`] rule (accuracy, separation, limits); the QCD engine stores two-loop
+    /// vectors whose transport was long and whose accuracy meets the grid's standard
+    /// ([`crate::masters::grow`]). Several processes may grow the same grid at once.
+    pub fn grow_grid(mut self, grow: bool) -> Self {
+        self.grow_grid = grow;
         self.engine_options.write_back = grow.then(WriteBack::default);
+        self
+    }
+
+    /// The same as [`Self::grow_grid`] (the earlier name, when only the electroweak bank
+    /// grew); [`Calculator::save_grown`] and [`Calculator::append_grown`] still write the
+    /// electroweak records to files of your choice.
+    pub fn grow_bank(self, grow: bool) -> Self {
+        self.grow_grid(grow)
+    }
+
+    /// The grown layer that growth writes to, and that is read in addition to the grid's
+    /// own (`<grid>/grown`): for example one directory per Monte Carlo campaign, or a
+    /// writable directory next to a grid installed read-only.
+    pub fn grown_dir(mut self, directory: impl Into<PathBuf>) -> Self {
+        self.grown_dir = Some(directory.into());
         self
     }
 
@@ -908,6 +978,12 @@ impl CalculatorBuilder {
         }
         let qcd_budget = self.qcd_budget.unwrap_or_else(|| self.qcd_transport.default_budget());
         qcd_budget.validate()?;
+        // the grown layer written by growth: the one given, else the grid's
+        let growth_layer = match (&self.grown_dir, self.grow_grid) {
+            (Some(directory), true) => Some(directory.clone()),
+            (None, true) => Some(crate::grids::grown_layer(&crate::grids::default_dir()?)),
+            (_, false) => None,
+        };
         let grid = if self.two_loop.is_none() {
             let mut options = GridProviderOptions::with_transport(self.qcd_transport);
             let (directories, files): (Vec<PathBuf>, Vec<PathBuf>) =
@@ -916,6 +992,20 @@ impl CalculatorBuilder {
             options.engine.directories = directories.into_iter().chain(options.engine.directories).collect();
             options.engine.region = self.qcd_region;
             options.engine.budget = qcd_budget;
+            if let Some(directory) = &self.grown_dir
+                && !options.engine.grown.contains(directory)
+            {
+                options.engine.grown.push(directory.clone());
+            }
+            if let Some(layer) = &growth_layer {
+                if !options.engine.grown.contains(layer) {
+                    options.engine.grown.push(layer.clone());
+                }
+                options.engine.growth = Some(crate::masters::grow::GrowthOptions {
+                    layer: layer.clone(),
+                    rule: crate::masters::grow::GrowthRule::default(),
+                });
+            }
             // the calculator's threads bound the transports too (one thread: one after
             // the other)
             options.threads = Some(self.threads);
@@ -941,6 +1031,9 @@ impl CalculatorBuilder {
             bank_paths: self.bank_paths,
             default_banks: self.default_banks,
             engine_options,
+            grown_dir: self.grown_dir,
+            growth_layer,
+            ew_saved: Mutex::new(None),
             bank: Mutex::new(None),
             ew: Mutex::new(None),
             warnings: Mutex::new(warnings),
@@ -989,6 +1082,12 @@ pub struct Calculator {
     bank_paths: Vec<PathBuf>,
     default_banks: bool,
     engine_options: EngineOptions,
+    /// A grown layer given explicitly ([`CalculatorBuilder::grown_dir`]), read in addition.
+    grown_dir: Option<PathBuf>,
+    /// The grown layer that growth writes to (`None`: no growth).
+    growth_layer: Option<PathBuf>,
+    /// The number of electroweak records when the grown ones were last written.
+    ew_saved: Mutex<Option<usize>>,
     bank: Mutex<Option<Arc<BankState>>>,
     ew: Mutex<Option<Arc<EwState>>>,
     warnings: Mutex<Vec<String>>,
@@ -1278,6 +1377,16 @@ impl Calculator {
             }
             (bank, sources, skipped)
         };
+        let mut sources = sources;
+        let mut skipped = skipped;
+        if let Some(directory) = &self.grown_dir
+            && directory.is_dir()
+            && crate::grids::active_dir().map(|grid| crate::grids::grown_layer(&grid)).as_ref() != Some(directory)
+        {
+            let (reports, other) = bank.load_dir_noting(directory)?;
+            sources.extend(reports);
+            skipped.extend(other);
+        }
         self.note_skipped(&skipped);
         let state = Arc::new(BankState {
             bank: Arc::new(bank),
@@ -1467,6 +1576,7 @@ impl Calculator {
         alpha_s: AlphaS<'_>,
         helicity: HelicitySelection,
     ) -> Result<(Vec<Vec<f64>>, Option<Shortfall>)> {
+        let _grid = self.grid_on_return();
         crate::progress::check()?;
         let plan = Plan::new(quantities)?;
         if plan.needs_qcd_evaluator(&self.qcd) {
@@ -1505,6 +1615,7 @@ impl Calculator {
         alpha_s: AlphaS<'_>,
         helicity: HelicitySelection,
     ) -> Result<Evaluation> {
+        let _grid = self.grid_on_return();
         crate::progress::check()?;
         let plan = Plan::new(quantities)?;
         if plan.needs_qcd_evaluator(&self.qcd) {
@@ -1631,6 +1742,7 @@ impl Calculator {
         mu_r: RenormalisationScale<'_>,
         helicity: HelicitySelection,
     ) -> Result<(Vec<Vec<f64>>, Option<Shortfall>)> {
+        let _grid = self.grid_on_return();
         crate::progress::check()?;
         let plan = Plan::new(quantities)?;
         let contributions: Vec<Contribution> =
@@ -1686,6 +1798,7 @@ impl Calculator {
         mu_r: RenormalisationScale<'_>,
         helicity: HelicitySelection,
     ) -> Result<Evaluation> {
+        let _grid = self.grid_on_return();
         crate::progress::check()?;
         let plan = Plan::new(quantities)?;
         let contributions: Vec<Contribution> =
@@ -1760,6 +1873,7 @@ impl Calculator {
         order: i8,
         plugin: bool,
     ) -> Result<QcdFormFactorEvaluation> {
+        let _grid = self.grid_on_return();
         crate::progress::check()?;
         self.warn_once(self.flavour_warning([contribution]));
         let batch = self.kinematics(points)?;
@@ -1820,6 +1934,7 @@ impl Calculator {
         points: &Points,
         plugin: bool,
     ) -> Result<QcdFormFactorEvaluation> {
+        let _grid = self.grid_on_return();
         crate::progress::check()?;
         self.warn_once(self.flavour_warning([contribution]));
         let batch = self.kinematics(points)?;
@@ -1873,6 +1988,7 @@ impl Calculator {
         subprocess: Subprocess,
         points: &Points,
     ) -> Result<QcdPoleCheckEvaluation> {
+        let _grid = self.grid_on_return();
         crate::progress::check()?;
         self.warn_once(self.flavour_warning([contribution]));
         let batch = self.kinematics(points)?;
@@ -1937,6 +2053,7 @@ impl Calculator {
         points: &Points,
         tolerance: Option<f64>,
     ) -> Result<FormFactorEvaluation> {
+        let _grid = self.grid_on_return();
         crate::progress::check()?;
         let tolerance = tolerance
             .unwrap_or(self.base.precision_control().initial_share * self.precision_target());
@@ -2067,6 +2184,7 @@ impl Calculator {
         points: &Points,
         alpha_s: AlphaS<'_>,
     ) -> Result<Vec<[Complex<f64>; 8]>> {
+        let _grid = self.grid_on_return();
         let Points::Momenta(momenta) = points else {
             return Err(Error::InvalidInput(
                 "complex helicity amplitudes need momenta: their phases depend on the \
@@ -2436,6 +2554,78 @@ impl Calculator {
             ));
         }
         Ok(written)
+    }
+
+    /// Whether the calculator grows the grid ([`CalculatorBuilder::grow_grid`]).
+    pub fn grows_grid(&self) -> bool {
+        self.growth_layer.is_some()
+    }
+
+    /// The grown layer that growth writes to (`None` without growth).
+    pub fn growth_layer(&self) -> Option<&Path> {
+        self.growth_layer.as_deref()
+    }
+
+    /// Write what growth kept so far into the grown layer ([`CalculatorBuilder::grow_grid`]):
+    /// the QCD records merged into `qcd/<system>-<mass>.pphj` under the layer's lock, the
+    /// electroweak records appended to `grown_<family>.pphj` under their files' locks. The
+    /// calculator does this at the end of every evaluation already (also an interrupted
+    /// one); call it before a process ends in another way. Without growth this does
+    /// nothing.
+    ///
+    /// # Errors
+    /// An I/O error, a grown layer on a file system without locks.
+    pub fn save_grid(&self) -> Result<GridSave> {
+        let mut out = GridSave {
+            layer: self.growth_layer.clone(),
+            qcd: Vec::new(),
+            electroweak: Vec::new(),
+            growth: self.grid.as_ref().and_then(|grid| grid.engine().growth_statistics()),
+            ew_grown: 0,
+        };
+        let Some(layer) = &self.growth_layer else {
+            return Ok(out);
+        };
+        if let Some(grid) = &self.grid {
+            for (system, mass, merged) in grid.engine().flush_growth()? {
+                out.qcd.push(GridSaveFile {
+                    bank: format!("{}-{}", system.name(), mass.name()),
+                    path: merged.path,
+                    written: merged.offered,
+                    added: merged.added,
+                    records: merged.records,
+                });
+            }
+            out.growth = grid.engine().growth_statistics();
+        }
+        let state = self.bank.lock().expect("bank state").clone();
+        if let Some(state) = state {
+            let total = state.bank.total_len();
+            let mut saved = self.ew_saved.lock().expect("saved electroweak records");
+            if *saved != Some(total) {
+                let grown = self.grown_records()?;
+                out.ew_grown = grown[0] + grown[1];
+                if out.ew_grown > 0 {
+                    std::fs::create_dir_all(layer)?;
+                    for (file, report) in self.append_grown(layer, crate::grids::grown::EW_STEM)? {
+                        out.electroweak.push(GridSaveFile {
+                            bank: family_name(file.family).to_owned(),
+                            path: file.path,
+                            written: file.records,
+                            added: report.appended,
+                            records: report.records_in_file,
+                        });
+                    }
+                }
+                *saved = Some(total);
+            }
+        }
+        Ok(out)
+    }
+
+    /// A guard that writes the grown records when an evaluation returns (growth only).
+    fn grid_on_return(&self) -> GridOnReturn<'_> {
+        GridOnReturn(self)
     }
 
     /// Save every record of one family of the bank to `path`.

@@ -31,6 +31,11 @@ Jupyter display; ``pp_hj.progress``) and can be interrupted with Ctrl-C or a not
 interrupt button: the work stops within about a second, ``KeyboardInterrupt`` is raised
 and the calculator stays usable. Results display as tables in marimo and Jupyter
 (``pp_hj.results``); ``pp_hj.amplitudes()`` lists the named amplitudes with their graphs.
+
+The pre-filled grid of master integrals: ``pp_hj.grids.fetch()`` installs it,
+``pp_hj.grids.status()`` shows it; ``Calculator(grow_grid=True)`` grows it during a run and
+``pp_hj.grids.pack(...)`` packs the grown grid into an archive to share
+(``pp_hj.grids``).
 """
 
 from ._pp_hj import (
@@ -56,7 +61,7 @@ from ._pp_hj import (
     version,
 )
 from ._pp_hj import licence_status_dict as _licence_status_dict
-from . import progress, results
+from . import grids, progress, results
 from ._amplitudes import Amplitude, Amplitudes, amplitudes
 from .results import Evaluation, FormFactors, Inputs, LaurentSeries, PoleCheck, Results, Values, laurent
 
@@ -101,6 +106,7 @@ __all__ = [
     "__version__",
     "amplitudes",
     "check_momenta",
+    "grids",
     "laurent",
     "licence_status",
     "merge_banks",

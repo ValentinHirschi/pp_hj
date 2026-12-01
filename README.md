@@ -72,18 +72,29 @@ export SYMBOLICA_LICENSE=<your licence key>
 Without a key, pp_hj runs on one thread, in one process at a time. `pp_hj licence` shows
 the state.
 
-**Pre-filled grids.** pp_hj ships small banks of master integrals. The pre-filled grids
-make the transports short everywhere. They come as one archive of 1.64 GB, an asset of
-the release [`grids-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/grids-v1).
-Two-loop QCD points away from the 44 grid nodes shipped in the source tree need the
-archive, and a wheel installed elsewhere needs it for every two-loop QCD piece.
+## The grid
+
+pp_hj ships small banks of master integrals; the official pre-filled grid makes their
+transports short everywhere. Two-loop QCD points away from the 44 shipped grid nodes need
+it, and a wheel installed elsewhere needs it for every two-loop QCD piece. Install it once
+(1.64 GB download, 3.9 GB on disk):
 
 ```sh
-curl -fL -C - -O https://github.com/ValentinHirschi/pp_hj/releases/download/grids-v1/pp_hj-grids-v1.tar.zst
-sha256sum pp_hj-grids-v1.tar.zst   # bf0c5ee8ac782e5cb9b3f592c536d4aa0f0533b8ae28b6dc1f1fffd0039a35af
-mkdir -p ~/pp_hj-data && tar -I zstd -xf pp_hj-grids-v1.tar.zst -C ~/pp_hj-data   # any directory with 4.3 GB free
-export PP_HJ_CACHE_DIR=~/pp_hj-data/pp_hj-grids-v1
+pp_hj grids fetch      # into $PP_HJ_CACHE_DIR, else ~/.local/share/pp_hj/grids, where every run finds it
+pp_hj grids status     # what is installed where; in Python: pp_hj.grids.fetch(), pp_hj.grids.status()
 ```
+
+The same archive downloaded by hand
+([`pp_hj-grids-v1.tar.zst`](https://github.com/ValentinHirschi/pp_hj/releases/tag/grids-v1)),
+or a grid a colleague shared, installs with `pp_hj grids install FILE`
+([The grid](DOCUMENTATION.md#the-grid)).
+
+**Growing and sharing it.** Off by default: with `Calculator(grow_grid=True)` (or
+`pp_hj eval --grow-grid`) a run keeps its useful transports in the grid's grown layer,
+`<grid>/grown/`, so that later points and runs start nearer. `pp_hj grids pack --output
+my-grid.tar.zst` (Python: `pp_hj.grids.pack(...)`) packs the grown grid at any point into a
+shareable archive, which others install with `pp_hj grids install my-grid.tar.zst`
+([how the grid fills during runs](DOCUMENTATION.md#how-the-grid-fills-during-runs)).
 
 ## Quick start
 
@@ -118,7 +129,7 @@ monitor and a clean Ctrl-C. In the virtual environment above:
 ```sh
 pip install marimo altair "symbolica[notebook-display]"   # for the notebook; symbolica (optional) draws the graphs
 python example/steer.py --smoke     # the grid nodes only: seconds
-python example/steer.py             # the tour: off-grid points and a scan (needs the grids)
+python example/steer.py             # the tour: off-grid points and a scan (needs the grid)
 marimo edit example/notebook.py     # the notebook: tables, Feynman graphs, plots, controls
 ```
 
@@ -134,8 +145,8 @@ pip install pytest && (cd crates/pp_hj_py && python -m pytest tests)
 [DOCUMENTATION.md](DOCUMENTATION.md) has everything else:
 
 - the [Symbolica licence](DOCUMENTATION.md#the-symbolica-licence) without a key;
-- [installation](DOCUMENTATION.md#installation) details and the
-  [grid archive](DOCUMENTATION.md#pre-filled-grids-one-archive);
+- [installation](DOCUMENTATION.md#installation) details and [the grid](DOCUMENTATION.md#the-grid):
+  installing, growing and sharing it;
 - the [Rust, Python and command-line](DOCUMENTATION.md#quick-start) interfaces;
 - [QCD with exact top and bottom masses](DOCUMENTATION.md#qcd-with-exact-top-and-bottom-masses):
   subprocesses, output modes, schemes and scales, and the QCD grid;
@@ -154,7 +165,7 @@ pip install pytest && (cd crates/pp_hj_py && python -m pytest tests)
 ## Licence and citation
 
 pp_hj and its data are released under the [BSD Zero Clause License](LICENSE) (0BSD). This
-covers the point banks, the QCD data and the grid archive. As a courtesy, please cite
+covers the point banks, the QCD data and the grid. As a courtesy, please cite
 arXiv:2010.09451 (the mixed QCD-electroweak amplitudes of `higgsew`) and arXiv:2206.10490
 (the QCD amplitudes with exact quark masses of `linlo_pp_hj`), and the boundary data of the
 QCD grid, [doi:10.14428/DVN/046TAO](https://doi.org/10.14428/DVN/046TAO). The full

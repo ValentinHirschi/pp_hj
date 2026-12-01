@@ -50,7 +50,7 @@
 
 use std::cell::RefCell;
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
 use std::thread::ThreadId;
 use std::time::{Duration, Instant};
@@ -73,21 +73,25 @@ pub enum Stage {
     FormFactors,
     /// Evaluating the electroweak amplitudes at the points.
     Electroweak,
+    /// Downloading, checking, installing or packing a grid ([`crate::grids`]; progress in
+    /// bytes).
+    Grid,
     /// The computation returned (successfully, with an error, or cancelled).
     Finished,
 }
 
 impl Stage {
-    const ALL: [Stage; 6] = [
+    const ALL: [Stage; 7] = [
         Stage::Idle,
         Stage::Setup,
         Stage::Transports,
         Stage::FormFactors,
         Stage::Electroweak,
         Stage::Finished,
+        Stage::Grid,
     ];
 
-    /// A short name: `idle`, `setup`, `transports`, `form factors`, `electroweak`,
+    /// A short name: `idle`, `setup`, `transports`, `form factors`, `electroweak`, `grid`,
     /// `finished`.
     pub fn name(self) -> &'static str {
         match self {
@@ -96,6 +100,7 @@ impl Stage {
             Stage::Transports => "transports",
             Stage::FormFactors => "form factors",
             Stage::Electroweak => "electroweak",
+            Stage::Grid => "grid",
             Stage::Finished => "finished",
         }
     }
@@ -136,6 +141,10 @@ pub struct Snapshot {
     pub transports_planned: usize,
     /// Taylor charts the transports have built so far.
     pub charts: usize,
+    /// Bytes processed by a grid operation (downloaded, hashed, extracted, compressed).
+    pub bytes_done: u64,
+    /// Bytes announced by a grid operation.
+    pub bytes_total: u64,
     /// Whether the monitor was cancelled.
     pub cancelled: bool,
     /// Seconds since the monitor was created, reset or last entered by [`Monitor::run`].
@@ -151,6 +160,9 @@ impl Snapshot {
     /// The fraction of the announced work that is done, in `[0, 1]` (transports and points
     /// counted alike; `None` before any work is announced).
     pub fn fraction(&self) -> Option<f64> {
+        if self.bytes_total > 0 {
+            return Some((self.bytes_done as f64 / self.bytes_total as f64).min(1.0));
+        }
         let total = self.points_total + self.transports_planned;
         (total > 0).then(|| ((self.points_done + self.transports_done) as f64 / total as f64).min(1.0))
     }
@@ -172,6 +184,14 @@ impl fmt::Display for Snapshot {
         if self.points_total > 0 {
             write!(f, ", points {}/{}", self.points_done, self.points_total)?;
         }
+        if self.bytes_total > 0 {
+            write!(
+                f,
+                ", {:.2}/{:.2} GB",
+                self.bytes_done as f64 / 1e9,
+                self.bytes_total as f64 / 1e9
+            )?;
+        }
         write!(f, ", {:.1} s", self.elapsed)?;
         if self.cancelled {
             f.write_str(", cancelled")?;
@@ -190,6 +210,8 @@ struct Shared {
     transports_done: AtomicUsize,
     transports_planned: AtomicUsize,
     charts: AtomicUsize,
+    bytes_done: AtomicU64,
+    bytes_total: AtomicU64,
     start: Mutex<Instant>,
     /// Flags of running RustFlow transports and electroweak points that
     /// [`Monitor::cancel`] sets (weak: a finished transport drops its flag).
@@ -225,6 +247,8 @@ impl Default for Shared {
             transports_done: AtomicUsize::new(0),
             transports_planned: AtomicUsize::new(0),
             charts: AtomicUsize::new(0),
+            bytes_done: AtomicU64::new(0),
+            bytes_total: AtomicU64::new(0),
             start: Mutex::new(Instant::now()),
             links: Mutex::new(Vec::new()),
             polled: AtomicBool::new(false),
@@ -291,6 +315,8 @@ impl Monitor {
         for counter in [&s.points_done, &s.points_total, &s.transports_done, &s.transports_planned, &s.charts] {
             counter.store(0, Ordering::SeqCst);
         }
+        s.bytes_done.store(0, Ordering::SeqCst);
+        s.bytes_total.store(0, Ordering::SeqCst);
         *s.start.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
         s.links.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
@@ -306,6 +332,8 @@ impl Monitor {
             transports_done: s.transports_done.load(Ordering::SeqCst),
             transports_planned: s.transports_planned.load(Ordering::SeqCst),
             charts: s.charts.load(Ordering::SeqCst),
+            bytes_done: s.bytes_done.load(Ordering::SeqCst),
+            bytes_total: s.bytes_total.load(Ordering::SeqCst),
             cancelled: self.is_cancelled(),
             elapsed: s.start.lock().unwrap_or_else(|e| e.into_inner()).elapsed().as_secs_f64(),
         }
@@ -350,6 +378,17 @@ impl Monitor {
     /// Report `n` more Taylor charts built (for transports).
     pub fn add_charts(&self, n: usize) {
         self.shared.charts.fetch_add(n, Ordering::SeqCst);
+    }
+
+    /// Announce `n` more bytes of a grid operation (a step of it: the bytes of each step
+    /// add up).
+    pub fn add_bytes(&self, n: u64) {
+        self.shared.bytes_total.fetch_add(n, Ordering::SeqCst);
+    }
+
+    /// Report `n` more bytes processed by a grid operation.
+    pub fn bytes_done(&self, n: u64) {
+        self.shared.bytes_done.fetch_add(n, Ordering::SeqCst);
     }
 
     /// Have the checks of the monitored calls that run on the calling thread (between

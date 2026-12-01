@@ -26,34 +26,42 @@ graph). Without a licence
 everything runs on one thread; the monitor and Ctrl-C still work between points and transports
 ([The Symbolica licence](../DOCUMENTATION.md#the-symbolica-licence)).
 
-## The QCD grid
+## The grid
 
-The two-loop QCD pieces read their master integrals from the boundary grid of `linlo_pp_hj`. A
-source checkout ships 44 nodes per system and mass, and both examples evaluate two of them at
-once. Points between the nodes need the full grid. It comes with the electroweak grid in one
-archive, `pp_hj-grids-v1.tar.zst` (1.64 GB; checksum and details in
-[Pre-filled grids](../DOCUMENTATION.md#pre-filled-grids-one-archive)):
+The two-loop QCD pieces read their master integrals from the grid. A source checkout ships 44
+nodes per system and mass, and both examples evaluate two of them at once; points between the
+nodes need the official grid. Install it once (1.64 GB download, 3.9 GB on disk):
+
+```sh
+pp_hj grids fetch            # into $PP_HJ_CACHE_DIR, else ~/.local/share/pp_hj/grids
+```
+
+or from Python (in the notebook: a cell, then restart the kernel):
+
+```python
+import pp_hj
+pp_hj.grids.fetch()          # with a progress display; Ctrl-C stops it, the next call resumes
+pp_hj.grids.status()         # what is installed where
+```
+
+Without it the off-grid parts are skipped with a note; the electroweak point bank is embedded in
+the module. `Calculator(grow_grid=True)` keeps the useful transports of a run in the grid's grown
+layer (`<grid>/grown/`) and `pp_hj.grids.pack("my-grid.tar.zst")` packs the grown grid to share it
+([The grid](../DOCUMENTATION.md#the-grid)).
+
+**By hand.** The same archive can be downloaded and checked by hand, then installed with the
+same checks, or unpacked anywhere and pointed at with `PP_HJ_CACHE_DIR`:
 
 ```sh
 curl -fL -C - -O https://github.com/ValentinHirschi/pp_hj/releases/download/grids-v1/pp_hj-grids-v1.tar.zst
-mkdir -p ~/pp_hj-data && tar -I zstd -xf pp_hj-grids-v1.tar.zst -C ~/pp_hj-data   # 4.3 GB unpacked
-export PP_HJ_CACHE_DIR=~/pp_hj-data/pp_hj-grids-v1
+sha256sum pp_hj-grids-v1.tar.zst   # bf0c5ee8ac782e5cb9b3f592c536d4aa0f0533b8ae28b6dc1f1fffd0039a35af
+pp_hj grids install pp_hj-grids-v1.tar.zst
 ```
-
-or the QCD grid alone (3.5 GB), with `PP_HJ_CACHE_DIR` set to a directory with 4 GB free:
-
-```sh
-cargo build --release -p pp_hj --bins                  # pp_hj, pp_hj_cache (in target/release)
-./target/release/pp_hj_cache qcd fetch
-```
-
-Without it the off-grid parts are skipped with a note. The electroweak point bank is embedded in
-the module.
 
 ## Run
 
 ```sh
-python example/steer.py              # the tour: about half a minute with the full grid on 8 threads
+python example/steer.py              # the tour: about half a minute with the grid on 8 threads
 python example/steer.py --smoke      # the grid nodes only: seconds
 marimo edit example/notebook.py      # the notebook (interruptible with its ■ button)
 marimo run example/notebook.py       # the notebook as an app (code hidden; no interrupt button)

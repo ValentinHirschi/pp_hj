@@ -25,16 +25,15 @@ for each system and loop mass:
 They are test data (`crates/pp_hj/tests/qcd_systems.rs`, `qcd_provider.rs`) and seeds:
 without the full grid the two-loop provider transports every other point from these
 records (slowly, from far away). The full banks (41,800 records per system and mass,
-3.5 GB in all) are the assets of the release `qcd-grid-v1`, listed with their sizes and
-SHA-256 in `data/cache/QCD_GRID_MANIFEST.json`;
+3.5 GB in all) are part of the official grid `pp_hj-grids-v1.tar.zst` (release `grids-v1`),
+with their sizes and SHA-256 in its `qcd/QCD_MANIFEST.json`:
 
 ```sh
-export PP_HJ_CACHE_DIR=/a/directory/with/4GB/free
-pp_hj_cache qcd fetch            # downloads, checks and installs them into $PP_HJ_CACHE_DIR/qcd/
+pp_hj grids fetch            # downloads, checks and installs the grid (its QCD banks in qcd/)
 ```
 
-`pp_hj::masters::banks::default_bank_dirs` searches `$PP_HJ_CACHE_DIR/qcd/` first, then
-here. These files are not version-1 banks: the electroweak loaders read only the
+`pp_hj::masters::banks::default_bank_dirs` searches the grid's `qcd/` first
+(`$PP_HJ_CACHE_DIR/qcd/`, else `~/.local/share/pp_hj/grids/qcd/`), then here. These files are not version-1 banks: the electroweak loaders read only the
 `*.pphj` files of this directory's parent and skip version-2 files with a note.
 
 Each record stores its cell, the signs of the factors of its system's singular set
@@ -43,7 +42,7 @@ Each record stores its cell, the signs of the factors of its system's singular s
 master's largest `eps` coefficient, with `rho` from the plugin solver's own error
 estimates.
 
-Licence: these banks, like the full banks of the release `qcd-grid-v1`, the rest of pp_hj's
+Licence: these banks, like the full banks of the official grid, the rest of pp_hj's
 QCD data and its code, are released under the BSD Zero Clause License (0BSD, `LICENSE` at
 the repository root). They are derived from the boundary conditions of the MadGraph plugin
 `linlo_pp_hj`; as a courtesy, please cite those, "LINLO_pp_hj_boundary_conditions"

@@ -15,7 +15,8 @@
 //!   algebraic systems (the default transport), with the source's errors carried along.
 //! * [`transport`]: straight-segment transports with RustFlow's general route (for
 //!   validation).
-//! * [`fetch`]: installing the full grid (the release assets) into `$PP_HJ_CACHE_DIR/qcd`.
+//! * [`grow`]: transported vectors kept as records of the grid's grown layer (growth during
+//!   runs, [`crate::grids`]).
 //! * [`engine`]: the DiffExp vectors at any physical point and loop mass: bank nodes, or
 //!   transports from the nearest admissible record behind the [`engine::MasterTransport`]
 //!   trait (the kernel, or the general route), with error estimates per coefficient.
@@ -25,8 +26,8 @@
 
 pub mod banks;
 pub mod engine;
-pub mod fetch;
 pub mod grid;
+pub mod grow;
 pub mod kernel;
 pub mod release;
 pub mod singular;

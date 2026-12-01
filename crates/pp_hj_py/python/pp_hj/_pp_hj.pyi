@@ -43,7 +43,7 @@ class CacheError(PpHjError):
 
 class MissingBankError(CacheError):
     """A bank of master integrals the request needs is not installed (for the two-loop
-    QCD pieces: install the QCD grid with ``pp_hj_cache qcd fetch``)."""
+    QCD pieces: install the grid with ``pp_hj.grids.fetch()`` or ``pp_hj grids fetch``)."""
 
 class TransportError(CacheError):
     """A transport of master integrals could not carry the boundary values to the point."""
@@ -217,9 +217,14 @@ class Calculator:
     The electroweak engine (about 7 s to build once per process) and the point bank are
     created on the first evaluation that needs an electroweak amplitude. Electroweak
     amplitudes are evaluated at the exact masses of the parameters. ``banks`` are searched
-    before ``$PP_HJ_CACHE_DIR`` and the shipped bank (``default_banks=False``: only
-    ``banks``). ``grow_bank=True`` lets the electroweak engine add its results to the bank
-    (see ``save_grown`` and ``append_grown``).
+    before the grid (``$PP_HJ_CACHE_DIR``, else ``~/.local/share/pp_hj/grids``) and the
+    shipped bank (``default_banks=False``: only ``banks``). ``grow_grid=True`` grows the grid
+    during the run (off by default; ``grow_bank`` is the same switch under its earlier
+    name): both engines keep their useful transported results and the calculator writes
+    them into the grid's grown layer (``<grid>/grown``, or ``grown_dir``) at the end of every
+    evaluation and on ``save_grid()``; ``pp_hj.grids.pack`` packs the grown grid to share it
+    (``save_grown`` and ``append_grown`` still write the electroweak records to files of your
+    choice).
     ``work_budget``: the deterministic work budget of every electroweak point in
     kernel-chart units (about 10 ms of one core each; None: the engine's default, 15000).
     It is counted from what the transports do, not from time, so results do not depend on
@@ -250,7 +255,9 @@ class Calculator:
         threads: int = 1,
         banks: Sequence[_Path] | None = None,
         default_banks: bool = True,
+        grow_grid: bool = False,
         grow_bank: bool = False,
+        grown_dir: _Path | None = None,
         momentum_tolerance: float = 1e-6,
         work_budget: int | None = None,
         qcd: QcdOptions | None = None,
@@ -264,7 +271,7 @@ class Calculator:
         """``parameters``: None gives ``Parameters()``, the one default set; ``qcd``:
         options of the QCD pieces (they do not change the masses); ``qcd_banks``: QCD
         master banks (``qcd-*.pphj`` files or directories), searched before
-        ``$PP_HJ_CACHE_DIR/qcd`` (where ``pp_hj_cache qcd fetch`` installs the full grid) and
+        the grid's ``qcd/`` (where ``pp_hj.grids.fetch()`` installs the grid) and
         the shipped subset ``data/cache/qcd``: the two-loop pieces (and the one-loop
         ``g g > h g`` beyond eps^0) come from their nodes without a transport, and from a
         transport of the masters elsewhere; ``qcd_region``:
@@ -508,6 +515,13 @@ class Calculator:
         """Record counts of the point bank per family."""
     def load_bank(self, path: _Path) -> list[dict[str, Any]]:
         """Merge a bank file or a directory of *.pphj files into the bank."""
+    def save_grid(self) -> dict[str, Any]:
+        """Write what growth kept so far into the grid's grown layer (``grow_grid=True``;
+        done at the end of every evaluation already): the ``layer``, the ``qcd`` and
+        ``electroweak`` files written, and the QCD ``growth`` counts."""
+    @property
+    def grows_grid(self) -> bool:
+        """Whether the calculator grows the grid."""
     def grown_records(self) -> tuple[int, int]:
         """Records (planar, non-planar) the bank gained since it was loaded."""
     def save_grown(self, directory: _Path, stem: str) -> list[dict[str, Any]]:
@@ -570,5 +584,33 @@ def check_momenta(mh: float = 125.0) -> _FloatArray:
     ``Parameters()``), shape (4, 4); ValueError unless 0 <= mh < 1000."""
 def merge_banks(inputs: Sequence[_Path], directory: _Path, stem: str) -> list[dict[str, Any]]:
     """Merge banks into <directory>/<stem>_{planar,nonplanar}.pphj."""
+def grids_fetch(
+    directory: str | None = None,
+    source: str | None = None,
+    url: str | None = None,
+    keep: bool = False,
+    force: bool = False,
+    progress: _Progress = None,
+) -> dict[str, Any]:
+    """``pp_hj.grids.fetch``."""
+def grids_install(
+    archive: str, sha256: str | None = None, directory: str | None = None, keep: bool = False, progress: _Progress = None
+) -> dict[str, Any]:
+    """``pp_hj.grids.install``."""
+def grids_status(directory: str | None = None) -> dict[str, Any]:
+    """``pp_hj.grids.status``."""
+def grids_verify(directory: str | None = None, deep: bool = False, progress: _Progress = None) -> dict[str, Any]:
+    """``pp_hj.grids.verify``."""
+def grids_pack(
+    output: str,
+    directory: str | None = None,
+    grown_only: bool = False,
+    description: str | None = None,
+    author: str | None = None,
+    level: int | None = None,
+    threads: int | None = None,
+    progress: _Progress = None,
+) -> dict[str, Any]:
+    """``pp_hj.grids.pack``."""
 def verify_bank(path: _Path, deep: bool = False) -> dict[str, Any]:
     """Check a bank file."""

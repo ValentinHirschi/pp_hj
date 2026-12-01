@@ -45,8 +45,9 @@ once per call (see [Performance and validation](#performance-and-validation)).
 ## Contents
 
 - [The Symbolica licence](#the-symbolica-licence)
-- [Installation](#installation): the Rust crate, the tests, the Python module,
-  [the pre-filled grids](#pre-filled-grids-one-archive)
+- [Installation](#installation): the Rust crate, the tests, the Python module
+- [The grid](#the-grid): installing it (`pp_hj grids fetch`), growing it during runs,
+  sharing it
 - [Quick start: Rust, Python, command line](#quick-start)
 - [Examples: a script and a marimo notebook](example/README.md)
 - [QCD with exact top and bottom masses](#qcd-with-exact-top-and-bottom-masses)
@@ -167,7 +168,7 @@ The default features are `native` (GMP/MPFR and the threaded RustFlow engine) an
 `embedded-bank` (the shipped electroweak point bank, 14.9 MB, compiled into the library so
 that no data files are needed at run time). The data of the QCD amplitudes and of their
 differential equations (`data/qcd`, 9.0 MB) are always compiled in; the QCD point banks
-are files (see [The QCD grid](#the-qcd-grid-and-the-cost-of-a-two-loop-point)).
+are files (see [The grid](#the-grid)).
 
 ### Running the tests
 
@@ -228,73 +229,205 @@ pip install dist/pp_hj-*.whl
 The wheel (about 49 MB, of which 14.9 MB are the embedded electroweak point bank and
 9.0 MB the QCD data) depends only on numpy.
 
-### Pre-filled grids: one archive
+## The grid
 
-pp_hj works out of the box with the small banks it ships, but its pre-filled grids make
-transports short everywhere: the electroweak full grid (two-loop mixed QCD-electroweak
-masters) and the full QCD grid (one- and two-loop QCD masters with exact top and bottom
-masses). Both come as one archive, **`pp_hj-grids-v1.tar.zst`** (1.64 GB; 4.2 GB
-unpacked; SHA-256
-`bf0c5ee8ac782e5cb9b3f592c536d4aa0f0533b8ae28b6dc1f1fffd0039a35af`), an asset of the release
-[`grids-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/grids-v1) (mirrors may
-host the same file). It holds the same
-files as the releases [`grid-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/grid-v1)
-and [`qcd-grid-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/qcd-grid-v1), in
-the layout pp_hj reads from `$PP_HJ_CACHE_DIR`:
+pp_hj ships small banks of master integrals: the electroweak bank, embedded in the library,
+and 44 nodes per system and mass of the QCD grid in `data/cache/qcd` of a checkout. The
+**grid** is the complete set of pre-filled point banks; with it the transports of the master
+integrals are short everywhere. Two-loop QCD points away from the 44 shipped nodes need it,
+and a wheel installed elsewhere needs it for every two-loop QCD piece.
 
-```text
-pp_hj-grids-v1/
-  planar-full.pphj, nonplanar-full.pphj    electroweak masters (W, Z), 65,376 records
-  GRID_MANIFEST.json
-  qcd/qcd-1l-top.pphj, qcd-1l-bottom.pphj  one-loop QCD masters, loop mass MT / MB
-  qcd/qcd-2l-top.pphj, qcd-2l-bottom.pphj  two-loop QCD masters, 41,800 points each
-  qcd/QCD_MANIFEST.json
-  README.txt, SHA256SUMS
+### The official package
+
+There is one official grid, **`pp_hj-grids-v1.tar.zst`**, an asset of the release
+[`grids-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/grids-v1): 1.64 GB
+(1,639,990,132 bytes), SHA-256
+`bf0c5ee8ac782e5cb9b3f592c536d4aa0f0533b8ae28b6dc1f1fffd0039a35af`, 3.9 GB installed. It
+holds the electroweak full grid (the two-loop mixed QCD-electroweak masters for W and Z,
+65,376 records) and the QCD grid (the one- and two-loop QCD masters with exact top and
+bottom masses, 41,800 points per system and mass). Its identity (name, URL, size, SHA-256
+and the checksum of every file) is compiled into pp_hj (`pp_hj::grids::OFFICIAL`).
+
+### Installing it
+
+```sh
+pp_hj grids fetch            # download, check, install; prints where it went
+pp_hj grids status           # what is installed where
 ```
 
-Download it (from the release, or from any mirror) and install it; any directory with
-4.3 GB free works, `/data/pp_hj` below is an example:
+```python
+import pp_hj
+pp_hj.grids.fetch()          # the same from Python, with a live progress display
+```
+
+`pp_hj grids fetch` downloads the archive (with `curl`, resumed after an interruption),
+checks its size and SHA-256, extracts it while hashing every file, checks every file
+against the archive's `SHA256SUMS` and the identity compiled into pp_hj, opens every bank
+(its family and fingerprint must be this build's), puts the files into place and deletes
+the download (`--keep` keeps it). Nothing unchecked is ever put into place, and an
+installation interrupted in its last step is finished by the next run. It needs about
+5.5 GB free while it runs (the archive and the extracted files). It installs into
+
+* `$PP_HJ_CACHE_DIR` if that variable is set, else
+* `~/.local/share/pp_hj/grids` (`$XDG_DATA_HOME/pp_hj/grids`), which pp_hj searches by
+  default: no variable is needed afterwards.
+
+`--dir DIR` installs elsewhere (then set `PP_HJ_CACHE_DIR=DIR` for the runs), `--from FILE`
+uses a copy of the archive on disk instead of the download, `--url URL` a mirror. When the
+official grid is installed already, `fetch` says so and downloads nothing (`--force`
+installs it again). Ctrl-C stops it cleanly: the next run resumes the download.
+
+**By hand.** The archive can also be downloaded by hand (or copied from a colleague) and
+installed with the same checks:
 
 ```sh
 curl -fL -C - -O https://github.com/ValentinHirschi/pp_hj/releases/download/grids-v1/pp_hj-grids-v1.tar.zst
-sha256sum pp_hj-grids-v1.tar.zst          # must print bf0c5ee8...a35af (macOS: shasum -a 256)
-mkdir -p /data/pp_hj
-tar -I zstd -xf pp_hj-grids-v1.tar.zst -C /data/pp_hj          # about a minute
-# without GNU tar's -I: zstd -dc pp_hj-grids-v1.tar.zst | tar -xf - -C /data/pp_hj
-cd /data/pp_hj/pp_hj-grids-v1 && sha256sum -c SHA256SUMS        # every file: OK
-export PP_HJ_CACHE_DIR=/data/pp_hj/pp_hj-grids-v1              # also in your shell profile
+sha256sum pp_hj-grids-v1.tar.zst      # bf0c5ee8ac782e5cb9b3f592c536d4aa0f0533b8ae28b6dc1f1fffd0039a35af
+pp_hj grids install pp_hj-grids-v1.tar.zst
 ```
 
-That is all: pp_hj loads every `*.pphj` file of `$PP_HJ_CACHE_DIR` (the electroweak banks)
-and the QCD banks of `$PP_HJ_CACHE_DIR/qcd/`, before the banks it ships. To check what it
-finds:
+or unpacked without pp_hj into any directory with 3.9 GB free, which pp_hj then reads
+through `PP_HJ_CACHE_DIR`:
 
 ```sh
-pp_hj bank                         # lists planar-full.pphj and nonplanar-full.pphj (32,689 and 32,687 records)
-pp_hj_cache qcd fetch --dry-run    # qcd-1l-top.pphj ... qcd-2l-bottom.pphj: "present and checked"
-pp_hj_cache verify --manifest "$PP_HJ_CACHE_DIR/GRID_MANIFEST.json" \
-    "$PP_HJ_CACHE_DIR/planar-full.pphj" "$PP_HJ_CACHE_DIR/nonplanar-full.pphj"   # optional, decodes every record
+tar -I zstd -xf pp_hj-grids-v1.tar.zst -C /data/pp_hj       # or: zstd -dc ... | tar -xf - -C /data/pp_hj
+cd /data/pp_hj/pp_hj-grids-v1 && sha256sum -c SHA256SUMS    # every file: OK
+export PP_HJ_CACHE_DIR=/data/pp_hj/pp_hj-grids-v1          # also in your shell profile
 ```
 
-From Python, set the variable before the first `Calculator` (or export it in the shell
-that starts Python), or give the files explicitly:
+From Python, set the variable before the first `Calculator`, or give the files explicitly
+(`Calculator(banks=[...], qcd_banks=[...])`; on the command line `--bank FILE` and
+`--qcd-bank DIR`).
+
+### Status and checks
+
+```sh
+pp_hj grids status           # location, identity (official; or enhanced: base, records added),
+                             # records per bank (base and grown), disk use, quick checks
+pp_hj grids verify           # the SHA-256 of every file; --deep also decodes every record (minutes)
+```
+
+`pp_hj.grids.status()` and `pp_hj.grids.verify(deep=False)` return the same as dicts that
+display as tables in marimo and Jupyter; every `grids` command takes `--json`. `pp_hj bank`
+lists the electroweak banks a calculator loads.
+
+### How the grid fills during runs
+
+Growth is off by default. With **`grow_grid`** (`Calculator(grow_grid=True)`,
+`pp_hj eval --grow-grid`, Rust `CalculatorBuilder::grow_grid(true)`) both engines keep their
+useful transported results, so that later points of the run, and later runs, start nearer:
+
+* **QCD.** A transported two-loop master vector becomes a record of the grown QCD bank of
+  its loop mass, with its per-coefficient errors, its root sheets and its provenance (pp_hj's
+  version and commit, the source record, the path and its Taylor charts). Two rules decide
+  (`pp_hj::masters::grow`):
+  * *usefulness*: only a transport that built at least 4 Taylor charts is kept (the nearest
+    record of its cell was far). A target next to a node or to a grown record takes one or
+    two charts and adds nothing, so the grown records stay apart and their number is bounded
+    by the region a run explores, not by its number of points. One-loop vectors (a few
+    milliseconds to transport) and vectors at masses other than the grid's are not kept.
+    GROWTH_MEASUREMENT
+  * *accuracy*: the transport met its target, and the record (its errors rounded up to the
+    binary grid it is stored on, as the grid stores its own) claims at least the grid's
+    standard of verified digits for its bank: the fewest that an official record of that bank
+    claims (17 for the two-loop top bank, 11 for the bottom one). A grown record is therefore
+    as accurate as the official records that transports start from, and the source selection,
+    which takes the nearest admissible record, never trades a shorter path for a start below
+    the grid's standard; records below it (in an overlay made with other rules) are ignored
+    when read. Every served value carries the errors of its actual source along its actual
+    path, as always.
+* **Electroweak.** The engine's verified transport results, under its own write-back rule: at
+  least 18 verified digits, a separation from the records of the same chamber, at most
+  50,000 records per calculator.
+
+The records go into the grid's **grown layer** `<grid>/grown/`
+(`grown_planar.pphj`, `grown_nonplanar.pphj`, `qcd/qcd-2l-top.pphj`,
+`qcd/qcd-2l-bottom.pphj`), or into a directory of your choice with `grown_dir`
+(`Calculator(grown_dir=...)`, `--grown-dir DIR`, `CalculatorBuilder::grown_dir`), for
+example next to a grid installed read-only. The calculator writes them at the end of every
+evaluation (also one interrupted with Ctrl-C) and on `calc.save_grid()`: electroweak records
+are appended under their files' locks, QCD records merged under the layer's lock and the
+file replaced atomically, so Monte Carlo jobs may grow the same grid at once (on a file
+system with file locks). Every run reads the grown layer, growth on or off; without grown
+records the results are those of the grid alone, bit for bit. `pp_hj grids status` counts
+the grown records. `grow_bank` (Python, Rust) is the same switch under its earlier name,
+and `pp_hj eval --grow-bank DIR` stands for `--grow-grid --grown-dir DIR`.
+
+```sh
+pp_hj --threads 8 eval points.json --process "d g > h d" --term "2Re((ytqcd+ytmt) top*)" --grow-grid
+```
 
 ```python
-import os
-os.environ["PP_HJ_CACHE_DIR"] = "/data/pp_hj/pp_hj-grids-v1"
-import pp_hj
-calc = pp_hj.Calculator()                  # finds both grids
-# or, without the variable:
-grids = "/data/pp_hj/pp_hj-grids-v1"
-calc = pp_hj.Calculator(banks=[f"{grids}/planar-full.pphj", f"{grids}/nonplanar-full.pphj"],
-                        qcd_banks=[f"{grids}/qcd"])
+calc = pp_hj.Calculator(threads=8, grow_grid=True)   # grown records go to <grid>/grown
+calc.evaluate(s=s, t=t, terms="2Re(qcd2l qcd1l*)")   # written when the call returns
+calc.save_grid()                                      # what was written, and the growth counts
 ```
 
-The command-line tools take the same paths with `--bank FILE` and `--qcd-bank DIR`. The
-archive replaces the downloads of [The QCD grid](#the-qcd-grid-and-the-cost-of-a-two-loop-point)
-(`pp_hj_cache qcd fetch`) and of the electroweak full grid
-([The point bank](#the-point-bank)); the installed files are identical. The data are 0BSD
-like the code (see [Licence](#licence-acknowledgements-and-citation)).
+### Packing and sharing an enhanced grid
+
+```sh
+pp_hj grids pack --output my-grid.tar.zst --description "the 2 TeV scan" --author "A. Name"
+pp_hj grids pack --output my-records.tar.zst --grown-only      # the grown records alone
+```
+
+`pp_hj grids pack` (Python: `pp_hj.grids.pack("my-grid.tar.zst", description=...)`) writes,
+at any point, an archive of the current grid: by default the **full** grid, the base banks
+with the grown records merged in (at a point present in both, the more accurate record), in
+the layout of the official package; with `--grown-only` an **overlay** of the grown records
+alone, small, which installs on top of the same base grid. The archive holds the manifest
+`PP_HJ_GRID.json` (the base grid's identity, the records per bank and those added, the
+provenance of the grown records, pp_hj's version and commit, your description and author),
+`README.txt` and `SHA256SUMS`. It is deterministic: sorted entries, a fixed time, owner
+`0:0` and fixed modes, multithreaded zstd (`--level`, default 12; `--zstd-threads`, which
+do not change the bytes), so the same records give the same bytes. Packing takes a snapshot
+of the grown layer under its lock and is safe while runs grow the grid (their later records
+are not in it). It prints the size, the SHA-256 and the command the recipient runs.
+
+### Installing a shared grid
+
+```sh
+pp_hj grids install my-grid.tar.zst --sha256 <the SHA-256 you were given>
+pp_hj grids install https://example.org/my-records.tar.zst
+```
+
+`pp_hj grids install FILE|URL` (Python: `pp_hj.grids.install(path_or_url, sha256=None)`)
+checks and installs any archive made by pp_hj as `fetch` does: the official package or a
+full grid replaces the base grid (the grown layer stays), an overlay is merged into the
+grown layer after checking that it extends the installed grid. It prints what it installed:
+the base, the records added per bank, and who and what made it. A wrong SHA-256, a damaged
+or truncated archive, a file that `SHA256SUMS` or the manifest does not describe, a foreign
+or damaged bank, and an overlay of another base grid are refused, and nothing is installed.
+
+### Layout and manifests
+
+```text
+<grid>/                                     $PP_HJ_CACHE_DIR, or ~/.local/share/pp_hj/grids
+  planar-full.pphj, nonplanar-full.pphj     electroweak masters (W, Z), schema version 1
+  qcd/qcd-1l-top.pphj, qcd-1l-bottom.pphj   one-loop QCD masters (14), loop mass MT / MB, schema version 2
+  qcd/qcd-2l-top.pphj, qcd-2l-bottom.pphj   two-loop QCD masters (447)
+  GRID_MANIFEST.json, qcd/QCD_MANIFEST.json the official package's manifests
+  PP_HJ_GRID.json                           the manifest of a packed grid (not in the official package)
+  README.txt, SHA256SUMS
+  grown/                                    the grown layer: runs with grow_grid, overlays
+    grown_planar.pphj, grown_nonplanar.pphj
+    qcd/qcd-2l-top.pphj, qcd/qcd-2l-bottom.pphj
+  .pp_hj-grids/                             downloads, extraction and journal of an installation
+```
+
+pp_hj reads every `*.pphj` file at the top of the grid and of `grown/` (electroweak), and
+the banks of `qcd/` and `grown/qcd/` (QCD), before the banks it ships. The formats of the
+archives, of `PP_HJ_GRID.json` and of the grown layer are specified in
+[docs/cache-format.md](docs/cache-format.md), section 15.
+
+**Advanced: the bank tools.** `pp_hj_cache` works on single bank files: `merge` (files or
+directories of `*.pphj` files into one file per family, the more accurate record at each
+point), `append --to FILE` (fold job files into a shared file without rewriting it),
+`compact` (remove superseded records), `verify`, `recover` (salvage the complete records of
+a truncated file), `clean` (temporary files of killed jobs), `export-json` and
+`import-json`. `Calculator.save_grown(directory, stem)` and `append_grown(...)` write a
+calculator's grown electroweak records to files of your choice, and
+`pp_hj.merge_banks(...)` and `pp_hj.verify_bank(...)` do the same from Python.
+`pp_hj_cache help` lists the rest.
 
 ## Quick start
 
@@ -484,7 +617,9 @@ after the card), the QCD options of the next section, `--precision TARGET`, `--t
 `--bank PATH` (repeatable), `--no-default-banks`, `--momentum-tolerance`,
 `--work-budget UNITS` (see [Precision target](#precision-target-and-error-estimates)).
 `pp_hj terms` lists the named quantities, `pp_hj licence` the licence state, `pp_hj
-bank` the point bank; `pp_hj help <command>` documents the rest.
+bank` the point bank, `pp_hj grids` installs, checks and packs the grid
+([The grid](#the-grid)); `eval --grow-grid` grows it. `pp_hj help <command>` documents the
+rest.
 
 ## QCD with exact top and bottom masses
 
@@ -589,8 +724,8 @@ usually better).
 The command-line examples use `points.json` of [Command line](#command-line) and two
 nodes of the QCD grid that the shipped subset holds (`sqrt(s)` = 999 GeV at `z` = 403/1400
 and 2001 GeV at `z` = 667/1400), so that the node examples run in seconds without the
-full grid; the two-loop examples at other points transport the master integrals, which
-is meant to be done with the full grid installed (see the next section):
+grid; the two-loop examples at other points transport the master integrals, which is
+meant to be done with [the grid](#the-grid) installed:
 
 ```sh
 echo '{"s": [998001.0, 4004001.0], "t": [-282783.94857142857, -1900176.28]}' > nodes.json
@@ -663,23 +798,14 @@ obtains them from the boundary grid of the plugin, 41,800 points per system and 
 (`sqrt(s)` = 129..30099 GeV at `MH = 125`, `-t/(s - MH^2)` = 0.005..0.995), stored as point
 banks:
 
-* **Install the full grid** (or all grids at once from the archive of
-  [Pre-filled grids: one archive](#pre-filled-grids-one-archive); 3.5 GB, four files of the release
-  [`qcd-grid-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/qcd-grid-v1), checked
-  against `data/cache/QCD_GRID_MANIFEST.json`):
-
-  ```sh
-  export PP_HJ_CACHE_DIR=/a/directory/with/4GB/free
-  pp_hj_cache qcd fetch                  # downloads (curl), checks, installs into $PP_HJ_CACHE_DIR/qcd/
-  pp_hj_cache qcd fetch --dry-run        # what it would do; --from DIR copies local files instead
-  ```
-
-  An interrupted download resumes; installed files that check out are kept. Without the
-  full grid pp_hj uses the test subset shipped in `data/cache/qcd` of the source tree it was
-  built from (44 points per system and mass; not part of a wheel installed elsewhere, which
-  then needs the full grid for the two-loop pieces), from which other points are far away
-  and slow to reach. `--qcd-bank PATH` (Python
-  `qcd_banks=`, Rust `CalculatorBuilder::qcd_bank`) adds banks, searched first.
+* **The banks** are those of [the grid](#the-grid) (`pp_hj grids fetch` installs it).
+  Without it pp_hj uses the test subset shipped in `data/cache/qcd` of the source tree it
+  was built from (44 points per system and mass; not part of a wheel installed elsewhere,
+  which then needs the grid for the two-loop pieces), from which other points are far away
+  and slow to reach. `--qcd-bank PATH` (Python `qcd_banks=`, Rust
+  `CalculatorBuilder::qcd_bank`) adds banks, searched first. With `grow_grid` the
+  transported vectors that shorten later transports are added to the grid's grown layer
+  ([How the grid fills during runs](#how-the-grid-fills-during-runs)).
 * **At a node of the grid** (exactly, or within `1e-13` relative in `s` and `t` for
   binary64 inputs; either orientation `t <-> u`) the masters are read from the bank: a
   piece costs about 2 ms (one loop) to 0.15 s (two loops) for the quark channels and up to
@@ -1147,7 +1273,8 @@ Every computation uses `pp_hj::cache::default_banks`, which merges, in this orde
 
 1. the banks you give explicitly (`CalculatorBuilder::bank`, `banks=[...]`, `--bank`;
    files or directories of `*.pphj` files);
-2. every `*.pphj` file of the directory `$PP_HJ_CACHE_DIR`, if set;
+2. every `*.pphj` file of [the grid](#the-grid) (`$PP_HJ_CACHE_DIR`, else
+   `~/.local/share/pp_hj/grids` if it exists) and of its grown layer `grown/`;
 3. the **shipped bank, embedded in the library** (`data/cache/planar.pphj` and
    `nonplanar.pphj`, 1,177 records per family, 14.9 MB; cargo feature `embedded-bank`),
    so that no data files are needed at run time.
@@ -1155,7 +1282,7 @@ Every computation uses `pp_hj::cache::default_banks`, which merges, in this orde
 At points present in several sources the more accurate record wins. `--no-default-banks`
 (`default_banks(false)`, `default_banks=False`) keeps only the explicit banks.
 `pp_hj bank` shows what a calculator loads, `pp_hj_cache defaults` what the lookup
-finds. A `*.pphj` file in `$PP_HJ_CACHE_DIR` that is not a readable bank (damaged, or
+finds. A `*.pphj` file of the grid that is not a readable bank (damaged, or
 not a bank at all) stops electroweak evaluations with a cache error naming the file:
 every one when its header or index is damaged, otherwise those that need a damaged
 record (which also hides the shipped bank's intact copy of it). HEFT and top-loop
@@ -1164,73 +1291,17 @@ download or write) is read up to its last complete record. Check a file with
 `pp_hj_cache verify FILE`, then delete or replace a damaged one, or salvage the complete
 records of a truncated one with `pp_hj_cache recover --output NEW.pphj FILE`.
 
-**The full grid.** The shipped bank serves the whole physical region; the full grid
-(the complete boundary grid of the old implementation converted to point banks,
-`planar-full.pphj` and `nonplanar-full.pphj`, 65,376 records) makes transports
-shorter, in particular near the soft and collinear limits, and about halves the cost
-per point. It is hosted as gzip files with a checksum list (it is also part of the
-archive of [Pre-filled grids: one archive](#pre-filled-grids-one-archive)). Download it into
-`$PP_HJ_CACHE_DIR`:
-
-```sh
-# The full grid: the complete boundary grid of the old implementation,
-# 296 MB download, 395 MB on disk. Any directory works; pp_hj finds the banks
-# through PP_HJ_CACHE_DIR.
-export PP_HJ_CACHE_DIR="$HOME/.cache/pp_hj"      # or "$PWD/data/cache" in a checkout
-mkdir -p "$PP_HJ_CACHE_DIR" && cd "$PP_HJ_CACHE_DIR"
-for f in planar-full.pphj.gz nonplanar-full.pphj.gz SHA256SUMS; do
-    curl -fL --retry 3 -O "https://github.com/ValentinHirschi/pp_hj/releases/download/grid-v1/$f"
-done
-sha256sum -c --ignore-missing SHA256SUMS         # the downloads (macOS: shasum -a 256 -c ...)
-gunzip planar-full.pphj.gz nonplanar-full.pphj.gz
-sha256sum -c --ignore-missing SHA256SUMS         # the decompressed banks
-# Optional, with pp_hj built: decode every record and compare with the manifest.
-pp_hj_cache verify --manifest <pp_hj checkout>/data/cache/GRID_MANIFEST.json \
-    planar-full.pphj nonplanar-full.pphj
-```
-
-The files are assets of the release [`grid-v1`](https://github.com/ValentinHirschi/pp_hj/releases/tag/grid-v1). Instead of `gunzip`,
-`pp_hj_cache unpack --manifest <pp_hj checkout>/data/cache/GRID_MANIFEST.json
---output-dir "$PP_HJ_CACHE_DIR" planar-full.pphj.gz nonplanar-full.pphj.gz` checks
-each download, decompresses it and checks the result before putting it in place. With
-the variable set, `pp_hj bank` lists the two banks next to the embedded one.
-`pp_hj_cache convert-grid` produces the same two files from the grid directories of the
-old implementation ([docs/cache-format.md](docs/cache-format.md), section 5).
-
-**Extending banks in Monte Carlo jobs.** With `grow_bank` (`Calculator(grow_bank=True)`,
-`CalculatorBuilder::grow_bank(true)`, `pp_hj eval --grow-bank DIR`) the engine inserts
-its verified transport results into the bank, so that later points of the run start
-nearer. Persist them with `save_grown(directory, stem)` (one file per job, written
-atomically) or `append_grown(directory, stem)` (one shared file appended to under a
-file lock, safe for concurrent processes where the file system supports locks);
-`pp_hj eval --grow-bank DIR` appends to `DIR/grown_planar.pphj` and
-`DIR/grown_nonplanar.pphj`. Merge the job files afterwards and put the result where
-every later run finds it:
-
-```sh
-export PP_HJ_CACHE_DIR="${PP_HJ_CACHE_DIR:-$HOME/.cache/pp_hj}" && mkdir -p "$PP_HJ_CACHE_DIR"
-# Each job grows the bank and appends its records to its own directory (from Rust or
-# Python, save_grown("jobs", "job_1") writes jobs/job_1_planar.pphj and so on instead).
-echo '{"s": [1.0e6, 2.5e5], "t": [-2.0e5, -6.0e4]}' > points_1.json
-echo '{"s": [4.0e5, 9.0e6], "t": [-1.0e5, -3.0e6]}' > points_2.json
-pp_hj eval points_1.json --term ew_heft --grow-bank jobs/job_1
-pp_hj eval points_2.json --term ew_heft --grow-bank jobs/job_2
-# Afterwards: merge (files or directories of *.pphj files), check, install.
-pp_hj_cache merge jobs/job_1 jobs/job_2 --output-dir merged --prefix grown_
-pp_hj_cache verify merged/grown_planar.pphj merged/grown_nonplanar.pphj
-mv merged/grown_*.pphj "$PP_HJ_CACHE_DIR"/
-```
-
-or fold job files into an existing shared file without rewriting it with
-`pp_hj_cache append --to "$PP_HJ_CACHE_DIR/grown_planar.pphj" jobs/job_*/grown_planar.pphj`
-(`pp_hj_cache compact` later removes superseded records, `pp_hj_cache clean` the
-temporary files of killed jobs). `pp_hj.merge_banks(...)` and `pp_hj.verify_bank(...)`
-do the same from Python. `pp_hj_cache export-json` and `import-json` convert between
-banks and the JSON seed format of `data/seeds` (every number as an exact
-`[numerator, denominator, bits]` triple). `pp_hj_cache help` lists the other commands
-(conversion of the old grid, thinning, recovery, inspection), and
-[docs/cache-format.md](docs/cache-format.md) is the reference for the format, the
-merge and locking rules, the hosting bundle and the measurements.
+**The full grid.** The shipped bank serves the whole physical region; the electroweak
+full grid of [the grid](#the-grid) (the complete boundary grid of the old implementation
+converted to point banks, `planar-full.pphj` and `nonplanar-full.pphj`, 65,376 records)
+makes transports shorter, in particular near the soft and collinear limits, and about
+halves the cost per point. `pp_hj_cache convert-grid` produces the same two files from the
+grid directories of the old implementation ([docs/cache-format.md](docs/cache-format.md),
+section 5). How runs add records to the bank and how to share them:
+[How the grid fills during runs](#how-the-grid-fills-during-runs) and
+[Packing and sharing an enhanced grid](#packing-and-sharing-an-enhanced-grid);
+[docs/cache-format.md](docs/cache-format.md) is the reference for the format, the merge and
+locking rules and the measurements.
 
 ### The compiled projection
 
@@ -1389,7 +1460,7 @@ The code of `pp_hj` and everything it ships or fetches are released under the
 [BSD Zero Clause License](LICENSE) (0BSD): the electroweak point banks, and the QCD data
 derived from the plugin `linlo_pp_hj` (the amplitude, master-integral and
 differential-equation data in `data/qcd`, the QCD point banks in `data/cache/qcd` and the
-release `qcd-grid-v1` with its manifest). As a courtesy, please cite the boundary conditions
+grid `pp_hj-grids-v1` of the release `grids-v1`, with its manifests). As a courtesy, please cite the boundary conditions
 the QCD data are derived from, "LINLO_pp_hj_boundary_conditions", V. Hirschi, v1.0 (2022),
 UCLouvain Dataverse, [doi:10.14428/DVN/046TAO](https://doi.org/10.14428/DVN/046TAO), and
 the work below. `pp_hj licence` prints the licence. Symbolica, a dependency, has its own

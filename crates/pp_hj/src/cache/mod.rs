@@ -78,6 +78,7 @@ pub use bank::{
     PointBank, Query, Ranking, RecordInfo, SaveReport, SkippedFile, SourceQuery, VerifyReport,
 };
 pub use format::{FILE_EXTENSION, SCHEMA_VERSION, other_schema};
+pub(crate) use bank::lock_unsupported;
 pub use lookup::{DefaultBanks, EMBEDDED_BANK, default_banks, embedded_files, load_embedded};
 
 /// Largest number of verified digits a record may claim. A record that claims more is

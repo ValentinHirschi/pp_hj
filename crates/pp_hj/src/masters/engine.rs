@@ -157,7 +157,8 @@ use symbolica::domains::float::{Complex, Float, RealLike};
 use symbolica::domains::rational::Rational;
 use symbolica_amflow::{FlowOptions, Progress, RunContext};
 
-use super::banks::{Mass, bank_files, default_bank_dirs};
+use super::banks::{Mass, bank_files, default_bank_dirs, default_grown_layers};
+use super::grow::{Growth, GrowthOptions, GrowthStatistics};
 use super::kernel::{KernelSettings, KernelTransport};
 use super::singular::{SingularSet, SourcePlan, SourceSearch, select_source};
 use super::systems::System;
@@ -584,6 +585,13 @@ pub struct EngineOptions {
     /// ([`DEFAULT_TRANSPORT_TARGET`], [`TransportJob::target`]); the kernel chooses its
     /// working precision from it and from the source's errors.
     pub transport_target: f64,
+    /// Grown layers of the grid whose QCD records (`<layer>/qcd/<system>-<mass>.pphj`) are
+    /// searched after the banks above ([`default_grown_layers`]: `<grid>/grown`); their
+    /// records below the grid's standard of accuracy are ignored ([`super::grow`]).
+    pub grown: Vec<PathBuf>,
+    /// Keep transported vectors as records of a grown layer ([`super::grow`]; off by
+    /// default).
+    pub growth: Option<GrowthOptions>,
 }
 
 impl Default for EngineOptions {
@@ -597,6 +605,8 @@ impl Default for EngineOptions {
             cache_capacity: DEFAULT_CACHE_CAPACITY,
             budget: TransportBudget::default(),
             transport_target: DEFAULT_TRANSPORT_TARGET,
+            grown: default_grown_layers(),
+            growth: None,
         }
     }
 }
@@ -1152,6 +1162,8 @@ struct StoredVector {
 /// A bank file with a lookup of its nodes.
 struct IndexedBank {
     name: String,
+    /// Whether the file is a grown layer's.
+    grown: bool,
     file: BankFile,
     pp4: Rational,
     /// `s` (binary64 bits of a positive number, ordered as the values) to the records of
@@ -1193,10 +1205,28 @@ impl IndexedBank {
         }
         Ok(IndexedBank {
             name: path.display().to_string(),
+            grown: false,
             file,
             pp4,
             rows,
         })
+    }
+
+    /// Open a grown layer's bank: only its records at the grid mass ratio that meet the
+    /// grid's standard of accuracy ([`crate::grids::qcd_standard`]) are indexed.
+    fn open_grown(path: &Path, system: System, mass: Mass) -> Result<IndexedBank> {
+        let mut file = BankFile::open(path)?;
+        let standard = crate::grids::qcd_standard(system, mass);
+        let pp4 = mass.pp4();
+        file.index.retain(|entry| entry.head.verified_digits >= standard && entry.head.point[0] == pp4);
+        let mut rows: BTreeMap<u64, Vec<(f64, usize)>> = BTreeMap::new();
+        for (index, entry) in file.index.iter().enumerate() {
+            let s = entry.head.point[1].to_f64();
+            if s > 0.0 {
+                rows.entry(s.to_bits()).or_default().push((entry.head.point[2].to_f64(), index));
+            }
+        }
+        Ok(IndexedBank { name: path.display().to_string(), grown: true, file, pp4, rows })
     }
 
     /// The record at `point` exactly, else the one within the relative `snap` in `s` and
@@ -1484,6 +1514,8 @@ pub struct MasterEngine {
     /// instead of repeating a transport ([`MasterEngine::forget_failures`]).
     failures: Mutex<HashMap<VectorRequest, (crate::ErrorKind, String)>>,
     statistics: Mutex<EngineStatistics>,
+    /// Growth of the grid ([`EngineOptions::growth`]).
+    growth: Option<Growth>,
 }
 
 impl std::fmt::Debug for MasterEngine {
@@ -1501,7 +1533,9 @@ impl MasterEngine {
         let capacity = options.cache_capacity.max(1);
         let snap_bits = options.snap.to_bits();
         let target_bits = options.transport_target.to_bits();
+        let growth = options.growth.clone().map(Growth::new);
         MasterEngine {
+            growth,
             options,
             transport,
             banks: Mutex::new(HashMap::new()),
@@ -1762,12 +1796,67 @@ impl MasterEngine {
             .clone()
     }
 
-    /// Open the banks of the options for a system and grid mass.
+    /// Open the banks of the options for a system and grid mass: the official ones, then
+    /// those of the grown layers.
     fn open_paths(&self, system: System, mass: Mass) -> Result<Vec<Arc<IndexedBank>>> {
-        self.bank_paths(system, mass)
+        let mut out: Vec<Arc<IndexedBank>> = self
+            .bank_paths(system, mass)
             .iter()
             .map(|path| IndexedBank::open(path, system, mass).map(Arc::new))
+            .collect::<Result<_>>()?;
+        out.extend(self.open_grown(system, mass)?);
+        Ok(out)
+    }
+
+    /// The banks of the grown layers for a system and grid mass ([`EngineOptions::grown`]).
+    pub fn grown_paths(&self, system: System, mass: Mass) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for layer in &self.options.grown {
+            let path = crate::grids::grown::qcd_path(layer, system, mass);
+            if path.is_file() && !out.contains(&path) {
+                out.push(path);
+            }
+        }
+        out
+    }
+
+    fn open_grown(&self, system: System, mass: Mass) -> Result<Vec<Arc<IndexedBank>>> {
+        self.grown_paths(system, mass)
+            .iter()
+            .map(|path| IndexedBank::open_grown(path, system, mass).map(Arc::new))
             .collect()
+    }
+
+    /// Write the records that growth kept into the grown layer ([`super::grow`]) and use
+    /// them from now on. Returns what was written (empty without growth).
+    ///
+    /// # Errors
+    /// As [`Growth::flush`]; the records then stay waiting.
+    pub fn flush_growth(&self) -> Result<Vec<(System, Mass, crate::grids::grown::QcdMerge)>> {
+        let Some(growth) = &self.growth else {
+            return Ok(Vec::new());
+        };
+        let merged = growth.flush()?;
+        for (system, mass, _) in &merged {
+            let slot = self.slot(*system, *mass);
+            let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(open) = guard.as_ref() {
+                let mut list: Vec<Arc<IndexedBank>> = open.iter().filter(|b| !b.grown).cloned().collect();
+                list.extend(self.open_grown(*system, *mass)?);
+                *guard = Some(Arc::new(list));
+            }
+        }
+        Ok(merged)
+    }
+
+    /// What growth did so far (`None` without growth).
+    pub fn growth_statistics(&self) -> Option<GrowthStatistics> {
+        self.growth.as_ref().map(Growth::statistics)
+    }
+
+    /// Records that growth kept and has not written yet.
+    pub fn growth_pending(&self) -> usize {
+        self.growth.as_ref().map_or(0, Growth::pending)
     }
 
     /// The opened banks of a system and grid mass, with the seconds spent opening them.
@@ -1779,7 +1868,7 @@ impl MasterEngine {
         }
         let clock = Instant::now();
         let paths = self.bank_paths(system, mass);
-        if paths.is_empty() {
+        if paths.is_empty() && self.grown_paths(system, mass).is_empty() {
             let searched: Vec<String> = self
                 .options
                 .files
@@ -1788,8 +1877,8 @@ impl MasterEngine {
                 .map(|p| p.display().to_string())
                 .collect();
             return Err(Error::MissingBank(format!(
-                "no {} bank of the {} grid mass ({}-{}.pphj) in {}; install the QCD grid with \
-                 `pp_hj_cache qcd fetch` (into $PP_HJ_CACHE_DIR/qcd)",
+                "no {} bank of the {} grid mass ({}-{}.pphj) in {}; install the grid with \
+                 `pp_hj grids fetch`",
                 system,
                 mass.name(),
                 system.name(),
@@ -1797,10 +1886,11 @@ impl MasterEngine {
                 if searched.is_empty() { "no directory".to_string() } else { searched.join(", ") }
             )));
         }
-        let opened = paths
+        let mut opened = paths
             .iter()
             .map(|path| IndexedBank::open(path, system, mass).map(Arc::new))
             .collect::<Result<Vec<_>>>()?;
+        opened.extend(self.open_grown(system, mass)?);
         let opened = Arc::new(opened);
         *guard = Some(opened.clone());
         Ok((opened, clock.elapsed().as_secs_f64()))
@@ -2291,6 +2381,11 @@ impl MasterEngine {
         seconds.route = outcome.route_seconds;
         let segments = plan.plan.path.len();
         let destination = if crossed { crossed_request.point.clone() } else { request.point.clone() };
+        if let Some(growth) = &self.growth {
+            growth.offer(request.system, &destination, &outcome, || {
+                super::grow::provenance(self.transport.name(), &bank.name, plan.plan.source, &plan.plan.start, &plan.plan.path, &outcome)
+            });
+        }
         let vector = transported_vector(destination, &outcome);
         {
             let mut statistics = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
