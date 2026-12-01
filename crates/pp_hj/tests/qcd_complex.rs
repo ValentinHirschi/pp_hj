@@ -2,10 +2,10 @@
 //! at targets in cells of the singular set that no record shares, transported with the kernel
 //! along bridges that pass each locus between the cells on the side of its `+i0` prescription.
 //!
-//! * By default (the shipped subset, one loop, a second): the top threshold `s = 4 MT^2`,
+//! * By default (the shipped subset, one loop, seconds): the top threshold `s = 4 MT^2`,
 //!   crossed in complex kinematics from the record at 345 GeV to the node at 348 GeV, gives
-//!   the node's masters within the errors; on the other side `sqrt(s - 4)` arrives on its other
-//!   sheet, which the transport refuses.
+//!   the node's masters within the errors, with the kernel and with the general route; on the
+//!   other side `sqrt(s - 4)` arrives on its other sheet, which the transport refuses.
 //! * Ignored (the full grid in `$PP_HJ_CACHE_DIR/qcd`, two loops):
 //!   - `forced_detours_agree_with_real_paths`: at targets on both sides of a cell boundary
 //!     with records on both sides (`1 - 6z + 6z^2 = 0` at 2001 GeV for both masses, the branch
@@ -194,6 +194,25 @@ fn the_one_loop_top_threshold_is_crossed_on_its_physical_side() {
         }
         let error = transport(&kernel, System::OneLoop, Mass::Top, &below, &source, &path.path, &wrong).unwrap_err();
         assert!(error.to_string().contains("root sheet other than the physical one"), "{error}");
+        // the general route along the same path (its own pullback of every segment, complex
+        // coordinates included, and the roots seeded from segment to segment)
+        let (start_values, start_errors) = layout(&source);
+        let general = GeneralRouteTransport::new()
+            .transport(&TransportJob {
+                system: System::OneLoop,
+                mass: Mass::Top,
+                start: &below,
+                values: &start_values,
+                errors: &start_errors,
+                path: &path.path,
+                imaginary: &path.imaginary,
+                budget: TransportBudget::general_route(),
+                target: pp_hj::masters::engine::DEFAULT_TRANSPORT_TARGET,
+            })
+            .unwrap();
+        let (worst, ratio) = compare(&general.values, &general.errors, &values, &errors);
+        eprintln!("the general route: largest difference {worst:.2e} of max(1, |value|), difference/estimate {ratio:.3}");
+        assert!(ratio <= 1.0 && worst < 1e-15, "{worst} {ratio}");
     });
 }
 
