@@ -14,11 +14,14 @@ computation, a dict:
 ``stage`` and ``detail``
     ``"setup"`` (building engines and kernels, once per process), ``"transports"`` (master
     integrals of the QCD pieces), ``"form factors"`` (their coefficients at the points),
-    ``"electroweak"`` (the electroweak amplitudes), ``"finished"``;
+    ``"electroweak"`` (the electroweak amplitudes), ``"grid"`` (``pp_hj.grids``: download,
+    checks, extraction, packing), ``"finished"``;
 ``transports_done``, ``transports_planned``, ``charts``
     transports of master integrals and the Taylor charts they built;
 ``points_done``, ``points_total``
     points evaluated by the slow providers (a point counts once per piece or boson);
+``bytes_done``, ``bytes_total``
+    bytes downloaded, checked, extracted or compressed by ``pp_hj.grids``;
 ``fraction``
     the share of the announced work that is done (None before any is announced);
 ``elapsed``
@@ -80,6 +83,11 @@ def describe(state: dict) -> str:
     total = state.get("points_total", 0)
     if stage == "setup":
         parts.append(detail or "setting up")
+    if stage == "grid" and detail:
+        parts.append(detail)
+    if state.get("bytes_total"):
+        done, all_ = state.get("bytes_done", 0) / 1e9, state["bytes_total"] / 1e9
+        parts.append(f"{done:.2f}/{all_:.2f} GB")
     if planned:
         done = state.get("transports_done", 0)
         parts.append(f"transports {done}/{planned} ({state.get('charts', 0)} charts)")

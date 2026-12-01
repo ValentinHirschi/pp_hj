@@ -71,12 +71,13 @@ fn load_path(bank: &PointBank, path: &Path, skipped: &mut Vec<SkippedFile>) -> R
 ///
 /// 1. every entry of `explicit`: a bank file, or a directory whose `*.pphj` files are
 ///    all loaded;
-/// 2. every `*.pphj` file of the directory named by the environment variable
-///    `PP_HJ_CACHE_DIR`, if it is set and not empty (this is where downloaded banks, such
-///    as the converted grid of the old implementation, and banks grown by earlier runs
-///    belong). A value that is not a directory is an [`Error::InvalidInput`]. Point banks
-///    of another schema version there (QCD banks, whose place is `$PP_HJ_CACHE_DIR/qcd/`)
-///    are skipped and listed in [`DefaultBanks::skipped`];
+/// 2. every `*.pphj` file of the grid directory ([`crate::grids::active_dir`]: the directory
+///    named by the environment variable `PP_HJ_CACHE_DIR` if it is set and not empty, else
+///    the data directory `~/.local/share/pp_hj/grids` if it exists; this is where
+///    `pp_hj grids fetch` installs the grid), then of its grown layer `grown/` (records
+///    grown by earlier runs). A variable that is not a directory is an
+///    [`Error::InvalidInput`]. Point banks of another schema version there (QCD banks, whose
+///    place is `qcd/`) are skipped and listed in [`DefaultBanks::skipped`];
 /// 3. the shipped bank embedded in the library (cargo feature `embedded-bank`, on by
 ///    default). Without the feature, `data/cache` of the source tree the crate was built
 ///    from takes its place if `PP_HJ_CACHE_DIR` is not set and the directory exists.
@@ -86,26 +87,39 @@ fn load_path(bank: &PointBank, path: &Path, skipped: &mut Vec<SkippedFile>) -> R
 /// does not depend on the order. Files are loaded lazily and under a shared lock, so
 /// banks that other processes are appending to can be used.
 pub fn default_banks(explicit: &[PathBuf]) -> Result<DefaultBanks> {
+    default_banks_with(explicit, crate::grids::active_dir())
+}
+
+/// [`default_banks`] with the grid directory given (`None`: no grid; the shipped bank and
+/// the explicit paths only), whatever the environment says: for programs and tests that
+/// must not depend on the user's installed grid. `$PP_HJ_CACHE_DIR` is not read.
+pub fn default_banks_with(explicit: &[PathBuf], grid: Option<PathBuf>) -> Result<DefaultBanks> {
     let bank = PointBank::new();
     let mut sources = Vec::new();
     let mut skipped = Vec::new();
     for path in explicit {
         sources.extend(load_path(&bank, path, &mut skipped)?);
     }
-    let environment = std::env::var_os(BANK_DIR_VARIABLE).filter(|value| !value.is_empty());
-    if let Some(directory) = &environment {
-        let directory = Path::new(directory);
+    // the grid: $PP_HJ_CACHE_DIR, else the data directory where `pp_hj grids fetch`
+    // installs it, and its grown layer
+    if let Some(directory) = &grid {
         if !directory.is_dir() {
             return Err(Error::InvalidInput(format!(
-                "{BANK_DIR_VARIABLE}={} is not a directory",
+                "the grid directory {} ({BANK_DIR_VARIABLE} or the data directory) is not a directory",
                 directory.display()
             )));
         }
+        // not in the middle of an installation's switch
+        let _reading = crate::grids::reading(directory)?;
         sources.extend(load_path(&bank, directory, &mut skipped)?);
+        let grown = crate::grids::grown_layer(directory);
+        if grown.is_dir() {
+            sources.extend(load_path(&bank, &grown, &mut skipped)?);
+        }
     }
     if EMBEDDED_BANK {
         sources.extend(load_embedded(&bank)?);
-    } else if environment.is_none() {
+    } else if grid.is_none() {
         let directory = default_bank_dir();
         if directory.is_dir() {
             sources.extend(load_path(&bank, &directory, &mut skipped)?);

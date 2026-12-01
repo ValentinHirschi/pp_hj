@@ -19,7 +19,7 @@
 //! since, through complex kinematics ([`pp_hj::masters::singular::complex_path`]), and compared like
 //! every other value; no piece may be refused. The old code's He normalisation of the quark
 //! channels' `ytmb`, `ybmt` (`data/qcd/README.md`) is converted. Needs the full QCD grid
-//! (`$PP_HJ_CACHE_DIR/qcd`, `pp_hj_cache qcd fetch`) and takes about 20-35 minutes on 8 threads (at a
+//! (`$PP_HJ_CACHE_DIR/qcd`, `pp_hj grids fetch`) and takes about 20-35 minutes on 8 threads (at a
 //! host load of 300-700):
 //!
 //! ```text
@@ -28,7 +28,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::path::PathBuf;
 
 use pp_hj::Contribution;
 use pp_hj::kinematics::KinematicsBatch;
@@ -106,7 +105,7 @@ struct Tally {
 #[test]
 #[ignore = "needs the full QCD grid ($PP_HJ_CACHE_DIR/qcd) and about 15-20 minutes on 8 threads"]
 fn the_old_codes_oracle2_points() {
-    let cache = std::env::var_os("PP_HJ_CACHE_DIR").map(PathBuf::from).expect("set PP_HJ_CACHE_DIR (the full QCD grid)");
+    let cache = pp_hj::grids::active_dir().expect("the full QCD grid: install it with `pp_hj grids fetch`");
     for bank in ["qcd-2l-top.pphj", "qcd-2l-bottom.pphj", "qcd-1l-top.pphj", "qcd-1l-bottom.pphj"] {
         assert!(cache.join("qcd").join(bank).exists(), "{}: the full QCD grid is missing", cache.join("qcd").join(bank).display());
     }

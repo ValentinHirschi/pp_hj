@@ -14,7 +14,7 @@
 //! [`grid_provider::GridProvider`] by default: the master integrals of the QCD boundary
 //! grid at its nodes, transported from the nearest admissible record elsewhere
 //! ([`crate::masters::engine`]), turned into the plugin's form factors and pp_hj's
-//! normalisation. Without the full grid (`pp_hj_cache qcd fetch`) only the points near
+//! normalisation. Without the grid (`pp_hj grids fetch`) only the points near
 //! the shipped test subset are cheap. [`nodes::NodeProvider`] is the same provider
 //! restricted to stored points (bank nodes and given master integrals, no transport). The
 //! output modes, the infrared structure and the finite remainder ([`ir`]) and the schemes

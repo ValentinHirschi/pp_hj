@@ -12,7 +12,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::mpsc;
 
-use pp_hj::cache::{PointBank, default_bank_dir};
+use pp_hj::cache::PointBank;
 use pp_hj::calculator::{Calculator, NamedTerm, licence_status};
 use pp_hj::ew::Family;
 use pp_hj::ew::cell::SingularSet;
@@ -418,7 +418,7 @@ fn child_low_level_functions_on_another_thread() {
     }
     let ((engine, evaluator), release, handle) = spawn_holder(|| {
         let bank = PointBank::new();
-        bank.load_dir(default_bank_dir()).expect("shipped bank");
+        bank.load_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/cache")).expect("shipped bank");
         let engine = EwEngine::new(Arc::new(bank), EngineOptions::default()).expect("engine");
         let evaluator = EwEvaluator::with_seeds(EwOptions::default()).expect("evaluator");
         (Arc::new(engine), Arc::new(evaluator))

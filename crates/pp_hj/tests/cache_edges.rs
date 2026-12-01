@@ -87,12 +87,14 @@ fn program() -> &'static str {
     env!("CARGO_BIN_EXE_pp_hj_cache")
 }
 
-/// The program with `arguments`, without inheriting `PP_HJ_CACHE_DIR`.
+/// The program with `arguments`, without inheriting `PP_HJ_CACHE_DIR` or an installed grid.
 fn command(arguments: &[&dyn AsRef<std::ffi::OsStr>]) -> Command {
     let mut command = Command::new(program());
     command
         .args(arguments.iter().map(|a| a.as_ref()))
-        .env_remove(pp_hj::cache::BANK_DIR_VARIABLE);
+        .env_remove(pp_hj::cache::BANK_DIR_VARIABLE)
+        // no default data directory either: the lookup sees no installed grid
+        .env("XDG_DATA_HOME", std::env::temp_dir().join("pp_hj-tests-no-grid"));
     command
 }
 

@@ -429,6 +429,8 @@ pub struct VectorReport {
 pub struct GridProvider {
     options: GridProviderOptions,
     engine: Arc<MasterEngine>,
+    /// Whether the vectors come from the official banks only ([`Self::official_view`]).
+    official_only: bool,
     pool: OnceLock<Option<Arc<rayon::ThreadPool>>>,
     results: Mutex<ResultCache>,
     reports: Mutex<VecDeque<PointReport>>,
@@ -504,6 +506,7 @@ impl GridProvider {
         GridProvider {
             options,
             engine,
+            official_only: false,
             pool: OnceLock::new(),
             results: Mutex::new(ResultCache {
                 entries: HashMap::new(),
@@ -512,6 +515,32 @@ impl GridProvider {
             }),
             reports: Mutex::new(VecDeque::new()),
         }
+    }
+
+    /// The same provider without the grown layers of the grid: its master vectors come from
+    /// the official banks only ([`MasterEngine::vector_official`]), as without growth. It
+    /// shares the engine (kernels, banks) and keeps results of its own. The `Calculator`
+    /// evaluates with it the points that miss their precision target when grown records are
+    /// in use ([`crate::masters::grow`]).
+    pub fn official_view(&self) -> GridProvider {
+        let capacity = self.options.result_entries;
+        GridProvider {
+            options: self.options.clone(),
+            engine: self.engine.clone(),
+            official_only: true,
+            pool: OnceLock::new(),
+            results: Mutex::new(ResultCache {
+                entries: HashMap::new(),
+                order: VecDeque::new(),
+                capacity,
+            }),
+            reports: Mutex::new(VecDeque::new()),
+        }
+    }
+
+    /// The vector of a request, from the official banks only for an official view.
+    fn vector(&self, request: &VectorRequest) -> Result<Arc<MasterVector>> {
+        if self.official_only { self.engine.vector_official(request) } else { self.engine.vector(request) }
     }
 
     /// The default provider: the banks of [`crate::masters::banks::default_bank_dirs`], the
@@ -577,7 +606,7 @@ impl GridProvider {
     fn settle(&self, point: &ExactPoint, pieces: &[QcdPiece]) -> ExactPoint {
         for &piece in pieces {
             for request in Self::requests(piece, point) {
-                if let Some((node, offset)) = self.engine.snap_target(&request) {
+                if let Some((node, offset)) = self.engine.snap_target_with(&request, self.official_only) {
                     if offset == 0.0 && node == request.point {
                         return point.clone();
                     }
@@ -695,9 +724,9 @@ impl GridProvider {
         let before = monitor.as_ref().map_or(0, crate::progress::Monitor::transports_finished);
         let pool = if self.parallel() { self.pool() } else { None };
         let results = if self.parallel() {
-            self.engine.vectors(&requests, pool.as_deref())
+            self.engine.vectors_with(&requests, pool.as_deref(), self.official_only)
         } else {
-            requests.iter().map(|r| self.engine.vector(r)).collect()
+            requests.iter().map(|r| self.vector(r)).collect()
         };
         if let Some(monitor) = &monitor {
             crate::progress::check()?;
@@ -763,7 +792,7 @@ impl GridProvider {
         let requests = Self::requests(piece, point);
         let mut vectors: Vec<(VectorRequest, Arc<MasterVector>)> = Vec::new();
         for request in requests {
-            let vector = self.engine.vector(&request)?;
+            let vector = self.vector(&request)?;
             vectors.push((request, vector));
         }
         let clock = Instant::now();

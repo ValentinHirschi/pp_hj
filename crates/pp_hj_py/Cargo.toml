@@ -19,3 +19,4 @@ pp_hj = { path = "../pp_hj" }
 # One wheel for every CPython >= 3.10 (stable ABI).
 pyo3 = { version = "0.28", features = ["extension-module", "abi3-py310"] }
 numpy = "0.28"
+serde_json = { workspace = true }

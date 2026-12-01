@@ -145,8 +145,13 @@ def child(code, env=None):
 
 
 @licensed
-def test_ctrl_c_stops_a_batch_cleanly_in_a_child_process():
-    result = child(INTERRUPTED % (FAR, NEAR))
+def test_ctrl_c_stops_a_batch_cleanly_in_a_child_process(tmp_path):
+    import os
+
+    # the shipped nodes only: from an installed grid the batch's transports can all finish
+    # before the interrupt, which waits for the first second of the batch
+    environment = dict(os.environ, PP_HJ_CACHE_DIR="", XDG_DATA_HOME=str(tmp_path))
+    result = child(INTERRUPTED % (FAR, NEAR), environment)
     assert result["interrupted"], result
     assert result["latency"] < 5.0, result
     last = result["last"]

@@ -80,7 +80,7 @@ create_exception!(
     MissingBankError,
     CacheError,
     "A bank of master integrals the request needs is not installed (for the two-loop QCD pieces: \
-     install the QCD grid with `pp_hj_cache qcd fetch`)."
+     install the grid with `pp_hj grids fetch` or `pp_hj.grids.fetch()`)."
 );
 create_exception!(
     pp_hj,
@@ -260,6 +260,8 @@ fn state<'py>(py: Python<'py>, snapshot: &Snapshot, title: &str, status: &str) -
     dict.set_item("transports_done", snapshot.transports_done)?;
     dict.set_item("transports_planned", snapshot.transports_planned)?;
     dict.set_item("charts", snapshot.charts)?;
+    dict.set_item("bytes_done", snapshot.bytes_done)?;
+    dict.set_item("bytes_total", snapshot.bytes_total)?;
     dict.set_item("cancelled", snapshot.cancelled)?;
     dict.set_item("elapsed", snapshot.elapsed)?;
     dict.set_item("fraction", snapshot.fraction())?;
@@ -1150,6 +1152,14 @@ fn verify_report<'py>(py: Python<'py>, report: &VerifyReport) -> PyResult<Bound<
 /// budget below 46 serves only points stored in the bank (a transport starts only when the
 /// remaining work pays for one chart at the price of RustFlow's MPFR fallback).
 ///
+/// ``grow_grid``: grow the grid during the run (off by default; ``grow_bank`` is the same
+/// switch under its earlier name). Both engines keep their useful transported results, so
+/// that later points start nearer, and the calculator writes them into the grid's grown
+/// layer (``<grid>/grown``, or ``grown_dir``) at the end of every evaluation (also an
+/// interrupted one) and on ``save_grid()``; ``pp_hj.grids.pack(...)`` packs the grown grid
+/// to share it. ``grown_dir``: the grown layer to write to and to read in addition to the
+/// grid's own.
+///
 /// ``progress``: the default progress display of the calculator's evaluations (the
 /// ``progress=`` of each call overrides it): None or False (none, the default), True (a
 /// live display: one line on a terminal, a progress bar in marimo, an updated line in
@@ -1186,7 +1196,7 @@ impl PyCalculator {
 #[pymethods]
 impl PyCalculator {
     #[new]
-    #[pyo3(signature = (parameters=None, *, precision_target=1e-5, threads=1, banks=None, default_banks=true, grow_bank=false, momentum_tolerance=1e-6, work_budget=None, qcd=None, qcd_banks=None, qcd_region=None, qcd_transport=None, qcd_transport_charts=None, qcd_transport_seconds=None, progress=None))]
+    #[pyo3(signature = (parameters=None, *, precision_target=1e-5, threads=1, banks=None, default_banks=true, grow_grid=false, grow_bank=false, grown_dir=None, momentum_tolerance=1e-6, work_budget=None, qcd=None, qcd_banks=None, qcd_region=None, qcd_transport=None, qcd_transport_charts=None, qcd_transport_seconds=None, progress=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1195,7 +1205,9 @@ impl PyCalculator {
         threads: usize,
         banks: Option<Vec<PathBuf>>,
         default_banks: bool,
+        grow_grid: bool,
         grow_bank: bool,
+        grown_dir: Option<PathBuf>,
         momentum_tolerance: f64,
         work_budget: Option<u64>,
         qcd: Option<&PyQcdOptions>,
@@ -1229,8 +1241,11 @@ impl PyCalculator {
             .precision_target(precision_target)
             .threads(threads)
             .default_banks(default_banks)
-            .grow_bank(grow_bank)
+            .grow_grid(grow_grid || grow_bank)
             .momentum_tolerance(momentum_tolerance);
+        if let Some(directory) = grown_dir {
+            builder = builder.grown_dir(directory);
+        }
         for path in banks.unwrap_or_default() {
             builder = builder.bank(path);
         }
@@ -1779,6 +1794,23 @@ impl PyCalculator {
         Ok(list)
     }
 
+    /// Write what growth kept so far into the grid's grown layer (``grow_grid=True``; the
+    /// calculator does this at the end of every evaluation already). Returns a dict: the
+    /// ``layer``, the ``qcd`` and ``electroweak`` files written (``bank``, ``path``,
+    /// ``written``, ``added``, ``records``) and the QCD engine's ``growth`` counts
+    /// (``offered``, ``kept``, ``short``, ``near_locus``, ``inaccurate``, ...).
+    fn save_grid<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyAny>> {
+        let calculator = self.read(py);
+        let saved = py.detach(|| calculator.save_grid()).py_err()?;
+        json_object(py, serde_json::to_value(&saved))
+    }
+
+    /// Whether the calculator grows the grid (``grow_grid=True``).
+    #[getter]
+    fn grows_grid(&self, py: Python<'_>) -> bool {
+        self.read(py).grows_grid()
+    }
+
     /// Records (planar, non-planar) the bank gained since it was loaded.
     fn grown_records(&self, py: Python<'_>) -> PyResult<(usize, usize)> {
         let [planar, nonplanar] = self.read(py).grown_records().py_err()?;
@@ -2115,6 +2147,97 @@ fn verify_bank(py: Python<'_>, path: PathBuf, deep: bool) -> PyResult<Bound<'_, 
     verify_report(py, &report)
 }
 
+/// A serialisable value as Python objects (through JSON).
+fn json_object<'py>(py: Python<'py>, value: serde_json::Result<serde_json::Value>) -> PyResult<Bound<'py, PyAny>> {
+    let text = value.map(|v| v.to_string()).map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+    py.import("json")?.call_method1("loads", (text,))
+}
+
+/// The progress report of a grid operation: ``progress`` True, False, None (none) or a
+/// callable.
+fn grid_report<'py>(py: Python<'py>, progress: Option<&Bound<'py, PyAny>>, title: &str) -> PyResult<Report<'py>> {
+    Report::of(py, progress, None, || title.to_owned())
+}
+
+/// ``pp_hj.grids.fetch`` (see there).
+#[pyfunction]
+#[pyo3(signature = (directory=None, source=None, url=None, keep=false, force=false, progress=None))]
+fn grids_fetch<'py>(
+    py: Python<'py>,
+    directory: Option<PathBuf>,
+    source: Option<PathBuf>,
+    url: Option<String>,
+    keep: bool,
+    force: bool,
+    progress: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let options = pp_hj::grids::FetchOptions { directory, from: source, url, keep, force };
+    let report = grid_report(py, progress.as_ref(), "pp_hj grids fetch")?;
+    let done = monitored(py, &report, || pp_hj::grids::fetch(&options))?;
+    json_object(py, serde_json::to_value(&done))
+}
+
+/// ``pp_hj.grids.install`` (see there).
+#[pyfunction]
+#[pyo3(signature = (archive, sha256=None, directory=None, keep=false, progress=None))]
+fn grids_install<'py>(
+    py: Python<'py>,
+    archive: String,
+    sha256: Option<String>,
+    directory: Option<PathBuf>,
+    keep: bool,
+    progress: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let options = pp_hj::grids::InstallOptions { directory, sha256, keep };
+    let report = grid_report(py, progress.as_ref(), &format!("pp_hj grids install {archive}"))?;
+    let done = monitored(py, &report, || pp_hj::grids::install(&archive, &options))?;
+    json_object(py, serde_json::to_value(&done))
+}
+
+/// ``pp_hj.grids.status`` (see there).
+#[pyfunction]
+#[pyo3(signature = (directory=None))]
+fn grids_status(py: Python<'_>, directory: Option<PathBuf>) -> PyResult<Bound<'_, PyAny>> {
+    let status = py.detach(|| pp_hj::grids::status(directory.as_deref())).py_err()?;
+    json_object(py, serde_json::to_value(&status))
+}
+
+/// ``pp_hj.grids.verify`` (see there).
+#[pyfunction]
+#[pyo3(signature = (directory=None, deep=false, progress=None))]
+fn grids_verify<'py>(
+    py: Python<'py>,
+    directory: Option<PathBuf>,
+    deep: bool,
+    progress: Option<Bound<'py, PyAny>>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let report = grid_report(py, progress.as_ref(), "pp_hj grids verify")?;
+    let done = monitored(py, &report, || pp_hj::grids::verify(directory.as_deref(), deep))?;
+    json_object(py, serde_json::to_value(&done))
+}
+
+/// ``pp_hj.grids.pack`` (see there).
+#[pyfunction]
+#[pyo3(signature = (output, directory=None, grown_only=false, description=None, author=None, level=None, threads=None, progress=None, grown=None))]
+#[allow(clippy::too_many_arguments)]
+fn grids_pack<'py>(
+    py: Python<'py>,
+    output: PathBuf,
+    directory: Option<PathBuf>,
+    grown_only: bool,
+    description: Option<String>,
+    author: Option<String>,
+    level: Option<i32>,
+    threads: Option<u32>,
+    progress: Option<Bound<'py, PyAny>>,
+    grown: Option<PathBuf>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let options = pp_hj::grids::PackOptions { directory, grown, output, grown_only, description, author, level, threads };
+    let report = grid_report(py, progress.as_ref(), "pp_hj grids pack")?;
+    let done = monitored(py, &report, || pp_hj::grids::pack(&options))?;
+    json_object(py, serde_json::to_value(&done))
+}
+
 #[pymodule]
 fn _pp_hj(m: &Bound<'_, PyModule>) -> PyResult<()> {
     let py = m.py();
@@ -2128,6 +2251,11 @@ fn _pp_hj(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_momenta, m)?)?;
     m.add_function(wrap_pyfunction!(merge_banks, m)?)?;
     m.add_function(wrap_pyfunction!(verify_bank, m)?)?;
+    m.add_function(wrap_pyfunction!(grids_fetch, m)?)?;
+    m.add_function(wrap_pyfunction!(grids_install, m)?)?;
+    m.add_function(wrap_pyfunction!(grids_status, m)?)?;
+    m.add_function(wrap_pyfunction!(grids_verify, m)?)?;
+    m.add_function(wrap_pyfunction!(grids_pack, m)?)?;
     m.add("PpHjError", py.get_type::<PpHjError>())?;
     m.add("KinematicsError", py.get_type::<KinematicsError>())?;
     m.add("CacheError", py.get_type::<CacheError>())?;

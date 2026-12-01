@@ -10,14 +10,14 @@ Two ways to steer pp_hj from Python, both with a live progress monitor and a cle
 
 ## Install
 
-In a checkout of the repository (a Rust toolchain is needed, see [Installation](../DOCUMENTATION.md#installation)):
+In a checkout of the repository (the prerequisites, `just` among them, are in the
+[README](../README.md#install)):
 
 ```sh
-python3 -m venv .venv && source .venv/bin/activate
-pip install maturin marimo altair
-(cd crates/pp_hj_py && maturin develop --release)     # about ten minutes the first time
-pip install "symbolica[notebook-display]"              # optional: the Feynman graphs (HEPKit) and formulas
-export SYMBOLICA_LICENSE=<your licence key>            # see the README, "Symbolica licence"
+just dev-install && source .venv/bin/activate    # pp_hj and its tools: about ten minutes the first time
+just examples                                    # marimo and altair (example/requirements.txt), then steer.py --smoke
+pip install "symbolica[notebook-display]"        # optional: the Feynman graphs (HEPKit) and formulas
+export SYMBOLICA_LICENSE=<your licence key>      # see the README, "Symbolica licence"
 ```
 
 Without `symbolica` the notebook shows the same tables without graphs; its `notebook-display`
@@ -26,36 +26,37 @@ graph). Without a licence
 everything runs on one thread; the monitor and Ctrl-C still work between points and transports
 ([The Symbolica licence](../DOCUMENTATION.md#the-symbolica-licence)).
 
-## The QCD grid
+## The grid
 
-The two-loop QCD pieces read their master integrals from the boundary grid of `linlo_pp_hj`. A
-source checkout ships 44 nodes per system and mass, and both examples evaluate two of them at
-once. Points between the nodes need the full grid. It comes with the electroweak grid in one
-archive, `pp_hj-grids-v1.tar.zst` (1.64 GB; checksum and details in
-[Pre-filled grids](../DOCUMENTATION.md#pre-filled-grids-one-archive)):
-
-```sh
-curl -fL -C - -O https://github.com/ValentinHirschi/pp_hj/releases/download/grids-v1/pp_hj-grids-v1.tar.zst
-mkdir -p ~/pp_hj-data && tar -I zstd -xf pp_hj-grids-v1.tar.zst -C ~/pp_hj-data   # 4.3 GB unpacked
-export PP_HJ_CACHE_DIR=~/pp_hj-data/pp_hj-grids-v1
-```
-
-or the QCD grid alone (3.5 GB), with `PP_HJ_CACHE_DIR` set to a directory with 4 GB free:
+The two-loop QCD pieces read their master integrals from the grid. A source checkout ships 44
+nodes per system and mass, and both examples evaluate two of them at once; other points are
+transported from the nearest node, which from the shipped nodes alone takes minutes. The official
+grid gives every point a near node. Install it once (1.64 GB download, 3.9 GB on disk):
 
 ```sh
-cargo build --release -p pp_hj --bins                  # pp_hj, pp_hj_cache (in target/release)
-./target/release/pp_hj_cache qcd fetch
+pp_hj grids fetch            # (or just grids) into $PP_HJ_CACHE_DIR, else ~/.local/share/pp_hj/grids
 ```
 
-Without it the off-grid parts are skipped with a note. The electroweak point bank is embedded in
-the module.
+or from Python (in the notebook: a cell, then restart the kernel):
+
+```python
+import pp_hj
+pp_hj.grids.fetch()          # with a progress display; Ctrl-C stops it, the next call resumes
+pp_hj.grids.status()         # what is installed where
+```
+
+Without it the off-grid parts are skipped with a note; the electroweak point bank is embedded in
+the module. `Calculator(grow_grid=True)` keeps the useful transports of a run in the grid's grown
+layer (`<grid>/grown/`) and `pp_hj.grids.pack("my-grid.tar.zst")` packs the grown grid to share it
+([The grid](../DOCUMENTATION.md#the-grid)). The archive can also be downloaded by hand, or a grid
+shared by a colleague installed: see [the end of this page](#installing-the-grid-by-hand-or-from-a-colleague).
 
 ## Run
 
 ```sh
-python example/steer.py              # the tour: about half a minute with the full grid on 8 threads
-python example/steer.py --smoke      # the grid nodes only: seconds
-marimo edit example/notebook.py      # the notebook (interruptible with its ■ button)
+python example/steer.py              # the tour: about half a minute with the grid on 8 threads
+python example/steer.py --smoke      # the grid nodes only: seconds (what `just examples` runs)
+just notebook                        # = marimo edit example/notebook.py (interruptible with its ■ button)
 marimo run example/notebook.py       # the notebook as an app (code hidden; no interrupt button)
 ```
 
@@ -107,3 +108,18 @@ section through its interference with the one-loop amplitude of its Yukawa coupl
 factors themselves: `calc.qcd_form_factors("ytqcd", s=s, t=t, eps_order=-2)` (`remainder=True`
 for the finite remainder), `calc.qcd_pole_check("ytqcd", s=s, t=t)` (the poles against Catani's
 prediction), `pp_hj.laurent(calc, "ytqcd", s=s, t=t)` (both), `calc.form_factors("w", s=s, t=t)`.
+
+## Installing the grid by hand or from a colleague
+
+Download the official archive yourself, check it, and let pp_hj install it with the same checks
+as `pp_hj grids fetch`:
+
+```sh
+curl -fL -C - -O https://github.com/ValentinHirschi/pp_hj/releases/download/grids-v1/pp_hj-grids-v1.tar.zst
+sha256sum pp_hj-grids-v1.tar.zst   # bf0c5ee8ac782e5cb9b3f592c536d4aa0f0533b8ae28b6dc1f1fffd0039a35af
+pp_hj grids install pp_hj-grids-v1.tar.zst
+```
+
+A grid a colleague packed (`pp_hj grids pack`) installs the same way, with the SHA-256 they give:
+`pp_hj grids install their-grid.tar.zst --sha256 <hex>` (or `pp_hj.grids.install(path, sha256)`).
+

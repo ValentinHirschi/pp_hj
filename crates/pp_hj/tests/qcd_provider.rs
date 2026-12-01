@@ -923,71 +923,6 @@ fn points_outside_the_grid_are_transported_or_refused_by_policy() {
     });
 }
 
-#[test]
-fn the_grid_is_installed_only_with_the_manifests_checksums() {
-    use pp_hj::masters::fetch::{self, FetchOptions, FetchSource, GridManifest, GridAsset};
-    let directory = std::env::temp_dir().join(format!("pp_hj_qcd_fetch_{}", std::process::id()));
-    std::fs::create_dir_all(&directory).unwrap();
-    // a manifest of one small asset: the shipped subset's one-loop top bank
-    let source = shipped();
-    let name = "qcd-1l-top.pphj";
-    let sha256 = pp_hj::masters::release::sha256_file(&source.join(name)).unwrap();
-    let bytes = std::fs::metadata(source.join(name)).unwrap().len();
-    let records = BankFile::open(&source.join(name)).unwrap().len();
-    let manifest = GridManifest {
-        schema: "pp_hj-qcd-bank-manifest-v1".into(),
-        release: "test".into(),
-        assets: vec![GridAsset {
-            name: name.into(),
-            bytes,
-            sha256: sha256.clone(),
-            system: "qcd-1l".into(),
-            fingerprint: pp_hj::cache::v2::Layout::qcd(System::OneLoop).unwrap().fingerprint,
-            mass: "top".into(),
-            records,
-        }],
-    };
-    let quiet = |_: &str| {};
-    // copy from a directory, then present
-    let install = directory.join("copied");
-    let mut options = FetchOptions::new(install.clone());
-    options.source = FetchSource::Directory(source.clone());
-    let done = fetch::fetch(&manifest, &options, &quiet).unwrap();
-    assert_eq!(done[0].action, "installed");
-    assert_eq!(pp_hj::masters::release::sha256_file(&install.join(name)).unwrap(), sha256);
-    assert_eq!(fetch::fetch(&manifest, &options, &quiet).unwrap()[0].action, "present");
-    // the dry run does nothing
-    let mut dry = FetchOptions::new(directory.join("dry"));
-    dry.dry_run = true;
-    assert_eq!(fetch::fetch(&manifest, &dry, &quiet).unwrap()[0].action, "would-install");
-    assert!(!directory.join("dry").exists());
-    // curl over file://, resuming a partial download
-    if std::process::Command::new("curl").arg("--version").output().is_ok() {
-        let target = directory.join("curl");
-        std::fs::create_dir_all(&target).unwrap();
-        let head = std::fs::read(source.join(name)).unwrap();
-        std::fs::write(target.join(format!("{name}.part")), &head[..head.len() / 3]).unwrap();
-        let mut options = FetchOptions::new(target.clone());
-        options.source = FetchSource::Url(format!("file://{}", source.display()));
-        assert_eq!(fetch::fetch(&manifest, &options, &quiet).unwrap()[0].action, "installed");
-        assert_eq!(pp_hj::masters::release::sha256_file(&target.join(name)).unwrap(), sha256);
-        assert!(!target.join(format!("{name}.part")).exists());
-    }
-    // a file that does not match the manifest is refused and not installed
-    let mut wrong = manifest.clone();
-    wrong.assets[0].sha256 = "0".repeat(64);
-    let mut options = FetchOptions::new(directory.join("wrong"));
-    options.source = FetchSource::Directory(source.clone());
-    let error = fetch::fetch(&wrong, &options, &quiet).unwrap_err();
-    assert!(error.to_string().contains("SHA-256"), "{error}");
-    assert!(!directory.join("wrong").join(name).exists());
-    assert!(!directory.join("wrong").join(format!("{name}.part")).exists());
-    // an asset that is not in the manifest
-    options.only = vec!["qcd-9l-top.pphj".into()];
-    assert!(fetch::fetch(&manifest, &options, &quiet).is_err());
-    std::fs::remove_dir_all(&directory).ok();
-}
-
 // -------------------------------------------------------------------------------------
 // The transport budget, missing banks, the calculator's threads
 // -------------------------------------------------------------------------------------
@@ -1237,7 +1172,7 @@ fn a_missing_bank_fails_the_whole_call() {
         };
         let error = engine.vector(&request).unwrap_err();
         assert!(matches!(error, Error::MissingBank(_)), "{error}");
-        assert!(error.to_string().contains("pp_hj_cache qcd fetch"), "{error}");
+        assert!(error.to_string().contains("pp_hj grids fetch"), "{error}");
         let provider = GridProvider::new(GridProviderOptions {
             engine: options,
             ..GridProviderOptions::default()

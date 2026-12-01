@@ -382,7 +382,9 @@ def test_threads_with_a_licence():
 
 
 def test_bank_management(tmp_path):
-    calc = pp_hj.Calculator(grow_bank=True, precision_target=1e-6)
+    # grow_bank is grow_grid under its earlier name; the grown layer is a scratch directory
+    calc = pp_hj.Calculator(grow_bank=True, grown_dir=tmp_path / "grown", precision_target=1e-6)
+    assert calc.grows_grid
     sources = calc.bank_sources()
     assert len(sources) >= 2
     assert {s["family"] for s in sources} == {"planar", "nonplanar"}
@@ -393,6 +395,10 @@ def test_bank_management(tmp_path):
     first = calc.evaluate(s=[3.3e5], t=[-1.1e5], terms=["ew2"])["ew2"][0]
     planar, nonplanar = calc.grown_records()
     assert planar + nonplanar > 0
+    # written into the grown layer when the evaluation returned
+    layer = sum(pp_hj.verify_bank(p)["live_records"] for p in (tmp_path / "grown").glob("grown_*.pphj"))
+    assert layer == planar + nonplanar
+    assert calc.save_grid()["electroweak"] == []
     saved = calc.save_grown(tmp_path, "job0")
     assert sum(entry["records"] for entry in saved) == planar + nonplanar
     appended = calc.append_grown(tmp_path, "shared")

@@ -594,10 +594,11 @@ It merges, in this order:
 
 1. every entry of `explicit_paths`: a bank file, or a directory whose `*.pphj` files
    are all loaded;
-2. every `*.pphj` file of the directory named by the environment variable
-   `PP_HJ_CACHE_DIR`, if it is set and not empty. This is where downloaded banks (the
-   full grid, section 9) and banks grown by earlier runs belong. A value that is
-   not a directory is an error;
+2. every `*.pphj` file of the grid directory (`pp_hj::grids::active_dir`: the directory
+   named by the environment variable `PP_HJ_CACHE_DIR` if it is set and not empty, else
+   the data directory `~/.local/share/pp_hj/grids` if it exists), then of its grown layer
+   `grown/` (section 15). This is where the grid (`pp_hj grids fetch`) and the banks grown
+   by earlier runs belong. A variable that is not a directory is an error;
 3. the shipped bank embedded in the library.
 
 All sources are merged with the rule of section 3, so at a point present in several of
@@ -620,7 +621,7 @@ while the source tree is physically hidden from it (an empty tmpfs mounted over 
 repository root in a private mount namespace, `unshare -rm`; where that is unavailable,
 `strace` checks that it opens no file of the source tree; tested). Without the
 feature, `data/cache` of the source tree takes the place of the embedded bank when
-`PP_HJ_CACHE_DIR` is not set and that directory exists.
+there is no grid directory and that directory exists.
 
 Banks can also be loaded from memory directly: `PointBank::load_bytes` (reads and checks
 every record now and keeps a copy), `load_shared` (an `Arc<[u8]>`, lazy) and
@@ -642,11 +643,14 @@ Measured (busy host, load average about 170, medians of 3 to 5 runs):
 ## 8. Growing banks in Monte Carlo runs
 
 A transport result can be inserted into the bank of a run (`BoundarySource::insert`)
-and written to disk for later runs. Two workflows are safe:
+and written to disk for later runs. With `grow_grid` (section 15) the calculator does this
+itself: it appends its grown records to `<grid>/grown/grown_planar.pphj` and
+`grown_nonplanar.pphj` at the end of every evaluation, the first workflow below. The
+low-level workflows, for programs that manage bank files themselves:
 
 - **One shared file per family**, for jobs on one machine or on a file system with
   working `flock` (section 3): every job calls
-  `bank.append(Family::Planar, "$PP_HJ_CACHE_DIR/grown_planar.pphj")` (and the same for
+  `bank.append(Family::Planar, "$PP_HJ_CACHE_DIR/grown/grown_planar.pphj")` (and the same for
   the non-planar family) whenever it wants to persist new records. Appends are
   serialised by the lock, readers never see a partial file, and a job killed during an
   append leaves complete frames that the next reader scans and the next writer repairs.
@@ -663,11 +667,11 @@ and written to disk for later runs. Two workflows are safe:
   ```sh
   pp_hj_cache merge jobs/ --output-dir merged --prefix grown_      # every *.pphj of jobs/
   pp_hj_cache verify merged/grown_planar.pphj merged/grown_nonplanar.pphj
-  mv merged/grown_*.pphj "$PP_HJ_CACHE_DIR"/
+  mv merged/grown_*.pphj "$PP_HJ_CACHE_DIR"/grown/
   ```
 
   or, to fold job files into an existing shared file without rewriting it,
-  `pp_hj_cache append --to "$PP_HJ_CACHE_DIR/grown_planar.pphj" jobs/job_*_planar.pphj`.
+  `pp_hj_cache append --to "$PP_HJ_CACHE_DIR/grown/grown_planar.pphj" jobs/job_*_planar.pphj`.
 
 Either way the result is deduplicated with the more accurate record at every point, and
 merging the same records in any order gives byte-identical files. `append` refuses
@@ -688,7 +692,7 @@ or `<name>.unpack-<pid>`, up to the size of the bank. The next `save` or `compac
 that bank removes it once its process is gone, and
 
 ```sh
-pp_hj_cache clean "$PP_HJ_CACHE_DIR"         # or individual bank files
+pp_hj_cache clean "$PP_HJ_CACHE_DIR/grown"   # or individual bank files
 ```
 
 removes the stale temporary files of every bank in a directory (section 3, *Temporary
@@ -697,12 +701,13 @@ damaged in other ways (for instance a truncated copy).
 
 ## 9. The full grid
 
-The two converted banks of section 5 (395 MB), the *full grid*, are hosted as gzip
-files. `data/cache/GRID_MANIFEST.json` describes them: for each file the name, size and
-SHA-256 of the compressed and of the uncompressed file, the family, the mathematical
+The two converted banks of section 5 (395 MB), the electroweak *full grid*, are part of
+the official grid package (section 15). `data/cache/GRID_MANIFEST.json`, which the
+package also holds, describes them: for each file the name, size and SHA-256 (also of a
+gzip-compressed copy, the hosting of an earlier version), the family, the mathematical
 fingerprint, the schema version, the record counts per boson and per number of verified
-digits, the provenance texts with their counts, and the conversion (tool, commit,
-command, source grid, parameters and statistics of the conversion).
+digits, the provenance texts with their counts, and the conversion (tool, commit, command,
+source grid, parameters and statistics of the conversion).
 
 | file | uncompressed | gzip -9 | xz -9 | zstd -19 |
 |---|---:|---:|---:|---:|
@@ -711,48 +716,11 @@ command, source grid, parameters and statistics of the conversion).
 | both | 395,335,715 | 295,562,627 (74.8%) | 260,681,868 (65.9%) | 268,825,263 (68.0%) |
 | decompression, planar / non-planar (median of 3) | | 0.65 s / 0.95 s | 3.35 s / 4.88 s | 0.27 s / 0.36 s |
 
-The mantissas of exact dyadic numbers are close to random bits, so no method gains
-much. The bundle uses gzip (`gzip -9 -n`): every system has it, `pp_hj` decompresses it
-itself (the `flate2` dependency it already has), so `pp_hj_cache` can check a download
-end to end and unpack it without external tools, and it decompresses five times faster
-than xz. xz would save 35 MB (12%); zstd is not smaller than xz.
-
-Hosted files: `planar-full.pphj.gz`, `nonplanar-full.pphj.gz`, `SHA256SUMS` (the
-checksums of the two compressed and the two uncompressed files) and a copy of
-`GRID_MANIFEST.json`.
-
-Download snippet of DOCUMENTATION.md (the files are assets of the GitHub release `grid-v1` of this repository):
-
-```sh
-# The full grid: the complete boundary grid of the old implementation,
-# 296 MB download, 395 MB on disk. Any directory works; pp_hj finds the banks
-# through PP_HJ_CACHE_DIR.
-export PP_HJ_CACHE_DIR="$HOME/.cache/pp_hj"      # or "$PWD/data/cache" in a checkout
-mkdir -p "$PP_HJ_CACHE_DIR" && cd "$PP_HJ_CACHE_DIR"
-for f in planar-full.pphj.gz nonplanar-full.pphj.gz SHA256SUMS; do
-    curl -fL --retry 3 -O "https://github.com/ValentinHirschi/pp_hj/releases/download/grid-v1/$f"
-done
-sha256sum -c --ignore-missing SHA256SUMS         # the downloads (macOS: shasum -a 256 -c ...)
-gunzip planar-full.pphj.gz nonplanar-full.pphj.gz
-sha256sum -c --ignore-missing SHA256SUMS         # the decompressed banks
-# Optional, with pp_hj built: decode every record and compare with the manifest.
-pp_hj_cache verify --manifest <pp_hj checkout>/data/cache/GRID_MANIFEST.json \
-    planar-full.pphj nonplanar-full.pphj
-```
-
-Instead of `gunzip`, `pp_hj_cache unpack --manifest .../GRID_MANIFEST.json
-planar-full.pphj.gz nonplanar-full.pphj.gz --output-dir "$PP_HJ_CACHE_DIR"` checks
-each download, decompresses it to a temporary file, checks the result and renames it
-into place. It refuses a manifest whose entry names are not plain file names (a path
-separator, `.`, `..` or an absolute path could write outside `--output-dir`).
-`pp_hj_cache verify --manifest` accepts compressed files too (it checks size
-and SHA-256, then decompresses in memory and checks the content). With the variable set,
-`pp_hj_cache defaults` lists the two banks next to the embedded one. Placing the banks
-in `data/cache` of a checkout works by pointing `PP_HJ_CACHE_DIR` there; the shipped
-files in that directory are identical to the embedded ones and change nothing. The
-`.gitignore` of `data/cache` keeps the large files out of the repository.
-
-The manifest is produced by
+The mantissas of exact dyadic numbers are close to random bits, so no method gains much.
+`pp_hj_cache verify --manifest data/cache/GRID_MANIFEST.json planar-full.pphj
+nonplanar-full.pphj` decodes every record and compares the files with the manifest
+(`pp_hj_cache unpack` and `verify --manifest` also accept gzip-compressed copies). The
+manifest is produced by
 
 ```sh
 gzip -9 -n -c planar-full.pphj > planar-full.pphj.gz       # likewise non-planar
@@ -886,9 +854,10 @@ the number encodings and every integrity check of version 1 (sections 2.2-2.4) a
 the shape a property of the family. The Rust API is `pp_hj::cache::v2`; the command-line
 tool is `pp_hj_cache qcd`. Version-1 files and code are unchanged; a version-1 reader
 refuses a version-2 file by its schema number when asked to load it. The QCD banks belong
-in `$PP_HJ_CACHE_DIR/qcd/` (`pp_hj::masters::banks::default_bank_dirs`, which falls back to
-the shipped subset in `data/cache/qcd/`); a version-2 file found in a directory that
-`PointBank::load_dir` reads (such as `$PP_HJ_CACHE_DIR` itself) is skipped with a note
+in `<grid>/qcd/` (`pp_hj::masters::banks::default_bank_dirs`, which falls back to the
+shipped subset in `data/cache/qcd/`) and the grown ones in `<grid>/grown/qcd/` (section 15);
+a version-2 file found in a directory that `PointBank::load_dir` reads (such as the grid
+directory itself) is skipped with a note
 (`PointBank::load_dir_noting`, `DefaultBanks::skipped`, `pp_hj_cache defaults`), so a
 misplaced download does not stop the electroweak banks from loading.
 
@@ -1025,11 +994,177 @@ the grid's angles also for the two-loop bottom system (at 1 TeV, for example, at
 `z = 0.001` and `z = 0.999`); a target there gets an error naming the locus instead of a
 source.
 
-They are published as release assets (each under 2 GB) with `QCD_MANIFEST.json` and
-`SHA256SUMS`, to be installed into `$PP_HJ_CACHE_DIR/qcd/`; `data/cache/qcd/` ships a
+They are part of the official grid package (section 15) with `QCD_MANIFEST.json`
+(`pp_hj_cache qcd package` writes it), installed into `<grid>/qcd/`; `data/cache/qcd/` ships a
 subset around the validation point, the corner `sqrt(s) = 129 GeV`, a high-energy line and
 both sides of the two-loop loci and of the top threshold, for the tests. The converted data
 are released under the BSD Zero Clause License (0BSD), like pp_hj's code; the manifest's
 `licence` field says so and asks, as a courtesy, to cite the boundary conditions they are
 derived from ("LINLO_pp_hj_boundary_conditions", V. Hirschi, v1.0, 2022, UCLouvain
 Dataverse, doi:10.14428/DVN/046TAO) and R. Bonciani et al., arXiv:2206.10490.
+
+## 15. The grid: archives, manifests and the grown layer
+
+The module `pp_hj::grids` (command line `pp_hj grids`, Python `pp_hj.grids`) installs,
+checks, grows and packs the grid; DOCUMENTATION.md, "The grid", describes its use. This
+section specifies the files.
+
+### 15.1 The grid directory
+
+The grid directory is `$PP_HJ_CACHE_DIR` if set and not empty, else the data directory
+`$XDG_DATA_HOME/pp_hj/grids` (an absolute `XDG_DATA_HOME`; else
+`$HOME/.local/share/pp_hj/grids`) when it exists (`pp_hj::grids::active_dir`; `fetch`
+creates it, `pp_hj::grids::default_dir`). It holds
+
+* the **base layer**: the files of the installed archive, every one listed in its
+  `SHA256SUMS` (`<sha256>  <path>` per line, paths relative to the grid directory);
+* the **grown layer** `grown/` (section 15.4);
+* the work directory `.pp_hj-grids/` of `fetch` and `install`: `download/` (the archive,
+  `<name>.part` while it downloads; `curl --continue-at -` resumes it), `staging/` (the
+  extracted files), `commit.json` (the journal, below) and `lock` (one installation at a
+  time).
+
+The **identity** of a base layer is the SHA-256 of its `SHA256SUMS` file
+(`pp_hj::grids::grid_digest`): the official package has
+`94e8a4ff4827cea26af0e8711300ac12d489bad0ed3403c2bf7f60ec13f35bd9`, whether it was installed
+by `fetch` or unpacked by hand. A base layer with another digest is *enhanced* when it has
+a manifest `PP_HJ_GRID.json` (section 15.3), *unidentified* otherwise.
+
+**Installation.** Archives and URLs are untrusted. `fetch` and `install` download only
+`https://` and `http://` URLs (curl with `--proto =https,http`, the URL after `--`) into
+`download/<16 hex digits of the URL's SHA-256>-<file name>`, so that two URLs never share a
+download, and delete a download whose installation fails. They check the archive (size and
+SHA-256: the official identity compiled into pp_hj, `pp_hj::grids::OFFICIAL`, or the
+`--sha256` given), then extract it into `staging/`. Every entry is checked before anything of
+it is written (`pp_hj::grids::layout`): it must belong to the layout of a grid (section
+15.2), no two names may differ only in case, at most 64 entries, at most 1 MiB per metadata
+file and 4 GiB per bank, 16 GiB in all, a zstd window of at most 128 MiB; once `SHA256SUMS`
+and `PP_HJ_GRID.json` were read (they precede the banks in a packed archive) every later file
+must be listed, with the size the manifest gives. Every file is hashed as it is written, and
+`SHA256SUMS` must list exactly the extracted files with their digests (for the official
+package every file must be the official one; for a packed grid the manifest must describe
+every bank: size, SHA-256, family, mass, records). Every bank that is not an official file
+(by size and SHA-256) is then decoded record by record: frame checks, the index against the
+payloads, the shape and the accuracy claim of every record; a QCD bank must have this
+build's layout of its slot's system, every record at its slot's mass ratio and on the
+principal root sheets (grown QCD banks also at the grid's standard of accuracy); an
+electroweak bank must be of its slot's family, one record per point. Empty banks and archives
+without banks are refused.
+
+A full grid is then put into place under the commit lock (`.pp_hj-grids/commit.lock`,
+exclusive): nothing may be in the way (a directory where a file goes, or the reverse); the
+journal `commit.json` (`{"files": [...], "previous": [...]}`) is written; the previous base
+layer's files (from its `SHA256SUMS`, with `SHA256SUMS` itself first) are moved into
+`previous/`, the new files moved in (`SHA256SUMS` last), the journal removed. An error during
+the moves puts everything back; a crash leaves the journal, and the next installation
+finishes the moves. Readers (`pp_hj::cache::default_banks`, the QCD engine) refuse a grid
+whose journal is there and hold the commit lock shared while they open its banks, so they
+never open a grid in the middle of a switch. `installed.json` records the identity of what
+was installed, which `verify` compares with the grid's `SHA256SUMS`. An overlay is merged
+into the grown layer instead (section 15.4). Installations need file locks (they are refused
+on a file system without them), one at a time per grid.
+
+### 15.2 Archives
+
+An archive is a zstd-compressed POSIX tar file (GNU headers) with one top directory, the
+archive's name: `pp_hj-grids-v1/` for the official package. Readers accept only
+directories and regular files with plain relative paths (letters, digits, `-`, `_`, `.`,
+`+`; no component that starts with `.`) under that directory, each at most once and no two
+differing only in case, in the layout of a grid: the directories `qcd`, `grown`,
+`grown/qcd`; the files `SHA256SUMS`, `README.txt`, `PP_HJ_GRID.json`, `GRID_MANIFEST.json`,
+`qcd/QCD_MANIFEST.json`; electroweak banks `planar.pphj`, `planar-<tag>.pphj`,
+`nonplanar.pphj`, `nonplanar-<tag>.pphj` (lower-case tags); QCD banks
+`qcd/<system>-<mass>.pphj`; and, in an overlay only, `grown/grown_<family>.pphj` and
+`grown/qcd/<system>-<mass>.pphj`. Links, devices and anything else are refused. The zstd
+window may be up to 128 MiB (that of the official package and of `pack`).
+
+`pp_hj grids pack` writes archives deterministically: entries sorted by path (byte order;
+directories as `name/`, each before its contents), modification time 2026-11-30 00:00 UTC
+(1795996800), owner and group 0 without names, modes 0644 (files) and 0755 (directories),
+zstd at the given level (12 by default) with a 128 MiB window, long-distance matching and
+a content checksum, compressed by zstd's multithreaded engine, whose output does not depend
+on the number of threads. The same files therefore give the same bytes. The archive is
+written to a temporary file in its directory and renamed into place.
+
+A **full** archive has the layout of the official package: the base layer's files, with
+every bank that has grown records replaced by the merge of the base bank and the grown
+records (section 15.4), bank files of families the base lacks added (`qcd/<system>-<mass>.pphj`,
+`<family>-grown.pphj`), the base's `GRID_MANIFEST.json` and `qcd/QCD_MANIFEST.json` kept
+only where their banks are unchanged, and a new `README.txt`, `PP_HJ_GRID.json` and
+`SHA256SUMS` (sorted by path). An **overlay** (`--grown-only`) holds `grown/` with the grown
+layer's records (`grown/grown_<family>.pphj`, `grown/qcd/<system>-<mass>.pphj`), and the same
+three files.
+
+### 15.3 The manifest `PP_HJ_GRID.json`
+
+```json
+{
+  "schema": "pp_hj-grid-pack-v1",
+  "kind": "full",
+  "name": "my-grid",
+  "description": "the 2 TeV scan",
+  "author": "A. Name",
+  "made_with": {"pp_hj": "0.1.0", "commit": "0123456789ab"},
+  "base": {
+    "name": "pp_hj-grids-v1",
+    "official": true,
+    "digest": "94e8a4ff4827cea26af0e8711300ac12d489bad0ed3403c2bf7f60ec13f35bd9",
+    "archive_sha256": "bf0c5ee8ac782e5cb9b3f592c536d4aa0f0533b8ae28b6dc1f1fffd0039a35af"
+  },
+  "banks": [
+    {"path": "qcd/qcd-2l-top.pphj", "family": "qcd-2l", "mass": "top", "records": 41812,
+     "base_records": 41800, "added": 12, "bytes": 1640178000, "sha256": "..."}
+  ],
+  "grown": {"records": 12, "provenance": {"grown by pp_hj 0.1.0 (0123456789ab)": 12}}
+}
+```
+
+* `kind`: `full` or `overlay`; `name`: the archive's name and top directory.
+* `description`, `author`: free text given to `pack` (absent when not given; pp_hj puts no
+  user or host name into an archive by itself).
+* `made_with`: the pp_hj version and the git commit it was built from.
+* `base`: the grid the records extend: its name, whether it is the official package, its
+  identity (section 15.1), for the official package the archive's SHA-256, `ancestors` (the
+  identities of the grids the base was made from in turn) and `manifests` (the SHA-256 of the
+  base's manifests that the pack left out because their banks changed). An overlay installs
+  only on a grid with its base's identity, or on an enhanced grid made from it (whose base or
+  ancestors include it). A pack needs a base: an overlay of a grid without `SHA256SUMS` could
+  not be installed anywhere and is refused.
+* `banks`: every bank of the archive with its family (`planar`, `nonplanar`, `qcd-1l`,
+  `qcd-2l`), mass (QCD), records, the records of the base's bank and those added, size and
+  SHA-256 (an overlay's banks have `base_records = 0`).
+* `grown`: the records added in all, and the provenance of the grown records that entered the
+  archive: their provenance texts up to the first `": "`, with counts. Every record keeps its full provenance text
+  in its bank (for a grown QCD record: pp_hj's version and commit, the transport, the
+  source record and file, the source point and path as exact rationals, the Taylor charts,
+  the working precision and the transport's own error).
+
+Readers refuse another `schema`. Fields may be added in later versions of the same schema.
+
+### 15.4 The grown layer
+
+`<grid>/grown/` (or a directory given as `grown_dir`) holds
+
+* `grown_planar.pphj`, `grown_nonplanar.pphj`: version-1 banks, appended to under each
+  file's lock (`PointBank::append`, sections 3 and 8);
+* `qcd/<system>-<mass>.pphj` (`qcd-2l-top.pphj`, `qcd-2l-bottom.pphj`): version-2 banks of
+  grown QCD records. Version-2 files are written once, so records are merged in by
+  rewriting: under the layer's exclusive lock (`grown/.lock`, `flock`) the file is read, the
+  new records added (at a point and root sheets that the file holds, the record with more
+  verified digits, then the smaller largest error, is kept), the result written to a
+  temporary file, synced and renamed over the old one, records ordered by point
+  (`pp_hj::grids::grown::merge_qcd`). A killed writer leaves the old file and at most a
+  temporary file; readers that opened the old file keep reading it.
+
+Every writer of the layer takes its lock exclusively: the QCD merges of growth, the
+electroweak appends of growth (around each file's own lock) and overlay installations, which
+write every merged file next to its target and then rename them all, putting the old files
+back on an error, so that an overlay is installed whole or not at all. `pack` holds the lock
+shared for the whole pack, so its snapshot is consistent while runs grow the grid. Every
+grown record read is decoded and its accuracy claim checked (once per process and record). Readers ignore grown QCD records at another mass ratio
+than their file's and records below the grid's standard of accuracy (the fewest verified
+digits that a record of the official bank claims: one loop 19 top, 20 bottom; two loops 17
+top, 11 bottom; `pp_hj::grids::qcd_standard`); `pack` leaves them out. A grown QCD record
+stores its values on the binary grid `2^(E - 24)` of each coefficient's error `E` rounded up
+to a power of two, with the error `2^E (1 + 2^-24)`, as the converted grid does (section
+14.4).

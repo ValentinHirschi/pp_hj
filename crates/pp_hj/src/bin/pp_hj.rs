@@ -7,6 +7,10 @@
 //! pp_hj --precision 1e-7 eval points.csv --term ew_heft  # another precision target
 //! pp_hj form-factors --s 1e6 --t -2.95745822106593405e5 --contribution w --old-layout
 //! pp_hj terms | pp_hj licence | pp_hj bank
+//! pp_hj grids fetch                               # install the official grid
+//! pp_hj grids status | pp_hj grids verify
+//! pp_hj eval points.json --term ew_heft --grow-grid   # grow the grid during the run
+//! pp_hj grids pack --output my-grid.tar.zst        # share the grown grid
 //! pp_hj eval points.json --process "d g > h d" --term top2 --term "2Re(top HEFT*)"   # QCD
 //! pp_hj --qcd-output laurent:1 eval points.json --process "d d~ > h g" --term qcd1l2
 //! pp_hj qcd-form-factors --process "g d > h d" --s 1e6 --t -2.9575e5 --contribution bottom --eps-order 2
@@ -33,7 +37,7 @@
 //! boundary grid: bank nodes, or transports from the nearest record (RustFlow's single-pass
 //! kernel, about half a second per two-loop transport in the bulk of the grid;
 //! `--qcd-transport general` selects RustFlow's general route, minutes per transport, for
-//! validation); `pp_hj_cache qcd fetch` installs the full grid, `--qcd-bank` adds banks
+//! validation); `pp_hj grids fetch` installs the grid, `--qcd-bank` adds banks
 //! (searched first), `--qcd-region` decides about points outside the grid's range (`nodes`:
 //! bank nodes only), and `--qcd-transport-charts`, `--qcd-transport-seconds` set the budget
 //! of every transport (a point whose transport uses it up fails with a budget error; the
@@ -88,6 +92,7 @@ struct Cli {
 }
 
 #[derive(Args)]
+#[command(next_help_heading = "Physics and engine options (every command)")]
 struct Global {
     /// Read aEWM1, Gf, aS, MT, MZ, MH, ymt, MB and ymb from a MadGraph param_card.dat
     /// (inputs it lacks keep their defaults), and MU_R and PPHJ_nf as the defaults of
@@ -192,8 +197,8 @@ struct Global {
     #[arg(long, global = true, value_name = "MODE")]
     qcd_output: Option<String>,
     /// QCD: bank of the QCD master integrals (a qcd-*.pphj file or a directory of them;
-    /// repeatable), searched before $PP_HJ_CACHE_DIR/qcd (where `pp_hj_cache qcd fetch`
-    /// installs the full grid) and the shipped subset: the two-loop pieces, and g g > H g
+    /// repeatable), searched before the grid's qcd/ (where `pp_hj grids fetch` installs
+    /// it) and the shipped subset: the two-loop pieces, and g g > H g
     /// at one loop beyond eps^0, at its nodes without a transport, elsewhere transported
     /// from its records
     #[arg(long = "qcd-bank", global = true, value_name = "PATH")]
@@ -226,11 +231,12 @@ struct Global {
     /// Number of threads
     #[arg(long, global = true, default_value_t = 1)]
     threads: usize,
-    /// Additional bank file or directory of *.pphj files (repeatable); searched before
-    /// $PP_HJ_CACHE_DIR and the shipped bank
+    /// Additional bank file or directory of *.pphj files (repeatable); searched before the
+    /// grid ($PP_HJ_CACHE_DIR, else ~/.local/share/pp_hj/grids, and its grown/ layer) and the
+    /// shipped bank
     #[arg(long = "bank", global = true, value_name = "PATH")]
     banks: Vec<PathBuf>,
-    /// Use only the --bank paths (not $PP_HJ_CACHE_DIR and the shipped bank)
+    /// Use only the --bank paths (not the grid, its grown layer and the shipped bank)
     #[arg(long, global = true)]
     no_default_banks: bool,
     /// Relative tolerance of the momentum checks [default: 1e-6]
@@ -272,6 +278,12 @@ enum Command {
     /// few seconds with the kernel, several minutes on RustFlow's general route); exits
     /// with status 1 after the table when a row could not be computed
     QcdCheck,
+    /// The grid: `pp_hj grids fetch` installs the official grid; status, verify, pack (to
+    /// share a grown grid) and install (an archive downloaded by hand or shared)
+    Grids {
+        #[command(subcommand)]
+        command: GridsCommand,
+    },
 }
 
 #[derive(Args)]
@@ -366,9 +378,18 @@ struct EvalArgs {
     /// One helicity configuration (index 0..7 or a pattern such as "+-+")
     #[arg(long, value_name = "SELECTION")]
     helicity: Option<String>,
-    /// Grow the bank with the electroweak engine's transport results and append them to
-    /// DIR/grown_planar.pphj and DIR/grown_nonplanar.pphj at the end
+    /// Grow the grid during the run: useful transported results of both engines are kept
+    /// and written into the grid's grown layer (<grid>/grown, or --grown-dir) at the end;
+    /// `pp_hj grids pack` packs the grown grid to share it
+    #[arg(long)]
+    grow_grid: bool,
+    /// The grown layer to write to (with --grow-grid) and to read in addition to the
+    /// grid's own
     #[arg(long, value_name = "DIR")]
+    grown_dir: Option<PathBuf>,
+    /// The same as --grow-grid --grown-dir DIR (the electroweak records go to
+    /// DIR/grown_planar.pphj and DIR/grown_nonplanar.pphj, the QCD records to DIR/qcd/)
+    #[arg(long, value_name = "DIR", conflicts_with_all = ["grow_grid", "grown_dir"])]
     grow_bank: Option<PathBuf>,
     /// The partonic subprocess, e.g. "d g > h d" or "g u~ > h u~" (MadGraph order; the
     /// invariants are s = (p1 + p2)^2, t = (p1 - p4)^2 for every subprocess)
@@ -1116,8 +1137,11 @@ fn eval(global: &Global, args: &EvalArgs) -> Outcome<()> {
         .collect::<pp_hj::Result<_>>()?;
     let subprocess = Subprocess::parse(&args.process)?;
     let (mut builder, _) = global.builder()?;
-    if args.grow_bank.is_some() {
-        builder = builder.grow_bank(true);
+    if let Some(directory) = args.grow_bank.as_ref().or(args.grown_dir.as_ref()) {
+        builder = builder.grown_dir(directory);
+    }
+    if args.grow_grid || args.grow_bank.is_some() {
+        builder = builder.grow_grid(true);
     }
     let calculator = builder.build()?;
     let text = if args.input.as_os_str() == "-" {
@@ -1162,24 +1186,41 @@ fn eval(global: &Global, args: &EvalArgs) -> Outcome<()> {
         None => RenormalisationScale::Reference,
     };
     let start = std::time::Instant::now();
-    let evaluation = calculator.evaluate_subprocess_detailed(
-        subprocess,
-        &quantities,
-        &batch.points,
-        alpha_s,
-        mu_r,
-        helicity,
-    )?;
+    // Ctrl-C stops the evaluation cleanly (the grown records are written as it returns)
+    let monitor = pp_hj::progress::Monitor::new();
+    let evaluation = interruptible(&monitor, || {
+        calculator.evaluate_subprocess_detailed(subprocess, &quantities, &batch.points, alpha_s, mu_r, helicity)
+    });
+    let evaluation = match evaluation {
+        Err(Error::Cancelled(_)) => {
+            if calculator.grows_grid() {
+                eprintln!("pp_hj: interrupted; the records grown so far were written to the grid");
+            } else {
+                eprintln!("pp_hj: interrupted");
+            }
+            std::process::exit(130);
+        }
+        other => other?,
+    };
     let seconds = start.elapsed().as_secs_f64();
-    if let Some(directory) = &args.grow_bank {
-        std::fs::create_dir_all(directory)?;
-        for (file, report) in calculator.append_grown(directory, "grown")? {
-            eprintln!(
-                "pp_hj: appended {} grown records to {} ({} in the file)",
-                report.appended,
-                file.path.display(),
-                report.records_in_file
-            );
+    if calculator.grows_grid() {
+        // written at the end of the evaluation already; this writes anything left
+        let saved = calculator.save_grid()?;
+        let layer = calculator.growth_layer().map(|p| p.display().to_string()).unwrap_or_default();
+        // the electroweak bank only if this run loaded it (a pure QCD run does not)
+        let electroweak = if calculator.bank_ready() { calculator.grown_records().map(|[p, n]| p + n).unwrap_or(0) } else { 0 };
+        match &saved.growth {
+            Some(growth) => eprintln!(
+                "pp_hj: grew the grid in {layer}: {} QCD records ({} two-loop transports kept of {}; {} near a record, \
+                 {} next to a singular locus, {} below the grid's accuracy) and {electroweak} electroweak records",
+                growth.written,
+                growth.kept,
+                growth.offered - growth.one_loop - growth.other_mass,
+                growth.short,
+                growth.near_locus,
+                growth.inaccurate
+            ),
+            None => eprintln!("pp_hj: grew the grid in {layer}: {electroweak} electroweak records"),
         }
     }
     let keys: Vec<String> = quantities
@@ -1413,13 +1454,14 @@ fn licence() -> Outcome<()> {
     emit(&format!(
         "licensed: {}\nelectroweak threads: {}\n{}\n\
          code: 0BSD (LICENSE)\n\
-         QCD data (data/qcd, data/cache/qcd, the release {}): {}\n",
+         grid and QCD data (the grid {} of the release {}, data/qcd, data/cache/qcd): {}\n",
         status.licensed,
         status
             .max_threads
             .map_or("any number".to_string(), |n| n.to_string()),
         status.summary,
-        pp_hj::masters::fetch::RELEASE_TAG,
+        pp_hj::grids::OFFICIAL.name,
+        pp_hj::grids::OFFICIAL.release,
         pp_hj::masters::release::LICENCE
     ))
 }
@@ -1465,6 +1507,7 @@ fn run(cli: &Cli) -> Outcome<()> {
         Command::Bank => bank(&cli.global),
         Command::QcdFormFactors(args) => qcd_form_factors(&cli.global, args),
         Command::QcdCheck => qcd_check(&cli.global),
+        Command::Grids { command } => grids_command(command),
     }
 }
 
@@ -1650,7 +1693,8 @@ fn main() -> ExitCode {
         unsafe { std::env::set_var("SYMBOLICA_HIDE_BANNER", "1") };
     }
     let cli = Cli::parse();
-    if !banner_hidden_by_user && !pp_hj::symbolic_guard::is_licensed() {
+    let grids = matches!(cli.command, Command::Grids { .. });
+    if !banner_hidden_by_user && !grids && !pp_hj::symbolic_guard::is_licensed() {
         eprintln!(
             "pp_hj: Symbolica runs unlicensed: one thread per user may use it at a time, \
              across all processes (the electroweak engine uses one thread, and a second \
@@ -1668,3 +1712,5 @@ fn main() -> ExitCode {
         }
     }
 }
+
+include!("cli/grids.rs");

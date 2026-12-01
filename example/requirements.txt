@@ -1,0 +1,6 @@
+# The examples' dependencies besides pp_hj and numpy (`just examples` installs them):
+# the notebook runs in marimo and draws its plots with altair.
+marimo
+altair
+# Optional, for the notebook's Feynman graphs and formulas (HEPKit through Symbolica):
+#   pip install "symbolica[notebook-display]"

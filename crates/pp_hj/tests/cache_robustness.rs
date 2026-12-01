@@ -707,12 +707,9 @@ fn embedded_bank_equals_data_cache() {
 /// `default_banks` with explicit paths: they come first in the reports, the embedded
 /// bank follows, and at a shared point the more accurate record wins whatever the order.
 /// (The environment variable is exercised in the command-line tests, in a child process.)
+/// The lookup is told that there is no grid, whatever the user installed.
 #[test]
 fn default_banks_merge_explicit_paths_with_the_embedded_bank() {
-    if std::env::var_os(pp_hj::cache::BANK_DIR_VARIABLE).is_some() {
-        eprintln!("PP_HJ_CACHE_DIR is set; skipping the check of the default lookup");
-        return;
-    }
     let scratch = Scratch::new("defaults");
     // A more accurate copy of one shipped record, and a record at a new point.
     let shipped = PointBank::new();
@@ -743,7 +740,7 @@ fn default_banks_merge_explicit_paths_with_the_embedded_bank() {
         .save(Family::Planar, directory.join("grown_planar.pphj"))
         .unwrap();
 
-    let defaults = pp_hj::cache::default_banks(&[directory.clone()]).unwrap();
+    let defaults = pp_hj::cache::default_banks_with(&[directory.clone()], None).unwrap();
     let labels: Vec<String> = defaults
         .sources
         .iter()
@@ -767,5 +764,5 @@ fn default_banks_merge_explicit_paths_with_the_embedded_bank() {
             .is_some()
     );
     // A missing explicit path is an error.
-    assert!(pp_hj::cache::default_banks(&[scratch.file("missing.pphj")]).is_err());
+    assert!(pp_hj::cache::default_banks_with(&[scratch.file("missing.pphj")], None).is_err());
 }

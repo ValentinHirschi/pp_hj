@@ -126,20 +126,31 @@ pub fn grid_mh2() -> Rational {
 /// (schema version 2) live apart from them.
 pub const BANK_SUBDIRECTORY: &str = "qcd";
 
-/// The directories searched for QCD banks, in order: `$PP_HJ_CACHE_DIR/qcd` if the
-/// variable is set and not empty (where the release assets are installed), then
-/// `data/cache/qcd` of the source tree this crate was built from (the shipped test
-/// subset), if it exists.
+/// The directories searched for QCD banks, in order: the grid's `qcd/` (the grid is
+/// `$PP_HJ_CACHE_DIR` if the variable is set and not empty, else the data directory
+/// `~/.local/share/pp_hj/grids` if it exists, [`crate::grids::active_dir`]: where
+/// `pp_hj grids fetch` installs it), then `data/cache/qcd` of the source tree this crate was
+/// built from (the shipped test subset), if it exists.
 pub fn default_bank_dirs() -> Vec<PathBuf> {
     let mut out = Vec::new();
-    if let Some(directory) = std::env::var_os(crate::cache::BANK_DIR_VARIABLE).filter(|v| !v.is_empty()) {
-        out.push(PathBuf::from(directory).join(BANK_SUBDIRECTORY));
+    if let Some(directory) = crate::grids::active_dir() {
+        out.push(directory.join(BANK_SUBDIRECTORY));
     }
     let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/cache").join(BANK_SUBDIRECTORY);
     if shipped.is_dir() {
         out.push(shipped);
     }
     out
+}
+
+/// The grown layers searched for QCD records by default: `<grid>/grown` of the grid
+/// [`crate::grids::active_dir`], if it exists.
+pub fn default_grown_layers() -> Vec<PathBuf> {
+    crate::grids::active_dir()
+        .map(|grid| crate::grids::grown_layer(&grid))
+        .filter(|layer| layer.is_dir())
+        .into_iter()
+        .collect()
 }
 
 /// The bank files of `system` and `mass` in the first of `directories` that has any:
@@ -282,7 +293,7 @@ pub fn provenance(system: System, mass: Mass, model: &ErrorModel) -> String {
 }
 
 /// A dyadic float `n 2^exponent` of `max(2, bits(n))` bits.
-fn dyadic_float(n: &Integer, exponent: i64) -> Float {
+pub(crate) fn dyadic_float(n: &Integer, exponent: i64) -> Float {
     let bits = (n.abs().significant_bits() as u32).max(2);
     let value = if exponent >= 0 {
         Rational::from(n.clone() << exponent as u64)
@@ -292,7 +303,7 @@ fn dyadic_float(n: &Integer, exponent: i64) -> Float {
     Float::from_rational_round(&value, bits.max(2), symbolica::domains::backend::float::RoundingDirection::Nearest)
 }
 
-fn ceil_log2(value: f64) -> i64 {
+pub(crate) fn ceil_log2(value: f64) -> i64 {
     let mut e = value.log2().ceil() as i64;
     // Guard against rounding of log2 near powers of two.
     while 2f64.powi(e as i32) < value {

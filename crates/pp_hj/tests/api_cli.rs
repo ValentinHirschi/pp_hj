@@ -605,10 +605,10 @@ fn listing_commands_and_error_exits() {
     assert!(licence.starts_with("licensed: "));
     // the licence of the code and of the QCD data (0BSD), with the courtesy citations
     assert!(licence.contains("code: 0BSD (LICENSE)"), "{licence}");
-    let data = licence.lines().find(|line| line.starts_with("QCD data")).expect("the QCD data line");
+    let data = licence.lines().find(|line| line.starts_with("grid and QCD data")).expect("the grid and QCD data line");
     assert!(data.ends_with(pp_hj::masters::release::LICENCE), "{data}");
     assert!(data.contains("): 0BSD"), "{data}");
-    for needle in ["qcd-grid-v1", "doi:10.14428/DVN/046TAO", "V. Hirschi", "arXiv:2206.10490"] {
+    for needle in ["pp_hj-grids-v1", "grids-v1", "doi:10.14428/DVN/046TAO", "V. Hirschi", "arXiv:2206.10490"] {
         assert!(data.contains(needle), "{needle}: {data}");
     }
     for absent in ["to be confirmed", "LICENSE-DATA"] {

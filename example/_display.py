@@ -9,8 +9,6 @@ violet, Z teal (validated as pairs for colour-vision deficiencies; a chart shows
 from __future__ import annotations
 
 import math
-import os
-from pathlib import Path
 
 import altair as alt
 import marimo as mo
@@ -110,16 +108,23 @@ def node_section(channel, pieces, output, target):
 
 
 def full_grid() -> bool:
-    """Whether the full QCD grid is installed in $PP_HJ_CACHE_DIR/qcd."""
-    root = os.environ.get("PP_HJ_CACHE_DIR")
-    banks = [Path(root or ".") / "qcd" / f"qcd-2l-{mass}.pphj" for mass in ("top", "bottom")]
-    return bool(root) and all(bank.exists() and bank.stat().st_size > 10**9 for bank in banks)
+    """Whether the grid with the full two-loop QCD banks is installed (pp_hj.grids.status():
+    the official grid, or an enhanced one made from it, whose quick checks pass)."""
+    import pp_hj
+
+    try:
+        status = pp_hj.grids.status()
+    except pp_hj.PpHjError:
+        return False
+    banks = {b["path"]: b["records"] for b in status["banks"] if b["layer"] == "base"}
+    full = all(banks.get(f"qcd/qcd-2l-{mass}.pphj", 0) >= 41_800 for mass in ("top", "bottom"))
+    return status["kind"] in ("official", "enhanced") and status.ok and full
 
 
 def between_section():
     return mo.md(
         "## Between the nodes\n\nOff the nodes the master integrals are transported from the nearest node: "
-        "about a second per two-loop transport with the full grid installed."
+        "about a second per two-loop transport with the grid installed."
     )
 
 
@@ -129,10 +134,10 @@ def missing_grid():
             between_section(),
             mo.callout(
                 mo.md(
-                    "**The full QCD grid is not installed**, so the scan is skipped (from the shipped subset "
-                    "it would take minutes per point). Unpack the pre-filled grids, `pp_hj-grids-v1.tar.zst` "
-                    "(example/README.md), and point `PP_HJ_CACHE_DIR` at them, or fetch the QCD grid alone with "
-                    "`./target/release/pp_hj_cache qcd fetch`; then restart."
+                    "**The grid is not installed**, so the scan is skipped (from the shipped subset it would "
+                    "take minutes per point). Install it once with `pp_hj.grids.fetch()` in a cell (or "
+                    "`pp_hj grids fetch` in a terminal; 1.64 GB download, 3.9 GB on disk), then restart; "
+                    "`pp_hj.grids.status()` shows what is installed."
                 ),
                 kind="warn",
             ),
