@@ -414,14 +414,21 @@ pub struct EwOptions {
     pub max_precision_attempts: usize,
     /// Upper bound on the step proposals of one RustFlow continuation. A path that
     /// needs more is given up, and so are the remaining (farther) candidates of that
-    /// target. The longest successful checked transport seen needed 78 accepted steps
-    /// (about 265 proposals), hence the default of 300.
+    /// target. The default of 300 serves the reference points of
+    /// `tests/ew_form_factors.rs` within distance 1.7 of the shipped seeds (at most 174
+    /// proposals in RustFlow's final profile). The longest checked transports seen, from
+    /// the seeds to `sqrt(s) = 2 TeV` (non-planar, distance 2.41), take 78 accepted steps
+    /// and 372 to 379 proposals, so they need a larger budget (that test gives 1,000).
     pub max_steps: usize,
     /// Largest [`transport_distance`] between a stored boundary and the target for the
     /// boundary to be tried at all. Farther targets fail at once with [`Error::Cache`]
     /// instead of exhausting the step budget (the round-1 measurement: from the seeds,
     /// `sqrt(s) = 2 TeV` at distance about 2.4 needed 78 steps, `sqrt(s) = 300 GeV` at
-    /// about 3.4 failed after 1000 proposals).
+    /// about 3.4 failed after 1000 proposals). The `b` term of the distance carries
+    /// [`super::seeds::MASS_RATIO_WEIGHT`], so a move between the two stored mass ratios
+    /// (W to Z, `b` from 13074/5399 to 14631/7775) lies at about 25 and is refused at
+    /// the default. A move from the stored ratios to those of the default parameters
+    /// (`MH = 125`) lies at about 0.14.
     pub max_transport_distance: f64,
     /// RustFlow's step proposal policy.
     pub step_size_strategy: StepSizeStrategy,
