@@ -776,7 +776,10 @@ banks:
   a sliver), most of it the two segments' kernels (65-85 s) and the transport in both
   passes of its own errors (50-75 s; more where it needs multiprecision arithmetic, next to
   the collinear edge at 19.6 TeV and at 125.02 GeV), against 2-24 at the points served
-  before. The general route takes the same paths (`tests/qcd_complex.rs`). Where no such path can be
+  before. RustFlow's general route takes the same paths, preparing each bridge once on the real
+  line between its ends and following that line's parameter through the complex vertex; at
+  B026 and at a sliver (346.5 GeV) it agrees with the kernel to `3e-26` or better (relative to
+  `max(1, |value|)`), after four to six hours of one core (`tests/qcd_complex.rs`). Where no such path can be
   planned (more than two loci between the target and every nearby record), the pieces that
   need that system fail with an error (`Error::Cache`) naming the loci in the way, under
   every region policy, and the others are served; with the full grid every such target we

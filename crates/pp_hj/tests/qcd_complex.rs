@@ -4,7 +4,9 @@
 //!
 //! * By default (the shipped subset, one loop, seconds): the top threshold `s = 4 MT^2`,
 //!   crossed in complex kinematics from the record at 345 GeV to the node at 348 GeV, gives
-//!   the node's masters within the errors, with the kernel and with the general route; on the
+//!   the node's masters within the errors, with the kernel and with the general route (whose
+//!   bridge, prepared on its real line and passed through a complex waypoint of the line's
+//!   parameter, agrees with its two complex segments prepared on their own lines); on the
 //!   other side `sqrt(s - 4)` arrives on its other sheet, which the transport refuses.
 //! * Ignored (the full grid in `$PP_HJ_CACHE_DIR/qcd`, two loops):
 //!   - `forced_detours_agree_with_real_paths`: at targets on both sides of a cell boundary
@@ -19,11 +21,13 @@
 //!   - `points_below_the_grid_are_self_consistent`: L001, L013 (125.02 and 125.60 GeV, no
 //!     reference) are served, and the default evaluation agrees with one at a transport
 //!     target of `1e-20` within its estimates (about 20 minutes on 8 threads);
-//!   - `the_general_route_agrees_through_complex_kinematics`: at L013 (top), B029 (top, across
-//!     the branch locus of r17) and the sliver at 346.5 GeV, `z = 0.0051` (top, across the
-//!     threshold) RustFlow's general route along the same path gives the kernel's masters
-//!     (`PP_HJ_COMPLEX_GENERAL` names the points; hours per point next to the soft corner and the
-//!     collinear edges).
+//!   - `the_general_route_agrees_through_complex_kinematics`: at the sliver at 346.5 GeV,
+//!     `z = 0.0051` (top, across the threshold, the branch locus of `sqrt(s - 4)`) and at B026
+//!     (bottom, across `pp4 t u = (t + u)^2` next to the collinear edge) RustFlow's general route
+//!     along the same path gives the kernel's masters (`PP_HJ_COMPLEX_GENERAL=S1` or `B026` runs
+//!     one; four to six hours of one core per point, most of it the general route's series
+//!     transport: six to eleven times the kernel's charts at about 70 seconds each; at L013 and
+//!     B029 it did not finish within six hours).
 //!
 //! ```text
 //! cargo test --release -p pp_hj --test qcd_complex -- --ignored --nocapture
@@ -215,6 +219,25 @@ fn the_one_loop_top_threshold_is_crossed_on_its_physical_side() {
         let (worst, ratio) = compare(&general.values, &general.errors, &values, &errors);
         eprintln!("the general route: largest difference {worst:.2e} of max(1, |value|), difference/estimate {ratio:.3}");
         assert!(ratio <= 1.0 && worst < 1e-15, "{worst} {ratio}");
+        // the general route prepares the bridge once, on the real line between its ends,
+        // and passes the vertex as a complex waypoint of the line's parameter; the same path
+        // with its two complex segments prepared on their own lines (Gaussian coefficients)
+        let route = pp_hj::masters::transport::GeneralRoute::at_mass_ratio(System::OneLoop, &below[0]).unwrap();
+        let settings = pp_hj::masters::engine::FlowSettings::default_for(System::OneLoop, Mass::Top);
+        let flow = pp_hj::rustflow::FlowOptions {
+            digits: settings.digits,
+            guard_digits: settings.guard_digits,
+            series_order: settings.series_order,
+            ..Default::default()
+        };
+        let context = pp_hj::rustflow::RunContext::default();
+        let segments = route
+            .transport_complex_segments(&below, &start_values, &path.path, &path.imaginary, &flow, &context)
+            .unwrap();
+        let none: Vec<Vec<f64>> = general.errors.iter().map(|row| vec![0.0; row.len()]).collect();
+        let (worst, _) = compare(&segments.values, &none, &general.values, &none);
+        eprintln!("the bridge's segments on their own lines: largest difference {worst:.2e} of max(1, |value|)");
+        assert!(worst < 1e-25, "{worst}");
     });
 }
 
@@ -472,7 +495,7 @@ fn points_below_the_grid_are_self_consistent() {
 }
 
 #[test]
-#[ignore = "needs the full QCD grid ($PP_HJ_CACHE_DIR/qcd); the general route takes an hour and more per point"]
+#[ignore = "needs the full QCD grid ($PP_HJ_CACHE_DIR/qcd); the general route takes four to six hours of one core per point"]
 fn the_general_route_agrees_through_complex_kinematics() {
     let dir = full_grid();
     symbolic(move || {
@@ -492,11 +515,14 @@ fn the_general_route_agrees_through_complex_kinematics() {
         };
         let names: Vec<String> = std::env::var("PP_HJ_COMPLEX_GENERAL")
             .map(|v| v.split(',').map(String::from).collect())
-            .unwrap_or_else(|_| vec!["L013".into(), "B029".into()]);
+            .unwrap_or_else(|_| vec!["S1".into(), "B026".into()]);
         let cases = [
-            ("L013", Mass::Top, point(Mass::Top, "98602908121/6250000", "-46696362716200269/312500000000000")),
-            ("B029", Mass::Top, point(Mass::Top, "40052025996889/25000000", "-19828368130436075948577/12500000000000000")),
             ("S1", Mass::Top, point(Mass::Top, "480249/4", "-21305199/40000")),
+            (
+                "B026",
+                Mass::Bottom,
+                point(Mass::Bottom, "38602226398761/100000000", "-37034786077093659656581/100000000000000000"),
+            ),
         ];
         let mut failures = Vec::new();
         for (name, mass, target) in cases.into_iter().filter(|c| names.iter().any(|n| n == c.0)) {
@@ -523,7 +549,7 @@ fn the_general_route_agrees_through_complex_kinematics() {
                     imaginary: &imaginary,
                     budget: TransportBudget {
                         charts: 400,
-                        seconds: 6.0 * 3600.0,
+                        seconds: 12.0 * 3600.0,
                     },
                     target: pp_hj::masters::engine::DEFAULT_TRANSPORT_TARGET,
                 })

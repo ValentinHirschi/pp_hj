@@ -29,7 +29,13 @@
 //! ([`super::singular::complex_path`]), checking every segment with
 //! [`super::singular::SingularSet::check_complex_segment`]; the roots start on the principal
 //! sheets at the (real) source, are seeded at every later segment with the values the one
-//! before arrived at, and must arrive on the principal sheets at the (real) destination.
+//! before arrived at, and must arrive on the principal sheets at the (real) destination. The
+//! two segments of a bridge lie on the complex line through its real ends: they are prepared
+//! once on the real line between those ends, which crosses the locus, and the transport
+//! follows the line's parameter through the bridge's complex vertex (a waypoint off the real
+//! axis), so that the exact work is that of a real segment. The pullback of a complex
+//! segment of its own carries Gaussian coefficients, hours of exact work per two-loop
+//! segment ([`GeneralRoute::transport_complex_segments`]).
 
 use std::collections::BTreeMap;
 use std::time::Instant;
@@ -284,6 +290,34 @@ impl GeneralRoute {
         context: &RunContext,
         progress: &dyn Fn(&str, f64),
     ) -> Result<(CompiledAlgebraicSystem, StageSeconds)> {
+        let (compiled, seconds) = self.prepare_line(start, end, flow, context, progress)?;
+        let precision = Precision::decimal(flow.digits + flow.guard_digits)?;
+        let (zero, one) = (precision.real(0), precision.real(1));
+        if compiled.singularities().iter().any(|pole| {
+            pole.re >= zero
+                && pole.re <= one
+                && precision.norm(&Complex::new(zero.clone(), pole.im.clone()))
+                    <= precision.tolerance(flow.digits + 8)
+        }) {
+            return Err(Error::Unsupported(
+                "the straight segment meets a singularity of the system".into(),
+            ));
+        }
+        Ok((compiled, seconds))
+    }
+
+    /// Steps 1-3 along the straight line between two points, without the test that no
+    /// singularity lies between them: the real line of a bridge, which crosses a locus and is
+    /// transported through a complex waypoint of its parameter
+    /// ([`GeneralRoute::transport_complex_path`]).
+    fn prepare_line(
+        &self,
+        start: &BTreeMap<Symbol, Atom>,
+        end: &BTreeMap<Symbol, Atom>,
+        flow: &FlowOptions,
+        context: &RunContext,
+        progress: &dyn Fn(&str, f64),
+    ) -> Result<(CompiledAlgebraicSystem, StageSeconds)> {
         crate::symbolic_guard::enter("preparing a QCD transport")?;
         let precision = Precision::decimal(flow.digits + flow.guard_digits)?;
         let path = KinematicPath::straight_line(self.parameter, start, end)?;
@@ -303,17 +337,6 @@ impl GeneralRoute {
         let compiled = prepared.compile_with_context(precision, context)?;
         seconds.compile = clock.elapsed().as_secs_f64();
         progress("compile", seconds.compile);
-        let (zero, one) = (precision.real(0), precision.real(1));
-        if compiled.singularities().iter().any(|pole| {
-            pole.re >= zero
-                && pole.re <= one
-                && precision.norm(&Complex::new(zero.clone(), pole.im.clone()))
-                    <= precision.tolerance(flow.digits + 8)
-        }) {
-            return Err(Error::Unsupported(
-                "the straight segment meets a singularity of the system".into(),
-            ));
-        }
         Ok((compiled, seconds))
     }
 
@@ -333,19 +356,21 @@ impl GeneralRoute {
             .iter()
             .map(|root| (root.symbol, RootSeed::Principal))
             .collect();
-        self.transport_seeded(compiled, values, &seeds, true, flow, context, seconds)
+        self.transport_seeded(compiled, values, &seeds, None, true, flow, context, seconds)
             .map(|(transported, _)| transported)
     }
 
-    /// Step 4 with the roots seeded by `seeds` at the start; with `principal`, the roots
-    /// must arrive on the principal sheet at the end. Returns the seeds of the roots' values
-    /// at the end, for the next segment.
+    /// Step 4 with the roots seeded by `seeds` at the start, from `lambda = 0` straight to
+    /// `lambda = 1`, or through `via` (the real and imaginary parts of a complex waypoint)
+    /// on the way; with `principal`, the roots must arrive on the principal sheet at the
+    /// end. Returns the seeds of the roots' values at the end, for the next segment.
     #[allow(clippy::too_many_arguments)]
     fn transport_seeded(
         &self,
         compiled: &CompiledAlgebraicSystem,
         values: &[Vec<ComplexFloat>],
         seeds: &BTreeMap<Symbol, RootSeed>,
+        via: Option<&(Rational, Rational)>,
         principal: bool,
         flow: &FlowOptions,
         context: &RunContext,
@@ -368,8 +393,13 @@ impl GeneralRoute {
                 .map(|row| row.iter().map(|v| precision.round(v)).collect())
                 .collect(),
         };
+        let mut waypoints = Vec::with_capacity(2);
+        if let Some((re, im)) = via {
+            waypoints.push(Complex::new(precision.rational(re).re, precision.rational(im).re));
+        }
+        waypoints.push(precision.i(1));
         let clock = Instant::now();
-        let result = compiled.transport(&boundary, &[precision.i(1)], seeds, flow, context, false)?;
+        let result = compiled.transport(&boundary, &waypoints, seeds, flow, context, false)?;
         seconds.transport = clock.elapsed().as_secs_f64();
         if principal {
             // The roots must arrive on the principal sheet of the destination.
@@ -478,6 +508,37 @@ impl GeneralRoute {
     }
 }
 
+/// A point of complex kinematics: real and imaginary parts.
+type ComplexPoint<'a> = (&'a [Rational; 3], &'a [Rational; 3]);
+
+/// One preparation of a path through complex kinematics.
+enum PathStep<'a> {
+    /// The straight segment between two points, prepared on its own line (with Gaussian
+    /// coefficients where a point is complex).
+    Segment(ComplexPoint<'a>, ComplexPoint<'a>),
+    /// A bridge: the real line from `w` to `w2`, through the complex waypoint `lambda` of its
+    /// parameter (the bridge's vertex `w + lambda (w2 - w)`).
+    Bridge(&'a [Rational; 3], (Rational, Rational), &'a [Rational; 3]),
+}
+
+/// `lambda` (real and imaginary parts) with `vertex = w + lambda (w2 - w)`, when `w` and
+/// `w2` are real and distinct, `vertex` is not real, and it lies on their complex line: the
+/// vertex of a bridge of [`super::singular::complex_path`].
+fn bridge_parameter(w: ComplexPoint, vertex: ComplexPoint, w2: ComplexPoint) -> Option<(Rational, Rational)> {
+    if w.1.iter().chain(w2.1).any(|x| !x.is_zero()) || vertex.1.iter().all(Rational::is_zero) {
+        return None;
+    }
+    let v = (0..3).find(|&v| w2.0[v] != w.0[v])?;
+    let across = &w2.0[v] - &w.0[v];
+    let lambda = (&(&vertex.0[v] - &w.0[v]) / &across, &vertex.1[v] / &across);
+    (0..3)
+        .all(|u| {
+            let across = &w2.0[u] - &w.0[u];
+            vertex.0[u] == &w.0[u] + &(&lambda.0 * &across) && vertex.1[u] == &lambda.1 * &across
+        })
+        .then_some(lambda)
+}
+
 impl GeneralRoute {
     /// Transport `values` from the real `source` along the straight segments through
     /// `path`, whose points have the imaginary parts `imaginary` (one per point; the
@@ -487,6 +548,15 @@ impl GeneralRoute {
     /// later segment with the values the one before arrived at, and must arrive on the
     /// principal sheets at the destination. Budget and timings as for
     /// [`GeneralRoute::transport_path`].
+    ///
+    /// A bridge (a complex point between two real ones, on their complex line
+    /// `w + lambda (w2 - w)`, as [`super::singular::complex_path`] builds them) is prepared
+    /// once on the real line from `w` to `w2`, which crosses the locus, and transported
+    /// through the waypoint `lambda` of the line's parameter: the same two segments, with the
+    /// exact preparation of a real line (rational coefficients) instead of that of two
+    /// complex lines (Gaussian coefficients, the imaginary unit one more variable of the
+    /// exact rational functions: hours for a two-loop segment). Other segments are prepared
+    /// on their own lines ([`GeneralRoute::transport_complex_segments`]).
     pub fn transport_complex_path(
         &self,
         source: &[Rational; 3],
@@ -496,19 +566,66 @@ impl GeneralRoute {
         flow: &FlowOptions,
         context: &RunContext,
     ) -> Result<Transported> {
+        self.transport_complex(source, values, path, imaginary, true, flow, context)
+    }
+
+    /// [`GeneralRoute::transport_complex_path`] with every segment prepared on its own line,
+    /// bridges included: complex segments with Gaussian coefficients. A check of the
+    /// bridges' real lines (seconds at one loop, hours at two).
+    pub fn transport_complex_segments(
+        &self,
+        source: &[Rational; 3],
+        values: &[Vec<ComplexFloat>],
+        path: &[[Rational; 3]],
+        imaginary: &[[Rational; 3]],
+        flow: &FlowOptions,
+        context: &RunContext,
+    ) -> Result<Transported> {
+        self.transport_complex(source, values, path, imaginary, false, flow, context)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn transport_complex(
+        &self,
+        source: &[Rational; 3],
+        values: &[Vec<ComplexFloat>],
+        path: &[[Rational; 3]],
+        imaginary: &[[Rational; 3]],
+        bridges: bool,
+        flow: &FlowOptions,
+        context: &RunContext,
+    ) -> Result<Transported> {
         if path.is_empty() || imaginary.len() != path.len() {
             return Err(Error::InvalidInput(
                 "a path through complex kinematics needs the imaginary part of every point".into(),
             ));
         }
         let zero: [Rational; 3] = std::array::from_fn(|_| Rational::zero());
-        let mut points: Vec<(&[Rational; 3], &[Rational; 3])> = vec![(source, &zero)];
+        let mut points: Vec<ComplexPoint> = vec![(source, &zero)];
         points.extend(path.iter().zip(imaginary));
         if points.last().is_some_and(|last| last.1.iter().any(|x| !x.is_zero())) {
             return Err(Error::InvalidInput("a path through complex kinematics ends at a real point".into()));
         }
         for pair in points.windows(2) {
             self.check_complex_segment(pair[0], pair[1])?;
+        }
+        let mut steps = Vec::new();
+        let mut k = 0;
+        while k + 1 < points.len() {
+            match points
+                .get(k + 2)
+                .filter(|_| bridges)
+                .and_then(|&w2| bridge_parameter(points[k], points[k + 1], w2))
+            {
+                Some(lambda) => {
+                    steps.push(PathStep::Bridge(points[k].0, lambda, points[k + 2].0));
+                    k += 2;
+                }
+                None => {
+                    steps.push(PathStep::Segment(points[k], points[k + 1]));
+                    k += 1;
+                }
+            }
         }
         let mut seeds: BTreeMap<Symbol, RootSeed> =
             self.parsed.roots.iter().map(|root| (root.symbol, RootSeed::Principal)).collect();
@@ -517,8 +634,8 @@ impl GeneralRoute {
         let mut charts = ChartCounts::default();
         let mut result = None;
         let mut segment_flow = flow.clone();
-        let last = points.len() - 2;
-        for (k, pair) in points.windows(2).enumerate() {
+        let last = steps.len() - 1;
+        for (k, step) in steps.iter().enumerate() {
             let left = flow.max_steps.saturating_sub(charts.proposals);
             if left == 0 {
                 return Err(Error::RustFlow(symbolica_amflow::Error::Limit(format!(
@@ -527,9 +644,19 @@ impl GeneralRoute {
                 ))));
             }
             segment_flow.max_steps = left;
-            let (compiled, stage) = self.compile_complex_segment(pair[0], pair[1], &segment_flow, context, &|_, _| {})?;
+            let (compiled, stage, via) = match step {
+                PathStep::Segment(a, b) => {
+                    let (compiled, stage) = self.compile_complex_segment(*a, *b, &segment_flow, context, &|_, _| {})?;
+                    (compiled, stage, None)
+                }
+                PathStep::Bridge(w, lambda, w2) => {
+                    let (start, end) = (self.coordinates(w), self.coordinates(w2));
+                    let (compiled, stage) = self.prepare_line(&start, &end, &segment_flow, context, &|_, _| {})?;
+                    (compiled, stage, Some(lambda))
+                }
+            };
             let (step, next) =
-                self.transport_seeded(&compiled, &current, &seeds, k == last, &segment_flow, context, stage)?;
+                self.transport_seeded(&compiled, &current, &seeds, via, k == last, &segment_flow, context, stage)?;
             seconds.pullback += step.seconds.pullback;
             seconds.prepare += step.seconds.prepare;
             seconds.compile += step.seconds.compile;
