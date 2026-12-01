@@ -1191,6 +1191,17 @@ was measured at a load of 300-360 of 384 logical CPUs, and an independent run at
 general route's numbers are those of the provider campaign (one old worker per point; the
 general route on 16 threads, core-seconds summed).
 
+The old code's second campaign (`tests/qcd_oracle2.rs`, ignored, full grid; 59 points where it finished:
+43 of the bulk, the collinear edges beyond the grid's angles, 125-129 GeV, the top threshold and `MT = 173.0547`,
+and campaign 1's 16), with the validation point: 243,868 form factors (every piece, subprocess, orientation, `eps`
+order, scale, `nf` and scheme) agree to a median `5e-17` of their scale, all but 566 within pp_hj's estimate plus
+`1e-13`. Those 566, in 14 point-piece pairs (up to `3e-7` in `g g > H g` `ybmt`), are the old code's errors: its He values
+where pp_hj's kernel and the general route agree to `1e-32`, or it violates Catani's double pole or the
+vacuum-polarisation relation of `ytmt` there. pp_hj refuses 14 pieces at 6 of these points (cells no transport
+reaches). Next to the collinear edges, give `u` exactly (`KinematicsBatch`): `mH^2 - s - t` in binary64 moved values by
+`1e-13..1e-12` there. A point costs pp_hj 2-24 core-s on one thread (median 6) against the old code's 320-9,200
+(median 1,900), and 8-120 core-s at the 15 points the old code did not finish in four hours.
+
 Validation against the old code (all tests are in the repository):
 
 The tests evaluate at the old code's inputs, rebuilt in the tests: its parameter card
