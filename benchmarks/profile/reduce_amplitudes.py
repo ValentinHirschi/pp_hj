@@ -52,7 +52,10 @@ def first_use(entry):
 
 
 def batch(entry):
-    """Wall time per point of the batch on several threads, one value per round."""
+    """Wall time per point of the batch on several threads, one value per round; none for an entry with refused points (its
+    batch includes them, and a refusal costs almost nothing)."""
+    if entry.get("refused"):
+        return []
     return [w for run in entry["threads"] if "error" not in run for w in run["wall_s"]]
 
 

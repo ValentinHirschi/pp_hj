@@ -101,7 +101,7 @@ def old_stage_split(profile, channel):
             "groups": {k: sum(groups.get(n, [0.0])[0] for n in names) for k, names in OLD_GROUPS.items()}}
 
 
-def factors(results, amplitudes, profile):
+def factors(results, amplitudes, profile, qcd):
     """The measured gain of each cause (a range where it depends on the amplitude, the point or the transport)."""
     ref = json.load(open(Path(__file__).resolve().parent / "kernel_reference.json"))
     out = []
@@ -111,8 +111,8 @@ def factors(results, amplitudes, profile):
 
     old, kernel = ref["ew_transport_old_s"]["median"], ref["ew_transport_kernel_ms"]
     add("kernel_ew", old / (kernel["max"] * 1e-3), old / (kernel["min"] * 1e-3))
-    g, n = ref["qcd_transport_old_s"], ref["qcd_kernel_s"]
-    add("kernel_qcd", g["min"] / n["max"], g["max"] / n["min"])
+    g, n = qcd["old_2l_one_segment"]["median"], ref["qcd_kernel_s"]  # the old code's median one-segment transport
+    add("kernel_qcd", g / n["max"], g / n["min"])
     add("precision", ref["mpfr_over_dd"]["min"], ref["mpfr_over_dd"]["max"])
     ratios = [c["ratio"] for r in amplitudes["rows"] if r["group"] == "two" and r["amplitude"] == "mix2" and r["sub"] == "all" for c in r["cells"].values() if c["ratio"]]
     add("products", min(ratios), max(ratios))
@@ -148,7 +148,7 @@ def main():
         "digits": digits(results["stability"]),
         "old_profile": {"ew": old_stage_split(profile, "W+Z")},
         "ew_stage_split": stage_split(results["ew_stage_split"]),
-        "factors": factors(results, amplitudes, profile),
+        "factors": factors(results, amplitudes, profile, qcd),
         "qcd": {k: v for k, v in qcd.items() if k != "old_times"},
         "hosts": {k: v["host"] for k, v in results.items() if "host" in v},
     }

@@ -17,9 +17,9 @@ a chosen relative precision (default `1e-5`), with an error estimate at every po
 | `ytqcd + ytmt` (QCD, top loop) | ×540 between the grid nodes; ×43–830 over the point classes |
 | `ybqcd + ybmb` (QCD, bottom loop) | ×520 between the grid nodes; ×160–740 over the point classes |
 | `ytmb + ybmt` (QCD, both quark masses) | ×2,400 between the grid nodes; ×2,000–3,700 over the point classes |
-| `w`, `z` (mixed QCD-electroweak) | ×280 and ×250 (median over the phase space); ×130–440 by region |
+| `w`, `z` (mixed QCD-electroweak) | ×280 and ×250 over the 300 benchmark points; ×130–440 by region |
 
-Medians over the points of a class. The classes are the grid nodes, points next to them, between them, at
+Ratios of the medians over the points of a class. The classes are the grid nodes, points next to them, between them, at
 the collinear edges, at the top threshold, below the grid and at another top mass. Beyond the grid (30–60 TeV)
 the old code did not finish in 4 h. [docs/benchmark.pdf](docs/benchmark.pdf) has the distributions of time,
 memory and stability.

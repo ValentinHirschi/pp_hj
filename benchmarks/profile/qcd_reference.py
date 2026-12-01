@@ -15,7 +15,9 @@ campaign2_timing.jsonl, validation.json and validate/compare_values.jsonl.
   K-C near, K-F bulk. Points the old code did not finish are counted in old_timeouts.
 * point_time: the whole point (every piece, subprocess and orientation, three scales) on both sides, from validation.json.
 * digits: per piece, the digit classes of |pp_hj - old| / scale over every compared value, and the ratio of the deviation
-  to the combined estimate (pp_hj's estimate + 1e-13 of the scale for the old code's precision).
+  to the combined estimate (pp_hj's estimate + 1e-13 of the scale for the old code's precision). Points are counted as
+  kinematic points: a calibration rerun K-X is the point X, the validation point's two mass sets are one point.
+* old_2l_one_segment: the old code's two-loop transports of one segment (CPU seconds, scaled like old_times).
 """
 
 import argparse
@@ -35,6 +37,13 @@ def point_class(category, pid):
     if category == "calibration":
         return CALIBRATION[pid.split("-")[1][0]]
     return category
+
+
+def kinematic_point(pid):
+    """K-X (a calibration rerun of X) is the point X; VAL-grid_exact and VAL-mg_card are the validation point."""
+    if pid.startswith("K-"):
+        return pid[2:]
+    return "VAL" if pid.startswith("VAL") else pid
 
 
 def median(values):
@@ -60,7 +69,7 @@ def old_times(directory):
         for mode, m in (d.get("modes") or {}).items():
             if m.get("wall_requests_s") and m.get("cpu_s"):
                 scale[(d["id"], mode)] = m["cpu_s"] / m["wall_requests_s"]
-    transports, plugin = {}, {}
+    transports, plugin, one_segment = {}, {}, []
     for line in open(directory / "campaign2.jsonl"):
         d = json.loads(line)
         pid = d["point"]["id"]
@@ -70,6 +79,8 @@ def old_times(directory):
         for field in ("first_2L_transports", "first_1L_transports"):
             for t in timing.get(field) or []:
                 transports.setdefault((pid, d["mode"]), []).append((t["system"], t["stage_s"]))
+                if field == "first_2L_transports" and t["system"] == "2L" and t.get("segments") == 1 and (t.get("integration_s") or 0) > 10:
+                    one_segment.append(t["stage_s"] * scale[(pid, d["mode"])])  # a real transport, not a cached lookup
         # the plug-in time: from the worker's own account, or (transports already done) the whole first request
         value = (timing.get("first_2L_benchmark") or {}).get("IntegralsWritten->FormFactorsComputed")
         if value is None and not timing.get("first_2L_transports"):
@@ -93,7 +104,9 @@ def old_times(directory):
     mem = {}
     for pid, b in memory.items():
         mem.setdefault(status[pid][0], []).append(b)
-    return out, {"finished": finished, "timeouts": timeouts}, {c: [min(v), max(v)] for c, v in mem.items()}
+    one_segment.sort()
+    segments = {"n": len(one_segment), "min": one_segment[0], "median": median(one_segment), "max": one_segment[-1]}
+    return out, {"finished": finished, "timeouts": timeouts}, {c: [min(v), max(v)] for c, v in mem.items()}, segments
 
 
 def point_time(validation):
@@ -126,20 +139,21 @@ def digits(path):
         if e is None:
             continue
         e["n"] += 1
-        e["points"].add(d["where"].split()[0])
+        e["points"].add(kinematic_point(d["where"].split()[0]))
         if d["ratio_comb"] > 1:  # the old code's errors (exact relations, section 4 of VALIDATION.md)
             e["old_off"] += 1
             continue
         e["classes"][digit_class(d["dev"])] += 1
         e["worst"] = min(e["worst"], 16.0 if d["dev"] == 0 else -math.log10(d["dev"]))
         e["ratios"].append(d["ratio_comb"])
-    result, pooled = {}, []
+    result, pooled, every = {}, [], set()
     for p, e in out.items():
         r = sorted(e.pop("ratios"))
         pooled += r
+        every |= e["points"]
         result[p] = {**e, "points": len(e["points"]), "ratio_median": median(r), "ratio_p99": r[int(0.99 * len(r))], "ratio_max": r[-1]}
     pooled.sort()
-    result["pooled"] = {"n": len(pooled), "old_off": sum(e["old_off"] for e in result.values()), "ratio_median": median(pooled),
+    result["pooled"] = {"n": len(pooled), "points": len(every), "old_off": sum(e["old_off"] for e in result.values()), "ratio_median": median(pooled),
                         "ratio_p99": pooled[int(0.99 * len(pooled))], "ratio_max": pooled[-1]}
     return result
 
@@ -151,7 +165,8 @@ def main():
     args = parser.parse_args()
     directory = Path(args.oracle2)
     validation = json.load(open(directory / "validation.json"))
-    times, counts, memory = old_times(directory)
+    times, counts, memory, segments = old_times(directory)
+    digit_table = digits(directory / "validate" / "compare_values.jsonl")
     s = validation["summary"]
     document = {
         "schema": "pp_hj.report.qcd.v1",
@@ -159,10 +174,11 @@ def main():
         "old_points": counts,
         "old_memory_bytes": memory,
         "point_time": point_time(validation),
-        "digits": digits(directory / "validate" / "compare_values.jsonl"),
+        "digits": digit_table,
+        "old_2l_one_segment": segments,
         "validation": {"values": s["values"], "explained_pairs": len(validation["old_code_precision_exceptions"]),
                        "values_old_off": s["values_above_estimate_in_explained_pairs"], "ratio_max_others": s["max_ratio_comb_others"][0],
-                       "median_deviation_others": s["median_others"], "reference_points": 66},
+                       "median_deviation_others": s["median_others"], "reference_points": digit_table["pooled"]["points"]},
     }
     Path(args.out).write_text(json.dumps(document, indent=1) + "\n")
     print("wrote", args.out)

@@ -12,12 +12,16 @@
    "date": "2026-12-01",
    "commit": "244b2b1",
    "rustflow": "681d581d",
-   "load": "170-570"
+   "load": "170–570"
   },
   "other": {
    "date": "2026-11-30",
    "commit": "8c373a8",
-   "load": "220-340"
+   "load": "220–340"
+  },
+  "whole_point": {
+   "commit": "e7da273",
+   "rustflow": "d68b338a"
   }
  }
 }

@@ -22,8 +22,9 @@ numbers of `docs/benchmark.pdf`. Standard library, numpy and the `pp_hj` module;
 
 ```sh
 (cd crates/pp_hj_py && maturin develop --release)
-export PP_HJ_FULL_GRID=/path/to/full-grid          # planar-full.pphj, nonplanar-full.pphj (release grid-v1)
-export PP_HJ_CACHE_DIR=/path/with/4GB              # QCD grid: pp_hj_cache qcd fetch
+pp_hj grids fetch --dir /path/to/grid              # the official grid (release grids-v1)
+export PP_HJ_FULL_GRID=/path/to/grid               # its planar-full.pphj, nonplanar-full.pphj
+export PP_HJ_CACHE_DIR=/path/to/grid               # its QCD banks, qcd/
 benchmarks/profile/run_all.sh --smoke              # then without --smoke
 docs/benchmark/build.sh                            # reduce and typeset
 ```

@@ -82,7 +82,7 @@
 
 // every point class: one mark per two-loop amplitude on a log axis
 #let amp-mark(g, r: 2.3pt) = if g == "top2" { circle(radius: r, fill: navy, stroke: none) } else if g == "bot2" { circle(radius: r, fill: white, stroke: 0.9pt + navy) } else { polygon(fill: navy, stroke: none, (r, 0pt), (2 * r, r), (r, 2 * r), (0pt, r)) }
-#let amp-key(g) = box(width: 6pt, height: 5pt, baseline: 0pt, place(horizon + left, dy: -2.3pt, amp-mark(g)))
+#let amp-key(g) = box(width: 6pt, height: 5pt, baseline: 0pt, place(horizon + left, dy: -0.8pt, amp-mark(g)))
 #let dot-chart = {
   let w = 92mm; let lo = 10.0; let hi = 1e4; let rh = 4.3mm
   let ticks = ((10.0, [×10]), (1e2, [×10#pow(2)]), (1e3, [×10#pow(3)]), (1e4, [×10#pow(4)]))
@@ -106,7 +106,7 @@
 #let page-speed = {
   title-block([*pp_hj* #text(weight: "light")[speed-up over the old code]], ([old code: Mathematica plug-ins], [#M.host.cpu_short · #M.date]))
   v(0.5pt)
-  lg([×N: time of the old code / time of pp_hj per phase-space point, one core each (medians)], [#text(fill: navy)[pp_hj] · #text(fill: old-col)[old code]], [bar: ×N on a log scale, 1 to 2·10#pow(4)])
+  lg([×N: ratio of the medians, old code / pp_hj, per phase-space point, one core each (two-loop QCD: CPU seconds; #mono(size: 6pt)[w], #mono(size: 6pt)[z]: wall seconds)], [#text(fill: navy)[pp_hj] · #text(fill: old-col)[old code]], [bar: ×N on a log scale, 1 to 2·10#pow(4)])
   // ---- two-loop QCD
   let label-w = 28mm
   let hw = 41mm
@@ -115,9 +115,10 @@
   let others = ("node", "near", "edge", "below", "beyond")
   let counts = Q.old_points
   let old-n(c) = if c == "below" { [old code: #counts.finished.below of #(counts.finished.below + counts.timeouts.below) done] } else { none }
-  let mem-new = calc.max(..("top2", "bot2", "mix2").map(g => two(g).memory.batch))
+  let mem-new = calc.max(..("top2", "bot2", "mix2").map(g => two(g).memory.one_point))
+  let mem-new16 = calc.max(..("top2", "bot2", "mix2").map(g => two(g).memory.batch))
   let mem-old = Q.old_memory_bytes.values()
-  block-title([Two loops, QCD], extra: [memory per point: #text(fill: navy)[pp_hj ≤ #sig2(gib(mem-new))#thin#text(0.82em)[GiB]], #text(fill: old-col)[old code #sig2(gib(calc.min(..mem-old.map(m => m.at(0)))))–#sig2(gib(calc.max(..mem-old.map(m => m.at(1)))))#thin#text(0.82em)[GiB]]])
+  block-title([Two loops, QCD], extra: [memory: #text(fill: navy)[pp_hj ≤ #mem-disp(mem-new) per point (#mem-disp(mem-new16) on 16 threads)], #text(fill: old-col)[old code #sig2(gib(calc.min(..mem-old.map(m => m.at(0)))))–#sig2(gib(calc.max(..mem-old.map(m => m.at(1)))))#thin#text(0.82em)[GiB] per whole point]])
   table(columns: (label-w, hw, ..others.map(_ => sw)), column-gutter: (2.5mm, 3.5mm, 2mm, 2mm, 2mm, 2mm), align: left + horizon,
     table.header(col-head([two-loop amplitude], below: [all three subprocesses]), col-head(class-name.bulk, ticks: true, w: hw), ..others.map(c => col-head(class-name.at(c), below: old-n(c), mark: partial(c))), table.hline(stroke: rule-line)),
     ..for g in ("top2", "bot2", "mix2") {
@@ -133,7 +134,7 @@
   block(width: 100%, fill: wash, inset: (x: 3mm, y: 2.2mm), radius: 2pt, grid(columns: (label-w - 3mm, auto, 1fr), column-gutter: 3mm, align: left + horizon,
     text(7.4pt, weight: "semibold", fill: navy)[a whole point],
     big-x(pt.ratio_median, size: 19pt),
-    text(6.8pt)[all eight pieces, every subprocess and orientation, three scales; the same #pt.points points: #text(fill: navy)[#fixed(pt.pp_hj_cpu_s, 1)#thin#text(0.82em, fill: ink2)[s]] · #text(fill: old-col)[#sig2(pt.old_cpu_s)#thin#text(0.82em, fill: ink2)[s]] (CPU), per point ×#sig2(pt.ratio_min)–#sig2(pt.ratio_max).\ Where the #timeout-text (15 points): pp_hj #sig2(Q.point_time.timeouts.beyond.pp_hj_cpu_s_median)#thin#text(0.82em, fill: ink2)[s] at 30–60 TeV, #sig2(Q.point_time.timeouts.below.pp_hj_cpu_s_median)#thin#text(0.82em, fill: ink2)[s] at 125–126 GeV.]))
+    text(6.8pt)[all eight QCD pieces (one- and two-loop), every subprocess and orientation, three scales, at the same #pt.points points: medians #text(fill: navy)[#fixed(pt.pp_hj_cpu_s, 1)#thin#text(0.82em, fill: ink2)[s]] · #text(fill: old-col)[#sig(pt.old_cpu_s, n: 3)#thin#text(0.82em, fill: ink2)[s]] (CPU); ×#sig2(pt.ratio_median) is the median of the per-point ratios (#box[×#sig2(pt.ratio_min)–#sig2(pt.ratio_max)]).\ Where the #timeout-text (15 points): pp_hj #sig2(Q.point_time.timeouts.beyond.pp_hj_cpu_s_median)#thin#text(0.82em, fill: ink2)[s] at 30–60 TeV, #sig2(Q.point_time.timeouts.below.pp_hj_cpu_s_median)#thin#text(0.82em, fill: ink2)[s] at 125–126 GeV.]))
   // ---- mixed
   block-title([Two loops, mixed QCD–electroweak, g g → H g], extra: [memory: #text(fill: navy)[pp_hj #mem-disp(rows-of("ew", "w").first().memory.one_point)], #text(fill: old-col)[old code #mem-disp(D.amplitudes.old_memory.w.median)]])
   let ew-others = ("bulk", "soft", "collinear")
@@ -147,7 +148,7 @@
   v(3pt)
   note[*Points.* Grid node: a stored boundary point. Near: next to a node. Between the nodes: inside the grid. Collinear edge: |t| or |u| below 0.5 % of s − m#sub[H]#super[2], beyond the grid's angles. Below the grid: 125 < √s < 129 GeV. Beyond the grid: 30–60 TeV. Soft: √s close to m#sub[H].]
   linebreak()
-  note[*Two-loop QCD.* CPU seconds. pp_hj: 8 points per class (4 nodes), each in all three subprocesses. Old code: the points of its validation campaign (node 1, near 2, between 14, collinear edge 9, threshold 10, other top mass 10); per amplitude, its transports for that amplitude plus its form-factor evaluation, from its own stage times.]
+  note[*Two-loop QCD.* CPU seconds. pp_hj: 8 points per class (4 nodes), each in all three subprocesses. Old code: the points of its validation campaign (node 1, near 2, between 14, collinear edge 9, threshold 10, other top mass 10, below the grid 3 of 9, beyond the grid 0 of 9); per amplitude, its transports for that amplitude plus its form-factor evaluation, from its own stage times.]
   linebreak()
   let held(g, c) = two(g).cells.at(c).refused.len()
   note[#dagger Medians over the points pp_hj served when measured; the points that need paths through complex kinematics are not in them (bottom loop: #held("bot2", "edge") of 8 collinear-edge and #held("bot2", "below") of 8 below-grid points; top loop: #held("top2", "below") of 8 below-grid points). pp_hj serves them now (page 4).]
@@ -226,7 +227,7 @@
   if o != none { place(top + left, range-strip(o, ax.lo, ax.hi, time-w, strip-h, col: old-col, shape: "triangle")) }
   if timeout { place(top + left, point-mark(four-hours, ax.lo, ax.hi, time-w, strip-h, col: old-col, shape: "triangle", hollow: true)); place(top + left, dx: lx(four-hours, ax.lo, ax.hi) * time-w + 3.5pt, dy: 0.6pt, text(6pt, fill: old-col)[→]) }
   if n != none { place(top + left, range-strip(n, ax.lo, ax.hi, time-w, strip-h, col: new-col, shape: "disc")) }
-  if t16 != none { place(top + left, dy: 4.4pt, point-mark(t16.median, ax.lo, ax.hi, time-w, strip-h, col: new-col, shape: "square")) }
+  if t16 != none { place(top + left, dy: 2.8pt, point-mark(t16.median, ax.lo, ax.hi, time-w, strip-h, col: new-col, shape: "square")) }
 })
 #let mark-disc = box(width: 8pt, height: 5pt, baseline: 0pt, place(horizon, circle(radius: 2.2pt, fill: new-col, stroke: none)))
 #let mark-square = box(width: 8pt, height: 5pt, baseline: 0pt, place(horizon, rect(width: 4pt, height: 4pt, fill: white, stroke: 0.9pt + new-col)))
@@ -266,14 +267,14 @@
 }
 #let page-time = {
   section[Running time per phase-space point]
-  lg([#mark-disc pp_hj, one core (two-loop QCD: CPU seconds)], [#mark-square pp_hj, 16 threads: wall time per point of a batch], [#mark-triangle() old code, one kernel], [#mark-triangle(hollow: true)#text(fill: old-col)[→] > 4 h: #timeout-text], [bar 25–75 %, line 5–95 % of the points, mark the median; up to 4 points: line from smallest to largest], [#dagger not every point served when measured (page 1)])
+  lg([#mark-disc pp_hj, one core], [#mark-square pp_hj, 16 threads: wall time of a batch over its number of points (a slow point can dominate, e.g. top threshold)], [#mark-triangle() old code, one kernel], [two-loop QCD: CPU seconds (both codes); the rest: wall seconds], [#mark-triangle(hollow: true)#text(fill: old-col)[→] > 4 h: #timeout-text], [bar 25–75 %, line 5–95 % of the points, mark the median; up to 4 points: line from smallest to largest], [#dagger not every point served when measured (page 1); no 16-thread time where a batch held such points])
   v(1pt)
   time-table(fast, fast-rows)
   v(4pt)
   time-table(slow, slow-rows)
   v(2pt)
   let fu = ("top2", "bot2").map(g => two(g).cells.pairs().filter(((c, x)) => c != "node").map(((c, x)) => x.first_use)).flatten()
-  note[First call of a two-loop QCD amplitude off the nodes (kernels built, coefficients compiled): #sig2(calc.min(..fu))–#sig2(calc.max(..fu))#thin#text(0.82em)[s] on one thread, #text(font: "DejaVu Sans Mono", size: 6pt)[ytmb + ybmt] about 1#thin#text(0.82em)[s]. 16 threads: no gain for #mono(size: 6pt)[heft] (below 1 µs per point). Host load: two-loop QCD #M.measured.two_loop_qcd.load, the rest #M.measured.other.load (of #M.host.logical logical CPUs).]
+  note[First call of a two-loop QCD amplitude off the nodes (builds the kernels, compiles the coefficients): #sig2(calc.min(..fu))–#sig2(calc.max(..fu))#thin#text(0.82em)[s] on one thread, #text(font: "DejaVu Sans Mono", size: 6pt)[ytmb + ybmt] about 1#thin#text(0.82em)[s]. 16 threads: no gain for #mono(size: 6pt)[heft] (below 1 µs per point). Host load: two-loop QCD #M.measured.two_loop_qcd.load, the rest #M.measured.other.load (of #M.host.logical logical CPUs).]
 }
 #pagebreak()
 #page-time
@@ -311,7 +312,7 @@
 }
 #let page-memory = {
   section[Peak memory]
-  lg([#mark-disc pp_hj, one point], [#mark-square pp_hj, 16 threads, one batch], [#mark-triangle() old code, one process per point (line: range; two-loop QCD: a whole point, every piece)], [#mark-triangle(hollow: true) old code, kernel kept for #V.old_kernel_growth.after_requests points])
+  lg([#mark-disc pp_hj, one point], [#mark-square pp_hj, 16 threads, one batch], [#mark-triangle() old code, one process per point (two-loop QCD: smallest to largest whole point, every piece)], [#mark-triangle(hollow: true) old code, kernel kept for #V.old_kernel_growth.after_requests requests])
   v(1pt)
   table(columns: (25mm, 39mm, 15mm, 15mm, 22mm, mem-w2), column-gutter: 1.2mm, align: (left + horizon, left + horizon, right + horizon, right + horizon, right + horizon, left + horizon),
     table.header([], [], hd[one point], hd[16 threads], hd[old code], align(left + bottom, pad(bottom: 1pt, axis-ticks(mem-ticks, mem-lo, mem-hi, mem-w2))), table.hline(stroke: rule-line)),
@@ -356,34 +357,33 @@
   let entries = (
     ([#mono(size: 7pt)[w], #mono(size: 7pt)[z]], [20 to 24 digits], V.ew_calibration.evaluations, V.ew_calibration.ratio_max, V.ew_calibration.at("ratio_p99_1e-6"), V.ew_calibration.at("ratio_median_1e-6")),
     (mono(size: 7pt)[top], [512-bit arithmetic], V.top_loop_honesty.evaluations, V.top_loop_honesty.ratio_max, none, none),
-    ..("w", "z", "top").map(n => (mono(size: 7pt)[#n], if n == "top" { [old electroweak code] } else { [old electroweak code, its points] }, above(n).n, above(n).max, none, above(n).median)),
+    ..("w", "z", "top").map(n => (mono(size: 7pt)[#n], if n == "top" { [old electroweak code] } else { [old electroweak code (its points)] }, above(n).n, above(n).max, none, above(n).median)),
     ([two-loop QCD transports], [316-bit transports], V.qcd_transports.transports, V.qcd_transports.ratio_max_188, none, none),
-    ([QCD form factors, every piece], [old code + 10#pow(-13)], p.n, p.ratio_max, p.ratio_p99, p.ratio_median),
-    ([formerly refused pieces#footnote-mark], [old code + 10#pow(-13)], cx.values, cx.ratio_max, none, none),
+    ([QCD form factors], [old QCD code + 10#pow(-13)], p.n, p.ratio_max, p.ratio_p99, p.ratio_median),
+    ([formerly refused pieces#footnote-mark], [old QCD code + 10#pow(-13)], cx.values, cx.ratio_max, none, none),
   )
-  let w = 80mm
+  let w = 64mm
   let lo = 1e-4; let hi = 10.0
-  table(columns: (38mm, 34mm, 14mm, w), column-gutter: 5mm, align: (left + horizon, left + horizon, right + horizon, left + horizon),
-    table.header(hd(a: left)[quantity], hd(a: left)[reference], hd[values], align(left + bottom, pad(bottom: 1pt, axis-ticks((1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0).map(t => (t, dec-name(t))), lo, hi, w))), table.hline(stroke: rule-line)),
+  table(columns: (36mm, 46mm, 13mm, 11mm, w), column-gutter: 4mm, align: (left + horizon, left + horizon, right + horizon, right + horizon, left + horizon),
+    table.header(hd(a: left)[quantity], hd(a: left)[reference], hd[values], hd[largest], align(left + bottom, pad(bottom: 1pt, axis-ticks((1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0).map(t => (t, dec-name(t))), lo, hi, w))), table.hline(stroke: rule-line)),
     ..for (name, ref, n, mx, p99, md) in entries {
-      (box(height: 4.6mm, align(left + horizon, text(small, name))), text(small, ref), text(small, int-s(n)),
+      (box(height: 4.6mm, align(left + horizon, text(small, name))), text(small, ref), text(small, int-s(n)), text(small, weight: "semibold", fixed(mx, if mx < 0.1 { 3 } else { 2 })),
        box(width: w, height: 4.6mm, {
          place(top + left, axis-grid(lo, hi, w, 4.6mm))
          place(top + left, dx: lx(1.0, lo, hi) * w, line(angle: 90deg, length: 4.6mm, stroke: (paint: red-text, thickness: 0.9pt, dash: (1.6pt, 1.2pt))))
          place(top + left, dy: 1.3mm, rect(width: lx(mx, lo, hi) * w, height: 2mm, fill: new-col.lighten(55%), stroke: none, radius: 0.5pt))
          if p99 != none { place(top + left, dx: lx(p99, lo, hi) * w - 0.4pt, dy: 0.8mm, rect(width: 0.9pt, height: 3mm, fill: new-col)) }
          if md != none { place(top + left, dx: lx(calc.max(md, lo), lo, hi) * w - 2.2pt, dy: 2.3mm - 2.2pt, circle(radius: 2.2pt, fill: new-col)) }
-         place(top + left, dx: lx(mx, lo, hi) * w + 2pt, dy: 0.9mm, box(fill: white, inset: (x: 1pt), text(tiny, fixed(mx, if mx < 0.1 { 3 } else { 2 }))))
        }), table.hline(stroke: hair))
     })
 }
 #let page-honesty = {
   section[True error over reported error]
-  lg([bar: largest ratio], [tick: 99 %, dot: median (where recorded)], [dashed line: an estimate that is too small], [old electroweak code: values with a deviation above the rounding of its printed numbers (10#pow(-14))], [QCD: deviation / (pp_hj's estimate + 10#pow(-13) of the scale, the old code's precision), at #Q.validation.reference_points points; the #int-s(Q.digits.pooled.old_off) values where the old code is off are left out])
+  lg([bar: largest ratio (column "largest")], [tick: 99 %, dot: median (where recorded)], [dashed line: an estimate that is too small], [old electroweak code: values with a deviation above the rounding of its printed numbers (10#pow(-14))], [QCD: deviation / (pp_hj's estimate + 10#pow(-13) of the scale, the old code's precision), at #Q.validation.reference_points kinematic points; the #int-s(Q.digits.pooled.old_off) values where the old code is off are left out])
   v(1pt)
   honesty-bars
   v(1pt)
-  note[#footnote-mark Cells of the singular set that no grid record shares, now reached through complex kinematics (+i0): #int-s(V.qcd_complex.pairs) point–piece pairs at #V.qcd_complex.points points; largest deviation #fixed(V.qcd_complex.deviation_max * 1e8, 1) · 10#pow(-8) of the scale.]
+  note[#footnote-mark Points that no stored grid point reaches without crossing a singularity of the differential equations; pp_hj now reaches them through complex kinematics (+i0): #int-s(V.qcd_complex.pairs) point–piece pairs at #V.qcd_complex.points points; largest deviation #fixed(V.qcd_complex.deviation_max * 1e8, 1) · 10#pow(-8) of the scale.]
 }
 #pagebreak()
 #page-memory
@@ -413,12 +413,12 @@
     ..stage-row([#mono(size: 7pt)[w], #mono(size: 7pt)[z], g g → H g], [pp_hj], new-col, pair(rows-of("ew", "w").first().cells.all.new.median, rows-of("ew", "z").first().cells.all.new.median), ew-parts),
   )
   v(1pt)
-  note[Times: medians of page 3 (first #mono(size: 6pt)[w], then #mono(size: 6pt)[z]). Shares: profiling runs of a subset of the points.]
+  note[Bars: shares of each code's time. Times: medians of page 3 (first #mono(size: 6pt)[w], then #mono(size: 6pt)[z]). Shares: profiling runs of a subset of the points.]
 }
 #let factor-text = (
   products: [top–bottom graphs: products of one-loop integrals, no transports of their own],
-  kernel_qcd: [two-loop QCD: one compiled transport pass instead of Mathematica series],
-  kernel_ew: [#mono(size: 7pt)[w], #mono(size: 7pt)[z]: one compiled transport pass instead of Mathematica series],
+  kernel_qcd: [two-loop QCD: one compiled transport pass instead of Mathematica series (one segment)],
+  kernel_ew: [#mono(size: 7pt)[w], #mono(size: 7pt)[z]: one compiled transport pass instead of Mathematica series (per transport)],
   precision: [inside that pass: double-double arithmetic first, MPFR only where needed],
   grid: [#mono(size: 7pt)[w], #mono(size: 7pt)[z]: full boundary grid instead of the small shipped one],
   threads_ew: [16 threads, one process (#mono(size: 7pt)[w] + #mono(size: 7pt)[z]\; #mono(size: 7pt)[w] ×#sig2(D.factors.find(f => f.key == "threads_w").low), #mono(size: 7pt)[z] ×#sig2(D.factors.find(f => f.key == "threads_z").low))],
@@ -465,7 +465,7 @@
   grid(columns: (1fr, 1fr), column-gutter: 6mm,
     {
       code-title([Install and fetch], extra: [(Symbolica licence assumed: SYMBOLICA_LICENSE set)])
-      code-block(raw(block: true, "python3 -m venv .venv && source .venv/bin/activate\npip install maturin numpy\ncargo build --release -p pp_hj --bin pp_hj_cache\n(cd crates/pp_hj_py && maturin develop --release)\nexport PP_HJ_CACHE_DIR=/a/directory/with/4GB\ntarget/release/pp_hj_cache qcd fetch   # QCD grid, 3.5 GB\n# electroweak grid: release grid-v1, see README\nexport PP_HJ_FULL_GRID=/path/to/full-grid"))
+      code-block(raw(block: true, "just dev-install          # pp_hj, pp_hj_cache, Python module (.venv)\nsource .venv/bin/activate\nexport PP_HJ_CACHE_DIR=/path/with/4GB\njust grids                # the official grid (grids-v1), once"))
       code-title([Measure and build this report])
       code-block(raw(block: true, "benchmarks/profile/run_all.sh  # --smoke: quick test\ndocs/benchmark/build.sh        # Typst 0.15, Noto Sans"))
       note[Old-code numbers: committed in #mono(size: 6pt)[benchmarks/reference] and #mono(size: 6pt)[docs/benchmark/data/qcd.json] (from the old code's validation campaign: #mono(size: 6pt)[benchmarks/profile/qcd_reference.py]). Two-loop QCD against the old code: #raw("cargo test --release -p pp_hj --test qcd_oracle2 -- --ignored").]
@@ -476,7 +476,7 @@
       code-title([Old code], extra: [(Mathematica 15, old plugins; W, Z and top only)])
       code-block(raw(block: true, "export WOLFRAM_KERNEL=/path/to/WolframKernel\nexport PP_HJ_OLD_CODE_DRIVERS=/path/to/drivers\n(cd benchmarks && python3 old_code/setup_runtree.py \\\n    --old-root /path/to/plugin --grid /path/to/old-grid)\n(cd benchmarks && python3 old_code/run_benchmark.py \\\n    --points points/mc200.json --mode persistent \\\n    --channels Z,W --name mc200_per)"))
     })
-  note[2× AMD EPYC 9754 (256 cores, 384 CPUs online, shared) · pp_hj #M.version: two-loop QCD at #M.measured.two_loop_qcd.commit (RustFlow #M.measured.two_loop_qcd.rustflow, #M.measured.two_loop_qcd.date, load #M.measured.two_loop_qcd.load), the rest at #M.measured.other.commit (#M.measured.other.date, load #M.measured.other.load) · Symbolica licensed · Mathematica 15.0.1 · points: #mono(size: 6pt)[benchmarks/points] · sources of every number: #mono(size: 6pt)[docs/benchmark/SOURCES.md].]
+  note[2× AMD EPYC 9754 (256 cores, 384 CPUs online, shared) · pp_hj #M.version: two-loop QCD at #M.measured.two_loop_qcd.commit (RustFlow #M.measured.two_loop_qcd.rustflow, #M.measured.two_loop_qcd.date, load #M.measured.two_loop_qcd.load), the rest at #M.measured.other.commit (#M.measured.other.date, load #M.measured.other.load), a whole point (page 1) at #M.measured.whole_point.commit (RustFlow #M.measured.whole_point.rustflow) · Symbolica licensed · Mathematica 15.0.1 · points: #mono(size: 6pt)[benchmarks/points] · sources of every number: #mono(size: 6pt)[docs/benchmark/SOURCES.md].]
 }
 #pagebreak()
 #page-causes
