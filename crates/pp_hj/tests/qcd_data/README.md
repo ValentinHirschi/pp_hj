@@ -53,3 +53,14 @@ form factors at the campaign point C5. `provider_edge/qcd-2l-top.pphj` holds the
 bank's two-loop top record at `sqrt(s) = 450` GeV, `m = 0` (`z = 0.005`), the source of the
 campaign point C4 (450.1 GeV, `z = 0.0052`) next to the grid's collinear edge (the ignored
 test of the transport budget).
+
+`oracle2_reference.json.gz` (`tests/qcd_oracle2.rs`, ignored, full grid) holds the old worker's form factors at the
+points of its second campaign that it finished within 4 hours (43 points: the bulk, the collinear edges beyond the
+grid's angles, 125-129 GeV, the top threshold and `MT = 173.0547`; the calibration reruns of campaign-1 points are
+not repeated) and at the 16 points of its first campaign: top+bottom mode, every orientation, the one-loop `yt`,
+`yb` at `eps^0..eps^2` and the six two-loop pieces at `eps^-2..eps^0` for `mu_R = 125` and the variations
+`mu_R = 62.5, 250`, `nf = 4`, and the on-shell schemes' `eps^0` of `ytqcd`, `ybqcd` (the schemes change nothing
+else). Values are returned form factors (Yukawa coupling and fudge factor included) as binary64 numbers, with the
+`qqhg3` correction of `ir_oracle_nodes.json.gz` and the quark channels' `ytmb`, `ybmt` as returned (He
+normalisation). The file also lists the points and pieces where the old code is demonstrably less precise than
+`1e-13` (with the evidence) and the pieces pp_hj refuses (cells of the singular set that no transport reaches).
