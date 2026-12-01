@@ -7,10 +7,10 @@ listed in [SOURCES.md](SOURCES.md). The style and the inline graphics are in `li
 | path | content |
 | --- | --- |
 | `data/report.json` | the numbers of the report, written by `benchmarks/profile/reduce.py` |
-| `data/validation.json` | honesty of the error estimates and the old table's comparison (constants with sources, two-loop QCD memory ranges) |
-| `data/qcd_provisional.json` | the QCD rows (provisional) |
-| `data/meta.json` | host and version block |
-| `lib/` | `base.typ` (colours, number formats), `graphics.typ` (inline charts), `layout.typ` (headings) |
+| `data/qcd.json` | the old code's two-loop QCD times and memory, and the comparison of every QCD form factor with it, written by `benchmarks/profile/qcd_reference.py` |
+| `data/validation.json` | honesty of the error estimates (constants with their sources) |
+| `data/meta.json` | host, dates, commits and host load of the measurements |
+| `lib/` | `base.typ` (colours, number formats), `graphics.typ` (inline charts), `layout.typ` (headings), `graphs.typ` and `feynman.typ` (graph drawings) |
 | `build.sh` | reduce and typeset (`--no-reduce`: only typeset, `--preview`: PNG pages) |
 
 ## Rebuild
@@ -20,4 +20,5 @@ docs/benchmark/build.sh              # needs python3, Typst 0.15 (TYPST=...) and
 ```
 
 `nix shell nixpkgs#typst nixpkgs#noto-fonts -c docs/benchmark/build.sh` provides both. The measurements that the numbers come
-from (`benchmarks/profile`) are repeated with `benchmarks/profile/run_all.sh`.
+from (`benchmarks/profile`) are repeated with `benchmarks/profile/run_all.sh`; `PP_HJ_ORACLE2=DIR docs/benchmark/build.sh`
+also rewrites `data/qcd.json` from the old code's validation campaign.

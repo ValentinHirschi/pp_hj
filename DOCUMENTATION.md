@@ -3,8 +3,8 @@
 The reference for `pp_hj`. [README.md](README.md) has the overview, a short installation
 and the examples.
 
-> **Status:** the numbers in [`docs/benchmark.pdf`](docs/benchmark.pdf) are provisional
-> until the final benchmark campaign. The two-loop QCD amplitudes are available at any
+> **Status:** [`docs/benchmark.pdf`](docs/benchmark.pdf) has the final benchmark against the
+> old code. The two-loop QCD amplitudes are available at any
 > physical point; off the nodes of their boundary grid their master integrals are
 > transported with RustFlow's single-pass kernel, about half a second per two-loop
 > transport in the bulk of the grid and a few seconds in its corners and outside it.
@@ -40,8 +40,7 @@ normalisations and coupling orders) and evaluates the masters with RustFlow's ca
 series kernel in Rust, with about 130 to 270 times fewer core-seconds per phase-space
 point: 130 with the shipped point bank only, against the old code with a persistent
 Mathematica kernel, up to 270 with the full grid, against the old code started
-once per call (provisional numbers, see
-[Performance and validation](#performance-and-validation)).
+once per call (see [Performance and validation](#performance-and-validation)).
 
 ## Contents
 
@@ -1165,7 +1164,7 @@ recorded there.
 
 ## Performance and validation
 
-*Provisional numbers of the earlier measurements over the whole old Monte Carlo table;
+*Earlier measurements over the whole old Monte Carlo table;
 [`docs/benchmark.pdf`](docs/benchmark.pdf) reports measured distributions on a sample of
 phase-space points, with the old code next to pp_hj.* Host: 2 x AMD EPYC 9754 (256 cores, 384 logical
 CPUs), shared and loaded (load average 80-260); cost in CPU core-seconds per
@@ -1179,7 +1178,7 @@ code: table-weighted mean of 200 stratified points, with its standard error).
 | HEFT and top loop together, core-s per point | not compared | 2.3e-5 (1 thread) | |
 | HEFT, core-s per point | not measured | 1.9e-7 | |
 | EW wall clock per point on one core | 44.9 +- 3.2 s | about 0.21 s (estimate) | |
-| peak memory, EW | 340 MB per process (median); 3.4 GB per persistent kernel after 50 points | 311 MiB (1 thread, 400 points) to 2.0 GiB (12 threads, full table) | |
+| peak memory, EW | 340 MiB per process (median); 3.30 GiB per persistent kernel after 50 requests | 311 MiB (1 thread, 400 points) to 2.0 GiB (12 threads, full table) | |
 
 The one-loop amplitudes are not compared: pp_hj evaluates closed forms there, while the
 old code transports numerically.
@@ -1229,7 +1228,8 @@ general route on 16 threads, core-seconds summed).
 The old code's second campaign (`tests/qcd_oracle2.rs`, ignored, full grid; 59 points where it finished:
 43 of the bulk, the collinear edges beyond the grid's angles, 125-129 GeV, the top threshold and `MT = 173.0547`,
 and campaign 1's 16), with the validation point: 243,868 form factors (every piece, subprocess, orientation, `eps`
-order, scale, `nf` and scheme) agree to a median `5e-17` of their scale, all but 566 within pp_hj's estimate plus
+order, scale, `nf` and scheme; 240,048 of the eight pieces, the rest the old code's switch combinations) agree to a
+median `5e-17` of their scale, all but 566 (554 of the eight pieces) within pp_hj's estimate plus
 `1e-13`. Those 566, in 14 point-piece pairs (up to `3e-7` in `g g > H g` `ybmt`), are the old code's errors: its He values
 where pp_hj's kernel and the general route agree to `1e-32`, or it violates Catani's double pole or the
 vacuum-polarisation relation of `ytmt` there. The 14 pieces at 6 of these points in cells of the singular set that
@@ -1239,9 +1239,11 @@ the scale (L009 `ytqcd` below the grid, within its estimate), largest deviation/
 107,616 values; at L009 the old code's `g g > H g` `ytmt` (a form factor of `9e-11`) is off by `2e-13` of it, while
 pp_hj's value is the same to 16 digits along two paths across different loci and at tighter targets. Next to the
 collinear edges, give `u` exactly (`KinematicsBatch`): `mH^2 - s - t` in binary64 moved values by `1e-13..1e-12`
-there. A point costs pp_hj 2-24 core-s on one thread (median 6) against the old code's 320-9,200 (median 1,900), a
-point reached through complex kinematics 120-525, and 8-120 core-s at the 15 points the old code did not finish in
-four hours.
+there. At the 43 points where both codes finished and pp_hj served every piece when timed, a point (all eight pieces,
+every subprocess and orientation, three scales) costs pp_hj 2.1-24 core-s on one thread (median 5.6) against the old
+code's 320-6,900 CPU-s (median 1,850); the median of the per-point ratios is 314 (140-612). A point reached through
+complex kinematics costs 120-525 core-s, and a point where the old code did not finish in four hours 8-120 core-s
+(15 points). [`docs/benchmark.pdf`](docs/benchmark.pdf) has the speed-up per amplitude and point class.
 
 Validation against the old code (all tests are in the repository):
 

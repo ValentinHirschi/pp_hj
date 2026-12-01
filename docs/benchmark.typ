@@ -1,5 +1,5 @@
-// pp_hj profiling report. Data: benchmark/data/report.json (written by benchmarks/profile/reduce.py) and
-// benchmark/data/validation.json, meta.json. Build: docs/benchmark/build.sh
+// pp_hj benchmark report. Data: benchmark/data/report.json (written by benchmarks/profile/reduce.py), qcd.json
+// (benchmarks/profile/qcd_reference.py), validation.json, meta.json. Build: docs/benchmark/build.sh
 #import "benchmark/lib/base.typ": *
 #import "benchmark/lib/graphics.typ": *
 #import "benchmark/lib/layout.typ": *
@@ -8,18 +8,18 @@
 #let D = json("benchmark/data/report.json")
 #let V = json("benchmark/data/validation.json")
 #let M = json("benchmark/data/meta.json")
-#let Q = D.qcd_provisional
+#let Q = D.qcd
 #let rows = D.amplitudes.rows
-#let qclasses = ("node", "bulk", "edge", "outside", "threshold", "mass").filter(c => D.amplitudes.rows.any(r => r.group == "two" and c in r.cells))
 #let rows-of(group, ..names) = rows.filter(r => r.group == group and (names.pos().len() == 0 or r.amplitude in names.pos()))
+#let two(g) = rows.find(r => r.group == "two" and r.amplitude == g and r.sub == "all")
 #let cat = D.catalog
 
-#set document(title: "pp_hj profiling", author: "pp_hj developers")
+#set document(title: "pp_hj benchmark", author: "pp_hj developers")
 #set page(paper: "a4", margin: (x: 11mm, top: 14mm, bottom: 12mm),
   header: context {
     if counter(page).get().first() > 1 {
       set text(tiny, fill: ink2)
-      grid(columns: (1fr, auto), [*pp_hj* profiling · #M.host.cpu_short], [#M.date])
+      grid(columns: (1fr, auto), [*pp_hj* against the old Mathematica code · #M.host.cpu_short], [#M.date])
       v(-5pt); line(length: 100%, stroke: hair)
     }
   },
@@ -29,77 +29,131 @@
 #set table(stroke: none, inset: 0pt)
 
 #let mono(body, size: 7.2pt) = text(font: "DejaVu Sans Mono", size: size, weight: "bold", fill: navy, body)
-#let sub-name = (gg: [g g → H g], qqbar: [q q̄ → H g], qg: [q g → H q], quarks: [q q̄ → H g, q g → H q], ggh: [g g → H])
-#let class-name = (node: [grid node], bulk: [between the nodes], edge: [collinear edge], outside: [outside the grid], threshold: [top threshold], mass: [other top mass])
-#let region-name = (all: [all points], bulk: [bulk], soft: [soft threshold], collinear: [collinear])
-#let gib-range(lo, hi) = [#sig2(gib(lo))–#sig2(gib(hi))#thin#text(0.82em)[GiB]]
+#let sub-name = (gg: [g g → H g], qqbar: [q q̄ → H g], qg: [q g → H q], quarks: [q q̄ → H g, q g → H q], ggh: [g g → H], all: [all subprocesses])
+#let class-name = (node: [grid node], near: [near a node], bulk: [between the nodes], edge: [collinear edge], threshold: [top threshold], below: [below the grid], beyond: [beyond the grid], mass: [other top mass])
+#let region-name = (all: [all points], bulk: [bulk], soft: [soft], collinear: [collinear])
 #let pow(e) = super(typographic: false, size: 0.7em)[#str(e).replace("-", "−")]
 #let heading-row(body, cols) = (table.cell(colspan: cols, inset: (top: 4pt, bottom: 2.4pt), text(7.6pt, weight: "bold", fill: navy, body)), table.hline(stroke: 0.6pt + navy.lighten(35%)))
 // a log axis' tick labels: (value, label) pairs
 #let axis-ticks(ticks, lo, hi, w) = box(width: w, height: 8pt, { for (t, l) in ticks { place(top + left, dx: lx(t, lo, hi) * w - 14pt, dy: 1pt, box(width: 28pt, align(center, text(5.2pt, fill: ink2, l)))) } })
 #let axis-lines(ticks, lo, hi, w, h) = for (t, _) in ticks { place(top + left, dx: lx(t, lo, hi) * w, line(angle: 90deg, length: h, stroke: hair)) }
-#let group-label = (top2: ([ytqcd + ytmt], [top]), bot2: ([ybqcd + ybmb], [bottom]), mix2: ([ytmb + ybmt], [top–bottom]))
+#let group-label = (top2: ([ytqcd + ytmt], [Higgs on a top loop]), bot2: ([ybqcd + ybmb], [Higgs on a bottom loop]), mix2: ([ytmb + ybmt], [Higgs on one quark, other quark in a loop]))
+// classes where pp_hj did not serve every point when measured (cells that need paths through complex kinematics)
+#let partial(c) = ("top2", "bot2", "mix2").any(g => two(g).cells.at(c, default: (refused: ())).refused.len() > 0)
+#let dagger = super(typographic: false, size: 0.8em)[†]
+#let timeout-text = [old code did not finish in 4 h]
 
 // ============================================================ 1 SPEED-UP ==
 #let r-lo = 1.0
 #let r-hi = 2e4
-#let cell-w = 40mm
-#let cell-h = 22mm
 #let ratio-text(q) = if q >= 1e4 { let e = int(calc.floor(calc.log(q, base: 10))); [#fixed(q / calc.pow(10.0, e), 1)·10#super(typographic: false, size: 0.62em, baseline: -0.45em)[#e]] } else { [#sig2(q)] }
 #let big-x(q, size: 17pt) = text(size, weight: "bold", fill: navy)[×#ratio-text(q)]
-#let speed-cell(c, w: cell-w, size: 23pt) = if c == none { none } else {
-  box(width: w, height: cell-h, if c.ratio != none {
-    place(top + left, dy: 4.2mm, big-x(c.ratio, size: size))
-    place(top + right, dy: 4.6mm, text(7pt, fill: navy, align(right)[#t-disp(c.new.median)\ #text(fill: old-col)[#t-disp(c.old.median)]]))
-    place(top + left, dy: 13.8mm, box(width: w, height: 4.6mm, {
-      for t in decades(r-lo, r-hi) { place(top + left, dx: lx(t, r-lo, r-hi) * w, line(angle: 90deg, length: 4.6mm, stroke: hair)) }
-      place(top + left, rect(width: calc.max(lx(calc.clamp(c.ratio, r-lo, r-hi), r-lo, r-hi) * w, 0.8pt), height: 4.4mm, fill: navy, stroke: none, radius: 0.6pt))
-    }))
-  })
-}
 #let ratio-ticks = ((1.0, [1]), (1e1, [10]), (1e2, [10#pow(2)]), (1e3, [10#pow(3)]), (1e4, [10#pow(4)]))
-#let speed-head(w, n) = align(left + bottom, { text(tiny, fill: ink2, n); v(-3.5pt); axis-ticks(ratio-ticks, r-lo, r-hi, w); v(-2pt) })
-#let label-head(n) = align(left + bottom, pad(bottom: 1.5pt, text(tiny, fill: ink2, n)))
-#let mem-head(n) = align(right + bottom, pad(bottom: 1.5pt, text(tiny, fill: ink2, n)))
-#let mem-pair(a, b) = align(right + horizon, text(small)[#if a == none { none-mark } else { mem-disp(a) } \ #text(fill: old-col, if b == none { none-mark } else { b })])
-#let block-title(body, extra: none) = block(above: 13pt, below: 5pt, width: 100%, grid(columns: (1fr, auto), align: (left + bottom, right + bottom), text(9.6pt, weight: "bold", fill: navy, body), text(tiny, fill: ink2, extra)))
-#let speed-table(cols, head, ..cells) = table(columns: cols, column-gutter: 4mm, row-gutter: 0pt, align: left + horizon,
-  table.header(..head, table.hline(stroke: rule-line)), ..cells)
-#let label-w = 31mm
-#let mem-w = 20mm
-#let row-label(body, below: none) = box(height: cell-h, align(left + horizon, [#body#if below != none [\ #text(small, fill: ink2, below)]]))
+#let log-bar(q, w, h: 3.6mm) = box(width: w, height: h, {
+  for t in decades(r-lo, r-hi) { place(top + left, dx: lx(t, r-lo, r-hi) * w, line(angle: 90deg, length: h, stroke: hair)) }
+  place(top + left, rect(width: calc.max(lx(calc.clamp(q, r-lo, r-hi), r-lo, r-hi) * w, 0.8pt), height: h - 0.2mm, fill: navy, stroke: none, radius: 0.6pt))
+})
+#let times-pair(c, size: 6.6pt) = text(size)[#text(fill: navy, t-disp(c.new.median)) #h(1pt) #text(fill: old-col, t-disp(c.old.median))]
+// a headline cell: large ratio, both medians, a log bar
+#let head-cell(c, w, h, size: 28pt) = box(width: w, height: h, {
+  place(top + left, dy: 1.2mm, big-x(c.ratio, size: size))
+  place(top + right, dy: 2.2mm, align(right, text(7pt)[#text(fill: navy, t-disp(c.new.median))\ #text(fill: old-col, t-disp(c.old.median))]))
+  place(bottom + left, dy: -1.6mm, log-bar(c.ratio, w, h: 4.2mm))
+})
+// a small cell: ratio, both medians, a log bar; the old code's time-outs as text
+#let small-cell(c, w, h, cls: none, size: 14pt) = box(width: w, height: h, {
+  if c == none { place(horizon + left, none-mark) } else if c.ratio == none and c.old_timeouts > 0 {
+    place(top + left, dy: 1.6mm, box(width: w, text(6.3pt, fill: old-col, weight: "semibold", timeout-text)))
+    place(bottom + left, dy: -1.6mm, text(6.6pt)[pp_hj #text(fill: navy, t-disp(c.new.median))])
+  } else {
+    place(top + left, dy: 1.4mm, big-x(c.ratio, size: size))
+    place(top + left, dy: 8.2mm, times-pair(c))
+    place(bottom + left, dy: -1.6mm, log-bar(c.ratio, w, h: 3mm))
+  }
+})
+#let col-head(n, below: none, ticks: false, w: 10mm, mark: false) = align(left + bottom, pad(bottom: 2.5pt, {
+  set par(leading: 0.35em)
+  text(6.4pt, weight: "semibold", fill: ink)[#n#if mark { dagger }]
+  if below != none { linebreak(); text(5.6pt, fill: ink2, below) }
+  if ticks { v(1pt, weak: true); axis-ticks(ratio-ticks, r-lo, r-hi, w) }
+}))
+#let row-label(name, below, h) = box(height: h, align(left + horizon, [#name\ #text(6.2pt, fill: ink2, below)]))
+#let block-title(body, extra: none) = block(above: 11pt, below: 5pt, width: 100%, grid(columns: (1fr, auto), align: (left + bottom, right + bottom), text(10pt, weight: "bold", fill: navy, body), text(tiny, fill: ink2, extra)))
+
+// every point class: one mark per two-loop amplitude on a log axis
+#let amp-mark(g, r: 2.3pt) = if g == "top2" { circle(radius: r, fill: navy, stroke: none) } else if g == "bot2" { circle(radius: r, fill: white, stroke: 0.9pt + navy) } else { polygon(fill: navy, stroke: none, (r, 0pt), (2 * r, r), (r, 2 * r), (0pt, r)) }
+#let amp-key(g) = box(width: 6pt, height: 5pt, baseline: 0pt, place(horizon + left, dy: -0.8pt, amp-mark(g)))
+#let dot-chart = {
+  let w = 92mm; let lo = 10.0; let hi = 1e4; let rh = 4.3mm
+  let ticks = ((10.0, [×10]), (1e2, [×10#pow(2)]), (1e3, [×10#pow(3)]), (1e4, [×10#pow(4)]))
+  let groups = ("top2", "bot2", "mix2")
+  table(columns: (28mm, w, 1fr), column-gutter: (2.5mm, 5mm), align: (left + horizon, left + horizon, left + horizon),
+    table.header(align(left + bottom, pad(bottom: 2.5pt, text(6.4pt, weight: "semibold")[every point class])), align(left + bottom, pad(bottom: 2.5pt, axis-ticks(ticks, lo, hi, w))),
+      align(left + bottom, pad(bottom: 2.5pt, text(6pt, fill: ink2, groups.map(g => [#amp-key(g)#h(1.5pt)#text(font: "DejaVu Sans Mono", size: 5.8pt, weight: "bold", fill: navy, group-label.at(g).at(0))]).join(h(5pt))))), table.hline(stroke: rule-line)),
+    ..for c in ("node", "near", "bulk", "edge", "threshold", "below", "mass", "beyond") {
+      let cells = groups.map(g => two(g).cells.at(c, default: none))
+      let done = cells.all(x => x != none and x.ratio != none)
+      (box(height: rh, align(left + horizon, text(6.6pt)[#class-name.at(c)#if partial(c) { dagger }])),
+       box(width: w, height: rh, {
+         for (t, _) in ticks { place(top + left, dx: lx(t, lo, hi) * w, line(angle: 90deg, length: rh, stroke: hair)) }
+         if done { for (g, x) in groups.zip(cells) { place(top + left, dx: lx(calc.clamp(x.ratio, lo, hi), lo, hi) * w - 2.3pt, dy: rh / 2 - 2.3pt, amp-mark(g)) } } else { place(horizon + left, dx: 2pt, text(6.2pt, fill: old-col, weight: "semibold", timeout-text)) }
+       }),
+       text(6.6pt, if done { cells.map(x => [×#ratio-text(x.ratio)]).join(h(1fr)) } else { [pp_hj #cells.map(x => t-disp(x.new.median)).join[ · ]] }),
+       table.hline(stroke: hair))
+    })
+}
 
 #let page-speed = {
-  title-block([*pp_hj* #text(weight: "light")[speed-up over the old code]], ([old code: Mathematica], [#M.host.cpu_short · #M.date]))
+  title-block([*pp_hj* #text(weight: "light")[speed-up over the old code]], ([old code: Mathematica plug-ins], [#M.host.cpu_short · #M.date]))
   v(0.5pt)
-  lg([×N: time of the old code / time of pp_hj per phase-space point, one core each (16 threads: up to a further ×6, page 3)], [#text(fill: navy)[pp_hj] above, #text(fill: old-col)[old code] below; memory: peak, one process])
+  lg([×N: ratio of the medians, old code / pp_hj, per phase-space point, one core each (two-loop QCD: CPU seconds; #mono(size: 6pt)[w], #mono(size: 6pt)[z]: wall seconds)], [#text(fill: navy)[pp_hj] · #text(fill: old-col)[old code]], [bar: ×N on a log scale, 1 to 2·10#pow(4)])
   // ---- two-loop QCD
-  let mem = V.qcd_memory
-  block-title([Two loops, strong interaction QCD (provisional)], extra: [memory off the nodes: #text(fill: navy)[pp_hj ≤ #sig2(gib(mem.off_new_bytes))#thin#text(0.82em)[GiB]], #text(fill: old-col)[old code #gib-range(..mem.off_old_bytes)]])
-  let qc = qclasses.slice(0, calc.min(4, qclasses.len()))
-  let qw = if qc.len() > 3 { 29mm } else { cell-w }
-  speed-table((label-w, ..qc.map(c => qw), mem-w), (label-head[amplitudes], ..qc.map(c => speed-head(qw, class-name.at(c))), mem-head[memory, node]),
+  let label-w = 28mm
+  let hw = 41mm
+  let sw = 20mm
+  let ch = 21mm
+  let others = ("node", "near", "edge", "below", "beyond")
+  let counts = Q.old_points
+  let old-n(c) = if c == "below" { [old code: #counts.finished.below of #(counts.finished.below + counts.timeouts.below) done] } else { none }
+  let mem-new = calc.max(..("top2", "bot2", "mix2").map(g => two(g).memory.one_point))
+  let mem-new16 = calc.max(..("top2", "bot2", "mix2").map(g => two(g).memory.batch))
+  let mem-old = Q.old_memory_bytes.values()
+  block-title([Two loops, QCD], extra: [memory: #text(fill: navy)[pp_hj ≤ #mem-disp(mem-new) per point (#mem-disp(mem-new16) on 16 threads)], #text(fill: old-col)[old code #sig2(gib(calc.min(..mem-old.map(m => m.at(0)))))–#sig2(gib(calc.max(..mem-old.map(m => m.at(1)))))#thin#text(0.82em)[GiB] per whole point]])
+  table(columns: (label-w, hw, ..others.map(_ => sw)), column-gutter: (2.5mm, 3.5mm, 2mm, 2mm, 2mm, 2mm), align: left + horizon,
+    table.header(col-head([two-loop amplitude], below: [all three subprocesses]), col-head(class-name.bulk, ticks: true, w: hw), ..others.map(c => col-head(class-name.at(c), below: old-n(c), mark: partial(c))), table.hline(stroke: rule-line)),
     ..for g in ("top2", "bot2", "mix2") {
-      let out = ()
-      for r in rows-of("two", g) {
-        out.push(row-label(mono(group-label.at(g).at(0), size: 7.4pt), below: sub-name.at(r.sub)))
-        for c in qc { out.push(speed-cell(r.cells.at(c, default: none), w: qw, size: if qc.len() > 3 { 15pt } else { 23pt })) }
-        out.push(mem-pair(r.memory.one_point, gib-range(..mem.node_old_bytes)))
-        out.push(table.hline(stroke: hair))
-      }
-      out
+      let r = two(g)
+      (row-label(mono(group-label.at(g).at(0), size: 8.6pt), group-label.at(g).at(1), ch), head-cell(r.cells.bulk, hw, ch), ..others.map(c => small-cell(r.cells.at(c, default: none), sw, ch, cls: c)), table.hline(stroke: hair))
     })
+  // ---- every point class
+  v(2mm)
+  dot-chart
+  // ---- a whole point, same points
+  let pt = Q.point_time.all
+  v(2.5mm)
+  block(width: 100%, fill: wash, inset: (x: 3mm, y: 2.2mm), radius: 2pt, grid(columns: (label-w - 3mm, auto, 1fr), column-gutter: 3mm, align: left + horizon,
+    text(7.4pt, weight: "semibold", fill: navy)[a whole point],
+    big-x(pt.ratio_median, size: 19pt),
+    text(6.8pt)[all eight QCD pieces (one- and two-loop), every subprocess and orientation, three scales, at the same #pt.points points: medians #text(fill: navy)[#fixed(pt.pp_hj_cpu_s, 1)#thin#text(0.82em, fill: ink2)[s]] · #text(fill: old-col)[#sig(pt.old_cpu_s, n: 3)#thin#text(0.82em, fill: ink2)[s]] (CPU); ×#sig2(pt.ratio_median) is the median of the per-point ratios (#box[×#sig2(pt.ratio_min)–#sig2(pt.ratio_max)]).\ Where the #timeout-text (15 points): pp_hj #sig2(Q.point_time.timeouts.beyond.pp_hj_cpu_s_median)#thin#text(0.82em, fill: ink2)[s] at 30–60 TeV, #sig2(Q.point_time.timeouts.below.pp_hj_cpu_s_median)#thin#text(0.82em, fill: ink2)[s] at 125–126 GeV.]))
   // ---- mixed
-  block-title([Two loops, mixed QCD–electroweak, g g → H g])
-  let ew-w = 29mm
-  let regions = ("all", "bulk", "soft", "collinear")
-  speed-table((label-w, ..regions.map(_ => ew-w), mem-w), (label-head[amplitude], ..regions.map(c => speed-head(ew-w, region-name.at(c))), mem-head[memory]),
+  block-title([Two loops, mixed QCD–electroweak, g g → H g], extra: [memory: #text(fill: navy)[pp_hj #mem-disp(rows-of("ew", "w").first().memory.one_point)], #text(fill: old-col)[old code #mem-disp(D.amplitudes.old_memory.w.median)]])
+  let ew-others = ("bulk", "soft", "collinear")
+  let ew-w = 30mm
+  table(columns: (label-w, hw, ..ew-others.map(_ => ew-w)), column-gutter: (2.5mm, 3.5mm, 4mm, 4mm), align: left + horizon,
+    table.header(col-head([amplitude], below: [W or Z, light quarks]), col-head(region-name.all, ticks: true, w: hw), ..ew-others.map(c => col-head(region-name.at(c))), table.hline(stroke: rule-line)),
     ..for a in ("w", "z") {
       let r = rows-of("ew", a).first()
-      (row-label(mono(a, size: 8pt)),) + regions.map(c => speed-cell(r.cells.at(c), w: ew-w, size: if c == "all" { 22pt } else { 15pt })) + (mem-pair(r.memory.one_point, mem-disp(D.amplitudes.old_memory.at(a).median)), table.hline(stroke: hair))
+      (row-label(mono(a, size: 9pt), [#if a == "w" [W] else [Z] boson], 19mm), head-cell(r.cells.all, hw, 19mm, size: 26pt), ..ew-others.map(c => small-cell(r.cells.at(c), ew-w, 19mm)), table.hline(stroke: hair))
     })
-  v(4pt)
-  note[Grid node: stored boundary point. Between the nodes, collinear edge (|t| or |u| small): transported from the nearest node. Soft: √s close to m#sub[H]. One loop is not compared: closed forms in pp_hj, numerical transport in the old code. Provisional: 16 points, pp_hj's prototype transport and the first old-code runs.]
+  v(3pt)
+  note[*Points.* Grid node: a stored boundary point. Near: next to a node. Between the nodes: inside the grid. Collinear edge: |t| or |u| below 0.5 % of s − m#sub[H]#super[2], beyond the grid's angles. Below the grid: 125 < √s < 129 GeV. Beyond the grid: 30–60 TeV. Soft: √s close to m#sub[H].]
+  linebreak()
+  note[*Two-loop QCD.* CPU seconds. pp_hj: 8 points per class (4 nodes), each in all three subprocesses. Old code: the points of its validation campaign (node 1, near 2, between 14, collinear edge 9, threshold 10, other top mass 10, below the grid 3 of 9, beyond the grid 0 of 9); per amplitude, its transports for that amplitude plus its form-factor evaluation, from its own stage times.]
+  linebreak()
+  let held(g, c) = two(g).cells.at(c).refused.len()
+  note[#dagger Medians over the points pp_hj served when measured; the points that need paths through complex kinematics are not in them (bottom loop: #held("bot2", "edge") of 8 collinear-edge and #held("bot2", "below") of 8 below-grid points; top loop: #held("top2", "below") of 8 below-grid points). pp_hj serves them now (page 4).]
+  linebreak()
+  note[*Not compared:* one loop (closed forms in pp_hj, numerical transport in the old code).]
 }
 #page-speed
 
@@ -164,27 +218,31 @@
 
 // ========================================================== 3 RUNNING TIME ==
 #let time-w = 85mm
-#let strip-h = 5.5mm
+#let strip-h = 4.7mm
 #let fast = (lo: 1e-7, hi: 1.6e-5, ticks: ((1e-7, [0.1 µs]), (1e-6, [1 µs]), (1e-5, [10 µs])))
-#let slow = (lo: 1e-3, hi: 4e3, ticks: ((1e-3, [1 ms]), (1e-2, [10 ms]), (1e-1, [100 ms]), (1.0, [1 s]), (1e1, [10 s]), (1e2, [100 s]), (1e3, [1000 s])))
-#let strip-cell(ax, o, n, t16) = box(width: time-w, height: strip-h, {
+#let slow = (lo: 1e-2, hi: 3e4, ticks: ((1e-2, [10 ms]), (1e-1, [100 ms]), (1.0, [1 s]), (1e1, [10 s]), (1e2, [100 s]), (1e3, [1000 s]), (14400.0, [4 h])))
+#let four-hours = 14400.0
+#let strip-cell(ax, o, n, t16, timeout: false) = box(width: time-w, height: strip-h, {
   place(top + left, box(width: time-w, height: strip-h, axis-lines(ax.ticks, ax.lo, ax.hi, time-w, strip-h)))
   if o != none { place(top + left, range-strip(o, ax.lo, ax.hi, time-w, strip-h, col: old-col, shape: "triangle")) }
+  if timeout { place(top + left, point-mark(four-hours, ax.lo, ax.hi, time-w, strip-h, col: old-col, shape: "triangle", hollow: true)); place(top + left, dx: lx(four-hours, ax.lo, ax.hi) * time-w + 3.5pt, dy: 0.6pt, text(6pt, fill: old-col)[→]) }
   if n != none { place(top + left, range-strip(n, ax.lo, ax.hi, time-w, strip-h, col: new-col, shape: "disc")) }
-  if t16 != none { place(top + left, dy: 4.4pt, point-mark(t16.median, ax.lo, ax.hi, time-w, strip-h, col: new-col, shape: "square")) }
+  if t16 != none { place(top + left, dy: 2.8pt, point-mark(t16.median, ax.lo, ax.hi, time-w, strip-h, col: new-col, shape: "square")) }
 })
 #let mark-disc = box(width: 8pt, height: 5pt, baseline: 0pt, place(horizon, circle(radius: 2.2pt, fill: new-col, stroke: none)))
 #let mark-square = box(width: 8pt, height: 5pt, baseline: 0pt, place(horizon, rect(width: 4pt, height: 4pt, fill: white, stroke: 0.9pt + new-col)))
 #let mark-triangle(hollow: false) = box(width: 8pt, height: 5pt, baseline: 0pt, place(horizon, polygon(fill: if hollow { white } else { old-col }, stroke: if hollow { 0.8pt + old-col } else { none }, (0pt, 4.4pt), (2.6pt, 0pt), (5.2pt, 4.4pt))))
-#let tcol(x) = align(right + horizon, text(small, if x == none { none-mark } else { t-disp(x.median) }))
+#let tcol(x, timeout: false) = align(right + horizon, text(small, if timeout and x == none { text(fill: old-col)[> 4#thin#text(0.82em)[h]] } else if x == none { none-mark } else { t-disp(x.median) }))
 #let time-table(ax, rows) = table(columns: (25mm, 30mm, 12.5mm, 12.5mm, 12.5mm, time-w), column-gutter: (1.2mm, 1.2mm, 1.2mm, 1.2mm, 5mm), align: (left + horizon, left + horizon, right + horizon, right + horizon, right + horizon, left + horizon),
   table.header([], [], hd[one core], hd[16 threads], hd[old code], align(left + bottom, pad(bottom: 1pt, axis-ticks(ax.ticks, ax.lo, ax.hi, time-w))), table.hline(stroke: rule-line)),
   ..for r in rows {
     if "title" in r { heading-row(r.title, 6) } else {
-      (box(height: strip-h, align(left + horizon, r.name)), text(small, fill: ink2, r.label), tcol(r.n), tcol(r.t), tcol(r.o), strip-cell(ax, r.o, r.n, r.t), table.hline(stroke: hair, start: if r.last { 0 } else { 1 }))
+      let to = r.at("timeout", default: false)
+      (box(height: strip-h, align(left + horizon, r.name)), text(small, fill: ink2)[#r.label#if r.at("partial", default: false) { dagger }], tcol(r.n), tcol(r.t), tcol(r.o, timeout: to), strip-cell(ax, r.o, r.n, r.t, timeout: to), table.hline(stroke: hair, start: if r.last { 0 } else { 1 }))
     }
   })
-#let sub-rows(name, items) = items.enumerate().map(((i, x)) => (name: if i == 0 { name } else { [] }, label: x.at(0), o: x.at(1), n: x.at(2), t: x.at(3), last: i == items.len() - 1))
+#let sub-rows(name, items) = items.enumerate().map(((i, x)) => (name: if i == 0 { name } else { [] }, label: x.at(0), o: x.at(1), n: x.at(2), t: x.at(3), timeout: x.at(4, default: false), partial: x.at(5, default: false), last: i == items.len() - 1))
+#let qcd-classes = ("node", "near", "bulk", "edge", "threshold", "below", "beyond", "mass")
 #let fast-rows = {
   let out = ()
   out.push((title: [effective theory]))
@@ -194,14 +252,11 @@
   out
 }
 #let slow-rows = {
-  let out = ((title: [two loops, QCD (provisional)]),)
+  let out = ((title: [two loops, QCD (all three subprocesses)]),)
   for g in ("top2", "bot2", "mix2") {
-    for r in rows-of("two", g) {
-      let name = if r.sub == "gg" { [#mono(group-label.at(g).at(0), size: 6.4pt)] } else { text(6pt, fill: ink2, sub-name.quarks) }
-      let items = qclasses.filter(c => c in r.cells).map(c => (class-name.at(c), r.cells.at(c).old, r.cells.at(c).new, if c == "node" { r.t16 } else { none }))
-      out += sub-rows(name, items)
-      if r.sub == "gg" { out.at(out.len() - items.len() + 1).name = text(6pt, fill: ink2, sub-name.gg) }
-    }
+    let r = two(g)
+    let items = qcd-classes.filter(c => c in r.cells).map(c => { let x = r.cells.at(c); (class-name.at(c), x.old, x.new, x.t16, x.old == none and x.old_timeouts > 0, partial(c)) })
+    out += sub-rows(mono(group-label.at(g).at(0), size: 6.4pt), items)
   }
   out.push((title: [two loops, mixed QCD–electroweak, g g → H g]))
   for a in ("w", "z") {
@@ -212,13 +267,14 @@
 }
 #let page-time = {
   section[Running time per phase-space point]
-  lg([#mark-disc pp_hj, one core], [#mark-square pp_hj, 16 threads: median of the batches (3 per subprocess), wall time per point], [#mark-triangle() old code, one kernel], [bar 25–75 %, line 5–95 % of the points, mark the median; up to 4 points: line from smallest to largest])
+  lg([#mark-disc pp_hj, one core], [#mark-square pp_hj, 16 threads: wall time of a batch over its number of points (a slow point can dominate, e.g. top threshold)], [#mark-triangle() old code, one kernel], [two-loop QCD: CPU seconds (both codes); the rest: wall seconds], [#mark-triangle(hollow: true)#text(fill: old-col)[→] > 4 h: #timeout-text], [bar 25–75 %, line 5–95 % of the points, mark the median; up to 4 points: line from smallest to largest], [#dagger not every point served when measured (page 1); no 16-thread time where a batch held such points])
   v(1pt)
   time-table(fast, fast-rows)
-  v(5pt)
+  v(4pt)
   time-table(slow, slow-rows)
   v(2pt)
-  note[16 threads: no gain for #mono(size: 6pt)[heft] (below 1 µs per point)\; two-loop QCD timed at the nodes only.]
+  let fu = ("top2", "bot2").map(g => two(g).cells.pairs().filter(((c, x)) => c != "node").map(((c, x)) => x.first_use)).flatten()
+  note[First call of a two-loop QCD amplitude off the nodes (builds the kernels, compiles the coefficients): #sig2(calc.min(..fu))–#sig2(calc.max(..fu))#thin#text(0.82em)[s] on one thread, #text(font: "DejaVu Sans Mono", size: 6pt)[ytmb + ybmt] about 1#thin#text(0.82em)[s]. 16 threads: no gain for #mono(size: 6pt)[heft] (below 1 µs per point). Host load: two-loop QCD #M.measured.two_loop_qcd.load, the rest #M.measured.other.load (of #M.host.logical logical CPUs).]
 }
 #pagebreak()
 #page-time
@@ -237,32 +293,31 @@
   if r.one != none { place(top + left, dy: -2.6pt, point-mark(r.one, mem-lo, mem-hi, mem-w2, strip-h, col: new-col)) }
   if r.batch != none { place(top + left, dy: 2.6pt, point-mark(r.batch, mem-lo, mem-hi, mem-w2, strip-h, col: new-col, shape: "square")) }
 })
+#let gib-range(lo, hi) = [#sig2(gib(lo))–#sig2(gib(hi))#thin#text(0.82em, fill: ink2)[GiB]]
 #let memory-rows = {
   let out = ()
   let row(name, r, label: [], old: none, range: none, kernel: none) = (name: name, label: label, one: r.memory.one_point, batch: r.memory.batch, old: old, range: range, kernel: kernel)
-  let mem = V.qcd_memory
+  let m = Q.old_memory_bytes.values()
+  let old-range = (calc.min(..m.map(x => x.at(0))), calc.max(..m.map(x => x.at(1))))
   out.push(row(mono([heft], size: 6.8pt), rows-of("eff").first()))
   out.push(row(mono([top], size: 6.8pt), rows-of("one", "top").first()))
   out.push(row(mono([bottom], size: 6.8pt), rows-of("one", "bottom").first()))
   for g in ("top2", "bot2", "mix2") {
-    for r in rows-of("two", g) {
-      out.push(row(if r.sub == "gg" { mono(group-label.at(g).at(0), size: 6.4pt) } else { [] }, r, label: [#sub-name.at(r.sub), node], range: mem.node_old_bytes))
-    }
+    out.push(row(mono(group-label.at(g).at(0), size: 6.4pt), two(g), label: [largest over the classes], range: old-range))
   }
-  out.push((name: text(small)[all six], label: [between the nodes], one: none, batch: mem.off_new_bytes, bound: true, old: none, range: mem.off_old_bytes, kernel: none))
   let kernel = V.old_kernel_growth.median_mib * mib
   out.push(row(mono([w], size: 6.8pt), rows-of("ew", "w").first(), old: D.amplitudes.old_memory.w, kernel: kernel))
   out.push(row(mono([z], size: 6.8pt), rows-of("ew", "z").first(), old: D.amplitudes.old_memory.z, kernel: kernel))
   out
 }
 #let page-memory = {
-  section[Peak memory (two-loop QCD provisional)]
-  lg([#mark-disc pp_hj, one point], [#mark-square pp_hj, 16 threads, one batch (between the nodes: #V.qcd_memory.off_new_threads threads)], [#mark-triangle() old code, one process per point (line: range)], [#mark-triangle(hollow: true) old code, kernel kept for #V.old_kernel_growth.after_requests points])
+  section[Peak memory]
+  lg([#mark-disc pp_hj, one point], [#mark-square pp_hj, 16 threads, one batch], [#mark-triangle() old code, one process per point (two-loop QCD: smallest to largest whole point, every piece)], [#mark-triangle(hollow: true) old code, kernel kept for #V.old_kernel_growth.after_requests requests])
   v(1pt)
   table(columns: (25mm, 39mm, 15mm, 15mm, 22mm, mem-w2), column-gutter: 1.2mm, align: (left + horizon, left + horizon, right + horizon, right + horizon, right + horizon, left + horizon),
     table.header([], [], hd[one point], hd[16 threads], hd[old code], align(left + bottom, pad(bottom: 1pt, axis-ticks(mem-ticks, mem-lo, mem-hi, mem-w2))), table.hline(stroke: rule-line)),
     ..for r in memory-rows {
-      (box(height: strip-h, align(left + horizon, r.name)), text(small, fill: ink2, r.label), align(right + horizon, text(small, mem-disp(r.one))), align(right + horizon, text(small, if "bound" in r { [≤ #sig2(gib(r.batch))#thin#text(0.82em, fill: ink2)[GiB]] } else { mem-disp(r.batch) })),
+      (box(height: strip-h, align(left + horizon, r.name)), text(small, fill: ink2, r.label), align(right + horizon, text(small, mem-disp(r.one))), align(right + horizon, text(small, mem-disp(r.batch))),
        align(right + horizon, text(small, if r.old != none { [#mem-disp(r.old.median)#if r.kernel != none [, #mem-disp(r.kernel)]] } else if r.range != none { gib-range(..r.range) } else { none-mark })), mem-strip(r), table.hline(stroke: hair))
     })
 }
@@ -272,63 +327,69 @@
   let own(name, ref) = {
     let d = D.digits.at(name)
     let out = ()
-    for (label, run) in d { out.push((name: if label == "tight" { [] } else { mono(name, size: 7pt) }, ref: if label == "tight" { [] } else { ref }, tolerance: tol(run.tolerance), points: run.n, n: run.n, classes: run.classes, worst: run.worst_digits)) }
+    for (label, run) in d { out.push((name: if label == "tight" { [] } else { mono(name, size: 7pt) }, ref: if label == "tight" { [] } else { ref }, tolerance: tol(run.tolerance), points: run.n, n: run.n, classes: run.classes, worst: run.worst_digits, off: none)) }
     out
   }
   out += own("heft", [exact rational arithmetic])
-  out += own("top", [old code])
-  for name in ("bottom", "ytqcd", "ytmt", "ybqcd", "ybmb", "ytmb", "ybmt") {
-    let d = Q.digits_by_amplitude.at(name)
-    out.push((name: mono(name, size: 7pt), ref: [old code], tolerance: if name == "bottom" { none-mark } else { [10#pow(-16)] }, points: 16, n: d.n, classes: d.digit_classes, worst: d.worst_digits))
+  out += own("top", [old electroweak code])
+  for (piece, name) in (("yt", "top"), ("yb", "bottom"), ("ytqcd", "ytqcd"), ("ytmt", "ytmt"), ("ybqcd", "ybqcd"), ("ybmb", "ybmb"), ("ytmb", "ytmb"), ("ybmt", "ybmt")) {
+    let d = Q.digits.at(piece)
+    out.push((name: mono(name, size: 7pt), ref: [old QCD code], tolerance: if piece in ("yt", "yb") { none-mark } else { [10#pow(-16)] }, points: d.points, n: d.n, classes: d.classes, worst: d.worst, off: d.old_off))
   }
-  out += own("w", [old code]); out += own("z", [old code])
+  out += own("w", [old electroweak code]); out += own("z", [old electroweak code])
   out
 }
 #let page-digits = {
-  section[Stable digits (two-loop QCD and bottom provisional)]
-  lg([digits that agree with the reference, share of the values: #h(2pt)#digit-names.enumerate().map(((i, n)) => [#sw(digit-cols.at(i))#h(2pt)#n]).join(h(3.6pt))], [tolerance 2.5 · 10#pow(-6): the default], [value: one per point, or every form factor and power of ε (QCD)])
+  section[Stable digits]
+  lg([digits that agree with the reference, share of the values: #h(2pt)#digit-names.enumerate().map(((i, n)) => [#sw(digit-cols.at(i))#h(2pt)#n]).join(h(3.6pt))], [tolerance 2.5 · 10#pow(-6): the default; two-loop QCD: transport target], [value: one per point, or one form factor at one power of ε, scale and scheme (QCD, relative to its largest power of ε)], [#text(fill: old-col)[old code off]: values outside pp_hj's estimate + 10#pow(-13) where exact relations show that the old code is off; counted for pp_hj])
   v(1pt)
-  table(columns: (20mm, 34mm, 16mm, 12mm, 15mm, 70mm, 1fr), column-gutter: 1.6mm, align: (left + horizon, left + horizon, right + horizon, right + horizon, right + horizon, left + horizon, right + horizon),
-    table.header(hd(a: left)[amplitude], hd(a: left)[reference], hd[tolerance], hd[points], hd[values], hd(a: left)[digits], hd[worst], table.hline(stroke: rule-line)),
+  table(columns: (17mm, 31mm, 15mm, 11mm, 14mm, 70mm, 10mm, 1fr), column-gutter: 1.6mm, align: (left + horizon, left + horizon, right + horizon, right + horizon, right + horizon, left + horizon, right + horizon, right + horizon),
+    table.header(hd(a: left)[amplitude], hd(a: left)[reference], hd[tolerance], hd[points], hd[values], hd(a: left)[digits], hd[worst], hd[old code off], table.hline(stroke: rule-line)),
     ..for r in digit-rows {
-      (box(height: 5.2mm, align(left + horizon, r.name)), text(small, r.ref), text(small, r.tolerance), text(small, int-s(r.points)), text(small, int-s(r.n)), digit-bar(r.classes, 70mm, hh: 6.4pt), text(small, if r.worst >= 15 { [≥ 15] } else { fixed(r.worst, 1) }), table.hline(stroke: hair))
+      (box(height: 4.8mm, align(left + horizon, r.name)), text(small, r.ref), text(small, r.tolerance), text(small, int-s(r.points)), text(small, int-s(r.n)), digit-bar(r.classes, 70mm, hh: 6pt), text(small, if r.worst >= 15 { [≥ 15] } else { fixed(r.worst, 1) }), text(small, fill: old-col, if r.off == none or r.off == 0 { none-mark } else { int-s(r.off) }), table.hline(stroke: hair))
     })
 }
+#let footnote-mark = super[\*]
 #let honesty-bars = {
   let above(name) = D.digits.at(name).default.ratio_above_rounding
+  let p = Q.digits.pooled
+  let cx = V.qcd_complex
   let entries = (
     ([#mono(size: 7pt)[w], #mono(size: 7pt)[z]], [20 to 24 digits], V.ew_calibration.evaluations, V.ew_calibration.ratio_max, V.ew_calibration.at("ratio_p99_1e-6"), V.ew_calibration.at("ratio_median_1e-6")),
     (mono(size: 7pt)[top], [512-bit arithmetic], V.top_loop_honesty.evaluations, V.top_loop_honesty.ratio_max, none, none),
-    ..("w", "z", "top").map(n => (mono(size: 7pt)[#n], if n == "top" { [old code] } else { [old code, recorded points] }, above(n).n, above(n).max, none, above(n).median)),
+    ..("w", "z", "top").map(n => (mono(size: 7pt)[#n], if n == "top" { [old electroweak code] } else { [old electroweak code (its points)] }, above(n).n, above(n).max, none, above(n).median)),
     ([two-loop QCD transports], [316-bit transports], V.qcd_transports.transports, V.qcd_transports.ratio_max_188, none, none),
+    ([QCD form factors], [old QCD code + 10#pow(-13)], p.n, p.ratio_max, p.ratio_p99, p.ratio_median),
+    ([formerly refused pieces#footnote-mark], [old QCD code + 10#pow(-13)], cx.values, cx.ratio_max, none, none),
   )
-  let w = 80mm
-  let lo = 1e-3; let hi = 10.0
-  table(columns: (38mm, 34mm, 12mm, w), column-gutter: 6mm, align: (left + horizon, left + horizon, right + horizon, left + horizon),
-    table.header(hd(a: left)[quantity], hd(a: left)[reference], hd[values], align(left + bottom, pad(bottom: 1pt, axis-ticks((1e-3, 1e-2, 1e-1, 1.0, 10.0).map(t => (t, dec-name(t))), lo, hi, w))), table.hline(stroke: rule-line)),
+  let w = 64mm
+  let lo = 1e-4; let hi = 10.0
+  table(columns: (36mm, 46mm, 13mm, 11mm, w), column-gutter: 4mm, align: (left + horizon, left + horizon, right + horizon, right + horizon, left + horizon),
+    table.header(hd(a: left)[quantity], hd(a: left)[reference], hd[values], hd[largest], align(left + bottom, pad(bottom: 1pt, axis-ticks((1e-4, 1e-3, 1e-2, 1e-1, 1.0, 10.0).map(t => (t, dec-name(t))), lo, hi, w))), table.hline(stroke: rule-line)),
     ..for (name, ref, n, mx, p99, md) in entries {
-      (box(height: 5.0mm, align(left + horizon, text(small, name))), text(small, ref), text(small, int-s(n)),
-       box(width: w, height: 5.0mm, {
-         place(top + left, axis-grid(lo, hi, w, 5.0mm))
-         place(top + left, dx: lx(1.0, lo, hi) * w, line(angle: 90deg, length: 5.0mm, stroke: (paint: red-text, thickness: 0.9pt, dash: (1.6pt, 1.2pt))))
-         place(top + left, dy: 1.5mm, rect(width: lx(mx, lo, hi) * w, height: 2mm, fill: new-col.lighten(55%), stroke: none, radius: 0.5pt))
-         if p99 != none { place(top + left, dx: lx(p99, lo, hi) * w - 0.4pt, dy: 1.0mm, rect(width: 0.9pt, height: 3mm, fill: new-col)) }
-         if md != none { place(top + left, dx: lx(md, lo, hi) * w - 2.2pt, dy: 2.5mm - 2.2pt, circle(radius: 2.2pt, fill: new-col)) }
-         place(top + left, dx: lx(mx, lo, hi) * w + 3pt, dy: 1.2mm, text(tiny, fixed(mx, if mx < 0.1 { 3 } else { 2 })))
+      (box(height: 4.6mm, align(left + horizon, text(small, name))), text(small, ref), text(small, int-s(n)), text(small, weight: "semibold", fixed(mx, if mx < 0.1 { 3 } else { 2 })),
+       box(width: w, height: 4.6mm, {
+         place(top + left, axis-grid(lo, hi, w, 4.6mm))
+         place(top + left, dx: lx(1.0, lo, hi) * w, line(angle: 90deg, length: 4.6mm, stroke: (paint: red-text, thickness: 0.9pt, dash: (1.6pt, 1.2pt))))
+         place(top + left, dy: 1.3mm, rect(width: lx(mx, lo, hi) * w, height: 2mm, fill: new-col.lighten(55%), stroke: none, radius: 0.5pt))
+         if p99 != none { place(top + left, dx: lx(p99, lo, hi) * w - 0.4pt, dy: 0.8mm, rect(width: 0.9pt, height: 3mm, fill: new-col)) }
+         if md != none { place(top + left, dx: lx(calc.max(md, lo), lo, hi) * w - 2.2pt, dy: 2.3mm - 2.2pt, circle(radius: 2.2pt, fill: new-col)) }
        }), table.hline(stroke: hair))
     })
 }
 #let page-honesty = {
-  section[True error over reported error (two-loop QCD provisional)]
-  lg([bar: largest ratio], [tick: 99 %, dot: median (where recorded)], [dashed line: an estimate that is too small], [old code: values with a deviation above the rounding of its printed numbers (10#pow(-14))])
+  section[True error over reported error]
+  lg([bar: largest ratio (column "largest")], [tick: 99 %, dot: median (where recorded)], [dashed line: an estimate that is too small], [old electroweak code: values with a deviation above the rounding of its printed numbers (10#pow(-14))], [QCD: deviation / (pp_hj's estimate + 10#pow(-13) of the scale, the old code's precision), at #Q.validation.reference_points kinematic points; the #int-s(Q.digits.pooled.old_off) values where the old code is off are left out])
   v(1pt)
   honesty-bars
+  v(1pt)
+  note[#footnote-mark Points that no stored grid point reaches without crossing a singularity of the differential equations; pp_hj now reaches them through complex kinematics (+i0): #int-s(V.qcd_complex.pairs) point–piece pairs at #V.qcd_complex.points points; largest deviation #fixed(V.qcd_complex.deviation_max * 1e8, 1) · 10#pow(-8) of the scale.]
 }
 #pagebreak()
 #page-memory
-#v(10pt)
+#v(8pt)
 #page-digits
-#v(10pt)
+#v(8pt)
 #page-honesty
 
 // ===================================== 5 SPEED-UP CAUSES, REPRODUCIBILITY ==
@@ -338,9 +399,6 @@
   let e = D.ew_stage_split.stages
   (("segments", e.selection), ("transport", e.transport), ("projection", e.projection), ("other", e.conversion + e.assembly + D.ew_stage_split.unattributed))
 }
-// mean share of transport and form factors over the points of the class
-#let share(key) = { let e = Q.two_loop.top2.gg.bulk.at(key); let f = e.map(x => x.at(0) / (x.at(0) + x.at(1))); let m = f.sum() / f.len(); (("transport", m), ("projection", 1.0 - m)) }
-#let medians(group, amp, cls, side, ..pos) = rows-of(group, amp).first().cells.at(cls).at(side).median
 #let stage-row(label, who, col, total, parts) = (
   text(small, label), text(small, fill: col, who), align(right, text(small, weight: "semibold", total)),
   box(height: 6.2mm, align(left + horizon, stage-bar(parts.filter(p => p.at(1) > 0).map(p => (sc.at(p.at(0)), p.at(1))), 82mm, h: 13.5pt))),
@@ -350,21 +408,17 @@
   let pair(a, b) = [#t-disp(a), #t-disp(b)]
   lg(..("segments", "expansion", "integration", "matching", "projection", "other").map(k => [#sw(sc.at(k))#h(2pt)#names.at(k)]))
   v(2pt)
-  let two = rows-of("two", "top2").filter(r => r.sub == "gg").first().cells.bulk
   table(columns: (60mm, 12mm, 27mm, 1fr), column-gutter: 2mm, row-gutter: 2.4mm, align: left + horizon,
     ..stage-row([#mono(size: 7pt)[w], #mono(size: 7pt)[z], g g → H g], [old], old-col, pair(rows-of("ew", "w").first().cells.all.old.median, rows-of("ew", "z").first().cells.all.old.median), old-parts(D.old_profile.ew)),
     ..stage-row([#mono(size: 7pt)[w], #mono(size: 7pt)[z], g g → H g], [pp_hj], new-col, pair(rows-of("ew", "w").first().cells.all.new.median, rows-of("ew", "z").first().cells.all.new.median), ew-parts),
-    table.hline(stroke: hair),
-    ..stage-row([#mono(size: 7pt)[ytqcd + ytmt], g g → H g, between the nodes], [old], old-col, t-disp(two.old.median), share("old_parts")),
-    ..stage-row([#mono(size: 7pt)[ytqcd + ytmt], g g → H g, between the nodes], [pp_hj], new-col, t-disp(two.new.median), share("new_parts")),
   )
   v(1pt)
-  note[Times: medians of page 3 (first #mono(size: 6pt)[w], then #mono(size: 6pt)[z]). Shares: profiling runs of a subset of the points.]
+  note[Bars: shares of each code's time. Times: medians of page 3 (first #mono(size: 6pt)[w], then #mono(size: 6pt)[z]). Shares: profiling runs of a subset of the points.]
 }
 #let factor-text = (
   products: [top–bottom graphs: products of one-loop integrals, no transports of their own],
-  kernel_qcd: [two-loop QCD: one compiled transport pass instead of Mathematica series],
-  kernel_ew: [#mono(size: 7pt)[w], #mono(size: 7pt)[z]: one compiled transport pass instead of Mathematica series],
+  kernel_qcd: [two-loop QCD: one compiled transport pass instead of Mathematica series (one segment)],
+  kernel_ew: [#mono(size: 7pt)[w], #mono(size: 7pt)[z]: one compiled transport pass instead of Mathematica series (per transport)],
   precision: [inside that pass: double-double arithmetic first, MPFR only where needed],
   grid: [#mono(size: 7pt)[w], #mono(size: 7pt)[z]: full boundary grid instead of the small shipped one],
   threads_ew: [16 threads, one process (#mono(size: 7pt)[w] + #mono(size: 7pt)[z]\; #mono(size: 7pt)[w] ×#sig2(D.factors.find(f => f.key == "threads_w").low), #mono(size: 7pt)[z] ×#sig2(D.factors.find(f => f.key == "threads_z").low))],
@@ -399,7 +453,7 @@
   note[Double-double: about 32 digits from two 64-bit floats. MPFR: arbitrary-precision numbers.]
 }
 #let page-causes = {
-  section[Where the speed-up comes from (two-loop QCD provisional)]
+  section[Where the speed-up comes from]
   stage-figure
   v(10pt)
   factor-figure
@@ -411,10 +465,10 @@
   grid(columns: (1fr, 1fr), column-gutter: 6mm,
     {
       code-title([Install and fetch], extra: [(Symbolica licence assumed: SYMBOLICA_LICENSE set)])
-      code-block(raw(block: true, "python3 -m venv .venv && source .venv/bin/activate\npip install maturin numpy\ncargo build --release -p pp_hj --bin pp_hj_cache\n(cd crates/pp_hj_py && maturin develop --release)\nexport PP_HJ_CACHE_DIR=/a/directory/with/4GB\ntarget/release/pp_hj_cache qcd fetch   # QCD grid, 3.5 GB\n# electroweak grid: release grid-v1, see README\nexport PP_HJ_FULL_GRID=/path/to/full-grid"))
+      code-block(raw(block: true, "just dev-install          # pp_hj, pp_hj_cache, Python module (.venv)\nsource .venv/bin/activate\nexport PP_HJ_CACHE_DIR=/path/with/4GB\njust grids                # the official grid (grids-v1), once"))
       code-title([Measure and build this report])
       code-block(raw(block: true, "benchmarks/profile/run_all.sh  # --smoke: quick test\ndocs/benchmark/build.sh        # Typst 0.15, Noto Sans"))
-      note[Old-code and provisional numbers: committed #mono(size: 6pt)[benchmarks/reference], #mono(size: 6pt)[docs/benchmark/data/qcd_provisional.json].]
+      note[Old-code numbers: committed in #mono(size: 6pt)[benchmarks/reference] and #mono(size: 6pt)[docs/benchmark/data/qcd.json] (from the old code's validation campaign: #mono(size: 6pt)[benchmarks/profile/qcd_reference.py]). Two-loop QCD against the old code: #raw("cargo test --release -p pp_hj --test qcd_oracle2 -- --ignored").]
     },
     {
       code-title([One amplitude with the Python API])
@@ -422,7 +476,7 @@
       code-title([Old code], extra: [(Mathematica 15, old plugins; W, Z and top only)])
       code-block(raw(block: true, "export WOLFRAM_KERNEL=/path/to/WolframKernel\nexport PP_HJ_OLD_CODE_DRIVERS=/path/to/drivers\n(cd benchmarks && python3 old_code/setup_runtree.py \\\n    --old-root /path/to/plugin --grid /path/to/old-grid)\n(cd benchmarks && python3 old_code/run_benchmark.py \\\n    --points points/mc200.json --mode persistent \\\n    --channels Z,W --name mc200_per)"))
     })
-  note[2× AMD EPYC 9754 (256 cores, 384 CPUs online, shared, load 190–280) · pp_hj #M.version, commit 8c373a8 · Mathematica 15.0.1 · points: #mono(size: 6pt)[benchmarks/points], sources of every number: #mono(size: 6pt)[docs/benchmark/SOURCES.md].]
+  note[2× AMD EPYC 9754 (256 cores, 384 CPUs online, shared) · pp_hj #M.version: two-loop QCD at #M.measured.two_loop_qcd.commit (RustFlow #M.measured.two_loop_qcd.rustflow, #M.measured.two_loop_qcd.date, load #M.measured.two_loop_qcd.load), the rest at #M.measured.other.commit (#M.measured.other.date, load #M.measured.other.load), a whole point (page 1) at #M.measured.whole_point.commit (RustFlow #M.measured.whole_point.rustflow) · Symbolica licensed · Mathematica 15.0.1 · points: #mono(size: 6pt)[benchmarks/points] · sources of every number: #mono(size: 6pt)[docs/benchmark/SOURCES.md].]
 }
 #pagebreak()
 #page-causes

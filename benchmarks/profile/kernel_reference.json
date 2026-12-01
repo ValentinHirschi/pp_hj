@@ -24,11 +24,5 @@
   "min": 0.33,
   "max": 0.71,
   "source": "two-loop transports of one segment with the single-pass kernel at the same neighbours of grid nodes, one core (RustFlow AlgebraicKernel benchmark)"
- },
- "qcd_transport_old_s": {
-  "min": 420,
-  "max": 541,
-  "n": 19,
-  "source": "the old code's two-loop transports of one segment (first old-code campaign, 16 points, top and bottom mass, stage times)"
  }
 }

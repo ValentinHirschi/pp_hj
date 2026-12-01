@@ -9,7 +9,9 @@ electroweak amplitudes; for the two-loop QCD ones the groups top (ytqcd + ytmt),
 (ytmb + ybmt), which share their master integrals, at points of the classes --classes of qcd_classes.json. Points: the 300 points of mc200
 and scan for W, Z, and the effective theory and top loop of g g > H g (the old code's points; W and Z labelled by region), 300
 random physical points for the other one-loop amplitudes. A call evaluates a cheap point many times (no result is cached).
-Every configuration runs --rounds times in fresh processes, interleaved; per-point times are kept.
+Every configuration runs --rounds times in fresh processes, interleaved; per-point wall and CPU times are kept. Two-loop QCD
+classes off the grid's nodes warm up at a point off the nodes, so that the transport kernels are built before the timed calls
+(their cost is first_call_s, the first use).
 """
 
 import argparse
@@ -27,6 +29,9 @@ from measure import REFERENCE_CARD, WARM_POINTS, old_code_points  # noqa: E402
 
 SUBPROCESS = {"gg": "g g > h g", "qqbar": "d d~ > h g", "qg": "d g > h d"}
 QCD_GROUPS = {"top2": "|ytqcd+ytmt|^2", "bot2": "|ybqcd+ybmb|^2", "mix2": "|ytmb+ybmt|^2"}
+_S = 1000.7**2
+_T = -(_S - 125.0**2) * 0.4437
+WARM_OFF_NODE = {"id": "warm-off-node", "s": _S, "t": _T, "u": 125.0**2 - _S - _T}  # in no class of qcd_classes.json
 
 
 def random_points(count, seed=20261130):
@@ -99,7 +104,8 @@ def tasks(args):
             points = class_points(cls, 2 if args.smoke else args.per_class)
             for group, term in QCD_GROUPS.items():
                 for key, process in SUBPROCESS.items():
-                    spec = {"term": term, "process": process, "warm_point": WARM_POINTS["qcd"], "transport": args.transport}
+                    warm = WARM_POINTS["qcd"] if cls == "node" else WARM_OFF_NODE
+                    spec = {"term": term, "process": process, "warm_point": warm, "transport": args.transport}
                     if cls == "mass":  # the top mass off the grid's ratio
                         spec["parameters"] = {"mt": "173.0547", "ymt": "173.0547"}
                     if args.qcd_banks:
@@ -113,17 +119,17 @@ def tasks(args):
 
 
 def compact(document):
-    """Without the CPU times, and with five significant digits."""
+    """Times with five significant digits (wall and CPU per point; no batch totals)."""
     def short(x):
         return [short(v) for v in x] if isinstance(x, list) else float(f"{x:.5g}")
 
     for entry in document["entries"].values():
         for field in ("one_core", "threads"):
             for run in entry[field]:
-                run.pop("cpu_s", None)
                 run.pop("batch_wall_s", None)
-                if "wall_s" in run:
-                    run["wall_s"] = short(run["wall_s"])
+                for key in ("wall_s", "cpu_s"):
+                    if key in run:
+                        run[key] = short(run[key])
     return document
 
 
