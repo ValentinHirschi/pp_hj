@@ -293,6 +293,62 @@ fn the_official_banks_overrule_a_grown_record_that_misses_the_target() {
     assert!(strict.met[0], "{:?}", strict.relative_errors);
     assert_eq!(strict.values[0][0].to_bits(), official.values[0][0].to_bits());
     assert_eq!(strict.errors[0][0].to_bits(), official.errors[0][0].to_bits());
+
+    // the form factors, the finite remainder and the pole check of the piece keep the same
+    // guarantee, form factor by form factor and pole by pole
+    use pp_hj::Contribution;
+    use pp_hj::calculator::QcdFormFactorEvaluation;
+    let build = |grown: Option<&std::path::Path>| {
+        let mut builder =
+            Calculator::builder().qcd_options(QcdOptions { nf: 4, ..QcdOptions::default() }).qcd_bank(&bank).precision_target(1.0);
+        if let Some(grown) = grown {
+            builder = builder.grown_dir(grown);
+        }
+        builder.build().unwrap()
+    };
+    let (alone, mut served) = (build(None), build(Some(&degraded)));
+    let piece = Contribution::BottomTwoLoopQcd;
+    let amplitudes = |calculator: &Calculator, remainder: bool| {
+        let points = calculator.invariants(vec![s], vec![t]).unwrap();
+        let evaluation = if remainder {
+            calculator.qcd_finite_remainder(piece, Subprocess::GgHg, &points, false)
+        } else {
+            calculator.qcd_form_factors(piece, Subprocess::GgHg, &points, 0, false)
+        };
+        evaluation.unwrap()
+    };
+    let poles = |calculator: &Calculator| {
+        let points = calculator.invariants(vec![s], vec![t]).unwrap();
+        calculator.qcd_pole_check(piece, Subprocess::GgHg, &points).unwrap().relative[0]
+    };
+    // the largest error of the form factors relative to the largest form factor
+    let worst = |e: &QcdFormFactorEvaluation| {
+        assert!(e.failures[0].is_none(), "{:?}", e.failures);
+        let scale = e.values[0].iter().map(|v| v.re.hypot(v.im)).fold(0.0, f64::max);
+        e.errors[0].iter().fold(0.0f64, |m, &x| m.max(x / scale))
+    };
+    for remainder in [false, true] {
+        let what = if remainder { "finite remainder" } else { "form factors" };
+        served.set_precision_target(1.0).unwrap();
+        let (official, loose) = (amplitudes(&alone, remainder), amplitudes(&served, remainder));
+        let (a, g) = (worst(&official), worst(&loose));
+        println!("{what}: official {a:.3e}, from the degraded grown record {g:.3e}");
+        assert!(g > 10.0 * a, "{what}: the degraded record must be visibly worse");
+        let precision = (a * g).sqrt();
+        served.set_precision_target(precision).unwrap();
+        let strict = amplitudes(&served, remainder);
+        assert!(worst(&strict) <= precision, "{what}: {:e} > {precision:e}", worst(&strict));
+    }
+    served.set_precision_target(1.0).unwrap();
+    let (official, loose) = (poles(&alone), poles(&served));
+    let (a, g) = (official[0].max(official[1]), loose[0].max(loose[1]));
+    println!("pole check: official {official:?}, from the degraded grown record {loose:?}");
+    if g > 10.0 * a {
+        let precision = (a * g).sqrt();
+        served.set_precision_target(precision).unwrap();
+        let strict = poles(&served);
+        assert!(strict[0].max(strict[1]) <= precision, "pole check: {strict:?} against {precision:e}");
+    }
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -357,5 +413,78 @@ fn growth_keeps_vectors_served_through_complex_kinematics() {
         }
     }
     println!("largest difference / error bound: {worst:.2e}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Gemini's cases of the guarantee on the full grid: a grown top record at (2959.57 GeV,
+/// z = 0.068417), and targets 5e-14 away in `s`, which snap onto it.
+/// 1. `2Re(qcd2lt top*)` and `2Re(ybqcd bottom*)` in one call at 1e-11 and 1e-14: the top
+///    term is served the official value (met), although the bottom term misses either way.
+/// 2. The form factors and the finite remainder of `ytqcd` at 1e-13 and its pole check at
+///    1e-15 keep the requested precision (from the grown record they missed it by up to
+///    5e5 times).
+#[test]
+#[ignore = "needs the full QCD grid ($PP_HJ_CACHE_DIR/qcd); a few minutes"]
+fn the_guarantee_holds_term_by_term_and_for_form_factors() {
+    use pp_hj::Contribution;
+    use pp_hj::calculator::{Calculator, NamedTerm, QcdFormFactorEvaluation};
+    use pp_hj::matrix_element::{AlphaS, HelicitySelection};
+    use pp_hj::qcd::{QcdOptions, RenormalisationScale, Subprocess};
+    let root = scratch("guarantee");
+    let layer = root.join("grown");
+    let (s0, t) = (8759065.305603493f64, -598197.1319155149f64);
+    let nf4 = || QcdOptions { nf: 4, ..QcdOptions::default() };
+    let top = [NamedTerm::parse("2Re(qcd2lt top*)").unwrap()];
+    let evaluate = |calculator: &Calculator, s: f64, terms: &[NamedTerm]| {
+        let points = calculator.invariants(vec![s], vec![t]).unwrap();
+        calculator
+            .evaluate_subprocess_detailed(Subprocess::GgHg, terms, &points, AlphaS::Reference, RenormalisationScale::Reference, HelicitySelection::Summed)
+            .unwrap()
+    };
+    // the grown record
+    let grower = Calculator::builder().qcd_options(nf4()).grown_dir(&layer).grow_grid(true).threads(8).build().unwrap();
+    evaluate(&grower, s0, &top);
+    let saved = grower.save_grid().unwrap();
+    assert!(saved.growth.as_ref().is_some_and(|g| g.kept >= 1), "{:?}", saved.growth);
+    let build = |grown: bool, precision: f64| {
+        let mut builder = Calculator::builder().qcd_options(nf4()).precision_target(precision).threads(8);
+        if grown {
+            builder = builder.grown_dir(&layer);
+        }
+        builder.build().unwrap()
+    };
+    let s = s0 * (1.0 + 5e-14);
+    // 1. term by term
+    let both = [top[0].clone(), NamedTerm::parse("2Re(ybqcd bottom*)").unwrap()];
+    for precision in [1e-11, 1e-14] {
+        let official = evaluate(&build(false, precision), s, &both);
+        let served = evaluate(&build(true, precision), s, &both);
+        println!(
+            "{precision:e}: top {:.3e} (official {:.3e}), bottom {:.3e} (official {:.3e})",
+            served.relative_errors[0][0], official.relative_errors[0][0], served.relative_errors[1][0], official.relative_errors[1][0]
+        );
+        assert!(official.term_met[0][0] && served.term_met[0][0], "{:?}", served.relative_errors);
+        assert_eq!(served.values[0][0].to_bits(), official.values[0][0].to_bits());
+        assert!(served.relative_errors[1][0] <= official.relative_errors[1][0].max(precision));
+    }
+    // 2. form factors, finite remainder, pole check
+    let piece = Contribution::TopTwoLoopQcd;
+    let worst = |e: &QcdFormFactorEvaluation| {
+        assert!(e.failures[0].is_none(), "{:?}", e.failures);
+        let scale = e.values[0].iter().map(|v| v.re.hypot(v.im)).fold(0.0, f64::max);
+        e.errors[0].iter().fold(0.0f64, |m, &x| m.max(x / scale))
+    };
+    for (served, precision) in [(build(true, 1e-13), 1e-13)] {
+        let points = served.invariants(vec![s], vec![t]).unwrap();
+        let form_factors = served.qcd_form_factors(piece, Subprocess::GgHg, &points, 0, false).unwrap();
+        let remainder = served.qcd_finite_remainder(piece, Subprocess::GgHg, &points, false).unwrap();
+        println!("form factors {:.3e}, finite remainder {:.3e} at {precision:e}", worst(&form_factors), worst(&remainder));
+        assert!(worst(&form_factors) <= precision && worst(&remainder) <= precision);
+    }
+    let served = build(true, 1e-15);
+    let points = served.invariants(vec![s], vec![t]).unwrap();
+    let poles = served.qcd_pole_check(piece, Subprocess::GgHg, &points).unwrap().relative[0];
+    println!("pole check {poles:?} at 1e-15");
+    assert!(poles[0] <= 1e-15 && poles[1] <= 1e-15);
     std::fs::remove_dir_all(&root).ok();
 }

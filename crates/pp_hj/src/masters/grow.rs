@@ -33,11 +33,13 @@
 //!   than from the official grid (13 to 190 times larger errors, enough to miss the default
 //!   precision), while its own errors look like any other record's.
 //! * **The guarantee.** Whatever a grown layer holds, the `Calculator` re-evaluates from the
-//!   official banks alone every point that misses its precision target while grown records
-//!   are in use, and keeps the official result when it meets the target or is more accurate
-//!   (`Calculator::official_fallback`, [`super::engine::MasterEngine::vector_official`]). A
-//!   value served from grown records is therefore kept only when it meets the requested
-//!   precision, and grown records never turn a pass into a miss.
+//!   official banks alone every point that misses its precision target (or fails) while
+//!   grown records are in use, and every term that misses the target takes the official value
+//!   when that meets the target or is more accurate (`Calculator::official_fallback`,
+//!   [`super::engine::MasterEngine::vector_official`]); its form factors, finite remainders
+//!   and pole checks do the same form factor by form factor and pole by pole. A value served
+//!   from grown records is therefore kept only when it meets the requested precision, and
+//!   grown records never turn a term the official grid serves within the target into a miss.
 //! * **Limits.** At most [`GrowthRule::max_records`] records and
 //!   [`GrowthRule::max_bytes`] bytes per engine.
 //!

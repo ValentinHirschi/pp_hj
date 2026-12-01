@@ -369,10 +369,13 @@ useful transported results, so that later points of the run, and later runs, sta
     times `rho`), as do those of the official banks' own alternative in that cell, also a
     path through complex kinematics. Its provenance names the loci the path passed.
   * *the guarantee*: whatever a grown layer holds, a point that misses its precision target
-    while grown records are in use is evaluated again from the official banks alone, and the
-    official result is kept when it meets the target or is more accurate. A value served from
-    grown records is therefore kept only when it meets the requested precision, and grown
-    records never turn a point the official grid serves within the target into a miss.
+    (or fails) while grown records are in use is evaluated again from the official banks
+    alone, and every term of it that misses the target takes the official value when that
+    meets the target or is more accurate; the same holds form factor by form factor for the
+    form factors and finite remainders (`pp_hj qcd-form-factors`, `qcd_form_factors`) and
+    pole by pole for the pole check. A value served from grown records is therefore kept only
+    when it meets the requested precision, and grown records never turn a term the official
+    grid serves within the target into a miss.
 * **Electroweak.** The engine's verified transport results, under its own write-back rule: at
   least 18 verified digits, a separation from the records of the same chamber, at most
   50,000 records per calculator.
