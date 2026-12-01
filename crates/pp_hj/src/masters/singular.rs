@@ -45,11 +45,46 @@
 //! [`select_source`] returns, for a target point, the nearest bank record (log-scaled
 //! distance, same mass ratio) in the target's cell whose straight segment passes the
 //! test. If none does, it looks for a two-segment path through a waypoint of the same
-//! cell (at the energy of one end and the angle of the other); if there is no record in
+//! cell (at the energy of one end and the angle of the other). If there is no record in
 //! the target's cell at all, the target can be reached only along a path through complex
-//! kinematics (a prescribed `+i0` contour around the locus), which neither transport (the
-//! kernel, the general route) provides, and the error names the loci that separate the
-//! target from the nearest records.
+//! kinematics, and [`select_source`] plans one ([`complex_path`], below); where none can be
+//! planned, the error names the loci that separate the target from the nearest records.
+//!
+//! # Complex kinematics
+//!
+//! The masters of the physical amplitude are the boundary values of functions analytic
+//! where the Symanzik polynomial `F` of every integral has a negative imaginary part: the
+//! Feynman `+i0`, equivalently `m^2 - i0` at real invariants, or every invariant
+//! `s, t, u, mH^2 + i0`. In the coordinates `x = (pp4, s, t)` (the invariants over `m^2`)
+//! both are directions of complex `x`: `Im x = eta x` (the mass), and `Im (pp4, s, t) =
+//! (3, 1, 1) eta` (the invariants with equal parts). A target in a cell without records is
+//! reached from a nearby record ([`complex_path`]) whose straight segment crosses the loci
+//! in between at simple, distinct points (at most [`MAX_BRIDGES`]). Around each crossing a
+//! bridge leaves the real section between two real points with short decimal
+//! coordinates on either side of the locus (`w`, `w2`), passes through the complex vertex
+//! `w + (1/2 + i eta)(w2 - w)` and returns: on the complex line of its base every factor is
+//! a polynomial in one complex `lambda` with rational coefficients, and
+//!
+//! * the side: near the crossing the factor's imaginary part is its slope along the base
+//!   times `Im lambda`, and the sign of `eta` makes it the sign that `m^2 - i0` gives it at
+//!   the crossing (`sum_v x_v dF/dx_v`, exactly at the algebraic crossing point), or, where
+//!   the locus does not move with the mass there, the sign that the invariants' `+i0`
+//!   gives it ([`SideRule`]). Both directions lie in the domain of analyticity, so they
+//!   select the same side of every locus where the integrals are singular; where they
+//!   disagree the locus is a pole of the differential equations only, and either side gives
+//!   the same values. The side is decided by the prescription, not by trial;
+//! * the homotopy: the triangle `0, 1, 1/2 + i eta` holds no other zero of any factor
+//!   (certified in exact arithmetic with Gerschgorin disks of the Weierstrass corrections
+//!   around approximate roots), so the bridge is the `+i0` continuation across that locus
+//!   alone; the height is reduced until it holds;
+//! * the roots: across a branch locus `R_n = 0` the prescribed side gives `R_n` the
+//!   imaginary part of the `+i0` prescription, and the root arrives on the principal (`+i0`)
+//!   sheet of the other side, the grid's convention; the transports require it there.
+//!
+//! Every segment, complex ones included, passes the exact test
+//! ([`SingularSet::check_complex_segment`]). The kernel transports such a path
+//! ([`super::kernel`], "Complex kinematics"), and so does the general route
+//! ([`super::transport`]).
 //!
 //! # Loci inside the grid
 //!
@@ -75,14 +110,15 @@
 //! `z < 0.21` and `u > -545 GeV^2`, i.e. below `sqrt(s)` = 127.2-127.7 GeV depending on `z`),
 //! and in thin slivers just above the top threshold at the edge angles; two of these
 //! slivers reach into the grid's range (`sqrt(s)` from 346.11 to 346.90 GeV at
-//! `z < 0.00524` and `z > 0.99476`), where source selection returns an error naming the
-//! locus instead of a source. Records on two sides of a
-//! locus have different cells, and the straight segment between them is refused (the
-//! matrices have poles there, even though the masters are presumably regular on these
-//! physical loci); a transport engine takes its source on the target's side
-//! ([`select_source`]), or goes around the locus in complex kinematics. A factor that is a
-//! pair of lines has the same sign on both outer sides, so a cell need not be convex: the
-//! segment test, not the cell, decides.
+//! `z < 0.00524` and `z > 0.99476`); beyond the grid's angles the two-loop bottom system has
+//! cells without records too (`z (1 - z) < MB^2/mH^2`, i.e. `z < 0.00113` or `z > 0.99887`).
+//! Targets there are reached through complex kinematics ("Complex kinematics"). Records on
+//! two sides of a locus have different cells, and the straight segment between them is
+//! refused (the matrices have poles there, even where the masters are regular); a
+//! transport engine takes its source on the target's side ([`select_source`]), or goes
+//! around the locus in complex kinematics. A factor that is a pair of lines has the same
+//! sign on both outer sides, so a cell need not be convex: the segment test, not the cell,
+//! decides.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
@@ -270,30 +306,123 @@ impl Factor {
     /// The restriction to the segment `a + lambda (b - a)`: the coefficients of the
     /// univariate polynomial in `lambda`, lowest power first.
     pub fn restrict(&self, a: &[Rational], b: &[Rational]) -> Vec<Rational> {
-        // powers[v][e] = (a_v + lambda d_v)^e as a coefficient list.
-        let mut powers: [Vec<Vec<Rational>>; 3] = std::array::from_fn(|_| vec![vec![Rational::one()]]);
-        let mut out = vec![Rational::zero(); self.degree as usize + 1];
+        restrict_terms(&self.terms, self.degree, a, b)
+    }
+
+    /// The restriction to the segment `a + lambda (b - a)` between points of complex
+    /// kinematics, each given as `(real parts, imaginary parts)`: the real and imaginary
+    /// parts of the univariate polynomial in real `lambda`, lowest power first.
+    pub fn restrict_complex(
+        &self,
+        a: (&[Rational], &[Rational]),
+        b: (&[Rational], &[Rational]),
+    ) -> (Vec<Rational>, Vec<Rational>) {
+        let zero = || (Rational::zero(), Rational::zero());
+        let mut powers: [Vec<Vec<Gaussian>>; 3] = std::array::from_fn(|_| vec![vec![(Rational::one(), Rational::zero())]]);
+        let mut out = vec![zero(); self.degree as usize + 1];
         for (coefficient, exponents) in &self.terms {
-            let mut product = vec![coefficient.clone()];
+            let mut product = vec![(coefficient.clone(), Rational::zero())];
             for (v, &exponent) in exponents.iter().enumerate() {
                 if exponent == 0 {
                     continue;
                 }
-                let line = [a[v].clone(), &b[v] - &a[v]];
+                let line = [(a.0[v].clone(), a.1[v].clone()), (&b.0[v] - &a.0[v], &b.1[v] - &a.1[v])];
                 let table = &mut powers[v];
                 while table.len() <= exponent as usize {
-                    let next = multiply(table.last().expect("non-empty"), &line);
+                    let next = gaussian_multiply(table.last().expect("non-empty"), &line);
                     table.push(next);
                 }
-                product = multiply(&product, &table[exponent as usize]);
+                product = gaussian_multiply(&product, &table[exponent as usize]);
             }
-            for (k, c) in product.into_iter().enumerate() {
-                out[k] = &out[k] + &c;
+            for (k, (re, im)) in product.into_iter().enumerate() {
+                out[k].0 = &out[k].0 + &re;
+                out[k].1 = &out[k].1 + &im;
             }
         }
-        trim(&mut out);
-        out
+        let (mut re, mut im): (Vec<Rational>, Vec<Rational>) = out.into_iter().unzip();
+        trim(&mut re);
+        trim(&mut im);
+        (re, im)
     }
+
+    /// The terms of `sum_v x_v dF/dx_v`: the derivative along `x -> (1 + eta) x`, the change
+    /// of the loop mass alone (`x = (pp4, s, t)` are the invariants over `m^2`).
+    fn euler_terms(&self) -> Vec<(Rational, [u32; 3])> {
+        self.terms
+            .iter()
+            .filter_map(|(c, e)| {
+                let degree = e.iter().sum::<u32>();
+                (degree > 0).then(|| (c * &Rational::from(i64::from(degree)), *e))
+            })
+            .collect()
+    }
+
+    /// The terms of `sum_v w_v dF/dx_v`.
+    fn directional_terms(&self, w: [i64; 3]) -> Vec<(Rational, [u32; 3])> {
+        let mut out: BTreeMap<[u32; 3], Rational> = BTreeMap::new();
+        for (c, e) in &self.terms {
+            for v in 0..3 {
+                if e[v] == 0 || w[v] == 0 {
+                    continue;
+                }
+                let mut lowered = *e;
+                lowered[v] -= 1;
+                let add = c * &Rational::from(i64::from(e[v]) * w[v]);
+                let slot = out.entry(lowered).or_insert_with(Rational::zero);
+                *slot = &*slot + &add;
+            }
+        }
+        out.into_iter().filter(|(_, c)| !c.is_zero()).map(|(e, c)| (c, e)).collect()
+    }
+}
+
+/// A complex rational `(real part, imaginary part)`.
+type Gaussian = (Rational, Rational);
+
+/// The restriction of a polynomial in `pp4, s, t` (its terms, total degree at most
+/// `degree`) to the segment `a + lambda (b - a)`, lowest power first.
+fn restrict_terms(terms: &[(Rational, [u32; 3])], degree: u32, a: &[Rational], b: &[Rational]) -> Vec<Rational> {
+    // powers[v][e] = (a_v + lambda d_v)^e as a coefficient list.
+    let mut powers: [Vec<Vec<Rational>>; 3] = std::array::from_fn(|_| vec![vec![Rational::one()]]);
+    let mut out = vec![Rational::zero(); degree as usize + 1];
+    for (coefficient, exponents) in terms {
+        let mut product = vec![coefficient.clone()];
+        for (v, &exponent) in exponents.iter().enumerate() {
+            if exponent == 0 {
+                continue;
+            }
+            let line = [a[v].clone(), &b[v] - &a[v]];
+            let table = &mut powers[v];
+            while table.len() <= exponent as usize {
+                let next = multiply(table.last().expect("non-empty"), &line);
+                table.push(next);
+            }
+            product = multiply(&product, &table[exponent as usize]);
+        }
+        for (k, c) in product.into_iter().enumerate() {
+            out[k] = &out[k] + &c;
+        }
+    }
+    trim(&mut out);
+    out
+}
+
+/// The product of two polynomials with complex rational coefficients.
+fn gaussian_multiply(a: &[Gaussian], b: &[Gaussian]) -> Vec<Gaussian> {
+    let mut out = vec![(Rational::zero(), Rational::zero()); a.len() + b.len() - 1];
+    for (i, (ar, ai)) in a.iter().enumerate() {
+        if ar.is_zero() && ai.is_zero() {
+            continue;
+        }
+        for (j, (br, bi)) in b.iter().enumerate() {
+            if br.is_zero() && bi.is_zero() {
+                continue;
+            }
+            out[i + j].0 = &out[i + j].0 + &(&(ar * br) - &(ai * bi));
+            out[i + j].1 = &out[i + j].1 + &(&(ar * bi) + &(ai * br));
+        }
+    }
+    out
 }
 
 /// The singular set of one system.
@@ -517,6 +646,62 @@ impl SingularSet {
         }
         Ok(())
     }
+
+    /// Check the straight segment between two points of complex kinematics exactly, each
+    /// given by its real and imaginary parts: no factor may vanish at either end or
+    /// anywhere on the segment. On the segment `x(lambda)` a factor is `P(lambda) + i
+    /// Q(lambda)` with real `P`, `Q` in real `lambda`; it vanishes exactly at the real roots
+    /// of their greatest common divisor, which are counted with Sturm sequences. A segment
+    /// between real points is checked by [`SingularSet::check_segment`].
+    pub fn check_complex_segment(
+        &self,
+        a: (&[Rational], &[Rational]),
+        b: (&[Rational], &[Rational]),
+    ) -> std::result::Result<(), Obstruction> {
+        if a.1.iter().chain(b.1).all(Rational::is_zero) {
+            return self.check_segment(a.0, b.0);
+        }
+        let mut crossings = Vec::new();
+        for (k, factor) in self.factors.iter().enumerate() {
+            let (re, im) = factor.restrict_complex(a, b);
+            let kind = if is_zero_polynomial(&re) && is_zero_polynomial(&im) {
+                Some(CrossingKind::Contains)
+            } else {
+                crossing_of(&gcd(&re, &im))
+            };
+            if let Some(kind) = kind {
+                crossings.push(Crossing {
+                    factor: k,
+                    text: factor.text.clone(),
+                    kind,
+                });
+            }
+        }
+        if crossings.is_empty() {
+            Ok(())
+        } else {
+            Err(Obstruction { crossings })
+        }
+    }
+
+    /// Check a path of straight segments from `start` through `path`, whose points have
+    /// the imaginary parts `imaginary` (empty for a real path): every segment by
+    /// [`SingularSet::check_complex_segment`].
+    pub fn check_complex_path(
+        &self,
+        start: &[Rational; 3],
+        path: &[[Rational; 3]],
+        imaginary: &[[Rational; 3]],
+    ) -> std::result::Result<(), Obstruction> {
+        let zero: [Rational; 3] = std::array::from_fn(|_| Rational::zero());
+        let im = |k: usize| imaginary.get(k).unwrap_or(&zero);
+        let mut previous = (start, &zero);
+        for (k, point) in path.iter().enumerate() {
+            self.check_complex_segment((previous.0, previous.1), (point, im(k)))?;
+            previous = (point, im(k));
+        }
+        Ok(())
+    }
 }
 
 fn parse_rational(text: &str) -> Result<Rational> {
@@ -701,23 +886,47 @@ fn roots_between(sequence: &[Vec<Rational>], lo: &Rational, hi: &Rational) -> us
     sign_variations(sequence, lo).saturating_sub(sign_variations(sequence, hi))
 }
 
+/// The greatest common divisor of two univariate polynomials, normalised (`[1]` for
+/// coprime ones; zero only when both are zero).
+fn gcd(a: &[Rational], b: &[Rational]) -> Vec<Rational> {
+    let mut x = a.to_vec();
+    trim(&mut x);
+    let mut y = b.to_vec();
+    trim(&mut y);
+    loop {
+        if is_zero_polynomial(&y) {
+            return normalise(x);
+        }
+        if y.len() == 1 {
+            // a non-zero constant
+            return vec![Rational::one()];
+        }
+        let r = remainder(&x, &y);
+        x = std::mem::replace(&mut y, r);
+    }
+}
+
 fn segment_crossing(factor: &Factor, a: &[Rational], b: &[Rational]) -> Option<CrossingKind> {
-    let p = factor.restrict(a, b);
-    if is_zero_polynomial(&p) {
+    crossing_of(&factor.restrict(a, b))
+}
+
+/// How a univariate polynomial vanishes on `0 <= lambda <= 1`.
+fn crossing_of(p: &[Rational]) -> Option<CrossingKind> {
+    if is_zero_polynomial(p) {
         return Some(CrossingKind::Contains);
     }
     let zero = Rational::zero();
     let one = Rational::one();
-    if evaluate_univariate(&p, &zero).is_zero() {
+    if evaluate_univariate(p, &zero).is_zero() {
         return Some(CrossingKind::AtStart);
     }
-    if evaluate_univariate(&p, &one).is_zero() {
+    if evaluate_univariate(p, &one).is_zero() {
         return Some(CrossingKind::AtEnd);
     }
     if p.len() <= 1 {
         return None;
     }
-    let sequence = sturm_sequence(&p);
+    let sequence = sturm_sequence(p);
     let roots = roots_between(&sequence, &zero, &one);
     if roots == 0 {
         return None;
@@ -727,7 +936,7 @@ fn segment_crossing(factor: &Factor, a: &[Rational], b: &[Rational]) -> Option<C
     let half = Rational::from((1, 2));
     for _ in 0..14 {
         let mid = &(&lo + &hi) * &half;
-        if evaluate_univariate(&p, &mid).is_zero() {
+        if evaluate_univariate(p, &mid).is_zero() {
             lo = mid.clone();
             hi = mid;
             break;
@@ -752,10 +961,43 @@ pub struct SourcePlan {
     pub source: usize,
     /// The point of the source record.
     pub start: [Rational; 3],
-    /// The points after the source: waypoints, then the target.
+    /// The points after the source: waypoints, then the target (their real parts).
     pub path: Vec<[Rational; 3]>,
+    /// The imaginary parts of the points of `path`: empty for a real path; for a path
+    /// through complex kinematics one per point (zero at real points; the target is real).
+    pub imaginary: Vec<[Rational; 3]>,
+    /// The loci the path passes through complex kinematics, in order (empty for a real
+    /// path).
+    pub bridges: Vec<Bridge>,
     /// Log-scaled distance from the source to the target.
     pub distance: f64,
+}
+
+impl SourcePlan {
+    /// A plan along real straight segments.
+    pub fn real(source: usize, start: [Rational; 3], path: Vec<[Rational; 3]>, distance: f64) -> SourcePlan {
+        SourcePlan {
+            source,
+            start,
+            path,
+            imaginary: Vec::new(),
+            bridges: Vec::new(),
+            distance,
+        }
+    }
+
+    /// Whether the path leaves the real section.
+    pub fn is_complex(&self) -> bool {
+        !self.imaginary.is_empty()
+    }
+
+    /// Append a real point to the path.
+    pub fn push_real(&mut self, point: [Rational; 3]) {
+        if self.is_complex() {
+            self.imaginary.push(std::array::from_fn(|_| Rational::zero()));
+        }
+        self.path.push(point);
+    }
 }
 
 /// How far [`select_source`] searches.
@@ -804,9 +1046,11 @@ fn waypoints(source: &[Rational; 3], target: &[Rational; 3]) -> Vec<[Rational; 3
 /// Choose the transport source for `target` in `bank` (see the module documentation):
 /// the nearest record of the target's cell whose straight segment passes
 /// [`SingularSet::check_segment`]; otherwise a two-segment path through a waypoint of
-/// the same cell; otherwise an [`Error::Cache`] that names the loci between the target
-/// and the nearest records (reaching the target then needs a path through complex
-/// kinematics). A target on the singular set is an [`Error::Kinematics`].
+/// the same cell. Where no record shares the target's cell: a path through complex
+/// kinematics from one of the nearest records ([`complex_path`], module documentation
+/// "Complex kinematics"); where none can be planned, an [`Error::Cache`] that names the loci
+/// between the target and the nearest records and why. A target on the singular set is an
+/// [`Error::Kinematics`].
 ///
 /// The two-segment branch is a safeguard: in the grid's physical range, at a fixed mass
 /// ratio, the loci between the cells are lines, the cells are convex and a record of the
@@ -842,12 +1086,7 @@ pub fn select_source(
     for (index, distance) in candidates.iter().take(search.direct) {
         let start = as_point(&bank.index[*index].head.point);
         if set.check_segment(&start, target).is_ok() {
-            return Ok(SourcePlan {
-                source: *index,
-                start,
-                path: vec![target.clone()],
-                distance: *distance,
-            });
+            return Ok(SourcePlan::real(*index, start, vec![target.clone()], *distance));
         }
     }
     for (index, distance) in candidates.iter().take(search.detour) {
@@ -857,26 +1096,27 @@ pub fn select_source(
                 continue;
             }
             if set.check_segment(&start, &waypoint).is_ok() && set.check_segment(&waypoint, target).is_ok() {
-                return Ok(SourcePlan {
-                    source: *index,
-                    start,
-                    path: vec![waypoint, target.clone()],
-                    distance: *distance,
-                });
+                return Ok(SourcePlan::real(*index, start, vec![waypoint, target.clone()], *distance));
             }
         }
     }
     if !candidates.is_empty() {
         return Err(Error::Cache(format!(
             "no record of the {} bank in the target's cell reaches it by one or two straight \
-             segments ({} candidates tried); reaching it needs a longer real path or one through \
-             complex kinematics, which the transports do not provide",
+             segments ({} candidates tried); reaching it needs a longer real path, which the \
+             planner does not search",
             set.system(),
             candidates.len().min(search.direct)
         )));
     }
-    // No record in the target's cell: among the nearest records, the one whose cell
-    // differs from the target's in the fewest signs names the loci in between.
+    // No record in the target's cell: a path through complex kinematics around the loci
+    // in between, from a nearby record.
+    let why = match complex_plan(bank, set, target, search) {
+        Ok(plan) => return Ok(plan),
+        Err(why) => why,
+    };
+    // Otherwise, among the nearest records, the one whose cell differs from the target's in
+    // the fewest signs names the loci in between.
     let nearest = bank.candidates(target, None);
     let mut best: Option<(usize, Vec<usize>)> = None;
     for (index, _) in nearest.iter().take(64) {
@@ -893,9 +1133,9 @@ pub fn select_source(
     let loci: Vec<String> = differing.iter().map(|k| format!("{} = 0", set.factors[*k].text())).collect();
     Err(Error::Cache(format!(
         "no record of the {} bank lies in the cell of the target (s, t) = ({:.6}, {:.6}) m^2; the \
-         nearby record closest in cell, at (s, t) = ({:.6}, {:.6}) m^2, is on the other side of {}. \
-         Reaching the target needs a path around these loci through complex kinematics (a \
-         prescribed +i0 contour), which the transports do not provide",
+         nearby record closest in cell, at (s, t) = ({:.6}, {:.6}) m^2, is on the other side of {}, \
+         and no path around the loci in between through complex kinematics could be planned \
+         ({why})",
         set.system(),
         target[1].to_f64(),
         target[2].to_f64(),
@@ -903,6 +1143,670 @@ pub fn select_source(
         point[2].to_f64(),
         loci.join(", ")
     )))
+}
+
+// ---------------------------------------------------------------------------------------
+// Paths through complex kinematics.
+
+/// How the `+i0` side of a crossed locus was decided ([`complex_path`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub enum SideRule {
+    /// The loop mass, `m^2 - i0`: `Im x = eta x` for `x = (pp4, s, t)`.
+    Mass,
+    /// The invariants, `s, t, u, mH^2 + i0` with equal imaginary parts
+    /// (`Im (pp4, s, t) = (3, 1, 1) eta`), where the locus does not move with the mass at the
+    /// crossing.
+    Invariants,
+}
+
+impl SideRule {
+    /// The prescription as text.
+    pub fn text(self) -> &'static str {
+        match self {
+            SideRule::Mass => "m^2 - i0",
+            SideRule::Invariants => "s, t, u, mH^2 + i0",
+        }
+    }
+}
+
+/// The imaginary direction of `s, t, u, mH^2 + i0` with equal parts, in `(pp4, s, t)`.
+const INVARIANTS_DIRECTION: [i64; 3] = [3, 1, 1];
+
+/// One locus that a path passes through complex kinematics.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Bridge {
+    /// Index of the factor in the set.
+    pub factor: usize,
+    /// The factor as text.
+    pub text: String,
+    /// The sign of the factor's imaginary part where the detour passes it: the side that
+    /// the `+i0` prescription selects.
+    pub side: i8,
+    /// Which prescription decided the side.
+    pub rule: SideRule,
+    /// The roots whose radicand the factor divides (their sheets change across it).
+    pub radicand_of: Vec<String>,
+}
+
+impl fmt::Display for Bridge {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} = 0 on its side Im {} 0 ({})",
+            self.text,
+            if self.side > 0 { ">" } else { "<" },
+            self.rule.text()
+        )
+    }
+}
+
+/// The most loci one path passes through complex kinematics.
+pub const MAX_BRIDGES: usize = 2;
+
+/// Significant decimal digits tried for the real ends of a bridge, fewest first: short
+/// exact numbers keep the restriction of a system to its complex segments small.
+const BRIDGE_DIGITS: [usize; 6] = [3, 4, 5, 6, 8, 10];
+
+/// Heights of a detour tried (each a quarter of the one before) before a bridge is given up.
+const BRIDGE_HEIGHTS: usize = 8;
+
+/// Lengths of a bridge's base tried along one coordinate (each a quarter of the one before).
+const BRIDGE_LENGTHS: i32 = 6;
+
+/// A path from a real point to a real target through complex kinematics.
+#[derive(Clone, Debug)]
+pub struct ComplexPath {
+    /// The points after the start (real parts): for every bridge its real ends and its
+    /// complex vertex, then the target.
+    pub path: Vec<[Rational; 3]>,
+    /// The imaginary parts of the points of `path` (zero at the real points).
+    pub imaginary: Vec<[Rational; 3]>,
+    /// The loci passed, in order.
+    pub bridges: Vec<Bridge>,
+}
+
+/// The derivative of a univariate polynomial.
+fn derivative(p: &[Rational]) -> Vec<Rational> {
+    let mut out: Vec<Rational> = p
+        .iter()
+        .enumerate()
+        .skip(1)
+        .map(|(k, c)| c * &Rational::from(k as i64))
+        .collect();
+    if out.is_empty() {
+        out.push(Rational::zero());
+    }
+    out
+}
+
+/// Whether `p` vanishes on `0 <= lambda <= 1` exactly once, at a simple root inside.
+fn is_simple_crossing(p: &[Rational]) -> bool {
+    if p.len() <= 1 {
+        return false;
+    }
+    let (zero, one) = (Rational::zero(), Rational::one());
+    let (a, b) = (
+        crate::cache::sign(&evaluate_univariate(p, &zero)),
+        crate::cache::sign(&evaluate_univariate(p, &one)),
+    );
+    if a == 0 || b == 0 || a == b || roots_between(&sturm_sequence(p), &zero, &one) != 1 {
+        return false;
+    }
+    // odd multiplicity; simple unless it is also a root of p'
+    let common = gcd(p, &derivative(p));
+    common.len() <= 1 || roots_between(&sturm_sequence(&common), &zero, &one) == 0
+}
+
+/// The simple root of `p` in `0 < lambda < 1` ([`is_simple_crossing`]): an interval that
+/// holds it, `lo == hi` when it is found exactly, else of width `2^-bits`.
+fn isolate(p: &[Rational], bits: u32) -> (Rational, Rational) {
+    let half = Rational::from((1, 2));
+    let (mut lo, mut hi) = (Rational::zero(), Rational::one());
+    let low = crate::cache::sign(&evaluate_univariate(p, &lo));
+    for _ in 0..bits {
+        let mid = &(&lo + &hi) * &half;
+        match crate::cache::sign(&evaluate_univariate(p, &mid)) {
+            0 => return (mid.clone(), mid),
+            s if s == low => lo = mid,
+            _ => hi = mid,
+        }
+    }
+    (lo, hi)
+}
+
+/// The sign of `h` at the simple root of `p` that `root` isolates, exactly: zero when the
+/// root is a common root of `p` and `h`, otherwise the sign of `h` on an interval around the
+/// root narrowed until `h` has no root in it.
+fn sign_at_root(p: &[Rational], root: &(Rational, Rational), h: &[Rational]) -> i8 {
+    let sign = |q: &[Rational], x: &Rational| crate::cache::sign(&evaluate_univariate(q, x));
+    if is_zero_polynomial(h) {
+        return 0;
+    }
+    let (mut lo, mut hi) = root.clone();
+    if lo == hi || h.len() == 1 {
+        return sign(h, &lo);
+    }
+    let common = gcd(p, h);
+    if common.len() > 1 && roots_between(&sturm_sequence(&common), &lo, &hi) > 0 {
+        return 0;
+    }
+    let sequence = sturm_sequence(h);
+    let low = sign(p, &lo);
+    let half = Rational::from((1, 2));
+    // h(root) != 0: the bisection ends
+    for _ in 0..4096 {
+        let (a, b) = (sign(h, &lo), sign(h, &hi));
+        if a != 0 && b != 0 && roots_between(&sequence, &lo, &hi) == 0 {
+            return a;
+        }
+        let mid = &(&lo + &hi) * &half;
+        match sign(p, &mid) {
+            0 => return sign(h, &mid),
+            s if s == low => lo = mid,
+            _ => hi = mid,
+        }
+    }
+    0
+}
+
+/// The side of the `+i0` prescription at the simple crossing of `factor` with the straight
+/// segment from `a` to `b` (`p` the factor on it, `root` an interval that isolates the
+/// crossing): the sign of the factor's imaginary part when the loop mass takes `m^2 - i0`,
+/// `Im x = eta x` with `x = (pp4, s, t)`; where that direction is tangent to the locus at the
+/// crossing (a locus that does not move with the mass there), the sign when the invariants
+/// `s, t, u, mH^2` take `+i0` with equal parts. Both directions lie in the domain where the
+/// Feynman integrals are analytic (their Symanzik polynomial gets a negative imaginary
+/// part), so they select the same side of every locus on which the integrals are singular;
+/// where they differ the locus is a pole of the differential equations only and either
+/// side gives the same values. `None` when neither decides.
+fn prescribed_side(
+    factor: &Factor,
+    a: &[Rational],
+    b: &[Rational],
+    p: &[Rational],
+    root: &(Rational, Rational),
+) -> Option<(i8, SideRule)> {
+    let mass = restrict_terms(&factor.euler_terms(), factor.degree, a, b);
+    match sign_at_root(p, root, &mass) {
+        0 => {}
+        side => return Some((side, SideRule::Mass)),
+    }
+    let invariants = restrict_terms(&factor.directional_terms(INVARIANTS_DIRECTION), factor.degree, a, b);
+    match sign_at_root(p, root, &invariants) {
+        0 => None,
+        side => Some((side, SideRule::Invariants)),
+    }
+}
+
+/// A binary64 complex number.
+type C64 = (f64, f64);
+
+fn c_mul(a: C64, b: C64) -> C64 {
+    (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0)
+}
+
+fn c_div(a: C64, b: C64) -> C64 {
+    let d = b.0 * b.0 + b.1 * b.1;
+    ((a.0 * b.0 + a.1 * b.1) / d, (a.1 * b.0 - a.0 * b.1) / d)
+}
+
+/// Approximate roots of a polynomial with binary64 coefficients (lowest first, degree at
+/// least one, leading coefficient non-zero), by Aberth's iteration; empty when it fails.
+fn approximate_roots(p: &[f64]) -> Vec<C64> {
+    let n = p.len() - 1;
+    let a: Vec<f64> = p.iter().map(|c| c / p[n]).collect();
+    if n == 1 {
+        return vec![(-a[0], 0.0)];
+    }
+    // Fujiwara's bound of the moduli, and starting points inside it
+    let bound = (0..n)
+        .map(|k| {
+            let c = if k == 0 { a[0].abs() / 2.0 } else { a[k].abs() };
+            c.powf(1.0 / (n - k) as f64)
+        })
+        .fold(0.0, f64::max)
+        * 2.0;
+    let radius = if bound > 0.0 && bound.is_finite() { bound / 2.0 } else { 1.0 };
+    let mut z: Vec<C64> = (0..n)
+        .map(|k| {
+            let angle = 2.0 * std::f64::consts::PI * k as f64 / n as f64 + 0.4;
+            (radius * angle.cos(), radius * angle.sin())
+        })
+        .collect();
+    let evaluate = |x: C64| -> (C64, C64) {
+        let (mut value, mut slope) = ((0.0, 0.0), (0.0, 0.0));
+        for c in a.iter().rev() {
+            slope = c_mul(slope, x);
+            slope = (slope.0 + value.0, slope.1 + value.1);
+            value = c_mul(value, x);
+            value = (value.0 + c, value.1);
+        }
+        (value, slope)
+    };
+    for _ in 0..500 {
+        let mut largest = 0.0f64;
+        for k in 0..n {
+            let (value, slope) = evaluate(z[k]);
+            if value == (0.0, 0.0) {
+                continue;
+            }
+            let ratio = c_div(value, slope);
+            let mut sum = (0.0, 0.0);
+            for j in 0..n {
+                if j != k {
+                    let inverse = c_div((1.0, 0.0), (z[k].0 - z[j].0, z[k].1 - z[j].1));
+                    sum = (sum.0 + inverse.0, sum.1 + inverse.1);
+                }
+            }
+            let product = c_mul(ratio, sum);
+            let step = c_div(ratio, (1.0 - product.0, -product.1));
+            z[k] = (z[k].0 - step.0, z[k].1 - step.1);
+            largest = largest.max(step.0.hypot(step.1) / z[k].0.hypot(z[k].1).max(f64::MIN_POSITIVE));
+        }
+        if largest < 1e-17 {
+            break;
+        }
+    }
+    if z.iter().any(|x| !x.0.is_finite() || !x.1.is_finite()) {
+        return Vec::new();
+    }
+    z
+}
+
+/// `|z|^2` of a complex rational.
+fn norm2(z: &Gaussian) -> Rational {
+    &(&z.0 * &z.0) + &(&z.1 * &z.1)
+}
+
+/// A real polynomial at a complex rational point (Horner).
+fn evaluate_at(p: &[Rational], z: &Gaussian) -> Gaussian {
+    let mut value = (Rational::zero(), Rational::zero());
+    for c in p.iter().rev() {
+        value = (&(&(&value.0 * &z.0) - &(&value.1 * &z.1)) + c, &(&value.0 * &z.1) + &(&value.1 * &z.0));
+    }
+    value
+}
+
+/// The squared distance from `z` to the segment from `a` to `b` of the plane.
+fn segment_distance2(z: &Gaussian, a: &Gaussian, b: &Gaussian) -> Rational {
+    let d = (&b.0 - &a.0, &b.1 - &a.1);
+    let w = (&z.0 - &a.0, &z.1 - &a.1);
+    let length2 = norm2(&d);
+    let along = &(&w.0 * &d.0) + &(&w.1 * &d.1);
+    let fraction = if length2.is_zero() || along <= Rational::zero() {
+        Rational::zero()
+    } else if along >= length2 {
+        Rational::one()
+    } else {
+        &along / &length2
+    };
+    norm2(&(&w.0 - &(&fraction * &d.0), &w.1 - &(&fraction * &d.1)))
+}
+
+/// The squared distance from `z` to the closed triangle with the given vertices (zero
+/// inside).
+fn triangle_distance2(z: &Gaussian, triangle: &[Gaussian; 3]) -> Rational {
+    let cross = |a: &Gaussian, b: &Gaussian| -> i8 {
+        let value = &(&(&b.0 - &a.0) * &(&z.1 - &a.1)) - &(&(&b.1 - &a.1) * &(&z.0 - &a.0));
+        crate::cache::sign(&value)
+    };
+    let signs = [
+        cross(&triangle[0], &triangle[1]),
+        cross(&triangle[1], &triangle[2]),
+        cross(&triangle[2], &triangle[0]),
+    ];
+    if signs.iter().all(|&s| s >= 0) || signs.iter().all(|&s| s <= 0) {
+        return Rational::zero();
+    }
+    (0..3)
+        .map(|k| segment_distance2(z, &triangle[k], &triangle[(k + 1) % 3]))
+        .reduce(|a, b| if a < b { a } else { b })
+        .expect("three edges")
+}
+
+/// The quotient of two complex rationals (`b` non-zero).
+fn gaussian_divide(a: &Gaussian, b: &Gaussian) -> Gaussian {
+    let d = norm2(b);
+    (
+        &(&(&a.0 * &b.0) + &(&a.1 * &b.1)) / &d,
+        &(&(&a.1 * &b.0) - &(&a.0 * &b.1)) / &d,
+    )
+}
+
+/// Whether the closed triangle with the vertices `0`, `1` and `1/2 + i eta` of the plane
+/// of `lambda` holds no root of `p` (rational coefficients), apart from the simple real
+/// root that `crossing` isolates (when given). Certified in exact rational arithmetic
+/// around approximate roots `z_j` (distinct): the roots of `p` are the eigenvalues of
+/// `diag(z) - 1 w^T` with the Weierstrass corrections `w_j = p(z_j) / (a_n prod_(k != j)
+/// (z_j - z_k))`, so they lie in the disks of centre `z_j - w_j` and radius `(n - 1) |w_j|`
+/// (Gerschgorin, by columns), and every group of `m` disks apart from the others holds `m`
+/// roots. The crossing must be the only root of the one group that meets its interval, and
+/// every other disk must miss the triangle.
+fn triangle_is_clear(p: &[Rational], eta: &Rational, crossing: Option<&(Rational, Rational)>) -> bool {
+    let mut p = p.to_vec();
+    trim(&mut p);
+    if is_zero_polynomial(&p) {
+        return false;
+    }
+    let n = p.len() - 1;
+    if n == 0 {
+        return true;
+    }
+    let approximate: Vec<f64> = p.iter().map(Rational::to_f64).collect();
+    if approximate.iter().any(|x| !x.is_finite()) || approximate[n] == 0.0 {
+        return false;
+    }
+    let roots = approximate_roots(&approximate);
+    if roots.len() != n {
+        return false;
+    }
+    let mut z: Vec<Gaussian> = Vec::with_capacity(n);
+    for (x, y) in roots {
+        let (Ok(x), Ok(y)) = (Rational::try_from(x), Rational::try_from(y)) else {
+            return false;
+        };
+        z.push((x, y));
+    }
+    let lead = (p[n].clone(), Rational::zero());
+    let spread = Rational::from(((n - 1) * (n - 1)) as i64);
+    // (centre, squared radius) of every disk
+    let mut disks: Vec<(Gaussian, Rational)> = Vec::with_capacity(n);
+    for j in 0..n {
+        let mut product = lead.clone();
+        for k in 0..n {
+            if k != j {
+                let d = (&z[j].0 - &z[k].0, &z[j].1 - &z[k].1);
+                product = (
+                    &(&product.0 * &d.0) - &(&product.1 * &d.1),
+                    &(&product.0 * &d.1) + &(&product.1 * &d.0),
+                );
+            }
+        }
+        if norm2(&product).is_zero() {
+            return false;
+        }
+        let w = gaussian_divide(&evaluate_at(&p, &z[j]), &product);
+        let radius2 = &spread * &norm2(&w);
+        disks.push(((&z[j].0 - &w.0, &z[j].1 - &w.1), radius2));
+    }
+    // groups of disks that may meet (union-find; disjoint for sure when the distance of the
+    // centres exceeds the sum of the radii, which follows from |c_j - c_k|^2 > 2 (r_j^2 + r_k^2))
+    let mut group: Vec<usize> = (0..n).collect();
+    fn find(group: &mut [usize], j: usize) -> usize {
+        let mut root = j;
+        while group[root] != root {
+            root = group[root];
+        }
+        group[j] = root;
+        root
+    }
+    let two = Rational::from(2);
+    for j in 0..n {
+        for k in j + 1..n {
+            let gap = norm2(&(&disks[j].0.0 - &disks[k].0.0, &disks[j].0.1 - &disks[k].0.1));
+            if gap <= &two * &(&disks[j].1 + &disks[k].1) {
+                let (a, b) = (find(&mut group, j), find(&mut group, k));
+                group[a] = b;
+            }
+        }
+    }
+    let groups: Vec<usize> = (0..n).map(|j| find(&mut group, j)).collect();
+    let skip = match crossing {
+        None => None,
+        Some((lo, hi)) => {
+            let ends = ((lo.clone(), Rational::zero()), (hi.clone(), Rational::zero()));
+            let mut meeting: Vec<usize> = (0..n)
+                .filter(|&j| segment_distance2(&disks[j].0, &ends.0, &ends.1) <= disks[j].1)
+                .map(|j| groups[j])
+                .collect();
+            meeting.sort_unstable();
+            meeting.dedup();
+            if meeting.len() != 1 || groups.iter().filter(|&&g| g == meeting[0]).count() != 1 {
+                return false;
+            }
+            Some(meeting[0])
+        }
+    };
+    let triangle = [
+        (Rational::zero(), Rational::zero()),
+        (Rational::one(), Rational::zero()),
+        (Rational::from((1, 2)), eta.clone()),
+    ];
+    (0..n)
+        .filter(|&j| Some(groups[j]) != skip)
+        .all(|j| triangle_distance2(&disks[j].0, &triangle) > disks[j].1)
+}
+
+/// A decimal with at most `digits` significant digits next to `x`.
+fn short_decimal(x: &Rational, digits: usize) -> Rational {
+    let value = x.to_f64();
+    if value == 0.0 || !value.is_finite() {
+        return x.clone();
+    }
+    crate::params::decimal(&format!("{:.*e}", digits.max(1) - 1, value)).unwrap_or_else(|_| x.clone())
+}
+
+/// The bridge over the simple crossing of factor `k` with the straight segment from `w` to
+/// `w2` (its base): the complex vertex `m = w + (1/2 + i eta) (w2 - w)` (real and imaginary
+/// parts) and the locus. The segments `w -> m -> w2` lie in the complex line of the base,
+/// where every factor is a polynomial in one complex `lambda` with rational coefficients:
+/// the side of `eta` follows from the prescription ([`prescribed_side`]: near the crossing
+/// the factor's imaginary part is its slope along the base times `Im lambda`), and the
+/// triangle `0, 1, 1/2 + i eta` must hold no other zero of any factor ([`triangle_is_clear`]),
+/// so that the detour is the `+i0` continuation across that locus alone. Both complex
+/// segments pass the exact test.
+fn bridge_over(
+    set: &SingularSet,
+    k: usize,
+    w: &[Rational; 3],
+    w2: &[Rational; 3],
+) -> std::result::Result<([Rational; 3], [Rational; 3], Bridge), String> {
+    let factor = &set.factors[k];
+    let mut base = Vec::with_capacity(set.len());
+    for (j, other) in set.factors.iter().enumerate() {
+        let p = other.restrict(w, w2);
+        if j == k {
+            if !is_simple_crossing(&p) {
+                return Err(format!("the base of the bridge over {} = 0 does not cross it once", factor.text));
+            }
+        } else if crossing_of(&p).is_some() {
+            return Err(format!("the base of the bridge over {} = 0 also meets {} = 0", factor.text, other.text));
+        }
+        base.push(p);
+    }
+    let root = isolate(&base[k], 64);
+    let (side, rule) = prescribed_side(factor, w, w2, &base[k], &root).ok_or_else(|| {
+        format!("neither m^2 - i0 nor s, t, u, mH^2 + i0 decides the side of {} = 0", factor.text)
+    })?;
+    // the factor rises along the base through its root when it is positive at the far end
+    let rising = crate::cache::sign(&evaluate_univariate(&base[k], &Rational::one())) > 0;
+    let upward = (side > 0) == rising;
+    let quarter = Rational::from((1, 4));
+    let mut height = Rational::from((1, 2));
+    for _ in 0..BRIDGE_HEIGHTS {
+        let eta = if upward { height.clone() } else { -height.clone() };
+        if base.iter().enumerate().all(|(j, p)| triangle_is_clear(p, &eta, (j == k).then_some(&root))) {
+            let half = Rational::from((1, 2));
+            let m: [Rational; 3] = std::array::from_fn(|v| &(&w[v] + &w2[v]) * &half);
+            let m_im: [Rational; 3] = std::array::from_fn(|v| &eta * &(&w2[v] - &w[v]));
+            let zeros: [Rational; 3] = std::array::from_fn(|_| Rational::zero());
+            set.check_complex_segment((w, &zeros), (&m, &m_im))
+                .and_then(|()| set.check_complex_segment((&m, &m_im), (w2, &zeros)))
+                .map_err(|obstruction| format!("the bridge over {} = 0: {obstruction}", factor.text))?;
+            return Ok((
+                m,
+                m_im,
+                Bridge {
+                    factor: k,
+                    text: factor.text.clone(),
+                    side,
+                    rule,
+                    radicand_of: factor.radicand_of.clone(),
+                },
+            ));
+        }
+        height = &height * &quarter;
+    }
+    Err(format!("no detour over {} = 0 encloses that locus alone", factor.text))
+}
+
+/// A path from the real point `start` to the real target through complex kinematics: the
+/// straight segment between them must cross the singular set at simple, distinct points of
+/// at most `max_bridges` factors (each a locus between their cells); around each crossing
+/// a bridge ([`bridge_over`]) leaves the real section between two real points with short
+/// decimal coordinates on either side of the locus and returns to it on the side of the
+/// `+i0` prescription, and real straight segments join the start, the bridges and the
+/// target. A bridge's base runs along `t` at a fixed `s` where it can (its systems then
+/// depend on `t` alone and are about half as costly to restrict and prepare), else along `s`,
+/// each as long as the segment's own extent in that coordinate or a power of a quarter of it,
+/// else along the segment, with as few digits as the exact tests allow. Every segment passes
+/// the exact test. The error says why no such path exists.
+pub fn complex_path(
+    set: &SingularSet,
+    start: &[Rational; 3],
+    target: &[Rational; 3],
+    max_bridges: usize,
+) -> std::result::Result<ComplexPath, String> {
+    let (zero, one) = (Rational::zero(), Rational::one());
+    let mut crossings: Vec<(usize, (Rational, Rational))> = Vec::new();
+    for (k, factor) in set.factors.iter().enumerate() {
+        let p = factor.restrict(start, target);
+        match crossing_of(&p) {
+            None => {}
+            Some(CrossingKind::Inside { .. }) if is_simple_crossing(&p) => crossings.push((k, isolate(&p, 64))),
+            Some(_) => {
+                return Err(format!(
+                    "the straight segment from the record meets {} = 0 other than at one simple crossing",
+                    factor.text
+                ));
+            }
+        }
+    }
+    if crossings.is_empty() {
+        return Err("the straight segment from the record meets no locus".into());
+    }
+    if crossings.len() > max_bridges {
+        return Err(format!(
+            "the straight segment from the record crosses {} loci (at most {max_bridges} are bridged)",
+            crossings.len()
+        ));
+    }
+    crossings.sort_by(|a, b| a.1.0.partial_cmp(&b.1.0).expect("rationals are ordered"));
+    if crossings.windows(2).any(|pair| pair[0].1.1 >= pair[1].1.0) {
+        return Err("two loci cross the straight segment from the record at the same point".into());
+    }
+    let half = Rational::from((1, 2));
+    let zeros = || -> [Rational; 3] { std::array::from_fn(|_| Rational::zero()) };
+    let mut out = ComplexPath {
+        path: Vec::new(),
+        imaginary: Vec::new(),
+        bridges: Vec::new(),
+    };
+    let last = crossings.len() - 1;
+    let mut previous = start.clone();
+    for (i, (k, (lo, hi))) in crossings.iter().enumerate() {
+        let factor = &set.factors[*k];
+        let below = if i == 0 { zero.clone() } else { crossings[i - 1].1.1.clone() };
+        let above = crossings.get(i + 1).map_or_else(|| one.clone(), |c| c.1.0.clone());
+        let middle = &(lo + hi) * &half;
+        let (left, right) = (&middle - &below, &above - &middle);
+        let room = &(if left < right { left } else { right }) * &half;
+        let centre: [Rational; 3] = std::array::from_fn(|v| &start[v] + &(&middle * &(&target[v] - &start[v])));
+        let along: [Rational; 3] = std::array::from_fn(|v| &room * &(&target[v] - &start[v]));
+        // half-bases: along t, then along s, each shortened by quarters (next to the collinear
+        // edges a base as long as the segment's extent would cross u = 0 or t = 0), then along
+        // the segment
+        let mut bases: Vec<[Rational; 3]> = Vec::new();
+        for v in [2, 1] {
+            let mut length = along[v].abs();
+            for _ in 0..BRIDGE_LENGTHS {
+                let mut base: [Rational; 3] = std::array::from_fn(|_| Rational::zero());
+                base[v] = length.clone();
+                bases.push(base);
+                length = &length * &Rational::from((1, 4));
+            }
+        }
+        bases.push(along.clone());
+        let side_of_start = crate::cache::sign(&factor.evaluate(start));
+        let mut chosen = None;
+        let mut why = None;
+        'search: for base in &bases {
+            if base.iter().all(Rational::is_zero) {
+                continue;
+            }
+            for digits in BRIDGE_DIGITS {
+                let end = |sign: i8| -> [Rational; 3] {
+                    std::array::from_fn(|v| {
+                        let x = if sign > 0 { &centre[v] + &base[v] } else { &centre[v] - &base[v] };
+                        if v == 0 { x } else { short_decimal(&x, digits) }
+                    })
+                };
+                let (mut w, mut w2) = (end(-1), end(1));
+                if crate::cache::sign(&factor.evaluate(&w)) != side_of_start {
+                    std::mem::swap(&mut w, &mut w2);
+                }
+                if set.check_segment(&previous, &w).is_err() || (i == last && set.check_segment(&w2, target).is_err()) {
+                    continue;
+                }
+                match bridge_over(set, *k, &w, &w2) {
+                    Ok(bridge) => {
+                        chosen = Some((w, w2, bridge));
+                        break 'search;
+                    }
+                    Err(reason) => {
+                        why.get_or_insert(reason);
+                    }
+                }
+            }
+        }
+        let Some((w, w2, (m, m_im, bridge))) = chosen else {
+            return Err(why.unwrap_or_else(|| format!("no bridge over {} = 0 joins the record and the target", factor.text)));
+        };
+        out.path.extend([w, m, w2.clone()]);
+        out.imaginary.extend([zeros(), m_im, zeros()]);
+        out.bridges.push(bridge);
+        previous = w2;
+    }
+    set.check_segment(&previous, target)
+        .map_err(|obstruction| format!("the way from the last bridge to the target: {obstruction}"))?;
+    out.path.push(target.clone());
+    out.imaginary.push(zeros());
+    Ok(out)
+}
+
+/// The plan through complex kinematics for a target whose cell holds no record of the
+/// bank: from the nearest of the [`SourceSearch::detour`] nearest records (any cell) whose
+/// [`complex_path`] passes one locus, else two.
+fn complex_plan(
+    bank: &BankFile,
+    set: &SingularSet,
+    target: &[Rational; 3],
+    search: SourceSearch,
+) -> std::result::Result<SourcePlan, String> {
+    let candidates = bank.candidates(target, None);
+    let mut first: Option<String> = None;
+    for bridges in 1..=MAX_BRIDGES {
+        for (index, distance) in candidates.iter().take(search.detour) {
+            let start = as_point(&bank.index[*index].head.point);
+            match complex_path(set, &start, target, bridges) {
+                Ok(found) if found.bridges.len() == bridges => {
+                    return Ok(SourcePlan {
+                        source: *index,
+                        start,
+                        path: found.path,
+                        imaginary: found.imaginary,
+                        bridges: found.bridges,
+                        distance: *distance,
+                    });
+                }
+                Ok(_) => {}
+                Err(why) => {
+                    first.get_or_insert(why);
+                }
+            }
+        }
+    }
+    Err(first.unwrap_or_else(|| "the bank has no record at this mass ratio".into()))
 }
 
 /// The number of bank records per cell, and which factors vary over the bank.
@@ -1433,6 +2337,144 @@ mod tests {
             assert_eq!(evaluate_univariate(&p, &lambda), factor.evaluate(&x), "{}", factor.text());
             assert_eq!(evaluate_univariate(&p, &Rational::zero()), factor.evaluate(&a));
         }
+    }
+
+    /// `(pp4, s, t)` at `sqrt(s)` (GeV, a decimal) and `z` (a decimal) for the grid mass.
+    fn at(mass: Mass, sqrt_s: &str, z: &str) -> [Rational; 3] {
+        let root = crate::params::decimal(sqrt_s).unwrap();
+        let s = &(&root * &root) / &mass.mass_squared();
+        let z = crate::params::decimal(z).unwrap();
+        let t = -(&z * &(&s - &mass.pp4()));
+        [mass.pp4(), s, t]
+    }
+
+    #[test]
+    fn complex_segments_are_tested_exactly() {
+        let set = SingularSet::of(System::OneLoop).unwrap();
+        let pp4 = Mass::Top.pp4();
+        let zero = [r(0, 1), r(0, 1), r(0, 1)];
+        let below = [pp4.clone(), r(39, 10), r(-1, 1)];
+        let above = [pp4.clone(), r(41, 10), r(-1, 1)];
+        // the real segment meets s = 4; a complex one gives the real segment's verdict
+        assert!(set.check_complex_segment((&below, &zero), (&above, &zero)).is_err());
+        // around it through s = 4 + i/10
+        let vertex = [pp4.clone(), r(4, 1), r(-1, 1)];
+        let up = [r(0, 1), r(1, 10), r(0, 1)];
+        let down = [r(0, 1), r(-1, 10), r(0, 1)];
+        assert!(set.check_complex_path(&below, &[vertex.clone(), above.clone()], &[up.clone(), zero.clone()]).is_ok());
+        // from s = 4 - i/10 to 4 + i/10 at real t: through s = 4 at lambda = 1/2
+        let error = set.check_complex_segment((&vertex, &down), (&vertex, &up)).unwrap_err();
+        assert!(error.crossings.iter().any(|c| c.text == "s - 4"
+            && matches!(c.kind, CrossingKind::Inside { roots: 1, lambda } if (lambda - 0.5).abs() < 1e-3)));
+        // a complex segment that ends on s = 4, t = -1 (both parts of s - 4 vanish there)
+        let error = set.check_complex_segment((&vertex, &up), (&vertex, &zero)).unwrap_err();
+        assert!(error.crossings.iter().any(|c| c.text == "s - 4" && c.kind == CrossingKind::AtEnd));
+        // the restriction to a complex segment matches the evaluation at a complex point
+        let two = SingularSet::of(System::TwoLoop).unwrap();
+        let a = (grid_point(Mass::Bottom, 501, 3), [r(0, 1), r(3, 7), r(-2, 9)]);
+        let b = (grid_point(Mass::Bottom, 30099, 19), [r(0, 1), r(-5, 3), r(1, 4)]);
+        let lambda = r(2, 5);
+        let x: Vec<Gaussian> = (0..3)
+            .map(|v| {
+                (&a.0[v] + &(&lambda * &(&b.0[v] - &a.0[v])), &a.1[v] + &(&lambda * &(&b.1[v] - &a.1[v])))
+            })
+            .collect();
+        for factor in two.factors() {
+            let (re, im) = factor.restrict_complex((&a.0, &a.1), (&b.0, &b.1));
+            // the factor at x by its terms in complex arithmetic
+            let mut value = (Rational::zero(), Rational::zero());
+            for (c, e) in &factor.terms {
+                let mut term = (c.clone(), Rational::zero());
+                for v in 0..3 {
+                    for _ in 0..e[v] {
+                        term = (&(&term.0 * &x[v].0) - &(&term.1 * &x[v].1), &(&term.0 * &x[v].1) + &(&term.1 * &x[v].0));
+                    }
+                }
+                value = (&value.0 + &term.0, &value.1 + &term.1);
+            }
+            assert_eq!(evaluate_univariate(&re, &lambda), value.0, "{}", factor.text());
+            assert_eq!(evaluate_univariate(&im, &lambda), value.1, "{}", factor.text());
+        }
+    }
+
+    #[test]
+    fn the_prescription_selects_the_side_of_every_bridged_locus() {
+        let two = SingularSet::of(System::TwoLoop).unwrap();
+        let one = SingularSet::of(System::OneLoop).unwrap();
+        // (set, from, to, the locus, Im of the factor on the detour, the rule that decided)
+        let cases = [
+            // z(1 - z) = mB^2/mH^2 next to the collinear edge (bottom): a pole of the equations
+            (two, at(Mass::Bottom, "224.7877", "0.005"), at(Mass::Bottom, "224.7877", "0.000118311"),
+             "pp4^2*t - pp4^2 - pp4*s*t + 2*pp4*s - pp4*t^2 - s^2", 1, SideRule::Mass),
+            // (u - mH^2)^2 + 16 MT^2 u = 0, the branch locus of r20 (top)
+            (two, at(Mass::Top, "1265.7334", "0.995"), at(Mass::Top, "1265.7334", "0.999882386"),
+             "16*pp4 + s^2 + 2*s*t - 16*s + t^2 - 16*t", 1, SideRule::Mass),
+            // s = mH^4/(mH^2 - mB^2) below the grid (bottom)
+            (two, at(Mass::Bottom, "125.1", "0.25"), at(Mass::Bottom, "125.0211", "0.25"),
+             "pp4^2 - pp4*s + s", -1, SideRule::Mass),
+            // 1 - 6z + 6z^2 = 0: independent of the mass, decided by the invariants (top)
+            (two, at(Mass::Top, "125.1782", "0.45"), at(Mass::Top, "125.1782", "0.054448431"),
+             "pp4^2 - 2*pp4*s - 6*pp4*t + s^2 + 6*s*t + 6*t^2", 1, SideRule::Invariants),
+            // the top threshold s = 4 MT^2: s + i0
+            (one, at(Mass::Top, "345", "0.005"), at(Mass::Top, "348", "0.005"), "s - 4", 1, SideRule::Mass),
+        ];
+        for (set, from, to, text, side, rule) in cases {
+            let found = complex_path(set, &from, &to, 1).unwrap_or_else(|e| panic!("{text}: {e}"));
+            assert_eq!(found.bridges.len(), 1, "{text}");
+            let bridge = &found.bridges[0];
+            assert_eq!((bridge.text.as_str(), bridge.side, bridge.rule), (text, side, rule));
+            // the real ends, the complex vertex, the target; the vertex above the base's
+            // midpoint, its imaginary part along the base
+            assert_eq!(found.path.len(), 4);
+            assert_eq!(found.path[3], to);
+            let real = |p: &[Rational; 3]| p.iter().all(Rational::is_zero);
+            assert!(real(&found.imaginary[0]) && real(&found.imaginary[2]) && real(&found.imaginary[3]));
+            assert!(!real(&found.imaginary[1]) && found.imaginary[1][0].is_zero());
+            set.check_complex_path(&from, &found.path, &found.imaginary).unwrap();
+            // near the crossing the factor's imaginary part is its slope along the base times
+            // Im lambda: on the prescribed side
+            let (w, w2) = (&found.path[0], &found.path[2]);
+            let k = set.factors().iter().position(|f| f.text() == text).unwrap();
+            let p = set.factors()[k].restrict(w, w2);
+            let rising = crate::cache::sign(&evaluate_univariate(&p, &Rational::one()));
+            let v = if w[1] != w2[1] { 1 } else { 2 };
+            let eta = &found.imaginary[1][v] / &(&w2[v] - &w[v]);
+            assert_eq!(crate::cache::sign(&eta) * rising, side, "{text}");
+            // the cells: the bridge crosses that locus only
+            let (cw, cw2) = (set.signs(w), set.signs(w2));
+            let differing: Vec<usize> = (0..set.len()).filter(|&j| cw[j] != cw2[j]).collect();
+            assert_eq!(differing, vec![k]);
+            assert_eq!(set.signs(&from), cw);
+            assert_eq!(set.signs(&to), cw2);
+        }
+    }
+
+    #[test]
+    fn detour_triangles_are_certified() {
+        // (l - 1/2) (l - 1/2 - i/4) (l - 1/2 + i/4) = (l - 1/2) ((l - 1/2)^2 + 1/16)
+        let p = multiply(&[r(-1, 2), r(1, 1)], &[r(5, 16), r(-1, 1), r(1, 1)]);
+        let isolated = isolate(&p, 64);
+        assert!(is_simple_crossing(&p));
+        // the triangle of height 1/2 holds 1/2 + i/4, the one of height 1/8 does not, below
+        // the axis the conjugate root
+        assert!(!triangle_is_clear(&p, &r(1, 2), Some(&isolated)));
+        assert!(triangle_is_clear(&p, &r(1, 8), Some(&isolated)));
+        assert!(!triangle_is_clear(&p, &r(-1, 2), Some(&isolated)));
+        // without the crossing named, its root on the base is not allowed
+        assert!(!triangle_is_clear(&p, &r(1, 8), None));
+        // a cluster of two roots far away (l = 3 -+ 1e-6 i) does not hinder
+        let tiny = r(1, 1_000_000_000_000);
+        let q = multiply(&[r(-1, 2), r(1, 1)], &[&r(9, 1) + &tiny, r(-6, 1), r(1, 1)]);
+        assert!(triangle_is_clear(&q, &r(1, 2), Some(&isolate(&q, 64))));
+        // a double root inside the triangle does
+        let d = multiply(&[r(-1, 2), r(1, 1)], &multiply(&[r(-1, 4), r(1, 1)], &[r(-1, 4), r(1, 1)]));
+        assert!(!triangle_is_clear(&d, &r(1, 2), None));
+        // the side of a locus at a crossing: exact, also where it vanishes
+        let h = [r(-1, 2), r(1, 1)];
+        assert_eq!(sign_at_root(&p, &isolated, &h), 0);
+        assert_eq!(sign_at_root(&p, &isolated, &[r(-1, 3), r(1, 1)]), 1);
+        assert_eq!(sign_at_root(&p, &isolated, &[r(2, 3), r(-1, 1)]), 1);
+        assert_eq!(sign_at_root(&p, &isolated, &[r(-3, 5), r(1, 1)]), -1);
     }
 
     #[test]

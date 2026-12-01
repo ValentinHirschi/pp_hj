@@ -957,7 +957,9 @@ candidates: `pp_hj::masters::singular::select_source` admits a source only after
 test of the straight segment against every factor (no zero at either end or inside, by
 Sturm sequences in rational arithmetic), and falls back to two straight segments through a
 waypoint of the same cell. A target whose cell holds no record can be reached only along a
-path through complex kinematics (a prescribed `+i0` contour), which the error names.
+path through complex kinematics: `select_source` then plans one from a nearby record
+(`pp_hj::masters::singular::complex_path`, each locus in between passed on the side of its
+`+i0` prescription), or the error names the loci in between.
 `pp_hj_cache qcd cells` counts the records per cell (section 14.4).
 
 The root sheets of the grid's records are all principal: at a real point, the plugin's

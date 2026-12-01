@@ -351,6 +351,58 @@ fn poles_cancel_at_transported_points_of_the_full_grid() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
+/// The points of the old code's ORACLE2 campaign whose two-loop pieces need a path through
+/// complex kinematics (cells of the singular set that no record shares; formerly refused),
+/// and L001, L013 below the grid, with the full grid: `PP_HJ_QCD_BANK_DIR`, the directory of
+/// the full banks.
+#[test]
+#[ignore = "needs the full QCD banks (PP_HJ_QCD_BANK_DIR); about 10 minutes, a thread per point"]
+fn poles_cancel_at_points_reached_through_complex_kinematics() {
+    let Some(dir) = std::env::var_os("PP_HJ_QCD_BANK_DIR") else {
+        panic!("PP_HJ_QCD_BANK_DIR is not set");
+    };
+    warm_up();
+    let provider = Arc::new(GridProvider::new(GridProviderOptions {
+        engine: EngineOptions {
+            directories: vec![PathBuf::from(dir)],
+            ..EngineOptions::default()
+        },
+        threads: Some(1),
+        ..GridProviderOptions::default()
+    }));
+    let exact = |s: &str, t: &str| (qcd_support::rational(s).to_f64(), qcd_support::rational(t).to_f64());
+    let points: Vec<(&'static str, f64, f64)> = [
+        ("B002", "1303282201/40000", "-15620160806829/2500000000000"),
+        ("B003", "5052951007129/100000000", "-412958749104439119/100000000000000000"),
+        ("B026", "38602226398761/100000000", "-37034786077093659656581/100000000000000000"),
+        ("B029", "40052025996889/25000000", "-19828368130436075948577/12500000000000000"),
+        ("B039", "38339223255145849/100000000", "-38295024024126603360930687/100000000000000000"),
+        ("L009", "391739543881/25000000", "-60685165601100711/25000000000000000"),
+        ("L001", "1563027544521/100000000", "-130512209653387751/100000000000000000"),
+        ("L013", "98602908121/6250000", "-46696362716200269/312500000000000"),
+    ]
+    .into_iter()
+    .map(|(name, s, t)| {
+        let (s, t) = exact(s, t);
+        (name, s, t)
+    })
+    .collect();
+    let (lines, failures) = poles_at(provider.clone(), &points, 1e-10);
+    for line in &lines {
+        eprintln!("{line}");
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+    // the bottom pieces at the edge points and below the grid, and the top pieces at B029,
+    // L009, L013, came through complex kinematics
+    let complex = provider
+        .reports()
+        .iter()
+        .flat_map(|r| r.vectors.iter())
+        .filter(|v| matches!(&v.origin, pp_hj::masters::engine::VectorOrigin::Transported { complex, .. } if !complex.is_empty()))
+        .count();
+    assert!(complex > 0);
+}
+
 /// The pole check on a sample of the full grid: set `PP_HJ_QCD_BANK_DIR` to the directory
 /// of the full banks (`qcd-banks-v1`), optionally `PP_HJ_QCD_SAMPLE` (nodes, default 64) and
 /// `PP_HJ_QCD_THREADS` (default 8). Every subprocess and piece at `mu = 62.5, 125, 500` GeV,

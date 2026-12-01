@@ -741,16 +741,50 @@ banks:
   refused. Next to `t = u` the two-loop errors grow like `(z - 1/2)^-2` and the transports
   need many charts: at 1 TeV the default budget serves `|z - 1/2| = 1e-5` (the two-loop
   bottom form factors then to `2e-6` of their scale), not `1e-6` (budget error), and from
-  about `1e-8` the transport is refused for its error. Where no record shares the target's cell the error (`Error::Cache`) names the
-  loci in the way: below the grid's lowest energy (129 GeV) at large angles, for the
-  two-loop top system where `z > 0.79` and `t > -545 GeV^2` (or `z < 0.21` and
-  `u > -545 GeV^2`), i.e. below `sqrt(s)` = 127.2-127.7 GeV depending on `z`, in thin
-  slivers next to the top threshold at the angular edges, two of which reach into the
-  grid's range for the two-loop top system: `sqrt(s)` = 346.11-346.90 GeV at `z < 0.00524`
-  and at `z > 0.99476`, and beyond the grid's angles also for the two-loop bottom system
-  (at 1 TeV, `z = 0.001` and `z = 0.999`). There the pieces that need that system are
-  refused with that error, under every region policy (reaching such a target needs a path
-  through complex kinematics, which neither transport provides), and the others are served.
+  about `1e-8` the transport is refused for its error.
+* **Cells without a record.** Some cells of the differential equations' singular set hold
+  no record of the grid: below its lowest energy at large angles for the two-loop top
+  system (`z > 0.79` and `t > -545 GeV^2`, or `z < 0.21` and `u > -545 GeV^2`, i.e. below
+  `sqrt(s)` = 127.2-127.7 GeV depending on `z`), below `sqrt(s)` = 125.07 GeV for the
+  two-loop bottom system (`s = mH^4/(mH^2 - MB^2)`), in thin slivers next to the top
+  threshold at the angular edges (two of them inside the grid's range for the two-loop top
+  system, `sqrt(s)` = 346.11-346.90 GeV at `z < 0.00524` and `z > 0.99476`), and beyond the
+  grid's angles for the two-loop bottom system (`z (1 - z) < MB^2/mH^2`: `z < 0.00113`,
+  `z > 0.99887`). No real path reaches a target there; its masters are transported along a
+  path through complex kinematics with the `+i0` continuation of the physical amplitude.
+  From a nearby record whose straight segment crosses the loci in between at simple
+  points (one, else two), every crossing is passed off the real section, between two real
+  points on either side of the locus and through a complex point, on the side that the
+  `+i0` prescription selects: the sign of the locus' imaginary part when the loop mass takes
+  `m^2 - i0`, or, for a locus that does not move with the mass, when the invariants
+  `s, t, u, mH^2` take `+i0`. Both are directions in which the integrals are analytic, so
+  they select the same side of every locus on which the integrals are singular. Across a
+  branch locus of a square root it is the side on which the root arrives on its physical,
+  principal sheet, which the transports check: at the old code's point B029 (1265.7 GeV,
+  `1 - z = 1.2e-4`) the top system's path crosses `(u - mH^2)^2 + 16 MT^2 u = 0`, and its
+  other side is refused. The other loci bridged at the points we tried are poles of the
+  differential equations only (`pp4 t u = (t + u)^2` next to the bottom system's collinear
+  edges, `1 - 6z + 6z^2 = 0`, `s = mH^4/(mH^2 - MB^2)`), and a detour on their other side
+  gives the same masters. Before any numerical work the path is planned and tested in
+  exact arithmetic (every segment avoids the singular set; the detour encloses no other
+  zero of it; `pp_hj_cache qcd source` shows such a plan). The kernel restricts the system
+  to every complex segment and extracts its exact data (two segments per crossing, 20-40 s
+  of one core each for the two-loop system), then transports along it in a second or two,
+  with its error estimate per coefficient as everywhere; such a transport may build one plus
+  its crossings times the chart budget. Every piece of every subprocess at such a point
+  costs 120-525 core-s on one thread (median 165: the old code's points B002-L013 below and
+  a sliver), most of it the two segments' kernels (65-85 s) and the transport in both
+  passes of its own errors (50-75 s; more where it needs multiprecision arithmetic, next to
+  the collinear edge at 19.6 TeV and at 125.02 GeV), against 2-24 at the points served
+  before. RustFlow's general route takes the same paths, preparing each bridge once on the real
+  line between its ends and following that line's parameter through the complex vertex; at
+  B026 and at a sliver (346.5 GeV) it agrees with the kernel to `3e-26` or better (relative to
+  `max(1, |value|)`), after four to six hours of one core (`tests/qcd_complex.rs`). Where no such path can be
+  planned (more than two loci between the target and every nearby record), the pieces that
+  need that system fail with an error (`Error::Cache`) naming the loci in the way, under
+  every region policy, and the others are served; with the full grid every such target we
+  tried was reached (the old code's points below, L001 and L013 at 125.02 and 125.60 GeV,
+  the slivers).
 
 **Validation of the two-loop pieces at grid nodes** (`tests/qcd_ir.rs`). The poles of
 `ytqcd` and `ybqcd` equal Catani's operator on the one-loop amplitude (to `2e-13` of the form
@@ -1197,10 +1231,16 @@ and campaign 1's 16), with the validation point: 243,868 form factors (every pie
 order, scale, `nf` and scheme) agree to a median `5e-17` of their scale, all but 566 within pp_hj's estimate plus
 `1e-13`. Those 566, in 14 point-piece pairs (up to `3e-7` in `g g > H g` `ybmt`), are the old code's errors: its He values
 where pp_hj's kernel and the general route agree to `1e-32`, or it violates Catani's double pole or the
-vacuum-polarisation relation of `ytmt` there. pp_hj refuses 14 pieces at 6 of these points (cells no transport
-reaches). Next to the collinear edges, give `u` exactly (`KinematicsBatch`): `mH^2 - s - t` in binary64 moved values by
-`1e-13..1e-12` there. A point costs pp_hj 2-24 core-s on one thread (median 6) against the old code's 320-9,200
-(median 1,900), and 8-120 core-s at the 15 points the old code did not finish in four hours.
+vacuum-polarisation relation of `ytmt` there. The 14 pieces at 6 of these points in cells of the singular set that
+no record shares (refused before; see [Cells without a record](#the-qcd-grid-and-the-cost-of-a-two-loop-point)) are
+served through complex kinematics: their 3,612 values agree within the estimates, the largest deviation `1.3e-8` of
+the scale (L009 `ytqcd` below the grid, within its estimate), largest deviation/estimate 0.51. The test compares
+107,616 values; at L009 the old code's `g g > H g` `ytmt` (a form factor of `9e-11`) is off by `2e-13` of it, while
+pp_hj's value is the same to 16 digits along two paths across different loci and at tighter targets. Next to the
+collinear edges, give `u` exactly (`KinematicsBatch`): `mH^2 - s - t` in binary64 moved values by `1e-13..1e-12`
+there. A point costs pp_hj 2-24 core-s on one thread (median 6) against the old code's 320-9,200 (median 1,900), a
+point reached through complex kinematics 120-525, and 8-120 core-s at the 15 points the old code did not finish in
+four hours.
 
 Validation against the old code (all tests are in the repository):
 

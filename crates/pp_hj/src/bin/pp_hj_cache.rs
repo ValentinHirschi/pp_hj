@@ -413,8 +413,8 @@ enum QcdCommand {
         output_dir: PathBuf,
     },
     /// Records per cell of the system's singular set; with --scan, also the cells of a
-    /// fine scan of the physical region that hold no record (a target there can be reached
-    /// only through complex kinematics).
+    /// fine scan of the physical region that hold no record (a target there is reached
+    /// through complex kinematics).
     Cells {
         /// Bank files.
         #[arg(required = true)]
@@ -427,8 +427,9 @@ enum QcdCommand {
         range: String,
     },
     /// The transport source for a target point: the nearest record of the target's cell
-    /// whose straight segment avoids the singular set, or a two-segment path, or why
-    /// there is none.
+    /// whose straight segment avoids the singular set, or a two-segment path, or (where no
+    /// record shares the target's cell) a path through complex kinematics, or why there is
+    /// none.
     #[command(allow_negative_numbers = true)]
     Source {
         /// The bank file.
@@ -766,16 +767,28 @@ fn run_qcd(command: QcdCommand) -> Result<()> {
                 })
             };
             let value = match plan {
-                Ok(plan) => serde_json::json!({
-                    "system": system.name(),
-                    "mass": mass.name(),
-                    "target": describe(&target),
-                    "source_record": plan.source,
-                    "source": describe(&plan.start),
-                    "path": plan.path.iter().map(|p| describe(p)).collect::<Vec<_>>(),
-                    "log_distance": plan.distance,
-                    "seconds": seconds,
-                }),
+                Ok(plan) => {
+                    let mut value = serde_json::json!({
+                        "system": system.name(),
+                        "mass": mass.name(),
+                        "target": describe(&target),
+                        "source_record": plan.source,
+                        "source": describe(&plan.start),
+                        "path": plan.path.iter().map(&describe).collect::<Vec<_>>(),
+                        "log_distance": plan.distance,
+                        "seconds": seconds,
+                    });
+                    if plan.is_complex() {
+                        // the imaginary parts of the path's points, and the loci passed
+                        value["imaginary"] = serde_json::json!(plan
+                            .imaginary
+                            .iter()
+                            .map(|p| p.iter().map(|v| v.to_string()).collect::<Vec<_>>())
+                            .collect::<Vec<_>>());
+                        value["complex"] = serde_json::json!(plan.bridges);
+                    }
+                    value
+                }
                 Err(error) => serde_json::json!({
                     "system": system.name(),
                     "mass": mass.name(),
