@@ -337,6 +337,45 @@ pub fn helicity_coefficients<T: FloatLike>(
     [equal, outgoing, second, first]
 }
 
+/// Bound on the relative error of the amplitude in the helicity-summed Gram norm (the norm
+/// of [`crate::matrix_element::FormFactorProvider::form_factors_estimated`]) that bounds
+/// `errors[i]` on the absolute errors of the form factors `values[i]` imply: per helicity
+/// class `|delta H_c| <= sum_i |w_ci| errors[i]` (weights of [`helicity_weights`]), and the
+/// Euclidean norm of these over the classes divided by `sqrt(sum_c |H_c|^2)`. The factor
+/// `1 + 2^-40` covers the rounding of this evaluation itself. Zero when every bound is
+/// zero, infinite for a vanishing amplitude with a non-zero bound.
+pub fn gram_relative_bound(values: &[Complex<f64>; 4], errors: &[f64; 4], k: &Mandelstam<f64>) -> f64 {
+    if errors.iter().all(|&e| e == 0.0) {
+        return 0.0;
+    }
+    let (mut bound, mut norm) = (0.0f64, 0.0f64);
+    for class in helicity_weights(k) {
+        let (mut d, mut re, mut im) = (0.0, 0.0, 0.0);
+        for i in 0..4 {
+            d += class[i].abs() * errors[i];
+            re += class[i] * values[i].re;
+            im += class[i] * values[i].im;
+        }
+        bound += d * d;
+        norm += re * re + im * im;
+    }
+    let relative = (bound / norm).sqrt() * (1.0 + 2f64.powi(-40));
+    if norm > 0.0 && relative.is_finite() {
+        relative
+    } else {
+        f64::INFINITY
+    }
+}
+
+/// Bounds on the absolute rounding errors of form factors returned in binary64:
+/// rounding to nearest moves each component by at most `2^-53` of its binary64 value
+/// (Higham, *Accuracy and Stability of Numerical Algorithms*, Thm. 2.2 and (2.5)), and by
+/// at most `2^-1075` below the normal range, so `|delta F_i| <= 2^-53 |F_i| + 2^-1074`.
+pub fn binary64_rounding_errors(values: &[Complex<f64>; 4]) -> [f64; 4] {
+    let smallest = f64::from_bits(1);
+    std::array::from_fn(|i| f64::EPSILON / 2.0 * values[i].re.hypot(values[i].im) + 2.0 * smallest)
+}
+
 /// What Bose symmetry predicts for the coefficients at `k` from the coefficients
 /// `swapped` of the same contribution evaluated at `k.bose_swapped()` (`t <-> u`):
 ///
@@ -1354,5 +1393,46 @@ mod tests {
         assert!((along[1].re + s).abs() < 1e-15 && along[1].im == 0.0);
         assert!((along[2].im - s).abs() < 1e-15 && along[2].re == 0.0);
         assert!(polarisation_vector(&p, 0, false).is_err());
+    }
+
+    /// [`gram_relative_bound`] of [`binary64_rounding_errors`] bounds the change of the
+    /// helicity coefficients that rounding 300-bit form factors to binary64 causes
+    /// (CLOSEOUT-FIX2: the reported error of the public electroweak form factors).
+    #[test]
+    fn binary64_rounding_bound_covers_the_rounding_in_the_gram_norm() {
+        let f = |x: f64| Float::with_val(300, x);
+        let third = Float::with_val(300, 1) / &Float::with_val(300, 3);
+        let mut worst = 0.0f64;
+        for (s, t, mh2) in [(640000.0, -280000.0, 15625.0), (1.0e6, -1.0e-2, 15625.0), (2.5e5, -2.0e5, 15625.0)] {
+            let u = mh2 - s - t;
+            let k = Mandelstam { s, t, u, mh2 };
+            let kf = Mandelstam { s: f(s), t: f(t), u: f(u), mh2: f(mh2) };
+            for seed in 1..=8u32 {
+                // values that are not binary64 numbers, of several sizes
+                let precise: [Complex<Float>; 4] = std::array::from_fn(|i| {
+                    let x = f(f64::from(seed * 7 + i as u32)) * &third * &f(10f64.powi(i as i32 - 14));
+                    Complex::new(x.clone(), -(x * &third))
+                });
+                let rounded: [Complex<f64>; 4] = std::array::from_fn(|i| Complex::new(precise[i].re.to_f64(), precise[i].im.to_f64()));
+                let bound = gram_relative_bound(&rounded, &binary64_rounding_errors(&rounded), &k);
+                let lifted: [Complex<Float>; 4] = std::array::from_fn(|i| Complex::new(f(rounded[i].re), f(rounded[i].im)));
+                let (hp, hr) = (helicity_coefficients(&precise, &kf), helicity_coefficients(&lifted, &kf));
+                let (mut difference, mut norm) = (0.0, 0.0);
+                for c in 0..4 {
+                    let (dre, dim) = ((hp[c].re.clone() - &hr[c].re).to_f64(), (hp[c].im.clone() - &hr[c].im).to_f64());
+                    difference += dre * dre + dim * dim;
+                    norm += hr[c].re.to_f64().powi(2) + hr[c].im.to_f64().powi(2);
+                }
+                let actual = (difference / norm).sqrt();
+                assert!(actual <= bound, "{actual:e} > {bound:e}");
+                worst = worst.max(actual / bound);
+            }
+        }
+        assert!(worst > 1e-3, "the bound is not loose by orders of magnitude: {worst:e}");
+        // no error, no bound; a vanishing amplitude with one: infinite
+        let zero = [Complex::new(0.0, 0.0); 4];
+        let k = Mandelstam { s: 1.0e6, t: -3.0e5, u: -684375.0, mh2: 15625.0 };
+        assert_eq!(gram_relative_bound(&zero, &[0.0; 4], &k), 0.0);
+        assert_eq!(gram_relative_bound(&zero, &[1.0; 4], &k), f64::INFINITY);
     }
 }

@@ -59,6 +59,31 @@ pub fn form_factors<T: FloatLike>(k: &Mandelstam<T>) -> FormFactors<T> {
     }
 }
 
+/// Bounds on the absolute rounding errors of [`form_factors`] in binary64 at `k`.
+///
+/// With `|x - fl(x)| <= 2^-53 |fl(x)|` for every rounded operation (round to nearest,
+/// Higham, *Accuracy and Stability of Numerical Algorithms*, (2.5)) and exact
+/// multiplications by 4: `F1..F3` carry one rounding each, `2^-53 |F_i|`; `F4 =
+/// -4 ((1/s + 1/t) + 1/u)` that of the three reciprocals and of the two sums,
+/// `4 * 2^-53 (|1/s| + |1/t| + |1/u| + |1/s + 1/t| + |(1/s + 1/t) + 1/u|)` in the computed
+/// values. Below the normal range each operation adds at most `2^-1075`, covered by
+/// `8 * 2^-1074`.
+pub fn rounding_errors(k: &Mandelstam<f64>) -> [f64; 4] {
+    let unit = f64::EPSILON / 2.0;
+    let tiny = 8.0 * f64::from_bits(1);
+    let (a, b, c) = (1.0 / k.s, 1.0 / k.t, 1.0 / k.u);
+    let ab = a + b;
+    let abc = ab + c;
+    let f = form_factors(k);
+    let one = |i: usize| unit * f.values[i].re.abs() + tiny;
+    [
+        one(0),
+        one(1),
+        one(2),
+        4.0 * unit * (a.abs() + b.abs() + c.abs() + ab.abs() + abc.abs()) + tiny,
+    ]
+}
+
 /// The coefficient `K = (s/u) F1 - (u/t) F2 + (t/u) F3 + 2 F4` of the helicity class
 /// `l1 = l2 = -l4` in closed form, `-4 mh2^2 / (s t u)`, free of the cancellation that
 /// forming it from [`form_factors`] suffers at `s >> mh2` (module documentation).
@@ -247,5 +272,35 @@ mod tests {
             FormFactorProvider::<f64>::form_factors(&HeftFormFactors, Contribution::EwW, &batch),
             Err(Error::Unsupported(_))
         ));
+    }
+
+    /// [`rounding_errors`] bounds the binary64 rounding of [`form_factors`] against a
+    /// 300-bit evaluation at the same binary64 point, in the bulk and next to the soft and
+    /// collinear limits (CLOSEOUT-FIX2: the public HEFT form factors report it).
+    #[test]
+    fn rounding_errors_bound_the_binary64_form_factors() {
+        use symbolica::domains::float::Float;
+        let mh2 = 125.09_f64 * 125.09;
+        let mut worst = 0.0f64;
+        for (s, t) in [
+            (1.0e6, -2.957458221065934e5),
+            (1.0e6, -984351.4919),
+            (1.0e6, -1.0e-3),
+            (1.69e4, -626.2459499999995),
+            (1.0e10, -3.0e9),
+            (2.0e5, -1.3e4),
+        ] {
+            let k = Mandelstam::from_invariants(&Invariants { s, t, mh2 });
+            let low = form_factors(&k);
+            let bounds = rounding_errors(&k);
+            let f = |x: f64| Float::with_val(300, x);
+            let high = form_factors(&Mandelstam { s: f(k.s), t: f(k.t), u: f(k.u), mh2: f(k.mh2) });
+            for (i, bound) in bounds.iter().enumerate() {
+                let error = (Float::with_val(300, low.values[i].re) - &high.values[i].re).to_f64().abs();
+                assert!(error <= *bound, "s = {s}, t = {t}, F{}: {error:e} > {bound:e}", i + 1);
+                worst = worst.max(error / bound);
+            }
+        }
+        println!("largest error / bound {worst:.3}");
     }
 }

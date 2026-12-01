@@ -209,8 +209,9 @@ use symbolica::domains::float::{Complex, FloatLike};
 
 use crate::heft::HeftFormFactors;
 use crate::kinematics::{
-    DEFAULT_TOLERANCE, KinematicsBatch, Mandelstam, MomentumBatch, Scalar, at_point, c_add, c_mul,
-    is_finite_value, prefix_error, re_mul_conj, strip_point_prefix,
+    DEFAULT_TOLERANCE, KinematicsBatch, Mandelstam, MomentumBatch, RECONSTRUCTION_SENSITIVITY,
+    Scalar, at_point, c_add, c_mul, is_finite_value, prefix_error, re_mul_conj,
+    strip_point_prefix,
 };
 use crate::params::Parameters;
 use crate::tensor::{
@@ -1047,6 +1048,11 @@ pub struct AmplitudeBatch {
     class_errors: Vec<Option<Vec<[f64; 4]>>>,
     /// `s t u` of every point.
     stu: Vec<f64>,
+    /// Per point, the relative uncertainty of a `u` reconstructed from `s` and `t`
+    /// ([`crate::kinematics::reconstruction_uncertainty`]); `None` when no point has one.
+    /// Its effect on every column, [`RECONSTRUCTION_SENSITIVITY`] times it times the
+    /// column's modulus, is added to the column's rounding.
+    kinematic: Option<Vec<f64>>,
 }
 
 /// One contribution's input to [`AmplitudeBatch::build`].
@@ -1086,7 +1092,8 @@ impl AmplitudeBatch {
             })
             .collect();
         check_batch(parameters, points, DEFAULT_TOLERANCE)?;
-        Self::build(parameters, &points.closed(), alpha_s, &inputs, false)
+        let kinematic = points.reconstruction_uncertainties(parameters.mh2_parts());
+        Ok(Self::build(parameters, &points.closed(), alpha_s, &inputs, false)?.with_kinematic(kinematic))
     }
 
     /// [`Self::from_form_factors`] for form factors with error estimates
@@ -1124,7 +1131,8 @@ impl AmplitudeBatch {
             })
             .collect();
         check_batch(parameters, points, DEFAULT_TOLERANCE)?;
-        Self::build(parameters, &points.closed(), alpha_s, &inputs, false)
+        let kinematic = points.reconstruction_uncertainties(parameters.mh2_parts());
+        Ok(Self::build(parameters, &points.closed(), alpha_s, &inputs, false)?.with_kinematic(kinematic))
     }
 
     /// Build the columns. `points` must have been checked and closed.
@@ -1219,7 +1227,15 @@ impl AmplitudeBatch {
             rounding,
             class_errors: class_bounds,
             stu,
+            kinematic: None,
         })
+    }
+
+    /// The batch with the relative uncertainties of reconstructed `u` (one per point, or
+    /// `None`) that [`Self::estimate`] propagates.
+    fn with_kinematic(mut self, kinematic: Option<Vec<f64>>) -> Self {
+        self.kinematic = kinematic;
+        self
     }
 
     /// Number of points.
@@ -1390,10 +1406,16 @@ impl AmplitudeBatch {
                 }
             };
             let r = &self.rounding[column][index];
-            let rounding = match class {
+            let mut rounding = match class {
                 None => (gram_factor * r.iter().map(|x| x * x).sum::<f64>()).sqrt(),
                 Some(k) => factor.sqrt() * r[k],
             };
+            // a u reconstructed from s and t is uncertain by its rounding (first order)
+            if let Some(kinematic) = &self.kinematic
+                && kinematic[index] > 0.0
+            {
+                rounding += RECONSTRUCTION_SENSITIVITY * kinematic[index] * modulus(h);
+            }
             (provider, rounding)
         };
         // The provider errors of a side's columns and the sums of provider and rounding
@@ -2062,6 +2084,7 @@ impl MatrixElement {
     ) -> Result<AmplitudeBatch> {
         check_batch(&self.parameters, points, self.closure_tolerance)?;
         alpha_s.validate(points.len())?;
+        let kinematic = points.reconstruction_uncertainties(self.parameters.mh2_parts());
         let points = points.closed();
         let unique: BTreeSet<Contribution> = contributions.iter().copied().collect();
         let mut data = Vec::with_capacity(unique.len());
@@ -2082,6 +2105,7 @@ impl MatrixElement {
             .collect();
         self.install(points.len(), &[], |parallel| {
             AmplitudeBatch::build(&self.parameters, &points, alpha_s, &inputs, parallel)
+                .map(|batch| batch.with_kinematic(kinematic.clone()))
         })?
     }
 
@@ -2112,10 +2136,13 @@ impl MatrixElement {
         alpha_s: AlphaS<'_>,
         helicity: HelicitySelection,
     ) -> Result<DetailedEvaluation> {
-        self.evaluate_checked(terms, points, alpha_s, helicity, self.closure_tolerance)
+        self.evaluate_checked(terms, points, alpha_s, helicity, self.closure_tolerance, true)
             .map(|(detailed, _)| detailed)
     }
 
+    /// `invariants`: the points were given as invariants, whose `u` may have been
+    /// reconstructed from `s` and `t` (its uncertainty is then propagated); for momenta
+    /// `t` and `u` are the stable products of the momenta.
     fn evaluate_checked<'a>(
         &'a self,
         terms: &[Term],
@@ -2123,8 +2150,14 @@ impl MatrixElement {
         alpha_s: AlphaS<'a>,
         helicity: HelicitySelection,
         closure_tolerance: f64,
+        invariants: bool,
     ) -> Result<(DetailedEvaluation, Run<'a>)> {
         check_batch(&self.parameters, points, closure_tolerance)?;
+        let kinematic = if invariants {
+            points.reconstruction_uncertainties(self.parameters.mh2_parts())
+        } else {
+            None
+        };
         alpha_s.validate(points.len())?;
         let needed: BTreeSet<Contribution> = terms.iter().flat_map(Term::contributions).collect();
         for &contribution in &needed {
@@ -2135,6 +2168,9 @@ impl MatrixElement {
         let points = points.closed();
         self.install(points.len(), &needed, |parallel| -> Result<_> {
             let mut run = Run::start(self, points, alpha_s, &needed, parallel)?;
+            if kinematic.is_some() {
+                run.batch.kinematic = kinematic.clone();
+            }
             let sides: Vec<Sides> = terms
                 .iter()
                 .map(|term| run.batch.sides(term))
@@ -2174,7 +2210,7 @@ impl MatrixElement {
     ) -> Result<DetailedEvaluation> {
         let points = momenta.mandelstam(&self.parameters.mh2(), &tolerance)?;
         let closure = self.closure_tolerance.max(16.0 * tolerance);
-        self.evaluate_checked(terms, &points, alpha_s, helicity, closure)
+        self.evaluate_checked(terms, &points, alpha_s, helicity, closure, false)
             .map(|(detailed, _)| detailed)
     }
 
@@ -2237,6 +2273,7 @@ impl MatrixElement {
             alpha_s,
             HelicitySelection::Summed,
             closure,
+            false,
         )?;
         if let Some(failure) = detailed.failures.into_iter().flatten().next() {
             return Err(failure.error);

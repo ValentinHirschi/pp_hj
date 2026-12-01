@@ -721,3 +721,52 @@ fn quick_requests_need_no_master_integrals() {
     assert!(!is_quick(Subprocess::GgHg, [Heft, EwW], true, 1));
     assert!(!is_quick(Subprocess::QQbarHg, [TopTwoLoopQcd], true, 1));
 }
+
+/// The one-loop `g g > H g` form factors of the QCD evaluator keep a supplied `u`
+/// (CLOSEOUT-FIX2, Astra's `bose.py`): they were evaluated at `(s, t, mH^2)`, i.e. at
+/// `u = mH^2 - s - t`, which next to `u = 0` is not the supplied `u`. At `s = 1e6`,
+/// `t = -984374.5`, `u = -0.50000000003` (individual roundings of a closed point) the two
+/// orientations `t <-> u` differed in `F4` by 1.2e-14 against estimates of 4.5e-20; at
+/// `u = -1e-12` the first failed with `u = 0`. Now both orientations agree within their
+/// estimates, as the generic provider's, which also takes `(mH^2, t, u)`.
+#[test]
+fn one_loop_gluon_form_factors_keep_a_supplied_u() {
+    symbolic(one_loop_gluon_form_factors_keep_a_supplied_u_body);
+}
+
+fn one_loop_gluon_form_factors_keep_a_supplied_u_body() {
+    let calculator = calculator(QcdOutput::default());
+    let mh2 = calculator.parameters().mh2();
+    let s = 1.0e6;
+    for u in [-0.50000000003, -0.000100000006, -1e-12] {
+        let t = mh2 - s - u;
+        let points = calculator.invariants_with_u(vec![s, s], vec![t, u], vec![u, t]).unwrap();
+        for contribution in [Contribution::TopLoop, Contribution::BottomLoop] {
+            let qcd = calculator.qcd_form_factors(contribution, Subprocess::GgHg, &points, 0, false).unwrap();
+            assert!(qcd.failures.iter().all(Option::is_none), "{u} {contribution:?}: {:?}", qcd.failures);
+            // F4 is Bose symmetric
+            let (a, b) = (qcd.values[0][3], qcd.values[1][3]);
+            let difference = (a.re - b.re).hypot(a.im - b.im);
+            let allowed = qcd.errors[0][3] + qcd.errors[1][3];
+            println!("u = {u:e}, {contribution:?}: F4 {a} vs {b}, difference {difference:.3e}, errors {allowed:.3e}");
+            assert!(difference <= allowed, "u = {u:e}, {contribution:?}: {difference:e} > {allowed:e}");
+            // the generic provider (which takes (mH^2, t, u) too) at a tight tolerance:
+            // the QCD evaluator's bounds cover the difference
+            let generic = calculator.form_factors(contribution, &points, Some(1e-15)).unwrap();
+            assert!(generic.failures.iter().all(Option::is_none));
+            for i in 0..2 {
+                for j in 0..4 {
+                    let (x, y) = (qcd.values[i][j], generic.values[i][j]);
+                    let scale = x.re.hypot(x.im).max(y.re.hypot(y.im));
+                    let difference = (x.re - y.re).hypot(x.im - y.im);
+                    assert!(
+                        difference <= qcd.errors[i][j] + 1e-14 * scale,
+                        "u = {u:e}, {contribution:?}, point {i}, F{}: {x} vs {y} (bound {:e})",
+                        j + 1,
+                        qcd.errors[i][j]
+                    );
+                }
+            }
+        }
+    }
+}

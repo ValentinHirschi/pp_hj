@@ -102,7 +102,7 @@ use crate::ew::Family;
 use crate::ew::engine::{EngineOptions, WriteBack};
 use crate::ew::provider::EwProvider;
 use crate::ggh::{self, EpsOrder, EwBosons, EwLoops, GgHHelicity};
-use crate::kinematics::{DEFAULT_TOLERANCE, KinematicsBatch, MomentumBatch};
+use crate::kinematics::{DEFAULT_TOLERANCE, KinematicsBatch, MomentumBatch, RECONSTRUCTION_SENSITIVITY};
 use crate::matrix_element::{
     AlphaS, DEFAULT_PRECISION_TARGET, DetailedEvaluation, HelicitySelection, MatrixElement, Term,
 };
@@ -398,9 +398,11 @@ pub struct FormFactorEvaluation {
     /// `F1..F4` at every point in the normalisation of [`crate::types`] (the old scripts'
     /// output); NaN where the point failed.
     pub values: Vec<[Complex<f64>; 4]>,
-    /// The provider's estimate of the relative error of the amplitude in the
-    /// helicity-summed Gram norm (0 for closed forms: rounding only; infinite at
-    /// failures).
+    /// The estimate of the relative error of the amplitude in the helicity-summed Gram
+    /// norm for the returned binary64 values: the provider's estimate including the
+    /// rounding of its values to binary64 (for the HEFT closed form a bound on its binary64
+    /// arithmetic, [`crate::heft::rounding_errors`]); infinite at failures. A tolerance
+    /// below binary64 precision (about `1e-16`) cannot be met.
     pub relative_errors: Vec<f64>,
     /// The tolerance that was requested.
     pub tolerance: f64,
@@ -1332,14 +1334,36 @@ impl Calculator {
         }
     }
 
-    /// A batch of invariants with `u = mH^2 - s - t`.
+    /// A batch of invariants with `u = MH^2 - s - t`, completed from the exact squared
+    /// Higgs mass of the parameters and the binary64 `s`, `t` with compensated arithmetic
+    /// ([`crate::kinematics::closing_invariant`]): `u` is exact up to its own rounding to
+    /// binary64, also in the collinear limit `u -> 0`, where `MH^2 - s` loses every digit
+    /// of `u` to the rounding of `s`. That remaining rounding (half a unit in the last
+    /// place of `u`) is propagated to the error estimates
+    /// ([`crate::kinematics::reconstruction_uncertainty`]). Near the collinear limits, `u`
+    /// from the momenta ([`Self::invariants_with_u`], [`Self::momenta`]) stays preferable
+    /// when `s` and `t` are themselves rounded.
     ///
     /// # Errors
     /// [`Error::InvalidInput`] when the lengths differ.
     pub fn invariants(&self, s: Vec<f64>, t: Vec<f64>) -> Result<Points> {
-        Ok(Points::Invariants(KinematicsBatch::from_s_t(
+        if s.len() != t.len() {
+            return Err(Error::InvalidInput(format!(
+                "s and t must have the same length, got {} and {}",
+                s.len(),
+                t.len()
+            )));
+        }
+        let (high, low, low_error) = self.parameters.mh2_parts();
+        let u = s
+            .iter()
+            .zip(&t)
+            .map(|(&s, &t)| crate::kinematics::closing_invariant(high, low, low_error, s, t).0)
+            .collect();
+        Ok(Points::Invariants(KinematicsBatch::from_s_t_u(
             s,
             t,
+            u,
             self.parameters.mh2(),
         )?))
     }
@@ -1379,6 +1403,16 @@ impl Calculator {
             Points::Momenta(momenta) => {
                 momenta.mandelstam(&self.parameters.mh2(), &self.momentum_tolerance)
             }
+        }
+    }
+
+    /// Per point, the relative uncertainty of a `u` that was reconstructed from `s` and `t`
+    /// ([`crate::kinematics::reconstruction_uncertainty`], as by [`Self::invariants`]), for
+    /// invariant input; `None` for momenta or when no `u` is a reconstruction.
+    fn reconstructed(&self, points: &Points, batch: &KinematicsBatch<f64>) -> Option<Vec<f64>> {
+        match points {
+            Points::Invariants(_) => batch.reconstruction_uncertainties(self.parameters.mh2_parts()),
+            Points::Momenta(_) => None,
         }
     }
 
@@ -1729,6 +1763,7 @@ impl Calculator {
         crate::progress::check()?;
         self.warn_once(self.flavour_warning([contribution]));
         let batch = self.kinematics(points)?;
+        let kinematic = self.reconstructed(points, &batch);
         let evaluator = self.qcd_evaluator()?;
         let results = if plugin {
             evaluator.plugin_form_factors(contribution, subprocess, &batch, order)?
@@ -1748,7 +1783,13 @@ impl Calculator {
         };
         for (index, result) in results.into_iter().enumerate() {
             match result {
-                Ok((values, errors)) => {
+                Ok((values, mut errors)) => {
+                    // a u reconstructed from s and t: its rounding, to first order
+                    if let Some(kinematic) = &kinematic {
+                        for (error, value) in errors.iter_mut().zip(&values) {
+                            *error += RECONSTRUCTION_SENSITIVITY * kinematic[index] * value.re.hypot(value.im);
+                        }
+                    }
                     evaluation.values.push(values);
                     evaluation.errors.push(errors);
                     evaluation.failures.push(None);
@@ -1782,6 +1823,7 @@ impl Calculator {
         crate::progress::check()?;
         self.warn_once(self.flavour_warning([contribution]));
         let batch = self.kinematics(points)?;
+        let kinematic = self.reconstructed(points, &batch);
         let results = self.qcd_evaluator()?.finite_remainder(contribution, subprocess, &batch, plugin)?;
         crate::progress::check()?;
         let nan = Complex::new(f64::NAN, f64::NAN);
@@ -1796,7 +1838,13 @@ impl Calculator {
         };
         for (index, result) in results.into_iter().enumerate() {
             match result {
-                Ok((values, errors)) => {
+                Ok((values, mut errors)) => {
+                    // a u reconstructed from s and t: its rounding, to first order
+                    if let Some(kinematic) = &kinematic {
+                        for (error, value) in errors.iter_mut().zip(&values) {
+                            *error += RECONSTRUCTION_SENSITIVITY * kinematic[index] * value.re.hypot(value.im);
+                        }
+                    }
                     evaluation.values.push(values);
                     evaluation.errors.push(errors);
                     evaluation.failures.push(None);
@@ -1899,6 +1947,15 @@ impl Calculator {
         }
         let batch = self.kinematics(points)?;
         batch.check_physical()?;
+        let kinematic = self.reconstructed(points, &batch);
+        if tolerance < f64::EPSILON / 2.0 {
+            self.warn_once(Some(format!(
+                "the form-factor tolerance {tolerance:e} is below the precision of the returned \
+                 binary64 values (2^-53 = {:.2e} relative to each component), which cannot meet \
+                 it: the relative errors include that rounding",
+                f64::EPSILON / 2.0
+            )));
+        }
         let ew = matches!(contribution, Contribution::EwW | Contribution::EwZ);
         let tolerances = vec![tolerance; batch.len()];
         // (form factors, relative error) per point.
@@ -1936,8 +1993,24 @@ impl Calculator {
             };
             estimates
                 .into_iter()
-                .map(|result| {
-                    result.map(|estimated| (estimated.form_factors, estimated.relative_error))
+                .enumerate()
+                .map(|(index, result)| {
+                    result.map(|estimated| {
+                        // The HEFT closed form reports 0 ("rounding only"): its binary64
+                        // rounding, bounded, is the error of the returned values.
+                        let relative_error = if contribution == Contribution::Heft {
+                            let k = batch.get(index);
+                            estimated.relative_error
+                                + crate::tensor::gram_relative_bound(
+                                    &estimated.form_factors.values,
+                                    &crate::heft::rounding_errors(&k),
+                                    &k,
+                                )
+                        } else {
+                            estimated.relative_error
+                        };
+                        (estimated.form_factors, relative_error)
+                    })
                 })
                 .collect()
         };
@@ -1953,8 +2026,12 @@ impl Calculator {
         for (index, result) in results.into_iter().enumerate() {
             match result {
                 Ok((FormFactors { values }, relative_error)) => {
+                    // a u reconstructed from s and t: its rounding, to first order
+                    let kinematic = kinematic
+                        .as_ref()
+                        .map_or(0.0, |k| RECONSTRUCTION_SENSITIVITY * k[index]);
                     evaluation.values.push(values);
-                    evaluation.relative_errors.push(relative_error);
+                    evaluation.relative_errors.push(relative_error + kinematic);
                     evaluation.failures.push(None);
                 }
                 Err(error) => {

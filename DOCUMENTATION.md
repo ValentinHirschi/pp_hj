@@ -924,10 +924,18 @@ is reported as missed.
   Momenta are validated (on-shell gluons, `p3^2 = mH^2`, momentum conservation, to a
   relative tolerance of 1e-6 by default) and converted with cancellation-free products.
 - **Invariants**: `s = (p1+p2)^2`, `t = (p1-p4)^2`, `u = (p2-p4)^2`, with
-  `s + t + u = mH^2`; `mH` is the Higgs mass of the parameters, not `p3^2`. Give `u`
-  explicitly near the soft and collinear limits, where `mH^2 - s - t` loses digits (the
-  `u` column or array of `eval` and `evaluate`, `--u` of `form-factors` and
-  `qcd-form-factors`, the `u` argument of Python's form-factor methods).
+  `s + t + u = mH^2`; `mH` is the Higgs mass of the parameters, not `p3^2`. Given only
+  `s` and `t`, pp_hj completes `u = mH^2 - s - t` from the exact `mH^2` of the parameters
+  with compensated arithmetic, exact up to the rounding of `u` itself (a plain binary64
+  `mH^2 - s` would round `u` to the units of `s`), and adds the effect of that rounding to
+  the error estimates. A `u` given explicitly is taken as exact (a small `s + t + u - mH^2`
+  then moves `s`), unless it is that rounding of `mH^2 - s - t`: pp_hj cannot tell it from
+  a completion and adds the effect of its rounding too (about `1e-15` relative). Near the
+  soft and collinear limits give the `u` of the momenta when `s` and `t` are themselves
+  rounded: the `u` column or array of `eval` and `evaluate`, `--u` of `form-factors` and
+  `qcd-form-factors`, the `u` argument of Python's form-factor methods. Every provider
+  evaluates at `(mH^2, t, u)`, including the one-loop `g g > H g` form factors of the QCD
+  evaluator.
 - **Amplitude**: `f^{abc} A(l1, l2, l4)` with `A = sum_i C_i S_i`, where `S_1..S_4` are the
   tensor structures `gggHTensStruc1..4` of the old UFO model contracted with the
   polarisation vectors, `C_i = prefactor * F_i`, and `F_i` the form factors in the
@@ -1074,7 +1082,13 @@ old Monte Carlo table, W and Z, tolerances 1e-6 and 1e-10) against 24-, 22- or 2
 references (no true error above its estimate; true/estimate median 0.014 at 1e-6 and
 0.028 at 1e-10, at most 0.51: `docs/benchmark/data/validation.json`),
 top-loop estimates on 6,006 points against 512-bit references. They are not rigorous
-bounds, and points can exist where they are too small. Known limits, all flagged:
+bounds, and points can exist where they are too small. The estimates of returned form
+factors (`form_factors`, `qcd_form_factors`) are those of the binary64 values returned:
+they include the rounding of the values to binary64 (for the electroweak form factors a
+rigorous bound, `2^-53` of every component, in the Gram norm; for the HEFT closed form a
+bound on its binary64 arithmetic), so a tolerance below binary64 precision (about `1e-16`)
+cannot be met: the electroweak engine flags it (`met = false`, with a note) and
+`form_factors` warns. Known limits, all flagged:
 
 - Per-helicity values of the configurations `l1 = l2 = -l4` are limited by binary64
   rounding at very high energies (about 1e-7 relative at 13 TeV for the top loop), and

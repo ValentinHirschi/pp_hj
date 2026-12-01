@@ -180,12 +180,14 @@ fn check_sa_from_the_shipped_bank() {
             estimate.cpu_seconds()
         );
         assert!(deviation < 1e-12, "{deviation}");
-        // The old code's point is an exact point: the estimate is the evaluation's.
+        // The old code's point is an exact point: the estimate is the evaluation's and
+        // the rounding of the binary64 values.
         assert!(estimate.projection.relative_error <= 1e-13);
         assert_eq!(estimate.displacement, Default::default());
+        assert!(estimate.conversion > 0.0 && estimate.conversion < 1e-15);
         assert_eq!(
             estimate.relative_error(),
-            estimate.projection.relative_error
+            estimate.projection.relative_error + estimate.conversion
         );
         assert!(estimate.met);
         assert!(estimate.rung <= Rung::KernelEscalated);
@@ -1909,7 +1911,7 @@ fn inconsistent_closure_is_reported() {
         assert!(estimate.displacement.cost > 0.0, "point {index}");
         assert_eq!(
             estimate.relative_error(),
-            estimate.projection.relative_error + estimate.displacement.relative,
+            estimate.projection.relative_error + estimate.displacement.relative + estimate.conversion,
             "point {index}"
         );
     }

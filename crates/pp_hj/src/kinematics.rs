@@ -56,6 +56,83 @@ pub(crate) fn is_finite_value<T: FloatLike>(x: &T) -> bool {
     )
 }
 
+/// Knuth's TwoSum: `(fl(a + b), e)` with `a + b = fl(a + b) + e` exactly in binary
+/// floating-point arithmetic with rounding to nearest (no overflow). Exact for `f64` and
+/// for MPFR numbers of one precision, error-free (`e = 0`) for exact types, and still a
+/// correction (not exact) for double-double numbers.
+#[inline]
+fn two_sum<T: FloatLike>(a: &T, b: &T) -> (T, T) {
+    let s = a.clone() + b;
+    let bb = s.clone() - a;
+    let e = (a.clone() - &(s.clone() - &bb)) + &(b.clone() - &bb);
+    (s, e)
+}
+
+/// `mh2 - a - b` with compensated arithmetic ([`two_sum`]): the two subtractions are
+/// carried exactly and only their sum is rounded, so the cancellation of `mh2 - a`
+/// against `b` (`u = mh2 - s - t` next to `u = 0`) loses no digit. In binary64 the result
+/// differs from the exact value by at most about one rounding of it
+/// ([`closing_invariant`]).
+pub fn closing<T: FloatLike>(mh2: &T, a: &T, b: &T) -> T {
+    let (x, e1) = two_sum(mh2, &-a.clone());
+    let (y, e2) = two_sum(&x, &-b.clone());
+    y + &(e1 + &e2)
+}
+
+/// The invariant that closes `s + t + u = mH^2`, `mH^2 - a - b`, from binary64 `a`, `b` and
+/// `mH^2 = high + low`, `low` being known to `low_error` (`low = low_error = 0` for a
+/// binary64 `mH^2`, for which the value equals [`closing`]): the binary64 result and a
+/// rigorous bound on its absolute error.
+///
+/// With [`two_sum`], `high - a - b = y + e1 + e2` exactly; the result is
+/// `r = fl(y + fl(fl(e1 + e2) + low))`, and each of the three roundings is at most
+/// `2^-53` of its computed value (sums are exact below the normal range), so
+/// `|r - (mH^2 - a - b)| <= 2^-53 (|r| + |fl(fl(e1 + e2) + low)| + |fl(e1 + e2)|) +
+/// low_error`: about half a unit in the last place of `r`.
+pub fn closing_invariant(high: f64, low: f64, low_error: f64, a: f64, b: f64) -> (f64, f64) {
+    let (x, e1) = two_sum(&high, &-a);
+    let (y, e2) = two_sum(&x, &-b);
+    let e12 = e1 + e2;
+    let w = e12 + low;
+    let r = y + w;
+    let unit = f64::EPSILON / 2.0;
+    (r, unit * (r.abs() + w.abs() + e12.abs()) + low_error)
+}
+
+/// Bound used for the relative sensitivity `|d ln A / d ln u|` of an amplitude to its
+/// transfer `u` at fixed `t` and `mH^2`, when the uncertainty of a reconstructed `u`
+/// ([`reconstruction_uncertainty`]) is propagated: the helicity coefficients have at most
+/// a simple pole at `u = 0` (those of HEFT behave like `u^-1`, `u^0` or `u^1` times
+/// functions of `s = mH^2 - t - u`, sensitivities of at most 2 for `|u| <= s`), and the
+/// loop amplitudes add logarithms of `u`; 4 leaves a margin. A first-order estimate, not
+/// a bound.
+pub const RECONSTRUCTION_SENSITIVITY: f64 = 4.0;
+
+/// The relative uncertainty of the `u` of a point `(s, t, u)` when `u` is the
+/// reconstruction of `mH^2 - s - t` from `s` and `t` ([`closing_invariant`]; what
+/// [`KinematicsBatch::from_s_t`] and the two-invariant input of
+/// [`crate::Calculator::invariants`] produce), else 0.
+///
+/// A point given by `s` and `t` alone is described up to the rounding of its
+/// reconstructed `u`, which the evaluation (at `(mH^2, t, u)`) takes as exact: its effect
+/// is added to the error estimates (times [`RECONSTRUCTION_SENSITIVITY`]). A `u` that is
+/// not that reconstruction was given with the point and is exact by definition (the
+/// closure defect then moves `s` only, [`KinematicsBatch::closed`]). Both readings of
+/// `mH^2` are recognised: the batch's binary64 `mh2` (`(mh2, 0, 0)`, the input of
+/// [`KinematicsBatch::from_s_t`]) and the exact squared Higgs mass of the parameters as a
+/// double-double `exact = (high, low, low_error)` ([`crate::params::Parameters::mh2_parts`],
+/// the input of [`crate::Calculator::invariants`]).
+pub fn reconstruction_uncertainty(s: f64, t: f64, u: f64, mh2: f64, exact: (f64, f64, f64)) -> f64 {
+    let mut relative = 0.0f64;
+    for (high, low, low_error) in [(mh2, 0.0, 0.0), exact] {
+        let (closed, bound) = closing_invariant(high, low, low_error, s, t);
+        if closed == u && u != 0.0 {
+            relative = relative.max(bound / u.abs());
+        }
+    }
+    relative
+}
+
 /// `(a * conj(b)).re` for two complex numbers, without forming the product.
 #[inline(always)]
 pub(crate) fn re_mul_conj<T: FloatLike>(a: &Complex<T>, b: &Complex<T>) -> T {
@@ -143,15 +220,16 @@ pub struct Mandelstam<T> {
 }
 
 impl<T: FloatLike> Mandelstam<T> {
-    /// Complete the shared [`Invariants`] with `u = mh2 - s - t`.
-    ///
-    /// This subtraction is exact in the algebraic sense but loses digits near `u = 0`;
-    /// prefer [`PhaseSpacePoint::mandelstam`] when momenta are available.
+    /// Complete the shared [`Invariants`] with `u = mh2 - s - t`, formed with
+    /// compensated arithmetic ([`closing`]): in binary64 `u` is the input's to about one
+    /// rounding of `u` itself, also next to `u = 0`. Momenta
+    /// ([`PhaseSpacePoint::mandelstam`]) or an explicit `u` remain preferable when the
+    /// input `s`, `t` are themselves rounded.
     pub fn from_invariants(invariants: &Invariants<T>) -> Self {
         Self {
             s: invariants.s.clone(),
             t: invariants.t.clone(),
-            u: invariants.mh2.clone() - &invariants.s - &invariants.t,
+            u: closing(&invariants.mh2, &invariants.s, &invariants.t),
             mh2: invariants.mh2.clone(),
         }
     }
@@ -518,7 +596,11 @@ impl<T: FloatLike> KinematicsBatch<T> {
         }
     }
 
-    /// Build a batch from `s` and `t` values, with `u = mh2 - s - t`.
+    /// Build a batch from `s` and `t` values, with `u = mh2 - s - t` formed with
+    /// compensated arithmetic ([`closing`]: in binary64 to about one rounding of `u`, also
+    /// in the collinear limit `u -> 0`, where the plain subtraction loses every digit). The
+    /// remaining rounding of `u` is propagated to the error estimates of the evaluation
+    /// ([`reconstruction_uncertainty`]).
     pub fn from_s_t(s: Vec<T>, t: Vec<T>, mh2: T) -> Result<Self> {
         if s.len() != t.len() {
             return Err(Error::InvalidInput(format!(
@@ -527,7 +609,7 @@ impl<T: FloatLike> KinematicsBatch<T> {
                 t.len()
             )));
         }
-        let u = s.iter().zip(&t).map(|(s, t)| mh2.clone() - s - t).collect();
+        let u = s.iter().zip(&t).map(|(s, t)| closing(&mh2, s, t)).collect();
         Ok(Self { s, t, u, mh2 })
     }
 
@@ -604,6 +686,27 @@ impl<T: FloatLike> KinematicsBatch<T> {
             u: indices.iter().map(|&i| self.u[i].clone()).collect(),
             mh2: self.mh2.clone(),
         }
+    }
+
+    /// [`reconstruction_uncertainty`] of every point, with the exact squared Higgs mass
+    /// `exact` of the parameters as a double-double; `None` when no point's `u` is a
+    /// reconstruction (no uncertainty to propagate).
+    pub fn reconstruction_uncertainties(&self, exact: (f64, f64, f64)) -> Option<Vec<f64>>
+    where
+        T: Into<f64> + Copy,
+    {
+        let relative: Vec<f64> = (0..self.len())
+            .map(|i| {
+                reconstruction_uncertainty(
+                    self.s[i].into(),
+                    self.t[i].into(),
+                    self.u[i].into(),
+                    self.mh2.into(),
+                    exact,
+                )
+            })
+            .collect();
+        relative.iter().any(|&r| r > 0.0).then_some(relative)
     }
 
     /// The batch with every `s` replaced by `mh2 - t - u`, so that `s + t + u = mh2` holds
@@ -983,5 +1086,61 @@ mod tests {
         };
         k.check_physical().unwrap();
         assert!(k.closure_defect().to_f64().abs() < 1e-30);
+    }
+
+    /// The completion of `u` from `s` and `t` (CLOSEOUT-FIX2): exact up to the returned
+    /// bound, about half a unit in the last place of `u`, also next to `u = 0`, where the
+    /// plain `mh2 - s - t` loses every digit; and recognised as a completion afterwards.
+    #[test]
+    fn completed_u_is_exact_to_its_rounding_and_recognised() {
+        use symbolica::domains::rational::Rational;
+        let exact = |x: f64| Rational::try_from(x).unwrap();
+        let mh2 = 125.09_f64 * 125.09;
+        let decimal = crate::params::decimal("125.09").unwrap();
+        let decimal = &decimal * &decimal;
+        let high = decimal.to_f64();
+        let low = (&decimal - &exact(high)).to_f64();
+        let low_error = 4.0 * f64::EPSILON * low.abs();
+        let mut plain_worst = 0.0f64;
+        for (s, target) in [
+            (1.0e6, -1.0),
+            (1.0e6, -0.50000000003),
+            (1.0e6, -1.0e-6),
+            (1.0e6, -3.0e5),
+            (1.0e8, -1.0e-3),
+            (2.5e5, -2.0e5),
+            (1.69e4, -626.2459499999995),
+        ] {
+            let t = mh2 - s - target;
+            // binary64 Higgs mass: the batch's
+            let (u, bound) = closing_invariant(mh2, 0.0, 0.0, s, t);
+            let truth = &(&exact(mh2) - &exact(s)) - &exact(t);
+            let error = (&exact(u) - &truth).abs().to_f64();
+            assert!(error <= bound, "s = {s}, t = {t}: error {error:e} > bound {bound:e}");
+            assert!(bound <= f64::EPSILON * u.abs(), "s = {s}, t = {t}: bound {bound:e}");
+            assert_eq!(closing(&mh2, &s, &t), u);
+            let batch = KinematicsBatch::from_s_t(vec![s], vec![t], mh2).unwrap();
+            assert_eq!(batch.u[0], u);
+            let relative = reconstruction_uncertainty(s, t, u, mh2, (high, low, low_error));
+            assert!(relative > 0.0 || error == 0.0, "s = {s}, t = {t}");
+            assert!(relative <= f64::EPSILON);
+            // a u given with the point is exact: nothing to propagate
+            let other = u * (1.0 + 4.0 * f64::EPSILON);
+            assert_eq!(reconstruction_uncertainty(s, t, other, mh2, (high, low, low_error)), 0.0);
+            let plain = mh2 - s - t;
+            plain_worst = plain_worst.max((&exact(plain) - &truth).abs().to_f64() / truth.abs().to_f64());
+            // the exact squared Higgs mass as a double-double
+            let (u, bound) = closing_invariant(high, low, low_error, s, t);
+            let truth = &(&decimal - &exact(s)) - &exact(t);
+            let error = (&exact(u) - &truth).abs().to_f64();
+            assert!(error <= bound, "s = {s}, t = {t}: error {error:e} > bound {bound:e}");
+            assert!(bound <= f64::EPSILON * u.abs(), "s = {s}, t = {t}: bound {bound:e}");
+            assert!(reconstruction_uncertainty(s, t, u, mh2, (high, low, low_error)) > 0.0 || error == 0.0);
+        }
+        // the plain subtraction rounds mh2 - s to the units of s: about 1e-10 of u = -1
+        assert!(plain_worst > 1e-12, "{plain_worst:e}");
+        // exact for rationals
+        let r = |n: i64, d: i64| Rational::from((n, d));
+        assert_eq!(closing(&r(7, 2), &r(37, 3), &r(-11, 5)), &(&r(7, 2) - &r(37, 3)) - &r(-11, 5));
     }
 }

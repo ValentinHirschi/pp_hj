@@ -547,9 +547,12 @@ fn input_off_closure_is_evaluated_at_one_consistent_point() {
                     assert!(error <= 1e-5 * term.scales[0]);
                 }
                 // The given s only enters the checks: the evaluation is that of the
-                // closed point.
+                // closed point. The closed point's u is also the rounding of
+                // mh2 - s - t, i.e. a possible completion of (s, t), whose rounding the
+                // estimate adds (kinematics::reconstruction_uncertainty); the shifted
+                // point's u is not and is exact.
                 assert_eq!(term.values[0], at_closed.terms[k].values[0]);
-                assert_eq!(term.errors[0], at_closed.terms[k].errors[0]);
+                assert!(term.errors[0] <= at_closed.terms[k].errors[0]);
             }
         }
     }
