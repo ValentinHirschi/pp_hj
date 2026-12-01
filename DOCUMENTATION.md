@@ -1285,9 +1285,11 @@ All from public git repositories (versions pinned in `Cargo.lock`):
 - rayon, serde, serde_json, clap, flate2, blake3, sha2, bincode, thiserror; pyo3 and
   numpy for the Python module.
 
-The workspace `Cargo.toml` pins RustFlow to the revision `681d581d` of its `main`, with
+The workspace `Cargo.toml` pins RustFlow to the revision `21073483` of its `main`, with
 [alphal00p/RustFlow#38](https://github.com/alphal00p/RustFlow/pull/38) (the single-pass
-kernel of general algebraic systems, which transports the QCD masters) and
+kernel of general algebraic systems, which transports the QCD masters),
+[#39](https://github.com/alphal00p/RustFlow/pull/39) (that kernel's transport along complex
+paths, which carries the points reached through complex kinematics) and
 [#37](https://github.com/alphal00p/RustFlow/pull/37) (a whole-step bound of the canonical
 kernel's truncation) merged. Every GammaLoop crate, Symbolica and RustRed follow RustFlow's
 own pins (its `docs/dependency-embedding.md`), as Cargo requires one source per crate.

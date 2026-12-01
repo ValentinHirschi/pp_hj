@@ -36,8 +36,8 @@
 //! the loci in between at simple points (one, else two), every crossing is passed off the
 //! real section on the side of its `+i0` prescription and the path returns to the real
 //! target ([`super::singular`], "Complex kinematics"); both transports carry such paths
-//! (the kernel builds a kernel of its own for every complex segment, 20-40 s of one core for
-//! the two-loop system, [`super::kernel`]; the general route prepares each bridge once, on
+//! (the kernel transports along complex segments as along real ones, [`super::kernel`]; the
+//! general route prepares each bridge once, on
 //! the real line between its ends, and passes its vertex as a complex waypoint of that
 //! line's parameter, [`super::transport`]). Such cells lie below the grid's lowest energy,
 //! `sqrt(s) = 129 GeV` (for the two-loop top system where `z > 0.79` and `t > -545 GeV^2`, or
