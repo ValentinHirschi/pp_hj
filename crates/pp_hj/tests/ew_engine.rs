@@ -20,7 +20,7 @@ use symbolica_amflow::transport_cache::{
     BoundaryAccuracy, CachedBoundary, CachedPoint, EpsilonRange, PointKind,
 };
 
-use pp_hj::cache::{PointBank, default_bank_dir};
+use pp_hj::cache::PointBank;
 use pp_hj::ew::Family;
 use pp_hj::ew::engine::{EngineOptions, EwEngine, EwEstimate, Rung, WriteBack};
 use pp_hj::ew::germ::{physical_root_sheets, plugin_kind, root_germ};
@@ -120,9 +120,10 @@ fn check_sa(mv: f64) -> EwPoint {
     )
 }
 
+/// The shipped bank of the source tree (not the user's grid).
 fn shipped_bank() -> PointBank {
     let bank = PointBank::new();
-    bank.load_dir(default_bank_dir()).unwrap();
+    bank.load_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/cache")).unwrap();
     bank
 }
 

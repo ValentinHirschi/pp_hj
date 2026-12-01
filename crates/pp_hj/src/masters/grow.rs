@@ -14,15 +14,25 @@
 //!   the region a run explores, not by its number of points. One-loop vectors are never
 //!   kept (their transports take milliseconds), nor vectors at a mass ratio other than the
 //!   grid's (`MT`, `MB` off the grid: the banks hold one mass ratio each).
-//! * **Accuracy.** The transport met its own target, and the record, its errors rounded
-//!   up to the binary grid it is stored on, claims at least the grid's standard of
-//!   verified digits for its system and mass ([`crate::grids::qcd_standard`]: the fewest
-//!   that a record of the official bank claims, 17 for the two-loop top bank and 11 for the
-//!   two-loop bottom bank). A grown record is therefore as accurate as the official records
-//!   the engine already transports from, and source selection, which takes the nearest
-//!   admissible record, never trades a shorter path for a less accurate start than the
-//!   grid's own. Records read from a grown layer that fall below the standard (an overlay
-//!   made with other rules) are ignored.
+//! * **Accuracy.** The transport ran at the default target ([`super::engine::DEFAULT_TRANSPORT_TARGET`],
+//!   1e-16, or a tighter one, whatever precision the caller asked for) and met it; every
+//!   master's largest error is at most [`GrowthRule::max_excess`] (1000) times the official
+//!   accuracy of that master, `rho` times its largest coefficient ([`excess`]; official
+//!   records have at most 2); and the record, its errors rounded up to the binary grid it is
+//!   stored on, claims at least the grid's standard of verified digits
+//!   ([`crate::grids::qcd_standard`]: 17 for the two-loop top bank, 11 for the bottom one).
+//!   The per-master test is what keeps out the vectors next to the singular loci (`z = 1/2`,
+//!   `z = (3 -+ sqrt 3)/6`), whose small masters inherited the errors of large ones: a record
+//!   there would pass the global digit count yet make the transports that start from it far
+//!   less accurate than from the official grid. Records read from a grown layer that fall
+//!   below the standard are ignored, and every record read is checked against its accuracy
+//!   claim.
+//! * **The guarantee.** Whatever a grown layer holds, the `Calculator` re-evaluates from the
+//!   official banks alone every point that misses its precision target while grown records
+//!   are in use, and keeps the official result when it meets the target or is more accurate
+//!   (`Calculator::official_fallback`, [`super::engine::MasterEngine::vector_official`]). A
+//!   value served from grown records is therefore kept only when it meets the requested
+//!   precision, and grown records never turn a pass into a miss.
 //! * **Limits.** At most [`GrowthRule::max_records`] records and
 //!   [`GrowthRule::max_bytes`] bytes per engine.
 //!
@@ -57,6 +67,11 @@ use crate::{Error, Result};
 /// The default of [`GrowthRule::min_charts`].
 pub const DEFAULT_MIN_CHARTS: usize = 4;
 
+/// The default of [`GrowthRule::max_excess`]: a grown record's error of every master may be
+/// at most this many times the official bank's accuracy of that master (`rho` times its
+/// largest coefficient, [`crate::grids::OfficialFile::rho`]).
+pub const DEFAULT_MAX_EXCESS: f64 = 1e3;
+
 /// The default of [`GrowthRule::max_records`].
 pub const DEFAULT_MAX_RECORDS: usize = 10_000;
 
@@ -68,10 +83,13 @@ pub const DEFAULT_MAX_BYTES: usize = 512 << 20;
 pub const GUARD_BITS: u32 = 24;
 
 /// Which transported vectors are kept (module documentation).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct GrowthRule {
     /// Two-loop transports with at least this many Taylor charts are kept.
     pub min_charts: usize,
+    /// The largest error of a kept record relative to the official accuracy of each master
+    /// ([`DEFAULT_MAX_EXCESS`]; [`excess`]).
+    pub max_excess: f64,
     /// The most records one engine keeps.
     pub max_records: usize,
     /// The most bytes (encoded records) one engine keeps.
@@ -80,7 +98,12 @@ pub struct GrowthRule {
 
 impl Default for GrowthRule {
     fn default() -> Self {
-        GrowthRule { min_charts: DEFAULT_MIN_CHARTS, max_records: DEFAULT_MAX_RECORDS, max_bytes: DEFAULT_MAX_BYTES }
+        GrowthRule {
+            min_charts: DEFAULT_MIN_CHARTS,
+            max_excess: DEFAULT_MAX_EXCESS,
+            max_records: DEFAULT_MAX_RECORDS,
+            max_bytes: DEFAULT_MAX_BYTES,
+        }
     }
 }
 
@@ -106,8 +129,9 @@ pub struct GrowthStatistics {
     pub one_loop: usize,
     /// Not kept: a mass ratio other than the grid's.
     pub other_mass: usize,
-    /// Not kept: the transport missed its target, or the record falls below the grid's
-    /// standard of verified digits.
+    /// Not kept: the transport missed its target or ran at a looser target than the default,
+    /// or the errors of a master exceed [`GrowthRule::max_excess`] times the official
+    /// accuracy, or the record falls below the grid's standard of verified digits.
     pub inaccurate: usize,
     /// Not kept: the engine's limits were reached.
     pub limit: usize,
@@ -122,13 +146,38 @@ pub struct GrowthStatistics {
 pub struct Growth {
     options: GrowthOptions,
     pending: Mutex<Vec<(System, Mass, Stored)>>,
-    statistics: Mutex<GrowthStatistics>,
+    /// The counts, and the records being built (reserved against the limits).
+    statistics: Mutex<(GrowthStatistics, usize)>,
 }
 
 impl std::fmt::Debug for Stored {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Stored").field("bytes", &self.payload.len()).finish_non_exhaustive()
     }
+}
+
+/// The largest ratio, over the masters, of a master's largest error to the official
+/// accuracy of that master, `rho` times its largest coefficient (over the orders), for the
+/// bank of `system` and `mass` ([`crate::grids::qcd_rho`]). A master whose coefficients are
+/// all zero counts with its error relative to 1. Official records have at most 2 (their
+/// errors are `rho` times the scale rounded up to a power of two); `f64::INFINITY` for an
+/// error that is not finite.
+pub fn excess(system: System, mass: Mass, values: &[Vec<Complex<Float>>], errors: &[Vec<f64>]) -> f64 {
+    let rho = crate::grids::qcd_rho(system, mass);
+    let masters = values.first().map_or(0, Vec::len);
+    let mut worst = 0f64;
+    for i in 0..masters {
+        let scale = values.iter().map(|row| row[i].re.to_f64().hypot(row[i].im.to_f64())).fold(0.0, f64::max);
+        let error = errors.iter().map(|row| row.get(i).copied().unwrap_or(f64::INFINITY)).fold(0.0, f64::max);
+        if !(error.is_finite() && error >= 0.0) {
+            return f64::INFINITY;
+        }
+        let reference = rho * if scale > 0.0 { scale } else { 1.0 };
+        if error > 0.0 {
+            worst = worst.max(error / reference);
+        }
+    }
+    worst
 }
 
 /// The record of a transported vector at `point` (module documentation), or why not.
@@ -153,8 +202,8 @@ pub fn grown_record(system: System, point: &[Rational; 3], outcome: &TransportOu
             };
             let size = re.to_f64().hypot(im.to_f64());
             let mut error = outcome.errors.get(k).and_then(|row| row.get(i)).copied().unwrap_or(f64::INFINITY);
-            if !error.is_finite() {
-                return Err(Error::InvalidInput("a transported coefficient has no finite error".into()));
+            if !(error.is_finite() && error >= 0.0) {
+                return Err(Error::InvalidInput("a transported coefficient has no finite, non-negative error".into()));
             }
             if re.is_zero() && im.is_zero() && error == 0.0 {
                 coefficients[k].push(Complex::new(zero(), zero()));
@@ -162,8 +211,10 @@ pub fn grown_record(system: System, point: &[Rational; 3], outcome: &TransportOu
                 continue;
             }
             if error == 0.0 {
-                // the rounding of the working precision
-                error = size * 2f64.powi(-(outcome.bits.max(2) as i32 - 1));
+                // the rounding of the working precision (at least the smallest normal
+                // binary64 number, so that the grid below stays finite)
+                let bits = i32::try_from(outcome.bits.clamp(2, 1000)).unwrap_or(1000);
+                error = (size * 2f64.powi(1 - bits)).max(f64::MIN_POSITIVE);
             }
             let grid_exponent = ceil_log2(error) - guard;
             let mut rounded = [zero(), zero()];
@@ -240,7 +291,7 @@ pub fn provenance(
 impl Growth {
     /// Growth with `options`.
     pub fn new(options: GrowthOptions) -> Growth {
-        Growth { options, pending: Mutex::new(Vec::new()), statistics: Mutex::new(GrowthStatistics::default()) }
+        Growth { options, pending: Mutex::new(Vec::new()), statistics: Mutex::new((GrowthStatistics::default(), 0)) }
     }
 
     /// The options.
@@ -250,7 +301,7 @@ impl Growth {
 
     /// The counts so far.
     pub fn statistics(&self) -> GrowthStatistics {
-        self.statistics.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.statistics.lock().unwrap_or_else(|e| e.into_inner()).0.clone()
     }
 
     /// Records waiting to be written.
@@ -259,50 +310,84 @@ impl Growth {
     }
 
     /// Offer the vector a transport delivered at `point` (module documentation); kept
-    /// records wait for [`Self::flush`]. `provenance` is called only for a record that is
-    /// kept.
-    pub fn offer(&self, system: System, point: &[Rational; 3], outcome: &TransportOutcome, provenance: impl FnOnce() -> String) {
-        let verdict = (|| -> std::result::Result<(Mass, Stored), &'static str> {
+    /// records wait for [`Self::flush`]. `target` is the transport's target
+    /// ([`super::engine::TransportJob::target`]): records are kept only from transports at
+    /// the default target or a tighter one, whatever the precision a caller asked for.
+    /// `provenance` is called only for a record that is kept.
+    pub fn offer(
+        &self,
+        system: System,
+        point: &[Rational; 3],
+        outcome: &TransportOutcome,
+        target: f64,
+        provenance: impl FnOnce() -> String,
+    ) {
+        let rule = self.options.rule;
+        let screened = (|| -> std::result::Result<Mass, &'static str> {
             if system != System::TwoLoop {
                 return Err("one_loop");
             }
-            let Some(mass) = Mass::of_pp4(&point[0]) else {
-                return Err("other_mass");
-            };
-            if outcome.charts.charts < self.options.rule.min_charts {
+            let mass = Mass::of_pp4(&point[0]).ok_or("other_mass")?;
+            if outcome.charts.charts < rule.min_charts {
                 return Err("short");
             }
-            if !outcome.target_met {
+            if !outcome.target_met || !(target <= super::engine::DEFAULT_TRANSPORT_TARGET) {
                 return Err("inaccurate");
             }
-            {
-                let statistics = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
-                if statistics.kept >= self.options.rule.max_records || statistics.bytes >= self.options.rule.max_bytes {
-                    return Err("limit");
+            if !(excess(system, mass, &outcome.values, &outcome.errors) <= rule.max_excess) {
+                return Err("inaccurate");
+            }
+            Ok(mass)
+        })();
+        // reserve a place against the limits before building the record
+        let reserved = {
+            let mut guard = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
+            let (statistics, building) = &mut *guard;
+            statistics.offered += 1;
+            match screened {
+                Ok(_) if statistics.kept + *building >= rule.max_records || statistics.bytes >= rule.max_bytes => {
+                    statistics.limit += 1;
+                    None
+                }
+                Ok(mass) => {
+                    *building += 1;
+                    Some(mass)
+                }
+                Err(reason) => {
+                    match reason {
+                        "one_loop" => statistics.one_loop += 1,
+                        "other_mass" => statistics.other_mass += 1,
+                        "short" => statistics.short += 1,
+                        _ => statistics.inaccurate += 1,
+                    }
+                    None
                 }
             }
-            let record = grown_record(system, point, outcome, provenance()).map_err(|_| "inaccurate")?;
+        };
+        let Some(mass) = reserved else { return };
+        let built = (|| -> std::result::Result<Stored, ()> {
+            let record = grown_record(system, point, outcome, provenance()).map_err(|_| ())?;
             if record.verified_digits < crate::grids::qcd_standard(system, mass) {
-                return Err("inaccurate");
+                return Err(());
             }
-            let layout = Layout::qcd(system).map_err(|_| "inaccurate")?;
-            let (payload, head) = v2::encode(&layout, &record).map_err(|_| "inaccurate")?;
-            Ok((mass, Stored { payload, head, provenance: record.provenance }))
+            let layout = Layout::qcd(system).map_err(|_| ())?;
+            let (payload, head) = v2::encode(&layout, &record).map_err(|_| ())?;
+            Ok(Stored { payload, head, provenance: record.provenance })
         })();
-        let mut statistics = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
-        statistics.offered += 1;
-        match verdict {
-            Ok((mass, stored)) => {
+        let mut guard = self.statistics.lock().unwrap_or_else(|e| e.into_inner());
+        let (statistics, building) = &mut *guard;
+        *building -= 1;
+        match built {
+            Err(()) => statistics.inaccurate += 1,
+            Ok(stored) if statistics.kept >= rule.max_records || statistics.bytes + stored.payload.len() > rule.max_bytes => {
+                statistics.limit += 1;
+            }
+            Ok(stored) => {
                 statistics.kept += 1;
                 statistics.bytes += stored.payload.len();
-                drop(statistics);
+                drop(guard);
                 self.pending.lock().unwrap_or_else(|e| e.into_inner()).push((system, mass, stored));
             }
-            Err("one_loop") => statistics.one_loop += 1,
-            Err("other_mass") => statistics.other_mass += 1,
-            Err("short") => statistics.short += 1,
-            Err("limit") => statistics.limit += 1,
-            Err(_) => statistics.inaccurate += 1,
         }
     }
 
@@ -333,7 +418,7 @@ impl Growth {
             }
             match grown::merge_qcd_stored(&self.options.layer, system, mass, records.clone()) {
                 Ok(merged) => {
-                    self.statistics.lock().unwrap_or_else(|e| e.into_inner()).written += merged.added;
+                    self.statistics.lock().unwrap_or_else(|e| e.into_inner()).0.written += merged.added;
                     out.push((system, mass, merged));
                 }
                 Err(error) => {

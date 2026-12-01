@@ -412,7 +412,7 @@ fn old_monte_carlo_table_interference() {
         "full" => full_grid(),
         "shipped" => {
             let bank = PointBank::new();
-            bank.load_dir(pp_hj::cache::default_bank_dir()).unwrap();
+            bank.load_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/cache")).unwrap();
             bank
         }
         other => panic!("PPHJ_EW_BANK={other}"),

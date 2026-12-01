@@ -82,17 +82,40 @@ fn identity(head: &Head) -> (Vec<Rational>, Vec<u8>) {
     (head.point.clone(), head.sheets.clone())
 }
 
-/// Every record of a version-2 file, in file order.
+/// The records this process has decoded and checked ([`read_all`]), by the content
+/// identity of their frames: a record read again is not decoded again.
+fn checked() -> &'static std::sync::Mutex<std::collections::HashSet<[u8; 16]>> {
+    static CHECKED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<[u8; 16]>>> =
+        std::sync::OnceLock::new();
+    CHECKED.get_or_init(Default::default)
+}
+
+/// Every record of a version-2 file, in file order, each checked: its frame, its head
+/// against the index, its shape and its accuracy claim (the stored errors must support the
+/// verified digits claimed) and a finite largest error.
 pub(crate) fn read_all(file: &BankFile) -> Result<Vec<Stored>> {
     let texts: BTreeMap<u64, String> = file.provenance_texts().map(|t| (provenance_key(t), t.to_owned())).collect();
     (0..file.len())
         .map(|i| {
-            let head = file.index[i].head.clone();
+            let entry = &file.index[i];
+            let head = entry.head.clone();
             let provenance = texts
                 .get(&head.provenance)
                 .cloned()
                 .ok_or_else(|| Error::Cache("a record without its provenance text".into()))?;
-            Ok(Stored { payload: file.payload(i)?, head, provenance })
+            let payload = file.payload(i)?;
+            let known = checked().lock().unwrap_or_else(|e| e.into_inner()).contains(&entry.check);
+            if !known {
+                if !(head.max_error.is_finite() && head.max_error >= 0.0) {
+                    return Err(Error::Cache(format!("record {i} has no finite error")));
+                }
+                let record = file.record(i)?;
+                crate::cache::v2::validate_shape(&file.layout, &record)?;
+                crate::cache::v2::validate_accuracy(&record)
+                    .map_err(|e| Error::Cache(format!("record {i} fails its accuracy claim: {e}")))?;
+                checked().lock().unwrap_or_else(|e| e.into_inner()).insert(entry.check);
+            }
+            Ok(Stored { payload, head, provenance })
         })
         .collect()
 }
@@ -112,7 +135,7 @@ pub(crate) fn encode_all(layout: &Layout, records: &[Record]) -> Result<Vec<Stor
 /// (a record replaced by a more accurate one of `extra` at the same point gives way), then
 /// the records of `extra` at other points, ordered by point. At equal points within
 /// `extra`, the more accurate record is kept. Returns the records written and those of
-/// `extra` that were new.
+/// `extra` that are in the file (new points, or more accurate than the base's).
 pub(crate) fn write_merged(path: &Path, layout: &Layout, base: Vec<Stored>, extra: Vec<Stored>) -> Result<(usize, usize)> {
     let mut best: BTreeMap<(Vec<Rational>, Vec<u8>), Stored> = BTreeMap::new();
     for record in extra {
@@ -125,15 +148,19 @@ pub(crate) fn write_merged(path: &Path, layout: &Layout, base: Vec<Stored>, extr
         }
     }
     let mut writer = Writer::create(path, layout)?;
+    let mut replaced = 0;
     for record in base {
         let key = identity(&record.head);
         let chosen = match best.remove(&key) {
-            Some(other) if other.better_than(&record) => other,
+            Some(other) if other.better_than(&record) => {
+                replaced += 1;
+                other
+            }
             _ => record,
         };
         writer.add_encoded(&chosen.payload, chosen.head, &chosen.provenance)?;
     }
-    let added = best.len();
+    let added = best.len() + replaced;
     for (_, record) in best {
         writer.add_encoded(&record.payload, record.head, &record.provenance)?;
     }
@@ -207,6 +234,10 @@ pub struct QcdMerge {
 /// without locks.
 pub fn merge_qcd(layer: &Path, system: System, mass: Mass, records: &[Record]) -> Result<QcdMerge> {
     let layout = Layout::qcd(system)?;
+    for record in records {
+        crate::cache::v2::validate_shape(&layout, record)?;
+        crate::cache::v2::validate_accuracy(record)?;
+    }
     let stored = encode_all(&layout, records)?;
     merge_qcd_stored(layer, system, mass, stored)
 }
@@ -237,13 +268,10 @@ pub(crate) fn merge_qcd_stored(layer: &Path, system: System, mass: Mass, records
         Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::NotFound => Vec::new(),
         Err(error) => return Err(error),
     };
-    let before = existing.len();
-    // the existing records are the base (kept in their order unless a new record is more
-    // accurate); a file of only grown records is ordered by point, so the order stays so
-    let mut all = existing;
-    all.extend(records);
-    let (records_after, _) = write_merged(&path, &layout, Vec::new(), all)?;
-    Ok(QcdMerge { path, offered, added: records_after - before, records: records_after })
+    // the existing records stay in their order unless an offered one is more accurate; the
+    // offered records at other points follow, ordered by point
+    let (records_after, added) = write_merged(&path, &layout, existing, records)?;
+    Ok(QcdMerge { path, offered, added, records: records_after })
 }
 
 /// The QCD banks of a grown layer: `(system, mass, path)` of every `qcd/<system>-<mass>.pphj`

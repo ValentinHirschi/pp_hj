@@ -276,7 +276,8 @@ enum Command {
         output_dir: PathBuf,
     },
     /// Show the banks a computation uses by default: the given paths, then every *.pphj
-    /// file of $PP_HJ_CACHE_DIR, then the shipped bank embedded in this program.
+    /// file of the grid ($PP_HJ_CACHE_DIR, else ~/.local/share/pp_hj/grids) and of its grown/
+    /// layer, then the shipped bank embedded in this program.
     Defaults {
         /// Bank files or directories to load first.
         paths: Vec<PathBuf>,

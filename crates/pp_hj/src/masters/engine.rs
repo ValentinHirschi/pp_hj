@@ -157,7 +157,7 @@ use symbolica::domains::float::{Complex, Float, RealLike};
 use symbolica::domains::rational::Rational;
 use symbolica_amflow::{FlowOptions, Progress, RunContext};
 
-use super::banks::{Mass, bank_files, default_bank_dirs, default_grown_layers};
+use super::banks::{Mass, bank_files, default_bank_dirs};
 use super::grow::{Growth, GrowthOptions, GrowthStatistics};
 use super::kernel::{KernelSettings, KernelTransport};
 use super::singular::{SingularSet, SourcePlan, SourceSearch, select_source};
@@ -585,9 +585,10 @@ pub struct EngineOptions {
     /// ([`DEFAULT_TRANSPORT_TARGET`], [`TransportJob::target`]); the kernel chooses its
     /// working precision from it and from the source's errors.
     pub transport_target: f64,
-    /// Grown layers of the grid whose QCD records (`<layer>/qcd/<system>-<mass>.pphj`) are
-    /// searched after the banks above ([`default_grown_layers`]: `<grid>/grown`); their
-    /// records below the grid's standard of accuracy are ignored ([`super::grow`]).
+    /// Grown layers whose QCD records (`<layer>/qcd/<system>-<mass>.pphj`) are searched
+    /// after the banks above; their records below the grid's standard of accuracy are
+    /// ignored ([`super::grow`]). None by default; the `Calculator` adds the grid's
+    /// (`<grid>/grown`, [`super::banks::default_grown_layers`]) when it uses the default banks.
     pub grown: Vec<PathBuf>,
     /// Keep transported vectors as records of a grown layer ([`super::grow`]; off by
     /// default).
@@ -605,7 +606,7 @@ impl Default for EngineOptions {
             cache_capacity: DEFAULT_CACHE_CAPACITY,
             budget: TransportBudget::default(),
             transport_target: DEFAULT_TRANSPORT_TARGET,
-            grown: default_grown_layers(),
+            grown: Vec::new(),
             growth: None,
         }
     }
@@ -735,6 +736,9 @@ pub struct MasterVector {
     pub origin: VectorOrigin,
     /// What it cost.
     pub seconds: VectorSeconds,
+    /// Whether it came from a record of a grown layer (a node of it, or transported from
+    /// it; [`super::grow`]).
+    pub grown: bool,
 }
 
 /// One transport: boundary values at `start`, with their errors, carried along straight
@@ -1216,6 +1220,17 @@ impl IndexedBank {
     /// grid's standard of accuracy ([`crate::grids::qcd_standard`]) are indexed.
     fn open_grown(path: &Path, system: System, mass: Mass) -> Result<IndexedBank> {
         let mut file = BankFile::open(path)?;
+        let expected = match system {
+            System::OneLoop => CODE_QCD_ONE_LOOP,
+            System::TwoLoop => CODE_QCD_TWO_LOOP,
+        };
+        if file.layout.code != expected {
+            return Err(Error::Cache(format!(
+                "{}: family code {} is not that of the {system} system",
+                path.display(),
+                file.layout.code
+            )));
+        }
         let standard = crate::grids::qcd_standard(system, mass);
         let pp4 = mass.pp4();
         file.index.retain(|entry| entry.head.verified_digits >= standard && entry.head.point[0] == pp4);
@@ -1260,6 +1275,27 @@ impl IndexedBank {
         }
         best
     }
+}
+
+/// The banks to use: all, or with `official_only` those not of a grown layer.
+fn usable(banks: Arc<Vec<Arc<IndexedBank>>>, official_only: bool) -> Arc<Vec<Arc<IndexedBank>>> {
+    if official_only && banks.iter().any(|b| b.grown) {
+        Arc::new(banks.iter().filter(|b| !b.grown).cloned().collect())
+    } else {
+        banks
+    }
+}
+
+/// Check a record read from a grown layer before it is used: its accuracy claim holds and
+/// it is at the grid's standard (the layer may have been changed since it was written).
+fn check_grown(record: &Record, bank: &str) -> Result<()> {
+    crate::cache::v2::validate_accuracy(record).map_err(|error| {
+        Error::Cache(format!(
+            "{bank}: a grown record at (pp4, s, t) = ({}) fails its accuracy claim ({error}); remove the file \
+             or install the grown layer again",
+            record.point.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
+        ))
+    })
 }
 
 /// The name of the given vectors in reports ([`MasterEngine::insert`]).
@@ -1509,6 +1545,8 @@ pub struct MasterEngine {
     /// ([`MasterEngine::set_transport_target`]).
     target: AtomicU64,
     cache: Mutex<VectorCache>,
+    /// The vectors obtained without the grown layers ([`MasterEngine::vector_official`]).
+    official: Mutex<VectorCache>,
     inflight: Mutex<HashMap<VectorRequest, Arc<Mutex<()>>>>,
     /// Requests that failed (not for a missing licence): repeated requests fail at once
     /// instead of repeating a transport ([`MasterEngine::forget_failures`]).
@@ -1543,6 +1581,12 @@ impl MasterEngine {
             snap: AtomicU64::new(snap_bits),
             target: AtomicU64::new(target_bits),
             cache: Mutex::new(VectorCache {
+                entries: HashMap::new(),
+                order: VecDeque::new(),
+                capacity,
+                base: capacity,
+            }),
+            official: Mutex::new(VectorCache {
                 entries: HashMap::new(),
                 order: VecDeque::new(),
                 capacity,
@@ -1608,10 +1652,11 @@ impl MasterEngine {
 
     /// Forget the vectors and failures kept.
     fn forget(&self) {
-        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        cache.entries.clear();
-        cache.order.clear();
-        drop(cache);
+        for cache in [&self.cache, &self.official] {
+            let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
+            cache.entries.clear();
+            cache.order.clear();
+        }
         self.forget_failures();
     }
 
@@ -1808,6 +1853,26 @@ impl MasterEngine {
         Ok(out)
     }
 
+    /// The commit locks of the grids whose banks the options name (the parents of the bank
+    /// directories and grown layers that are grids), held shared while banks are opened; an
+    /// error for a grid whose installation was interrupted ([`crate::grids::reading`]).
+    fn pin_grids(&self) -> Result<Vec<std::fs::File>> {
+        let mut roots: Vec<&Path> = Vec::new();
+        for directory in self.options.directories.iter().chain(&self.options.grown) {
+            if let Some(parent) = directory.parent()
+                && parent.join(crate::grids::WORK).is_dir()
+                && !roots.contains(&parent)
+            {
+                roots.push(parent);
+            }
+        }
+        let mut locks = Vec::new();
+        for root in roots {
+            locks.extend(crate::grids::reading(root)?);
+        }
+        Ok(locks)
+    }
+
     /// The banks of the grown layers for a system and grid mass ([`EngineOptions::grown`]).
     pub fn grown_paths(&self, system: System, mass: Mass) -> Vec<PathBuf> {
         let mut out = Vec::new();
@@ -1867,6 +1932,8 @@ impl MasterEngine {
             return Ok((banks.clone(), 0.0));
         }
         let clock = Instant::now();
+        // not in the middle of an installation's switch of a grid the banks belong to
+        let _reading = self.pin_grids()?;
         let paths = self.bank_paths(system, mass);
         if paths.is_empty() && self.grown_paths(system, mass).is_empty() {
             let searched: Vec<String> = self
@@ -1998,6 +2065,12 @@ impl MasterEngine {
     /// coefficients with the masters move their point there first: the coefficients of the
     /// amplitudes cancel strongly, and must be evaluated at the masters' point.
     pub fn snap_target(&self, request: &VectorRequest) -> Option<([Rational; 3], f64)> {
+        self.snap_target_with(request, false)
+    }
+
+    /// [`Self::snap_target`], with `official_only` without the grown layers (as
+    /// [`Self::vector_official`] serves the request).
+    pub fn snap_target_with(&self, request: &VectorRequest, official_only: bool) -> Option<([Rational; 3], f64)> {
         let uncross = |p: [Rational; 3], crossed: bool| -> [Rational; 3] {
             if crossed {
                 let u = &(&p[0] - &p[1]) - &p[2];
@@ -2013,10 +2086,12 @@ impl MasterEngine {
                 return Some((uncross(stored[index].point.clone(), crossed), offset));
             }
         }
-        if let Some(found) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).near(request, self.snap()) {
+        let cache = if official_only { &self.official } else { &self.cache };
+        if let Some(found) = cache.lock().unwrap_or_else(|e| e.into_inner()).near(request, self.snap()) {
             return Some(found);
         }
         let (banks, _) = self.banks(request.system, request.mass).ok()?;
+        let banks = usable(banks, official_only);
         for (candidate, crossed) in [(request, false), (&crossed_request, true)] {
             if let Some((part, index, offset)) = self.find_node(&banks, &candidate.point) {
                 let point = &banks[part].file.index[index].head.point;
@@ -2072,7 +2147,7 @@ impl MasterEngine {
                 crossed,
             });
         }
-        let (plan, mass, banks, crossed) = self.plan_either(request, banks)?;
+        let (plan, mass, banks, crossed) = self.plan_either(request, banks, false)?;
         Ok(PlanReport {
             bank: banks[plan.part].name.clone(),
             mass,
@@ -2096,8 +2171,9 @@ impl MasterEngine {
         &self,
         request: &VectorRequest,
         banks: Arc<Vec<Arc<IndexedBank>>>,
+        official_only: bool,
     ) -> Result<(Plan, Mass, Arc<Vec<Arc<IndexedBank>>>, bool)> {
-        let direct = self.plan_with_fallback(request, banks.clone());
+        let direct = self.plan_with_fallback(request, banks.clone(), official_only);
         let crossed_request = request.crossed();
         // the crossed target is physical with the target; it is planned only off the
         // singular set (which need not be symmetric under t <-> u)
@@ -2105,7 +2181,7 @@ impl MasterEngine {
         if !off_set {
             return direct.map(|(plan, mass, banks)| (plan, mass, banks, false));
         }
-        let crossed = self.plan_with_fallback(&crossed_request, banks);
+        let crossed = self.plan_with_fallback(&crossed_request, banks, official_only);
         match (direct, crossed) {
             (Ok(d), Ok(c)) => {
                 let key = |plan: &Plan| (plan.plan.path.len(), plan.plan.distance);
@@ -2127,6 +2203,7 @@ impl MasterEngine {
         &self,
         request: &VectorRequest,
         banks: Arc<Vec<Arc<IndexedBank>>>,
+        official_only: bool,
     ) -> Result<(Plan, Mass, Arc<Vec<Arc<IndexedBank>>>)> {
         match self.plan_in(request.system, &banks, &request.point) {
             Ok(plan) => Ok((plan, request.mass, banks)),
@@ -2141,6 +2218,7 @@ impl MasterEngine {
                 let Ok((other_banks, _)) = self.banks(request.system, other) else {
                     return Err(error);
                 };
+                let other_banks = usable(other_banks, official_only);
                 match self.plan_in(request.system, &other_banks, &request.point) {
                     Ok(plan) => Ok((plan, other, other_banks)),
                     Err(_) => Err(error),
@@ -2189,7 +2267,7 @@ impl MasterEngine {
                 } else if let Some((kind, message)) = failed {
                     Err(kind.with_message(message))
                 } else {
-                    match self.compute(request) {
+                    match self.compute(request, false) {
                         Ok(vector) => {
                             let vector = Arc::new(vector);
                             self.cache
@@ -2248,18 +2326,54 @@ impl MasterEngine {
         }
     }
 
+    /// The vector of a request from the official banks only, without the grown layers (and
+    /// without the vectors kept from requests served with them): what the engine serves
+    /// without growth. Kept in a cache of its own; failures are not remembered.
+    ///
+    /// # Errors
+    /// As [`Self::vector`].
+    pub fn vector_official(&self, request: &VectorRequest) -> Result<Arc<MasterVector>> {
+        self.options.budget.validate()?;
+        crate::progress::check()?;
+        if let Some(hit) = self.official.lock().unwrap_or_else(|e| e.into_inner()).get(request) {
+            return Ok(hit);
+        }
+        let vector = Arc::new(self.compute(request, true)?);
+        self.official
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(request.clone(), vector.clone());
+        Ok(vector)
+    }
+
+    /// Whether a grown layer of the options holds QCD records ([`EngineOptions::grown`]).
+    pub fn has_grown(&self) -> bool {
+        self.options.grown.iter().any(|layer| !crate::grids::grown::qcd_files(layer).is_empty())
+    }
+
     /// The vectors of several requests: in parallel on `pool` (or rayon's global pool) when
     /// the transport may run on several threads, else one after the other on this thread.
     pub fn vectors(&self, requests: &[VectorRequest], pool: Option<&rayon::ThreadPool>) -> Vec<Result<Arc<MasterVector>>> {
+        self.vectors_with(requests, pool, false)
+    }
+
+    /// [`Self::vectors`], with `official_only` through [`Self::vector_official`].
+    pub fn vectors_with(
+        &self,
+        requests: &[VectorRequest],
+        pool: Option<&rayon::ThreadPool>,
+        official_only: bool,
+    ) -> Vec<Result<Arc<MasterVector>>> {
+        let one = |r: &VectorRequest| if official_only { self.vector_official(r) } else { self.vector(r) };
         let parallel = !self.transport.uses_symbolic_kernel() || crate::symbolic_guard::is_licensed();
         if !parallel || requests.len() <= 1 {
-            return requests.iter().map(|r| self.vector(r)).collect();
+            return requests.iter().map(one).collect();
         }
         let monitor = crate::progress::current();
         let run = || {
             requests
                 .par_iter()
-                .map(|r| crate::progress::scoped(monitor.as_ref(), || self.vector(r)))
+                .map(|r| crate::progress::scoped(monitor.as_ref(), || one(r)))
                 .collect()
         };
         match pool {
@@ -2268,7 +2382,7 @@ impl MasterEngine {
         }
     }
 
-    fn compute(&self, request: &VectorRequest) -> Result<MasterVector> {
+    fn compute(&self, request: &VectorRequest, official_only: bool) -> Result<MasterVector> {
         self.check_target(request)?;
         let mut seconds = VectorSeconds::default();
         let clock = Instant::now();
@@ -2288,10 +2402,12 @@ impl MasterEngine {
                         snapped: offset,
                     },
                     seconds,
+                    grown: false,
                 });
             }
         }
         let (banks, open) = self.banks_or_stored_error(request)?;
+        let banks = usable(banks, official_only);
         seconds.open = open;
         let clock = Instant::now();
         // a node of the banks at the point, or at the crossed point (the grid holds both,
@@ -2305,6 +2421,9 @@ impl MasterEngine {
             let clock = Instant::now();
             let bank = &banks[part];
             let record = bank.file.record(index)?;
+            if bank.grown {
+                check_grown(&record, &bank.name)?;
+            }
             let mut vector = vector_of_record(&record, bank.file.layout.leading)?;
             add_snap_error(&mut vector, offset);
             seconds.convert = clock.elapsed().as_secs_f64();
@@ -2318,6 +2437,7 @@ impl MasterEngine {
                     snapped: offset,
                 },
                 seconds,
+                grown: bank.grown,
             });
         }
         match self.options.region {
@@ -2344,11 +2464,14 @@ impl MasterEngine {
             _ => {}
         }
         let clock = Instant::now();
-        let (plan, mass, banks, crossed) = self.plan_either(request, banks)?;
+        let (plan, mass, banks, crossed) = self.plan_either(request, banks, official_only)?;
         seconds.plan = clock.elapsed().as_secs_f64();
         let bank = &banks[plan.part];
         let clock = Instant::now();
         let record = bank.file.record(plan.plan.source)?;
+        if bank.grown {
+            check_grown(&record, &bank.name)?;
+        }
         let source = vector_of_record(&record, bank.file.layout.leading)?;
         let values: Vec<Vec<Complex<Float>>> = (0..ORDERS)
             .map(|k| source.values.iter().map(|series| series[k].clone()).collect())
@@ -2382,7 +2505,7 @@ impl MasterEngine {
         let segments = plan.plan.path.len();
         let destination = if crossed { crossed_request.point.clone() } else { request.point.clone() };
         if let Some(growth) = &self.growth {
-            growth.offer(request.system, &destination, &outcome, || {
+            growth.offer(request.system, &destination, &outcome, self.transport_target(), || {
                 super::grow::provenance(self.transport.name(), &bank.name, plan.plan.source, &plan.plan.start, &plan.plan.path, &outcome)
             });
         }
@@ -2411,6 +2534,7 @@ impl MasterEngine {
                 complex: plan.plan.bridges.iter().map(ToString::to_string).collect(),
             },
             seconds,
+            grown: bank.grown,
         })
     }
 

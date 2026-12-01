@@ -74,10 +74,11 @@ the state.
 
 ## The grid
 
-pp_hj ships small banks of master integrals; the official pre-filled grid makes their
-transports short everywhere. Two-loop QCD points away from the 44 shipped grid nodes need
-it, and a wheel installed elsewhere needs it for every two-loop QCD piece. Install it once
-(1.64 GB download, 3.9 GB on disk):
+pp_hj ships small banks of master integrals; the official pre-filled grid gives every point
+a near node, so that transports are short everywhere. From the 44 shipped grid nodes alone,
+two-loop QCD points elsewhere are transported from far away (minutes per point), and a wheel
+installed elsewhere needs the grid for every two-loop QCD piece. Install it once (1.64 GB
+download, 3.9 GB on disk):
 
 ```sh
 pp_hj grids fetch      # into $PP_HJ_CACHE_DIR, else ~/.local/share/pp_hj/grids, where every run finds it

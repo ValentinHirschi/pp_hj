@@ -173,6 +173,7 @@ fn grids_files(directory: &Path) -> Vec<String> {
 fn pack(directory: &Path, output: &Path, grown_only: bool, threads: u32) -> grids::PackReport {
     grids::pack(&PackOptions {
         directory: Some(directory.to_path_buf()),
+        grown: None,
         output: output.to_path_buf(),
         grown_only,
         description: Some("a test grid".into()),
@@ -338,7 +339,8 @@ fn installs_refuse_what_does_not_check_out() {
     // a file that is not listed, and an archive without SHA256SUMS
     let extra = root.join("extra.tar.zst");
     rewrite(&full, &extra, |top| std::fs::write(top.join("qcd/notes.txt"), "x").unwrap());
-    assert!(install(&extra, &target, None).unwrap_err().to_string().contains("not listed"));
+    let error = install(&extra, &target, None).unwrap_err().to_string();
+    assert!(error.contains("no such file") || error.contains("not listed"), "{error}");
     let bare = root.join("bare.tar.zst");
     rewrite(&full, &bare, |top| std::fs::remove_file(top.join("SHA256SUMS")).unwrap());
     assert!(install(&bare, &target, None).unwrap_err().to_string().contains("SHA256SUMS"));
@@ -395,7 +397,7 @@ fn an_interrupted_installation_is_finished_by_the_next_one() {
     }
     std::fs::write(
         target.join(".pp_hj-grids/commit.json"),
-        serde_json::json!({"files": files, "remove": []}).to_string(),
+        serde_json::json!({"files": files, "previous": []}).to_string(),
     )
     .unwrap();
     assert_eq!(grids::status(Some(&target)).unwrap().kind, "incomplete");
@@ -482,4 +484,323 @@ fn the_real_grid_round_trips() {
     println!("{} records in the source, {} installed", expected.len(), actual.len());
     assert_eq!(actual.len(), expected.len());
     assert!(actual == expected, "the installed records differ from the source's");
+}
+
+/// Write a `.tar.zst` with the given entries under `top/` as they are (any names, sizes and
+/// order), zstd at `window_log`.
+fn craft(output: &Path, top: &str, entries: &[(&str, Option<&[u8]>)], window_log: u32) {
+    let file = std::fs::File::create(output).unwrap();
+    let mut encoder = zstd::stream::write::Encoder::new(file, 3).unwrap();
+    encoder.set_parameter(zstd::zstd_safe::CParameter::WindowLog(window_log)).unwrap();
+    if window_log > 27 {
+        encoder.set_parameter(zstd::zstd_safe::CParameter::EnableLongDistanceMatching(true)).unwrap();
+    }
+    let mut builder = tar::Builder::new(encoder);
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Directory);
+    header.set_size(0);
+    header.set_mode(0o755);
+    builder.append_data(&mut header, format!("{top}/"), std::io::empty()).unwrap();
+    for (name, content) in entries {
+        let mut header = tar::Header::new_gnu();
+        match content {
+            None => {
+                header.set_entry_type(tar::EntryType::Directory);
+                header.set_size(0);
+                header.set_mode(0o755);
+                builder.append_data(&mut header, format!("{top}/{name}/"), std::io::empty()).unwrap();
+            }
+            Some(bytes) => {
+                header.set_entry_type(tar::EntryType::Regular);
+                header.set_size(bytes.len() as u64);
+                header.set_mode(0o644);
+                builder.append_data(&mut header, format!("{top}/{name}"), *bytes).unwrap();
+            }
+        }
+    }
+    builder.into_inner().unwrap().finish().unwrap().flush().unwrap();
+}
+
+/// Nothing of an archive was installed into `target`: no grid, no grown layer, no file
+/// outside the work directory, no staging.
+fn untouched(target: &Path) {
+    let status = grids::status(Some(target)).unwrap();
+    assert_eq!(status.kind, "none", "{:?}", status.problems);
+    let names: Vec<String> = std::fs::read_dir(target)
+        .map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default();
+    assert!(names.iter().all(|n| n == ".pp_hj-grids"), "{names:?}");
+    assert!(!target.join(".pp_hj-grids/staging").exists());
+}
+
+#[test]
+fn untrusted_archives_are_refused_before_anything_is_written() {
+    let root = scratch("untrusted");
+    let target = root.join("target");
+    let sums = |files: &[(&str, &[u8])]| -> Vec<u8> {
+        use sha2::Digest;
+        files
+            .iter()
+            .map(|(name, bytes)| {
+                let sum: String = sha2::Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect();
+                format!("{sum}  {name}\n")
+            })
+            .collect::<String>()
+            .into_bytes()
+    };
+    let readme = b"a grid\n".as_slice();
+    let cases: Vec<(&str, Vec<(&str, Option<Vec<u8>>)>, &str)> = vec![
+        ("dotfile", vec![(".bashrc", Some(b"echo".to_vec()))], "refused"),
+        ("work directory", vec![(".pp_hj-grids", None), (".pp_hj-grids/commit.json", Some(b"{}".to_vec()))], "refused"),
+        ("grown file in a full grid", vec![("grown", None), ("grown/evil.txt", Some(b"x".to_vec()))], "refused"),
+        ("case collision", vec![("README.txt", Some(readme.to_vec())), ("readme.txt", Some(readme.to_vec()))], "refused"),
+        ("upper-case bank", vec![("planar-full.PPHJ", Some(b"x".to_vec()))], "refused"),
+        ("bank in a subdirectory", vec![("sub", None), ("sub/planar-full.pphj", Some(b"x".to_vec()))], "refused"),
+        ("oversized metadata", vec![("README.txt", Some(vec![b'x'; (2 << 20) as usize]))], "allowed"),
+        (
+            "unlisted file after SHA256SUMS",
+            vec![("SHA256SUMS", Some(sums(&[("README.txt", readme)]))), ("GRID_MANIFEST.json", Some(b"{}".to_vec()))],
+            "not listed",
+        ),
+    ];
+    for (what, entries, expected) in &cases {
+        let archive = root.join(format!("{}.tar.zst", what.replace(' ', "-")));
+        let entries: Vec<(&str, Option<&[u8]>)> = entries.iter().map(|(n, c)| (*n, c.as_deref())).collect();
+        craft(&archive, "evil", &entries, 23);
+        let error = install(&archive, &target, None).unwrap_err().to_string();
+        assert!(error.contains(expected), "{what}: {error}");
+        untouched(&target);
+    }
+    // too many entries
+    let many: Vec<String> = (0..70).map(|i| format!("planar-x{i}.pphj")).collect();
+    let entries: Vec<(&str, Option<&[u8]>)> = many.iter().map(|n| (n.as_str(), Some(b"x".as_slice()))).collect();
+    let archive = root.join("many.tar.zst");
+    craft(&archive, "evil", &entries, 23);
+    assert!(install(&archive, &target, None).unwrap_err().to_string().contains("entries"));
+    untouched(&target);
+    // a zstd window beyond 128 MiB
+    let archive = root.join("window.tar.zst");
+    craft(&archive, "evil", &[("README.txt", Some(readme))], 30);
+    let error = install(&archive, &target, None).unwrap_err().to_string();
+    assert!(error.contains("damaged or truncated"), "{error}");
+    untouched(&target);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// A version-2 bank file with the given records (encoded as they are, claims included).
+fn write_v2(path: &Path, system: System, records: &[pp_hj::cache::v2::Record]) {
+    let layout = pp_hj::cache::v2::Layout::qcd(system).unwrap();
+    let mut writer = pp_hj::cache::v2::Writer::create(path, &layout).unwrap();
+    for record in records {
+        let (payload, head) = pp_hj::cache::v2::encode(&layout, record).unwrap();
+        writer.add_encoded(&payload, head, &record.provenance).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+#[test]
+fn banks_are_decoded_and_checked_before_installation() {
+    let root = scratch("banks");
+    let source = root.join("source");
+    test_grid(&source, true);
+    let full = root.join("test-full.tar.zst");
+    pack(&source, &full, false, 2);
+    let overlay = root.join("test-overlay.tar.zst");
+    pack(&source, &overlay, true, 2);
+    let target = root.join("target");
+    let refused = |archive: &Path, expected: &str| {
+        let error = install(archive, &target, None).unwrap_err().to_string();
+        assert!(error.contains(expected), "{}: {error}", archive.display());
+        untouched(&target);
+    };
+    let shipped = repository().join("data/cache/qcd");
+    let top = BankFile::open(&shipped.join("qcd-2l-top.pphj")).unwrap();
+    let bottom = BankFile::open(&shipped.join("qcd-2l-bottom.pphj")).unwrap();
+    // a record's payload damaged in the middle of the file, footer and checksums intact
+    let damaged = root.join("damaged-payload.tar.zst");
+    rewrite(&full, &damaged, |top_dir| {
+        let path = top_dir.join("qcd/qcd-1l-top.pphj");
+        let mut data = std::fs::read(&path).unwrap();
+        let middle = data.len() / 2;
+        data[middle] ^= 0x01;
+        std::fs::write(&path, data).unwrap();
+        reseal(top_dir);
+    });
+    refused(&damaged, "foreign or damaged");
+    // the top bank in the bottom slot
+    let swapped = root.join("swapped.tar.zst");
+    rewrite(&full, &swapped, |top_dir| {
+        std::fs::copy(top_dir.join("qcd/qcd-2l-top.pphj"), top_dir.join("qcd/qcd-2l-bottom.pphj")).unwrap();
+        reseal(top_dir);
+    });
+    refused(&swapped, "mass ratio");
+    // a bank with records at both masses
+    let mixed = root.join("mixed.tar.zst");
+    let pair = [top.record(0).unwrap(), bottom.record(0).unwrap()];
+    rewrite(&full, &mixed, |top_dir| {
+        write_v2(&top_dir.join("qcd/qcd-2l-top.pphj"), System::TwoLoop, &pair);
+        reseal(top_dir);
+    });
+    refused(&mixed, "mass ratio");
+    // a full grid without banks
+    let empty = root.join("empty.tar.zst");
+    rewrite(&full, &empty, |top_dir| {
+        for path in grids_files(top_dir) {
+            std::fs::remove_file(top_dir.join(path)).unwrap();
+        }
+        let manifest_path = top_dir.join("PP_HJ_GRID.json");
+        let mut manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        manifest["banks"] = serde_json::json!([]);
+        std::fs::write(&manifest_path, serde_json::to_string(&manifest).unwrap()).unwrap();
+        let sums: String = ["PP_HJ_GRID.json", "README.txt"]
+            .iter()
+            .map(|f| format!("{}  {f}\n", sha256(&top_dir.join(f))))
+            .collect();
+        std::fs::write(top_dir.join("SHA256SUMS"), sums).unwrap();
+    });
+    refused(&empty, "no bank");
+    // an overlay record claiming more digits than its errors support (35 for ~21), at a
+    // point of the base: refused by install, by merge_qcd, and by pack from a grown layer
+    let mut forged = top.record(0).unwrap();
+    forged.verified_digits = 35;
+    forged.provenance = "forged high digits".into();
+    let forged_overlay = root.join("forged.tar.zst");
+    let forged_record = forged.clone();
+    rewrite(&overlay, &forged_overlay, |top_dir| {
+        write_v2(&top_dir.join("grown/qcd/qcd-2l-top.pphj"), System::TwoLoop, std::slice::from_ref(&forged_record));
+        reseal(top_dir);
+    });
+    let base = root.join("base");
+    test_grid(&base, true);
+    std::fs::remove_dir_all(base.join("grown")).unwrap();
+    let error = install(&forged_overlay, &base, None).unwrap_err().to_string();
+    assert!(error.contains("foreign or damaged"), "{error}");
+    assert!(!base.join("grown").join("qcd").exists());
+    assert!(grids::grown::merge_qcd(&base.join("grown"), System::TwoLoop, Mass::Top, std::slice::from_ref(&forged)).is_err());
+    let layer = base.join("grown/qcd");
+    std::fs::create_dir_all(&layer).unwrap();
+    write_v2(&layer.join("qcd-2l-top.pphj"), System::TwoLoop, std::slice::from_ref(&forged));
+    let error = grids::pack(&PackOptions { directory: Some(base.clone()), ..PackOptions::new(root.join("forged-pack.tar.zst")) })
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("accuracy claim"), "{error}");
+    assert!(!root.join("forged-pack.tar.zst").exists());
+    std::fs::remove_dir_all(base.join("grown")).unwrap();
+    // an overlay whose second bank is empty: nothing merged, the grown layer as it was
+    let partial = root.join("partial.tar.zst");
+    rewrite(&overlay, &partial, |top_dir| {
+        write_v2(&top_dir.join("grown/qcd/qcd-2l-bottom.pphj"), System::TwoLoop, &[]);
+        let manifest_path = top_dir.join("PP_HJ_GRID.json");
+        let mut manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&manifest_path).unwrap()).unwrap();
+        manifest["banks"].as_array_mut().unwrap().push(serde_json::json!({
+            "path": "grown/qcd/qcd-2l-bottom.pphj", "family": "qcd-2l", "mass": "bottom", "records": 0,
+            "base_records": 0, "added": 0, "bytes": 0, "sha256": "0".repeat(64)}));
+        std::fs::write(&manifest_path, serde_json::to_string(&manifest).unwrap()).unwrap();
+        let mut sums = std::fs::read_to_string(top_dir.join("SHA256SUMS")).unwrap();
+        sums.push_str(&format!("{}  grown/qcd/qcd-2l-bottom.pphj\n", "0".repeat(64)));
+        std::fs::write(top_dir.join("SHA256SUMS"), sums).unwrap();
+        reseal(top_dir);
+    });
+    let error = install(&partial, &base, None).unwrap_err().to_string();
+    assert!(error.contains("no record"), "{error}");
+    assert!(!base.join("grown").exists() || grids_files(&base.join("grown")).is_empty());
+    assert!(!base.join(".pp_hj-grids/staging").exists());
+    // a full installation that would have to replace a directory: refused before anything
+    // moves, the installed grid as it was
+    let installed = root.join("installed");
+    install(&full, &installed, None).unwrap();
+    let before = records(&installed);
+    let sums_before = std::fs::read(installed.join("SHA256SUMS")).unwrap();
+    std::fs::remove_file(installed.join("qcd/qcd-1l-top.pphj")).unwrap();
+    std::fs::create_dir(installed.join("qcd/qcd-1l-top.pphj")).unwrap();
+    let error = install(&full, &installed, None).unwrap_err().to_string();
+    assert!(error.contains("in the way"), "{error}");
+    assert_eq!(std::fs::read(installed.join("SHA256SUMS")).unwrap(), sums_before);
+    assert!(installed.join("qcd/qcd-2l-top.pphj").is_file());
+    assert_eq!(records(&installed).len(), before.len() - before.keys().filter(|(k, _)| k == "qcd-1l-top").count());
+    assert!(!installed.join(".pp_hj-grids/staging").exists());
+    assert!(!installed.join(".pp_hj-grids/commit.json").exists());
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// A one-thread HTTP server of `files` (path without query -> bytes), for the tests of URL
+/// installations. Returns its port.
+fn serve(files: std::sync::Arc<std::sync::Mutex<BTreeMap<String, Vec<u8>>>>) -> u16 {
+    use std::io::{BufRead, BufReader};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            if reader.read_line(&mut request).is_err() {
+                continue;
+            }
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+            }
+            let path = request.split_whitespace().nth(1).unwrap_or("/").split('?').next().unwrap_or("/").to_owned();
+            let body = files.lock().unwrap().get(&path).cloned();
+            let response = match body {
+                Some(body) => {
+                    let mut out = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
+                    out.extend(body);
+                    out
+                }
+                None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+            };
+            let _ = stream.write_all(&response);
+        }
+    });
+    port
+}
+
+#[test]
+fn urls_are_checked_and_their_downloads_kept_apart() {
+    if std::process::Command::new("curl").arg("--version").output().is_err() {
+        eprintln!("no curl; skipped");
+        return;
+    }
+    let root = scratch("urls");
+    let source = root.join("source");
+    test_grid(&source, true);
+    let first = root.join("first.tar.zst");
+    pack(&source, &first, false, 2);
+    let other = root.join("other");
+    test_grid(&other, false);
+    let second = root.join("second.tar.zst");
+    pack(&other, &second, false, 2);
+    let files = std::sync::Arc::new(std::sync::Mutex::new(BTreeMap::new()));
+    files.lock().unwrap().insert("/a/grid.tar.zst".to_owned(), std::fs::read(&first).unwrap());
+    files.lock().unwrap().insert("/b/grid.tar.zst".to_owned(), std::fs::read(&second).unwrap());
+    files.lock().unwrap().insert("/bad/x.tar.zst".to_owned(), b"not an archive".to_vec());
+    let port = serve(files.clone());
+    let target = root.join("target");
+    let url = |path: &str| format!("http://127.0.0.1:{port}{path}");
+    // a query string is no obstacle; the archive is not kept
+    let report = grids::install(
+        &url("/a/grid.tar.zst?token=abc"),
+        &InstallOptions { directory: Some(target.clone()), sha256: None, keep: true },
+    )
+    .unwrap();
+    let first_sha = report.archive.as_ref().unwrap().sha256.clone();
+    // the same file name at another URL is another download
+    let report = grids::install(&url("/b/grid.tar.zst"), &InstallOptions { directory: Some(target.clone()), ..Default::default() }).unwrap();
+    assert_ne!(report.archive.as_ref().unwrap().sha256, first_sha);
+    assert_eq!(report.archive.as_ref().unwrap().sha256, sha256(&second));
+    // a failed installation does not keep its download: the fixed file is fetched anew
+    assert!(grids::install(&url("/bad/x.tar.zst"), &InstallOptions { directory: Some(target.clone()), ..Default::default() }).is_err());
+    files.lock().unwrap().insert("/bad/x.tar.zst".to_owned(), std::fs::read(&first).unwrap());
+    grids::install(&url("/bad/x.tar.zst"), &InstallOptions { directory: Some(target.clone()), ..Default::default() }).unwrap();
+    // only http(s), and no option smuggled into curl
+    for bad in ["file:///etc/hosts", "-V", "ftp://127.0.0.1/x.tar.zst"] {
+        assert!(grids::install(bad, &InstallOptions { directory: Some(target.clone()), ..Default::default() }).is_err(), "{bad}");
+        let fetched = grids::fetch(&grids::FetchOptions { directory: Some(root.join("fetch")), url: Some(bad.into()), ..Default::default() });
+        assert!(fetched.unwrap_err().to_string().contains("http"), "{bad}");
+    }
+    std::fs::remove_dir_all(&root).unwrap();
 }

@@ -994,6 +994,10 @@ impl CalculatorBuilder {
             (None, true) => Some(crate::grids::grown_layer(&crate::grids::default_dir()?)),
             (_, false) => None,
         };
+        if let Some(layer) = &growth_layer {
+            // growth needs file locks: say so now, not after the evaluations
+            drop(crate::grids::grown::lock(layer, true)?);
+        }
         let grid = if self.two_loop.is_none() {
             let mut options = GridProviderOptions::with_transport(self.qcd_transport);
             let (directories, files): (Vec<PathBuf>, Vec<PathBuf>) =
@@ -1002,6 +1006,12 @@ impl CalculatorBuilder {
             options.engine.directories = directories.into_iter().chain(options.engine.directories).collect();
             options.engine.region = self.qcd_region;
             options.engine.budget = qcd_budget;
+            // the grid's grown layer with the default banks; without them, only an explicit one
+            options.engine.grown = if self.default_banks {
+                crate::masters::banks::default_grown_layers()
+            } else {
+                Vec::new()
+            };
             if let Some(directory) = &self.grown_dir
                 && !options.engine.grown.contains(directory)
             {
@@ -1033,6 +1043,7 @@ impl CalculatorBuilder {
             qcd,
             two_loop,
             grid,
+            official: std::sync::OnceLock::new(),
             base,
             pool,
             threads: self.threads,
@@ -1043,7 +1054,7 @@ impl CalculatorBuilder {
             engine_options,
             grown_dir: self.grown_dir,
             growth_layer,
-            ew_saved: Mutex::new(None),
+            ew_saved: Mutex::new(HashSet::new()),
             bank: Mutex::new(None),
             ew: Mutex::new(None),
             warnings: Mutex::new(warnings),
@@ -1084,6 +1095,9 @@ pub struct Calculator {
     qcd: QcdOptions,
     two_loop: Arc<dyn QcdFormFactorProvider>,
     grid: Option<Arc<GridProvider>>,
+    /// The default two-loop source without the grown layers ([`GridProvider::official_view`]),
+    /// made when first needed.
+    official: std::sync::OnceLock<Arc<GridProvider>>,
     base: MatrixElement,
     pool: Option<Arc<rayon::ThreadPool>>,
     threads: usize,
@@ -1096,8 +1110,8 @@ pub struct Calculator {
     grown_dir: Option<PathBuf>,
     /// The grown layer that growth writes to (`None`: no growth).
     growth_layer: Option<PathBuf>,
-    /// The number of electroweak records when the grown ones were last written.
-    ew_saved: Mutex<Option<usize>>,
+    /// The digests of the grown electroweak records written so far.
+    ew_saved: Mutex<HashSet<[u8; 16]>>,
     bank: Mutex<Option<Arc<BankState>>>,
     ew: Mutex<Option<Arc<EwState>>>,
     warnings: Mutex<Vec<String>>,
@@ -1789,8 +1803,101 @@ impl Calculator {
         helicity: HelicitySelection,
     ) -> Result<crate::qcd::QcdEvaluation> {
         let batch = self.kinematics(points)?;
-        self.qcd_evaluator()?
-            .evaluate(subprocess, &plan.terms, &batch, alpha_s, mu_r, helicity)
+        let mut result = self
+            .qcd_evaluator()?
+            .evaluate(subprocess, &plan.terms, &batch, alpha_s, mu_r, helicity)?;
+        self.official_fallback(subprocess, plan, &batch, alpha_s, mu_r, helicity, &mut result)?;
+        Ok(result)
+    }
+
+    /// The guarantee of growth ([`crate::masters::grow`]): when the default two-loop source
+    /// reads grown records, every point of `result` that misses the precision target (or
+    /// fails) is evaluated again from the official banks only
+    /// ([`GridProvider::official_view`]), and the official result replaces it when it meets
+    /// the target or has the smaller largest relative error. So grown records never turn a
+    /// point that the official grid serves within the target into a miss, and a value that
+    /// they serve is kept only when it meets the target. Without grown records nothing
+    /// happens.
+    #[allow(clippy::too_many_arguments)]
+    fn official_fallback(
+        &self,
+        subprocess: Subprocess,
+        plan: &Plan,
+        batch: &KinematicsBatch<f64>,
+        alpha_s: AlphaS<'_>,
+        mu_r: RenormalisationScale<'_>,
+        helicity: HelicitySelection,
+        result: &mut crate::qcd::QcdEvaluation,
+    ) -> Result<()> {
+        let Some(grid) = &self.grid else { return Ok(()) };
+        // only for the default source, and only when it reads grown records
+        if !std::ptr::addr_eq(Arc::as_ptr(&self.two_loop), Arc::as_ptr(grid)) || !grid.engine().has_grown() {
+            return Ok(());
+        }
+        let target = self.precision_target();
+        let worst = |r: &crate::qcd::QcdEvaluation, i: usize| -> f64 {
+            if r.failures[i].is_some() {
+                return f64::INFINITY;
+            }
+            r.values
+                .iter()
+                .zip(&r.errors)
+                .zip(&r.scales)
+                .map(|((v, e), s)| {
+                    if !v[i].is_finite() || !e[i].is_finite() {
+                        f64::INFINITY
+                    } else if e[i] == 0.0 {
+                        0.0
+                    } else {
+                        e[i] / s[i]
+                    }
+                })
+                .fold(0.0, f64::max)
+        };
+        let missed: Vec<usize> = (0..result.failures.len()).filter(|&i| !(worst(result, i) <= target)).collect();
+        if missed.is_empty() {
+            return Ok(());
+        }
+        let official = self.official.get_or_init(|| Arc::new(grid.official_view())).clone();
+        let sub = batch.select(&missed);
+        let alpha_values: Vec<f64>;
+        let alpha_s = match alpha_s {
+            AlphaS::PerPoint(values) => {
+                alpha_values = missed.iter().map(|&i| values[i]).collect();
+                AlphaS::PerPoint(&alpha_values)
+            }
+            other => other,
+        };
+        let mu_values: Vec<f64>;
+        let mu_r = match mu_r {
+            RenormalisationScale::PerPoint(values) => {
+                mu_values = missed.iter().map(|&i| values[i]).collect();
+                RenormalisationScale::PerPoint(&mu_values)
+            }
+            other => other,
+        };
+        let evaluator = QcdEvaluator::new(self.parameters.clone(), self.qcd)?
+            .with_two_loop(official)
+            .with_tolerance(0.25 * target)?;
+        let redo = match evaluator.evaluate(subprocess, &plan.terms, &sub, alpha_s, mu_r, helicity) {
+            Ok(redo) => redo,
+            Err(error) if crate::progress::is_cancellation(&error) => return Err(error),
+            // the official banks alone cannot serve the batch: keep what was served
+            Err(_) => return Ok(()),
+        };
+        for (j, &i) in missed.iter().enumerate() {
+            let (grown, alone) = (worst(result, i), worst(&redo, j));
+            if alone <= target || alone < grown {
+                for q in 0..result.values.len() {
+                    result.values[q][i] = redo.values[q][j];
+                    result.errors[q][i] = redo.errors[q][j];
+                    result.scales[q][i] = redo.scales[q][j];
+                }
+                result.failures[i] = redo.failures[j].clone();
+                result.failure_kinds[i] = redo.failure_kinds[j];
+            }
+        }
+        Ok(())
     }
 
     /// [`Self::evaluate_subprocess`] with error estimates and per-point failures
@@ -2610,24 +2717,30 @@ impl Calculator {
         }
         let state = self.bank.lock().expect("bank state").clone();
         if let Some(state) = state {
-            let total = state.bank.total_len();
+            let known = state.known.lock().expect("bank digests").clone();
+            let mut grown: Vec<[u8; 16]> = Vec::new();
+            for (index, family) in FAMILIES.iter().enumerate() {
+                grown.extend(
+                    state.bank.infos(*family).iter().filter(|i| !known[index].contains(&i.digest)).map(|i| i.digest),
+                );
+            }
+            out.ew_grown = grown.len();
             let mut saved = self.ew_saved.lock().expect("saved electroweak records");
-            if *saved != Some(total) {
-                let grown = self.grown_records()?;
-                out.ew_grown = grown[0] + grown[1];
-                if out.ew_grown > 0 {
-                    std::fs::create_dir_all(layer)?;
-                    for (file, report) in self.append_grown(layer, crate::grids::grown::EW_STEM)? {
-                        out.electroweak.push(GridSaveFile {
-                            bank: family_name(file.family).to_owned(),
-                            path: file.path,
-                            written: file.records,
-                            added: report.appended,
-                            records: report.records_in_file,
-                        });
-                    }
+            // new records, and records that replaced others in place, have new digests
+            if grown.iter().any(|digest| !saved.contains(digest)) {
+                std::fs::create_dir_all(layer)?;
+                // the layer's lock: overlay installs and packs see all of it or none
+                let _lock = crate::grids::grown::lock(layer, true)?;
+                for (file, report) in self.append_grown(layer, crate::grids::grown::EW_STEM)? {
+                    out.electroweak.push(GridSaveFile {
+                        bank: family_name(file.family).to_owned(),
+                        path: file.path,
+                        written: file.records,
+                        added: report.appended,
+                        records: report.records_in_file,
+                    });
                 }
-                *saved = Some(total);
+                saved.extend(grown);
             }
         }
         Ok(out)

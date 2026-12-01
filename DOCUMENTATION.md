@@ -265,7 +265,8 @@ checks its size and SHA-256, extracts it while hashing every file, checks every 
 against the archive's `SHA256SUMS` and the identity compiled into pp_hj, opens every bank
 (its family and fingerprint must be this build's), puts the files into place and deletes
 the download (`--keep` keeps it). Nothing unchecked is ever put into place, and an
-installation interrupted in its last step is finished by the next run. It needs about
+installation interrupted in its last step is finished by the next run (meanwhile runs refuse
+the grid instead of reading half of it). It needs about
 5.5 GB free while it runs (the archive and the extracted files) and took 85 s on our host
 (the checks and the extraction about 16 s of it, 130 MB of memory). It installs into
 
@@ -327,24 +328,25 @@ useful transported results, so that later points of the run, and later runs, sta
     two charts and adds nothing, so the grown records stay apart and their number is bounded
     by the region a run explores, not by its number of points. One-loop vectors (a few
     milliseconds to transport) and vectors at masses other than the grid's are not kept.
-    Measured with the official grid (`g g > H g`, `2Re(qcd2l qcd1l*)`, `nf = 4`): over the
-    scan of `example/steer.py` extended to 200 points (`sqrt(s)` = 300..3000 GeV at
-    `z = 0.37`) 9 of the 400 two-loop transports were kept, 0.045 records per point, and a
-    second pass over the same points added 1; over 1,000 points spread at random over
-    `sqrt(s)` = 300..3000 GeV and `z` = 0.05..0.95, 207 were kept, 0.2 per point (about
-    40 kB each), most of them next to the singular loci of the two-loop system (`z = 1/2`,
-    `z = (3 -+ sqrt 3)/6`), where a transport needs many charts however dense the grid. A
-    calculator keeps at most 10,000 records (512 MB); Rust programs can change the rule
+    GROWTH_MEASUREMENT
+    A calculator keeps at most 10,000 records (512 MiB); Rust programs can change the rule
     (`CalculatorBuilder::growth_rule`).
-  * *accuracy*: the transport met its target, and the record (its errors rounded up to the
-    binary grid it is stored on, as the grid stores its own) claims at least the grid's
-    standard of verified digits for its bank: the fewest that an official record of that bank
-    claims (17 for the two-loop top bank, 11 for the bottom one). A grown record is therefore
-    as accurate as the official records that transports start from, and the source selection,
-    which takes the nearest admissible record, never trades a shorter path for a start below
-    the grid's standard; records below it (in an overlay made with other rules) are ignored
-    when read. Every served value carries the errors of its actual source along its actual
-    path, as always.
+  * *accuracy*: the transport ran at the default target (1e-16, whatever precision the
+    caller asked for) and met it; every master's largest error is at most 1000 times the
+    official accuracy of that master (the official banks give every coefficient of a master
+    the error `rho` times its largest coefficient, `rho` = 4.6e-25 for the two-loop top bank,
+    1.8e-20 for the bottom one); and the record claims at least the grid's standard of
+    verified digits (17 for the two-loop top bank, 11 for the bottom one). The per-master
+    test keeps out the vectors next to the singular loci (`z = 1/2`,
+    `z = (3 -+ sqrt 3)/6`), whose small masters inherited the errors of large ones: such a
+    record passes a global digit count, yet the transports that start from it are far less
+    accurate than from the official grid. Grown records below the standard are ignored when
+    read, and every grown record read is checked against its accuracy claim.
+  * *the guarantee*: whatever a grown layer holds, a point that misses its precision target
+    while grown records are in use is evaluated again from the official banks alone, and the
+    official result is kept when it meets the target or is more accurate. A value served from
+    grown records is therefore kept only when it meets the requested precision, and grown
+    records never turn a point the official grid serves within the target into a miss.
 * **Electroweak.** The engine's verified transport results, under its own write-back rule: at
   least 18 verified digits, a separation from the records of the same chamber, at most
   50,000 records per calculator.
@@ -354,10 +356,10 @@ The records go into the grid's **grown layer** `<grid>/grown/`
 `qcd/qcd-2l-bottom.pphj`), or into a directory of your choice with `grown_dir`
 (`Calculator(grown_dir=...)`, `--grown-dir DIR`, `CalculatorBuilder::grown_dir`), for
 example next to a grid installed read-only. The calculator writes them at the end of every
-evaluation (also one interrupted with Ctrl-C) and on `calc.save_grid()`: electroweak records
-are appended under their files' locks, QCD records merged under the layer's lock and the
-file replaced atomically, so Monte Carlo jobs may grow the same grid at once (on a file
-system with file locks). Every run reads the grown layer, growth on or off; without grown
+evaluation (also one interrupted with Ctrl-C, in Python and on the command line) and on
+`calc.save_grid()`, under the layer's lock (electroweak records appended, QCD records merged
+and the file replaced atomically), so Monte Carlo jobs may grow the same grid at once; growth
+needs a file system with file locks and says so when the calculator is built. Every run reads the grown layer, growth on or off; without grown
 records the results are those of the grid alone, bit for bit. `pp_hj grids status` counts
 the grown records. `grow_bank` (Python, Rust) is the same switch under its earlier name,
 and `pp_hj eval --grow-bank DIR` stands for `--grow-grid --grown-dir DIR`.
@@ -380,7 +382,8 @@ pp_hj grids pack --output my-records.tar.zst --grown-only      # the grown recor
 ```
 
 `pp_hj grids pack` (Python: `pp_hj.grids.pack("my-grid.tar.zst", description=...)`) writes,
-at any point, an archive of the current grid: by default the **full** grid, the base banks
+at any point, an archive of the current grid (with `--grown-dir DIR`, `grown_dir=`, the grown
+layer of runs that grew a grid they could not write to): by default the **full** grid, the base banks
 with the grown records merged in (at a point present in both, the more accurate record), in
 the layout of the official package; with `--grown-only` an **overlay** of the grown records
 alone, small, which installs on top of the same base grid. The archive holds the manifest
@@ -388,9 +391,12 @@ alone, small, which installs on top of the same base grid. The archive holds the
 provenance of the grown records, pp_hj's version and commit, your description and author),
 `README.txt` and `SHA256SUMS`. It is deterministic: sorted entries, a fixed time, owner
 `0:0` and fixed modes, multithreaded zstd (`--level`, default 12; `--zstd-threads`, which
-do not change the bytes), so the same records give the same bytes. Packing takes a snapshot
-of the grown layer under its lock and is safe while runs grow the grid (their later records
-are not in it). It prints the size, the SHA-256 and the command the recipient runs.
+do not change the bytes), so the same records give the same bytes. For the whole pack the base
+grid is pinned (an installation waits for it; every base file is hashed again against
+`SHA256SUMS`) and the grown layer's lock is held, so runs that grow the grid wait and the
+snapshot is consistent; every grown record is decoded and checked first. A pack needs a base
+grid its recipients can have (the official grid, or one installed from an archive). It
+prints the size, the SHA-256 and the command the recipient runs.
 
 ### Installing a shared grid
 
@@ -402,10 +408,19 @@ pp_hj grids install https://example.org/my-records.tar.zst
 `pp_hj grids install FILE|URL` (Python: `pp_hj.grids.install(path_or_url, sha256=None)`)
 checks and installs any archive made by pp_hj as `fetch` does: the official package or a
 full grid replaces the base grid (the grown layer stays), an overlay is merged into the
-grown layer after checking that it extends the installed grid. It prints what it installed:
-the base, the records added per bank, and who and what made it. A wrong SHA-256, a damaged
-or truncated archive, a file that `SHA256SUMS` or the manifest does not describe, a foreign
-or damaged bank, and an overlay of another base grid are refused, and nothing is installed.
+grown layer after checking that it extends the installed grid (records the base holds at
+least as accurately are left out). It prints what it installed: the base, the records added
+per bank, and who and what made it. Archives and URLs are treated as untrusted: only
+`https://` and `http://` URLs are downloaded; every entry must belong to the layout of a grid
+(no hidden files, nothing outside the banks, `SHA256SUMS`, `README.txt` and the manifests,
+no two names that differ only in case) and stay within the extraction budgets (64 entries,
+1 MiB per metadata file, 4 GiB per bank, 16 GiB in all, a zstd window of 128 MiB) before it is
+written; every bank that is not an official file is decoded record by record, its accuracy
+claims checked, and it must sit in its slot (family, loop mass of every record, principal
+root sheets). A wrong SHA-256, a damaged or truncated archive, a foreign or damaged bank, a
+forged accuracy claim, an empty grid and an overlay of another base grid are refused. Nothing
+is installed then, and an installation that fails while it puts files into place puts the
+previous grid back: runs never see a partial grid.
 
 ### Layout and manifests
 

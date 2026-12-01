@@ -148,6 +148,8 @@ class GridStatus(_GridResult):
             f"records: {self.get('base_records', 0)} base, {self.get('grown_records', 0)} grown; "
             f"disk {_gb(self.get('disk_bytes'))}; {'ok' if self.ok else 'problems: ' + '; '.join(self.get('problems', []))}"
         )
+        if self.get("hint"):
+            lines.append(f"install it with: {self['hint']} (or pp_hj.grids.fetch())")
         return "\n".join(lines)
 
 
@@ -159,6 +161,19 @@ class GridReport(_GridResult):
     def __init__(self, data=(), operation: str = ""):
         super().__init__(data)
         self.operation = operation
+
+    @property
+    def ok(self) -> bool:
+        """Whether the operation succeeded: the grid checks out (``verify``), was installed or
+        merged or is present (``fetch``, ``install``), the archive was written (``pack``)."""
+        if self.operation == "verify":
+            return bool(self.get("ok"))
+        if self.operation == "pack":
+            return bool(self.get("sha256"))
+        return self.get("action") in ("installed", "present", "merged", "finished")
+
+    def __reduce__(self):
+        return (type(self), (dict(self), self.operation))
 
     @property
     def _title(self) -> str:
@@ -276,6 +291,7 @@ def pack(
     output,
     *,
     dir=None,
+    grown_dir=None,
     grown_only: bool = False,
     description: str | None = None,
     author: str | None = None,
@@ -290,10 +306,13 @@ def pack(
     banks, records added, provenance, pp_hj version and commit, your ``description`` and
     ``author``), ``README.txt`` and ``SHA256SUMS``. Safe while runs grow the grid. The
     report has the size, the SHA-256 and the command the recipient runs
-    (``install_command``). ``level``: zstd level (12); ``threads``: zstd threads (the bytes do
-    not depend on them).
+    (``install_command``). ``grown_dir``: the grown layer to pack (default the grid's
+    ``grown/``; the ``grown_dir`` of a ``Calculator`` that grew a grid it could not write to).
+    ``level``: zstd level (12); ``threads``: zstd threads (the bytes do not depend on them).
+    A pack needs a base grid its recipients can have (the official one, or one installed
+    from an archive).
     """
     data = _pp_hj.grids_pack(
-        os.fspath(output), _path(dir), grown_only, description, author, level, threads, progress
+        os.fspath(output), _path(dir), grown_only, description, author, level, threads, progress, _path(grown_dir)
     )
     return GridReport(data, "pack")

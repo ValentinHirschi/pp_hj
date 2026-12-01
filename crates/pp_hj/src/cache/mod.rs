@@ -79,7 +79,7 @@ pub use bank::{
 };
 pub use format::{FILE_EXTENSION, SCHEMA_VERSION, other_schema};
 pub(crate) use bank::lock_unsupported;
-pub use lookup::{DefaultBanks, EMBEDDED_BANK, default_banks, embedded_files, load_embedded};
+pub use lookup::{DefaultBanks, EMBEDDED_BANK, default_banks, default_banks_with, embedded_files, load_embedded};
 
 /// Largest number of verified digits a record may claim. A record that claims more is
 /// refused on insert ([`Error::InvalidInput`]) and treated as corrupt in a file

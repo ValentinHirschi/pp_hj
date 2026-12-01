@@ -610,6 +610,7 @@ def grids_pack(
     level: int | None = None,
     threads: int | None = None,
     progress: _Progress = None,
+    grown: str | None = None,
 ) -> dict[str, Any]:
     """``pp_hj.grids.pack``."""
 def verify_bank(path: _Path, deep: bool = False) -> dict[str, Any]:

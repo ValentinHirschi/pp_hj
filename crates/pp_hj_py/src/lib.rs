@@ -2218,7 +2218,7 @@ fn grids_verify<'py>(
 
 /// ``pp_hj.grids.pack`` (see there).
 #[pyfunction]
-#[pyo3(signature = (output, directory=None, grown_only=false, description=None, author=None, level=None, threads=None, progress=None))]
+#[pyo3(signature = (output, directory=None, grown_only=false, description=None, author=None, level=None, threads=None, progress=None, grown=None))]
 #[allow(clippy::too_many_arguments)]
 fn grids_pack<'py>(
     py: Python<'py>,
@@ -2230,8 +2230,9 @@ fn grids_pack<'py>(
     level: Option<i32>,
     threads: Option<u32>,
     progress: Option<Bound<'py, PyAny>>,
+    grown: Option<PathBuf>,
 ) -> PyResult<Bound<'py, PyAny>> {
-    let options = pp_hj::grids::PackOptions { directory, output, grown_only, description, author, level, threads };
+    let options = pp_hj::grids::PackOptions { directory, grown, output, grown_only, description, author, level, threads };
     let report = grid_report(py, progress.as_ref(), "pp_hj grids pack")?;
     let done = monitored(py, &report, || pp_hj::grids::pack(&options))?;
     json_object(py, serde_json::to_value(&done))

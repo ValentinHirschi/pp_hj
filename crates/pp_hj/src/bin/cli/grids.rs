@@ -95,6 +95,10 @@ enum GridsCommand {
         /// The grid directory [default: $PP_HJ_CACHE_DIR, else ~/.local/share/pp_hj/grids]
         #[arg(long, value_name = "DIR")]
         dir: Option<PathBuf>,
+        /// The grown layer to pack [default: the grid's grown/; the --grown-dir of runs that
+        /// grew a grid they could not write to]
+        #[arg(long, value_name = "DIR")]
+        grown_dir: Option<PathBuf>,
         /// zstd level [default: 12]
         #[arg(long)]
         level: Option<i32>,
@@ -107,11 +111,46 @@ enum GridsCommand {
     },
 }
 
-/// Run `work` under a monitor; on a terminal, a progress line on standard error.
+/// The flag that Ctrl-C (SIGINT) raises: the first one cancels the running work cleanly, a
+/// second one ends the program at once (status 130).
+fn interrupt_flag() -> &'static std::sync::Arc<std::sync::atomic::AtomicBool> {
+    static FLAG: std::sync::OnceLock<std::sync::Arc<std::sync::atomic::AtomicBool>> = std::sync::OnceLock::new();
+    FLAG.get_or_init(|| {
+        let flag = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _ = signal_hook::flag::register_conditional_shutdown(signal_hook::consts::SIGINT, 130, flag.clone());
+        let _ = signal_hook::flag::register(signal_hook::consts::SIGINT, flag.clone());
+        flag
+    })
+}
+
+/// Run `work` under `monitor` on this thread, cancelling it when Ctrl-C is pressed.
+fn interruptible<T: Send>(monitor: &Monitor, work: impl FnOnce() -> pp_hj::Result<T> + Send) -> pp_hj::Result<T> {
+    let flag = interrupt_flag().clone();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let watcher = monitor.clone();
+        let done = &done;
+        scope.spawn(move || {
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                if flag.load(std::sync::atomic::Ordering::SeqCst) {
+                    watcher.cancel();
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        });
+        let result = monitor.run(work);
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        result
+    })
+}
+
+/// Run `work` under a monitor, interruptible with Ctrl-C; on a terminal, a progress line on
+/// standard error.
 fn with_progress<T: Send>(work: impl FnOnce() -> pp_hj::Result<T> + Send) -> pp_hj::Result<T> {
     let monitor = Monitor::new();
     if !std::io::stderr().is_terminal() {
-        return monitor.run(work);
+        return interruptible(&monitor, work);
     }
     let watcher = monitor.clone();
     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -143,7 +182,7 @@ fn with_progress<T: Send>(work: impl FnOnce() -> pp_hj::Result<T> + Send) -> pp_
             eprint!("\r{:<110}\r", "");
         }
     });
-    let result = monitor.run(work);
+    let result = interruptible(&monitor, work);
     done.store(true, std::sync::atomic::Ordering::SeqCst);
     let _ = printer.join();
     result
@@ -185,7 +224,7 @@ fn install_text(report: &InstallReport) -> String {
             "  base: {}{} (digest {})\n",
             base.name,
             if base.official { ", the official grid" } else { "" },
-            &base.digest[..16.min(base.digest.len())]
+            base.digest.chars().take(16).collect::<String>()
         ));
     }
     if let Some(made) = &report.made_with {
@@ -210,15 +249,13 @@ fn install_text(report: &InstallReport) -> String {
         let seconds: f64 = report.seconds.values().sum();
         text.push_str(&format!("  {seconds:.0} s\n"));
     }
-    if std::env::var_os("PP_HJ_CACHE_DIR").is_none_or(|v| v.is_empty())
-        && grids::data_dir().as_deref() != Some(report.directory.as_path())
-    {
+    if grids::default_dir().ok().as_deref() == Some(report.directory.as_path()) {
+        text.push_str("  every later run finds it there\n");
+    } else {
         text.push_str(&format!(
             "  pp_hj finds it with: export PP_HJ_CACHE_DIR={}\n",
             report.directory.display()
         ));
-    } else {
-        text.push_str("  every later run finds it there\n");
     }
     text
 }
@@ -343,9 +380,10 @@ fn grids_command(command: &GridsCommand) -> Outcome<()> {
             emit(&if *json { json_text(&report)? } else { verify_text(&report) })?;
             if ok { Ok(()) } else { fail("the grid does not check out") }
         }
-        GridsCommand::Pack { output, grown_only, description, author, dir, level, zstd_threads, json } => {
+        GridsCommand::Pack { output, grown_only, description, author, dir, grown_dir, level, zstd_threads, json } => {
             let options = PackOptions {
                 directory: dir.clone(),
+                grown: grown_dir.clone(),
                 output: output.clone(),
                 grown_only: *grown_only,
                 description: description.clone(),

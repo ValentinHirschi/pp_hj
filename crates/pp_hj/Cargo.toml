@@ -43,6 +43,7 @@ serde_json = { workspace = true }
 thiserror = { workspace = true }
 tar = { workspace = true }
 zstd = { workspace = true }
+signal-hook = { workspace = true }
 
 [dev-dependencies]
 # Used only by the tests that derive the tensor structures and the squared matrix element

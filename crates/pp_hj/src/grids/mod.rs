@@ -57,6 +57,7 @@ use crate::{Error, Result};
 mod archive;
 pub mod grown;
 mod install;
+pub(crate) mod layout;
 mod pack;
 
 pub use install::{FetchOptions, InstallOptions, InstallReport, InstalledBank, fetch, install};
@@ -76,6 +77,9 @@ pub struct OfficialFile {
     /// For a bank: the fewest verified digits any of its records claims (the grid's
     /// standard of accuracy, which grown records must meet).
     pub min_verified_digits: Option<u32>,
+    /// For a QCD bank: `rho`, the error of every coefficient of a master relative to the
+    /// master's largest coefficient, of its records (`pp_hj::masters::banks`).
+    pub rho: Option<f64>,
 }
 
 /// The identity of the official package.
@@ -129,6 +133,7 @@ pub const OFFICIAL: Official = Official {
             bytes: 169_015_847,
             sha256: "b8e0369d71c1c25b61e3e83971ce86d22203c9ad61aaee2605be9475d832585b",
             records: Some(32_689),
+            rho: None,
             min_verified_digits: Some(24),
         },
         OfficialFile {
@@ -136,6 +141,7 @@ pub const OFFICIAL: Official = Official {
             bytes: 226_319_868,
             sha256: "c5af870a9a139ad647bad164f3f6a57349f035e9778137e3ba4ee4c9e0218994",
             records: Some(32_687),
+            rho: None,
             min_verified_digits: Some(24),
         },
         OfficialFile {
@@ -143,6 +149,7 @@ pub const OFFICIAL: Official = Official {
             bytes: 8_999,
             sha256: "4ca5c6fd089bfd80dcff939765f342aed66f952c8fba805c2abe14136bef74a9",
             records: None,
+            rho: None,
             min_verified_digits: None,
         },
         OfficialFile {
@@ -150,6 +157,7 @@ pub const OFFICIAL: Official = Official {
             bytes: 60_452_259,
             sha256: "7d830138af1bf5ed92548c6581010e9d2ef8b1e049e346b9c46fb2a308725804",
             records: Some(41_800),
+            rho: Some(7.386e-23),
             min_verified_digits: Some(19),
         },
         OfficialFile {
@@ -157,6 +165,7 @@ pub const OFFICIAL: Official = Official {
             bytes: 72_271_857,
             sha256: "b561aeff4eb23e350114765258a99adaa15de871a653a57b78a909079f1bf529",
             records: Some(41_800),
+            rho: Some(3.078e-24),
             min_verified_digits: Some(20),
         },
         OfficialFile {
@@ -164,6 +173,7 @@ pub const OFFICIAL: Official = Official {
             bytes: 1_639_698_777,
             sha256: "61b634569f06383028dfba3f30f2c2e27f5b3ae21ba3a66e43d137b1a2b91a11",
             records: Some(41_800),
+            rho: Some(4.559e-25),
             min_verified_digits: Some(17),
         },
         OfficialFile {
@@ -171,6 +181,7 @@ pub const OFFICIAL: Official = Official {
             bytes: 1_720_597_818,
             sha256: "1b308fd85765ac21f9dd93a46bab82bdd73c7600d9671aa14de764bff772f45a",
             records: Some(41_800),
+            rho: Some(1.829e-20),
             min_verified_digits: Some(11),
         },
         OfficialFile {
@@ -178,6 +189,7 @@ pub const OFFICIAL: Official = Official {
             bytes: 20_673,
             sha256: "3b0934fc3277230edab520788f6d1fc50c602f47533bea76a83deea023f5c09e",
             records: None,
+            rho: None,
             min_verified_digits: None,
         },
         OfficialFile {
@@ -185,6 +197,7 @@ pub const OFFICIAL: Official = Official {
             bytes: 1_584,
             sha256: "67f825cea7c2deb60d8af7cf04d0b42044e39cda9bb9a55cfaed56ec07af2716",
             records: None,
+            rho: None,
             min_verified_digits: None,
         },
     ],
@@ -213,6 +226,12 @@ pub const ARCHIVE_MTIME: u64 = 1_795_996_800;
 pub fn qcd_standard(system: crate::masters::System, mass: crate::masters::banks::Mass) -> u32 {
     let path = format!("qcd/{}-{}.pphj", system.name(), mass.name());
     OFFICIAL.file(&path).and_then(|f| f.min_verified_digits).unwrap_or(0)
+}
+
+/// `rho` of the official bank of `system` and `mass` ([`OfficialFile::rho`]).
+pub fn qcd_rho(system: crate::masters::System, mass: crate::masters::banks::Mass) -> f64 {
+    let path = format!("qcd/{}-{}.pphj", system.name(), mass.name());
+    OFFICIAL.file(&path).and_then(|f| f.rho).unwrap_or(0.0)
 }
 
 /// The data directory of the grid when `$PP_HJ_CACHE_DIR` is not set:
@@ -335,20 +354,73 @@ pub(crate) fn parse_sums(text: &str) -> Result<Vec<(String, String)>> {
     Ok(out)
 }
 
+/// A text file of at most `limit` bytes.
+pub(crate) fn read_bounded(path: &Path, limit: u64) -> Result<String> {
+    let file = File::open(path)?;
+    let mut text = String::new();
+    file.take(limit + 1).read_to_string(&mut text).map_err(|e| Error::Cache(format!("{}: {e}", path.display())))?;
+    if text.len() as u64 > limit {
+        return Err(Error::Cache(format!("{} is larger than {limit} bytes", path.display())));
+    }
+    Ok(text)
+}
+
+/// A name part that no other call of this process or another uses at the same time: the
+/// process id, a counter and the time.
+pub(crate) fn unique() -> String {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    format!("{}-{n}-{nanos}", std::process::id())
+}
+
+/// Whether a text is 64 lower-case or upper-case hexadecimal digits.
+pub(crate) fn is_sha256(text: &str) -> bool {
+    text.len() == 64 && text.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The lock of the moment an installation puts files into place
+/// (`<grid>/.pp_hj-grids/commit.lock`): exclusive for the installation, shared for readers
+/// opening the grid's banks and for packing, so that readers never open a grid in the middle
+/// of a switch.
+pub(crate) const COMMIT_LOCK: &str = "commit.lock";
+
+/// Before the banks of the grid `grid` are opened: an error when an installation into it was
+/// interrupted (its journal is there; the next `fetch` or `install` finishes it), else the
+/// shared commit lock, held while the files are opened (`None` where the grid has no work
+/// directory or the file system no locks).
+pub(crate) fn reading(grid: &Path) -> Result<Option<File>> {
+    let work = grid.join(WORK);
+    if work.join(install::JOURNAL).exists() {
+        return Err(Error::Cache(format!(
+            "an installation into the grid {} was interrupted; run `pp_hj grids fetch` (or the install command \
+             again) to finish it",
+            grid.display()
+        )));
+    }
+    let path = work.join(COMMIT_LOCK);
+    let Ok(file) = File::open(&path) else { return Ok(None) };
+    match file.lock_shared() {
+        Ok(()) => Ok(Some(file)),
+        Err(error) if crate::cache::lock_unsupported(&error) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// The text of a `SHA256SUMS` file for `(path, sha256)` pairs, in the given order.
 pub(crate) fn format_sums(entries: &[(String, String)]) -> String {
     entries.iter().map(|(path, sum)| format!("{sum}  {path}\n")).collect()
 }
 
-/// Refuse a path that is absolute, has `.` or `..` components, or characters outside a
-/// plain set.
+/// Refuse a path that is absolute, has a component that is empty or starts with `.` (`.`,
+/// `..`, hidden files such as the work directory), or characters outside a plain set.
 pub(crate) fn check_relative(path: &str) -> Result<()> {
     let plain = !path.is_empty()
+        && path.len() <= 255
         && !path.starts_with('/')
         && path.split('/').all(|part| {
             !part.is_empty()
-                && part != "."
-                && part != ".."
+                && !part.starts_with('.')
                 && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '+'))
         });
     if plain {
@@ -370,6 +442,14 @@ pub struct BaseIdentity {
     /// The SHA-256 of the archive it was installed from, where known (the official one's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub archive_sha256: Option<String>,
+    /// The identities of the grids the base was made from in turn (its own base, that one's
+    /// base, ...), so that an overlay made on any of them installs on it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ancestors: Vec<String>,
+    /// The SHA-256 of the base's manifests that the pack left out because the banks they
+    /// describe changed (`GRID_MANIFEST.json`, `qcd/QCD_MANIFEST.json`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub manifests: BTreeMap<String, String>,
 }
 
 /// What made a packed grid.
@@ -469,8 +549,18 @@ impl PackManifest {
         if manifest.kind != "full" && manifest.kind != "overlay" {
             return Err(Error::Cache(format!("{MANIFEST}: unknown kind {:?}", manifest.kind)));
         }
+        check_relative(&manifest.name)?;
+        if !is_sha256(&manifest.base.digest)
+            || manifest.base.archive_sha256.as_deref().is_some_and(|s| !is_sha256(s))
+            || manifest.base.ancestors.iter().any(|d| !is_sha256(d))
+        {
+            return Err(Error::Cache(format!("{MANIFEST}: a base digest is not a SHA-256")));
+        }
         for bank in &manifest.banks {
             check_relative(&bank.path)?;
+            if !is_sha256(&bank.sha256) {
+                return Err(Error::Cache(format!("{MANIFEST}: the SHA-256 of {} is not a SHA-256", bank.path)));
+            }
         }
         Ok(manifest)
     }
@@ -481,10 +571,10 @@ impl PackManifest {
     }
 }
 
-/// The summary key of a provenance text: up to its first `:` (the whole text if shorter
-/// than that), at most 120 characters.
+/// The summary key of a provenance text: up to its first `": "` (so that `arXiv:...` and
+/// `doi:...` stay whole), at most 120 characters.
 pub(crate) fn provenance_key(text: &str) -> String {
-    let head = text.split(':').next().unwrap_or(text).trim();
+    let head = text.split(": ").next().unwrap_or(text).trim();
     head.chars().take(120).collect()
 }
 
@@ -851,13 +941,39 @@ pub fn verify(directory: Option<&Path>, deep: bool) -> Result<VerifyReport> {
         problems: Vec::new(),
         seconds: 0.0,
     };
-    let listed: Vec<(String, String)> = match std::fs::read_to_string(directory.join(SUMS)) {
-        Ok(text) => parse_sums(&text)?,
+    let listed: Vec<(String, String)> = match read_bounded(&directory.join(SUMS), layout::MAX_METADATA_BYTES) {
+        Ok(text) => match parse_sums(&text) {
+            Ok(listed) => listed,
+            Err(error) => {
+                report.problems.push(error.to_string());
+                Vec::new()
+            }
+        },
         Err(_) => {
             report.problems.push(format!("no {SUMS} in {}: no base grid installed", directory.display()));
             Vec::new()
         }
     };
+    // the identity recorded by the installation, against the files now
+    if let Ok(text) = read_bounded(&directory.join(WORK).join(install::INSTALLED), 1 << 20)
+        && let Ok(installed) = serde_json::from_str::<install::Installed>(&text)
+        && state.digest.as_deref() != Some(installed.digest.as_str())
+    {
+        report.problems.push(format!(
+            "the grid's {SUMS} changed since {} was installed (installed digest {}, now {})",
+            installed.name,
+            installed.digest.chars().take(12).collect::<String>(),
+            state.digest.as_deref().map_or_else(|| "none".to_owned(), |d| d.chars().take(12).collect())
+        ));
+    }
+    // a packed grid's manifest against SHA256SUMS
+    if let Some(manifest) = &state.manifest {
+        for bank in &manifest.banks {
+            if !listed.iter().any(|(p, sum)| p == &bank.path && sum.eq_ignore_ascii_case(&bank.sha256)) {
+                report.problems.push(format!("{}: {MANIFEST} and {SUMS} disagree", bank.path));
+            }
+        }
+    }
     let total: u64 = listed
         .iter()
         .filter_map(|(p, _)| std::fs::metadata(directory.join(p)).ok().map(|m| m.len()))
@@ -893,7 +1009,7 @@ pub fn verify(directory: Option<&Path>, deep: bool) -> Result<VerifyReport> {
     }
     if deep {
         crate::progress::report(|m| m.set_stage(crate::progress::Stage::Grid, "decoding every record"));
-        for bank in &state.banks {
+        for bank in state.banks.iter().filter(|b| !b.family.is_empty()) {
             crate::progress::check()?;
             let full = directory.join(&bank.path);
             let result = if bank.family.starts_with("qcd") {
@@ -908,6 +1024,9 @@ pub fn verify(directory: Option<&Path>, deep: bool) -> Result<VerifyReport> {
                 Err(error) => report.problems.push(format!("{}: {error}", bank.path)),
             }
         }
+    }
+    if state.kind == "unidentified" {
+        report.problems.push(format!("the grid is neither the official one nor a packed one (no {MANIFEST})"));
     }
     report.ok = report.problems.is_empty() && !listed.is_empty();
     report.seconds = clock.elapsed().as_secs_f64();
@@ -1004,6 +1123,7 @@ mod tests {
     #[test]
     fn provenance_keys_stop_at_the_first_colon() {
         assert_eq!(provenance_key("grown by pp_hj 0.1.0 (abc): kernel transport"), "grown by pp_hj 0.1.0 (abc)");
+        assert_eq!(provenance_key("boundary grid (arXiv:2206.10490): rest"), "boundary grid (arXiv:2206.10490)");
         assert_eq!(provenance_key("plain"), "plain");
     }
 }

@@ -29,8 +29,9 @@ everything runs on one thread; the monitor and Ctrl-C still work between points 
 ## The grid
 
 The two-loop QCD pieces read their master integrals from the grid. A source checkout ships 44
-nodes per system and mass, and both examples evaluate two of them at once; points between the
-nodes need the official grid. Install it once (1.64 GB download, 3.9 GB on disk):
+nodes per system and mass, and both examples evaluate two of them at once; other points are
+transported from the nearest node, which from the shipped nodes alone takes minutes. The official
+grid gives every point a near node. Install it once (1.64 GB download, 3.9 GB on disk):
 
 ```sh
 pp_hj grids fetch            # into $PP_HJ_CACHE_DIR, else ~/.local/share/pp_hj/grids
@@ -47,16 +48,8 @@ pp_hj.grids.status()         # what is installed where
 Without it the off-grid parts are skipped with a note; the electroweak point bank is embedded in
 the module. `Calculator(grow_grid=True)` keeps the useful transports of a run in the grid's grown
 layer (`<grid>/grown/`) and `pp_hj.grids.pack("my-grid.tar.zst")` packs the grown grid to share it
-([The grid](../DOCUMENTATION.md#the-grid)).
-
-**By hand.** The same archive can be downloaded and checked by hand, then installed with the
-same checks, or unpacked anywhere and pointed at with `PP_HJ_CACHE_DIR`:
-
-```sh
-curl -fL -C - -O https://github.com/ValentinHirschi/pp_hj/releases/download/grids-v1/pp_hj-grids-v1.tar.zst
-sha256sum pp_hj-grids-v1.tar.zst   # bf0c5ee8ac782e5cb9b3f592c536d4aa0f0533b8ae28b6dc1f1fffd0039a35af
-pp_hj grids install pp_hj-grids-v1.tar.zst
-```
+([The grid](../DOCUMENTATION.md#the-grid)). The archive can also be downloaded by hand, or a grid
+shared by a colleague installed: see [the end of this page](#installing-the-grid-by-hand-or-from-a-colleague).
 
 ## Run
 
@@ -115,3 +108,18 @@ section through its interference with the one-loop amplitude of its Yukawa coupl
 factors themselves: `calc.qcd_form_factors("ytqcd", s=s, t=t, eps_order=-2)` (`remainder=True`
 for the finite remainder), `calc.qcd_pole_check("ytqcd", s=s, t=t)` (the poles against Catani's
 prediction), `pp_hj.laurent(calc, "ytqcd", s=s, t=t)` (both), `calc.form_factors("w", s=s, t=t)`.
+
+## Installing the grid by hand or from a colleague
+
+Download the official archive yourself, check it, and let pp_hj install it with the same checks
+as `pp_hj grids fetch`:
+
+```sh
+curl -fL -C - -O https://github.com/ValentinHirschi/pp_hj/releases/download/grids-v1/pp_hj-grids-v1.tar.zst
+sha256sum pp_hj-grids-v1.tar.zst   # bf0c5ee8ac782e5cb9b3f592c536d4aa0f0533b8ae28b6dc1f1fffd0039a35af
+pp_hj grids install pp_hj-grids-v1.tar.zst
+```
+
+A grid a colleague packed (`pp_hj grids pack`) installs the same way, with the SHA-256 they give:
+`pp_hj grids install their-grid.tar.zst --sha256 <hex>` (or `pp_hj.grids.install(path, sha256)`).
+

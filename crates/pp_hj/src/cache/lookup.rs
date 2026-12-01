@@ -87,26 +87,30 @@ fn load_path(bank: &PointBank, path: &Path, skipped: &mut Vec<SkippedFile>) -> R
 /// does not depend on the order. Files are loaded lazily and under a shared lock, so
 /// banks that other processes are appending to can be used.
 pub fn default_banks(explicit: &[PathBuf]) -> Result<DefaultBanks> {
+    default_banks_with(explicit, crate::grids::active_dir())
+}
+
+/// [`default_banks`] with the grid directory given (`None`: no grid; the shipped bank and
+/// the explicit paths only), whatever the environment says: for programs and tests that
+/// must not depend on the user's installed grid. `$PP_HJ_CACHE_DIR` is not read.
+pub fn default_banks_with(explicit: &[PathBuf], grid: Option<PathBuf>) -> Result<DefaultBanks> {
     let bank = PointBank::new();
     let mut sources = Vec::new();
     let mut skipped = Vec::new();
     for path in explicit {
         sources.extend(load_path(&bank, path, &mut skipped)?);
     }
-    let environment = std::env::var_os(BANK_DIR_VARIABLE).filter(|value| !value.is_empty());
-    if let Some(directory) = &environment {
-        let directory = Path::new(directory);
+    // the grid: $PP_HJ_CACHE_DIR, else the data directory where `pp_hj grids fetch`
+    // installs it, and its grown layer
+    if let Some(directory) = &grid {
         if !directory.is_dir() {
             return Err(Error::InvalidInput(format!(
-                "{BANK_DIR_VARIABLE}={} is not a directory",
+                "the grid directory {} ({BANK_DIR_VARIABLE} or the data directory) is not a directory",
                 directory.display()
             )));
         }
-    }
-    // the grid: $PP_HJ_CACHE_DIR, else the data directory where `pp_hj grids fetch`
-    // installs it, and its grown layer
-    let grid = crate::grids::active_dir();
-    if let Some(directory) = &grid {
+        // not in the middle of an installation's switch
+        let _reading = crate::grids::reading(directory)?;
         sources.extend(load_path(&bank, directory, &mut skipped)?);
         let grown = crate::grids::grown_layer(directory);
         if grown.is_dir() {

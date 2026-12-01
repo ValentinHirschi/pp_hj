@@ -339,11 +339,12 @@ fn grid_masses() -> Vec<(Mass, Rational)> {
     Mass::ALL.iter().map(|&m| (m, m.pp4())).collect()
 }
 
-/// The full grid in `$PP_HJ_CACHE_DIR/qcd`; the ignored tests need it.
+/// The full grid's `qcd/` (the grid of `pp_hj grids fetch`: `$PP_HJ_CACHE_DIR`, else
+/// `~/.local/share/pp_hj/grids`); the ignored tests need it.
 fn full_grid() -> PathBuf {
-    let dir = std::env::var_os(pp_hj::cache::BANK_DIR_VARIABLE)
-        .map(|d| PathBuf::from(d).join(pp_hj::masters::banks::BANK_SUBDIRECTORY))
-        .expect("the full QCD grid: set PP_HJ_CACHE_DIR (pp_hj grids fetch installs the grid there)");
+    let dir = pp_hj::grids::active_dir()
+        .map(|d| d.join(pp_hj::masters::banks::BANK_SUBDIRECTORY))
+        .expect("the full QCD grid: install it with `pp_hj grids fetch`");
     assert!(dir.join("qcd-2l-top.pphj").exists(), "{} holds no full QCD grid", dir.display());
     dir
 }

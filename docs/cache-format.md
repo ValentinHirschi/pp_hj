@@ -1030,31 +1030,53 @@ The **identity** of a base layer is the SHA-256 of its `SHA256SUMS` file
 by `fetch` or unpacked by hand. A base layer with another digest is *enhanced* when it has
 a manifest `PP_HJ_GRID.json` (section 15.3), *unidentified* otherwise.
 
-**Installation.** `fetch` and `install` check the archive (size and SHA-256: the official
-identity compiled into pp_hj, `pp_hj::grids::OFFICIAL`, or the `--sha256` given), extract
-it into `staging/` while hashing every file, check that `SHA256SUMS` lists exactly the
-extracted files with their digests (and for the official package that every file is the
-official one; for a packed grid that the manifest describes every bank: size, SHA-256,
-family, mass, records), and open every bank: a version-1 bank must have its family's
-fingerprint, a version-2 bank this build's layout and one grid mass ratio, and a bank must
-lie where the layout puts its family (electroweak banks at the top and in `grown/`, QCD
-banks in `qcd/` and `grown/qcd/`). A full grid is then put into place: the journal
-`commit.json` (`{"files": [...], "remove": [...]}`: the files to move from `staging/`, in
-order with `SHA256SUMS` last, and the files of the old base layer that the new one lacks)
-is written, the old `SHA256SUMS` removed, the files renamed into place, the stale files
-removed and the journal deleted. A run that finds a journal completes it first; while it
-exists the grid's status is *incomplete*. An overlay is merged into the grown layer
-instead (section 15.4). An archive is refused before anything is put into place when any
-check fails.
+**Installation.** Archives and URLs are untrusted. `fetch` and `install` download only
+`https://` and `http://` URLs (curl with `--proto =https,http`, the URL after `--`) into
+`download/<16 hex digits of the URL's SHA-256>-<file name>`, so that two URLs never share a
+download, and delete a download whose installation fails. They check the archive (size and
+SHA-256: the official identity compiled into pp_hj, `pp_hj::grids::OFFICIAL`, or the
+`--sha256` given), then extract it into `staging/`. Every entry is checked before anything of
+it is written (`pp_hj::grids::layout`): it must belong to the layout of a grid (section
+15.2), no two names may differ only in case, at most 64 entries, at most 1 MiB per metadata
+file and 4 GiB per bank, 16 GiB in all, a zstd window of at most 128 MiB; once `SHA256SUMS`
+and `PP_HJ_GRID.json` were read (they precede the banks in a packed archive) every later file
+must be listed, with the size the manifest gives. Every file is hashed as it is written, and
+`SHA256SUMS` must list exactly the extracted files with their digests (for the official
+package every file must be the official one; for a packed grid the manifest must describe
+every bank: size, SHA-256, family, mass, records). Every bank that is not an official file
+(by size and SHA-256) is then decoded record by record: frame checks, the index against the
+payloads, the shape and the accuracy claim of every record; a QCD bank must have this
+build's layout of its slot's system, every record at its slot's mass ratio and on the
+principal root sheets (grown QCD banks also at the grid's standard of accuracy); an
+electroweak bank must be of its slot's family, one record per point. Empty banks and archives
+without banks are refused.
+
+A full grid is then put into place under the commit lock (`.pp_hj-grids/commit.lock`,
+exclusive): nothing may be in the way (a directory where a file goes, or the reverse); the
+journal `commit.json` (`{"files": [...], "previous": [...]}`) is written; the previous base
+layer's files (from its `SHA256SUMS`, with `SHA256SUMS` itself first) are moved into
+`previous/`, the new files moved in (`SHA256SUMS` last), the journal removed. An error during
+the moves puts everything back; a crash leaves the journal, and the next installation
+finishes the moves. Readers (`pp_hj::cache::default_banks`, the QCD engine) refuse a grid
+whose journal is there and hold the commit lock shared while they open its banks, so they
+never open a grid in the middle of a switch. `installed.json` records the identity of what
+was installed, which `verify` compares with the grid's `SHA256SUMS`. An overlay is merged
+into the grown layer instead (section 15.4). Installations need file locks (they are refused
+on a file system without them), one at a time per grid.
 
 ### 15.2 Archives
 
 An archive is a zstd-compressed POSIX tar file (GNU headers) with one top directory, the
 archive's name: `pp_hj-grids-v1/` for the official package. Readers accept only
 directories and regular files with plain relative paths (letters, digits, `-`, `_`, `.`,
-`+`; no `.` or `..` component) under that directory, each at most once; links, devices and
-anything else are refused. The zstd window may be up to 2 GiB (`--long` archives; the
-official package uses 128 MiB).
+`+`; no component that starts with `.`) under that directory, each at most once and no two
+differing only in case, in the layout of a grid: the directories `qcd`, `grown`,
+`grown/qcd`; the files `SHA256SUMS`, `README.txt`, `PP_HJ_GRID.json`, `GRID_MANIFEST.json`,
+`qcd/QCD_MANIFEST.json`; electroweak banks `planar.pphj`, `planar-<tag>.pphj`,
+`nonplanar.pphj`, `nonplanar-<tag>.pphj` (lower-case tags); QCD banks
+`qcd/<system>-<mass>.pphj`; and, in an overlay only, `grown/grown_<family>.pphj` and
+`grown/qcd/<system>-<mass>.pphj`. Links, devices and anything else are refused. The zstd
+window may be up to 128 MiB (that of the official package and of `pack`).
 
 `pp_hj grids pack` writes archives deterministically: entries sorted by path (byte order;
 directories as `name/`, each before its contents), modification time 2026-11-30 00:00 UTC
@@ -1102,13 +1124,17 @@ three files.
   user or host name into an archive by itself).
 * `made_with`: the pp_hj version and the git commit it was built from.
 * `base`: the grid the records extend: its name, whether it is the official package, its
-  identity (section 15.1) and, for the official package, the archive's SHA-256. An overlay
-  installs only on a grid with that identity, or on an enhanced grid made from it.
+  identity (section 15.1), for the official package the archive's SHA-256, `ancestors` (the
+  identities of the grids the base was made from in turn) and `manifests` (the SHA-256 of the
+  base's manifests that the pack left out because their banks changed). An overlay installs
+  only on a grid with its base's identity, or on an enhanced grid made from it (whose base or
+  ancestors include it). A pack needs a base: an overlay of a grid without `SHA256SUMS` could
+  not be installed anywhere and is refused.
 * `banks`: every bank of the archive with its family (`planar`, `nonplanar`, `qcd-1l`,
   `qcd-2l`), mass (QCD), records, the records of the base's bank and those added, size and
   SHA-256 (an overlay's banks have `base_records = 0`).
-* `grown`: the records added in all, and their provenance: the provenance texts of the grown
-  records up to their first `:`, with counts. Every record keeps its full provenance text
+* `grown`: the records added in all, and the provenance of the grown records that entered the
+  archive: their provenance texts up to the first `": "`, with counts. Every record keeps its full provenance text
   in its bank (for a grown QCD record: pp_hj's version and commit, the transport, the
   source record and file, the source point and path as exact rationals, the Taylor charts,
   the working precision and the transport's own error).
@@ -1130,8 +1156,12 @@ Readers refuse another `schema`. Fields may be added in later versions of the sa
   (`pp_hj::grids::grown::merge_qcd`). A killed writer leaves the old file and at most a
   temporary file; readers that opened the old file keep reading it.
 
-`pack` takes the layer's lock shared while it reads the grown files, so its snapshot is
-consistent while runs grow the grid. Readers ignore grown QCD records at another mass ratio
+Every writer of the layer takes its lock exclusively: the QCD merges of growth, the
+electroweak appends of growth (around each file's own lock) and overlay installations, which
+write every merged file next to its target and then rename them all, putting the old files
+back on an error, so that an overlay is installed whole or not at all. `pack` holds the lock
+shared for the whole pack, so its snapshot is consistent while runs grow the grid. Every
+grown record read is decoded and its accuracy claim checked (once per process and record). Readers ignore grown QCD records at another mass ratio
 than their file's and records below the grid's standard of accuracy (the fewest verified
 digits that a record of the official bank claims: one loop 19 top, 20 bottom; two loops 17
 top, 11 bottom; `pp_hj::grids::qcd_standard`); `pack` leaves them out. A grown QCD record

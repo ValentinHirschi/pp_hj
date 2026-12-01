@@ -92,6 +92,7 @@ struct Cli {
 }
 
 #[derive(Args)]
+#[command(next_help_heading = "Physics and engine options (every command)")]
 struct Global {
     /// Read aEWM1, Gf, aS, MT, MZ, MH, ymt, MB and ymb from a MadGraph param_card.dat
     /// (inputs it lacks keep their defaults), and MU_R and PPHJ_nf as the defaults of
@@ -230,11 +231,12 @@ struct Global {
     /// Number of threads
     #[arg(long, global = true, default_value_t = 1)]
     threads: usize,
-    /// Additional bank file or directory of *.pphj files (repeatable); searched before
-    /// $PP_HJ_CACHE_DIR and the shipped bank
+    /// Additional bank file or directory of *.pphj files (repeatable); searched before the
+    /// grid ($PP_HJ_CACHE_DIR, else ~/.local/share/pp_hj/grids, and its grown/ layer) and the
+    /// shipped bank
     #[arg(long = "bank", global = true, value_name = "PATH")]
     banks: Vec<PathBuf>,
-    /// Use only the --bank paths (not $PP_HJ_CACHE_DIR and the shipped bank)
+    /// Use only the --bank paths (not the grid, its grown layer and the shipped bank)
     #[arg(long, global = true)]
     no_default_banks: bool,
     /// Relative tolerance of the momentum checks [default: 1e-6]
@@ -1184,20 +1186,29 @@ fn eval(global: &Global, args: &EvalArgs) -> Outcome<()> {
         None => RenormalisationScale::Reference,
     };
     let start = std::time::Instant::now();
-    let evaluation = calculator.evaluate_subprocess_detailed(
-        subprocess,
-        &quantities,
-        &batch.points,
-        alpha_s,
-        mu_r,
-        helicity,
-    )?;
+    // Ctrl-C stops the evaluation cleanly (the grown records are written as it returns)
+    let monitor = pp_hj::progress::Monitor::new();
+    let evaluation = interruptible(&monitor, || {
+        calculator.evaluate_subprocess_detailed(subprocess, &quantities, &batch.points, alpha_s, mu_r, helicity)
+    });
+    let evaluation = match evaluation {
+        Err(Error::Cancelled(_)) => {
+            if calculator.grows_grid() {
+                eprintln!("pp_hj: interrupted; the records grown so far were written to the grid");
+            } else {
+                eprintln!("pp_hj: interrupted");
+            }
+            std::process::exit(130);
+        }
+        other => other?,
+    };
     let seconds = start.elapsed().as_secs_f64();
     if calculator.grows_grid() {
         // written at the end of the evaluation already; this writes anything left
         let saved = calculator.save_grid()?;
         let layer = calculator.growth_layer().map(|p| p.display().to_string()).unwrap_or_default();
-        let electroweak = calculator.grown_records().map(|[p, n]| p + n).unwrap_or(0);
+        // the electroweak bank only if this run loaded it (a pure QCD run does not)
+        let electroweak = if calculator.bank_ready() { calculator.grown_records().map(|[p, n]| p + n).unwrap_or(0) } else { 0 };
         match &saved.growth {
             Some(growth) => eprintln!(
                 "pp_hj: grew the grid in {layer}: {} QCD records ({} two-loop transports kept of {}; {} near a record, \

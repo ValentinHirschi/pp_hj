@@ -28,17 +28,27 @@ fn scratch(name: &str) -> PathBuf {
 
 /// A bank of the two-loop top system with the one record at (999 GeV, m = 6).
 fn one_record_bank(directory: &std::path::Path) -> PathBuf {
-    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/cache/qcd/qcd-2l-top.pphj");
+    one_record_bank_of(directory, Mass::Top)
+}
+
+/// A bank of the two-loop system of `mass` with the one record at (999 GeV, m = 6).
+fn one_record_bank_of(directory: &std::path::Path, mass: Mass) -> PathBuf {
+    let name = format!("qcd-2l-{}.pphj", mass.name());
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/cache/qcd").join(&name);
     let bank = BankFile::open(&source).unwrap();
-    let output = directory.join("official").join("qcd-2l-top.pphj");
+    let output = directory.join("official").join(&name);
     std::fs::create_dir_all(output.parent().unwrap()).unwrap();
-    assert_eq!(write_subset(&bank, &[grid_point(Mass::Top, 999, 6)], &output).unwrap(), 1);
+    assert_eq!(write_subset(&bank, &[grid_point(mass, 999, 6)], &output).unwrap(), 1);
     output
 }
 
 /// The target at `sqrt(s)` (a decimal, GeV) and the angle of index `m`.
 fn target(sqrt_s: (i64, i64), m: i64) -> VectorRequest {
-    let mass = Mass::Top;
+    target_of(Mass::Top, sqrt_s, m)
+}
+
+/// [`target`] for the loop mass `mass`.
+fn target_of(mass: Mass, sqrt_s: (i64, i64), m: i64) -> VectorRequest {
     let root = Rational::from(sqrt_s);
     let s = &root * &root;
     let z = Rational::from((7 + 66 * m, 1400));
@@ -140,5 +150,136 @@ fn growth_keeps_only_useful_and_accurate_records() {
     write_subset(&official, &[], &empty).unwrap();
     let reader = engine(&empty, vec![weak.clone()], None);
     assert!(reader.plan(&target((1000, 1), 6)).is_err());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A transport outcome with every coefficient `value` and every error `error`.
+fn outcome(system: System, value: f64, error: f64, bits: u32, charts: usize) -> pp_hj::masters::engine::TransportOutcome {
+    use symbolica::domains::float::{Complex, Float};
+    let masters = system.dimension();
+    let orders = 6;
+    let c = || Complex::new(Float::with_val(bits, value), Float::with_val(bits, 0.0));
+    pp_hj::masters::engine::TransportOutcome {
+        values: (0..orders).map(|_| (0..masters).map(|_| c()).collect()).collect(),
+        errors: (0..orders).map(|_| vec![error; masters]).collect(),
+        relative_error: 0.0,
+        digits: 16,
+        target_met: true,
+        seconds: Default::default(),
+        route_seconds: 0.0,
+        bits,
+        charts: pp_hj::masters::transport::ChartCounts { charts, ..Default::default() },
+        notes: Vec::new(),
+    }
+}
+
+#[test]
+fn grown_records_take_zero_errors_and_refuse_negative_ones() {
+    let point = grid_point(Mass::Top, 1002, 6);
+    // zero errors at a precision whose rounding underflows binary64 (once a SIGFPE)
+    let record = pp_hj::masters::grow::grown_record(System::OneLoop, &point, &outcome(System::OneLoop, 1.0, 0.0, 1100, 5), "zero".into()).unwrap();
+    pp_hj::cache::v2::validate_accuracy(&record).unwrap();
+    assert!(record.errors.iter().flatten().all(|e| e.to_f64() > 0.0));
+    assert!(pp_hj::masters::grow::grown_record(System::OneLoop, &point, &outcome(System::OneLoop, 1.0, -1e-30, 128, 5), "negative".into()).is_err());
+}
+
+#[test]
+fn growth_admission_keeps_its_limits_under_contention() {
+    let root = scratch("contention");
+    let growth = pp_hj::masters::grow::Growth::new(GrowthOptions {
+        layer: root.join("grown"),
+        rule: GrowthRule { max_records: 1, ..GrowthRule::default() },
+    });
+    let point = grid_point(Mass::Top, 1002, 6);
+    let good = outcome(System::TwoLoop, 1.0, 1e-30, 128, 5);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| growth.offer(System::TwoLoop, &point, &good, 1e-16, || "contention".into()));
+        }
+    });
+    let statistics = growth.statistics();
+    assert_eq!(statistics.offered, 8);
+    assert_eq!(statistics.kept, 1, "{statistics:?}");
+    assert_eq!(statistics.limit, 7, "{statistics:?}");
+    assert_eq!(growth.pending(), 1);
+    // a looser transport target, or errors far beyond the official accuracy of a master,
+    // are not kept
+    let other = pp_hj::masters::grow::Growth::new(GrowthOptions { layer: root.join("other"), rule: GrowthRule::default() });
+    other.offer(System::TwoLoop, &point, &good, 1e-12, || "loose".into());
+    other.offer(System::TwoLoop, &point, &outcome(System::TwoLoop, 1.0, 1e-15, 128, 5), 1e-16, || "noisy".into());
+    let statistics = other.statistics();
+    assert_eq!((statistics.kept, statistics.inaccurate), (0, 2), "{statistics:?}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// The guarantee of growth: a grown record that would make a value miss the precision target
+/// (here an honest two-loop bottom record whose errors were made larger, its claim lowered to
+/// match and still at the grid's standard) is overruled by the official banks, and the
+/// calculator returns the official value bit for bit.
+#[test]
+fn the_official_banks_overrule_a_grown_record_that_misses_the_target() {
+    use pp_hj::calculator::{Calculator, NamedTerm};
+    use pp_hj::matrix_element::{AlphaS, HelicitySelection};
+    use pp_hj::qcd::{QcdOptions, RenormalisationScale, Subprocess};
+    let root = scratch("fallback");
+    let mass = Mass::Bottom;
+    let bank = one_record_bank_of(&root, mass);
+    // an honest grown record at (1002 GeV, m = 6), transported from (999, 6)
+    // (the default rule would not keep it: its masters' errors exceed the official accuracy
+    // by more than the rule allows; the test is about what reads it)
+    let layer = root.join("honest");
+    let rule = GrowthRule { min_charts: 1, max_excess: f64::INFINITY, ..GrowthRule::default() };
+    let grower = engine(&bank, vec![layer.clone()], Some(GrowthOptions { layer: layer.clone(), rule }));
+    grower.vector(&target_of(mass, (1002, 1), 6)).unwrap();
+    assert_eq!(grower.flush_growth().unwrap().len(), 1, "{:?}", grower.growth_statistics());
+    let honest = BankFile::open(&grids::grown::qcd_path(&layer, System::TwoLoop, mass)).unwrap().record(0).unwrap();
+    // its errors as much larger as the grid's standard allows, its claim lowered to match
+    let standard = grids::qcd_standard(System::TwoLoop, mass);
+    let mut record = honest.clone();
+    let mut factor = 1u64 << 40;
+    loop {
+        record = honest.clone();
+        for error in record.errors.iter_mut().flatten() {
+            *error = error.clone() * symbolica::domains::float::Float::with_val(error.prec(), factor as f64);
+        }
+        while record.verified_digits > 0 && pp_hj::cache::v2::validate_accuracy(&record).is_err() {
+            record.verified_digits -= 1;
+        }
+        if record.verified_digits >= standard {
+            break;
+        }
+        factor >>= 2;
+    }
+    println!("errors x{factor}: {} verified digits (standard {standard}, honest {})", record.verified_digits, honest.verified_digits);
+    let degraded = root.join("degraded");
+    grids::grown::merge_qcd(&degraded, System::TwoLoop, mass, &[record]).unwrap();
+    let (s, z) = (1002.0f64 * 1002.0, (7.0 + 66.0 * 6.0) / 1400.0);
+    let t = -z * (s - 125.0 * 125.0);
+    let terms = [NamedTerm::parse("2Re(ybqcd bottom*)").unwrap()];
+    let evaluate = |grown: Option<&std::path::Path>, precision: f64| {
+        let mut builder = Calculator::builder()
+            .qcd_options(QcdOptions { nf: 4, ..QcdOptions::default() })
+            .qcd_bank(&bank)
+            .precision_target(precision);
+        if let Some(grown) = grown {
+            builder = builder.grown_dir(grown);
+        }
+        let calculator = builder.build().unwrap();
+        let points = calculator.invariants(vec![s], vec![t]).unwrap();
+        calculator
+            .evaluate_subprocess_detailed(Subprocess::GgHg, &terms, &points, AlphaS::Reference, RenormalisationScale::Reference, HelicitySelection::Summed)
+            .unwrap()
+    };
+    let official = evaluate(None, 1.0);
+    let loose = evaluate(Some(&degraded), 1.0);
+    let (e_official, e_grown) = (official.relative_errors[0][0], loose.relative_errors[0][0]);
+    println!("relative errors: official {e_official:.3e}, from the degraded grown record {e_grown:.3e}");
+    assert!(e_grown > 10.0 * e_official, "the degraded record must be visibly worse");
+    // a target between the two: the grown record would miss it, the official banks meet it
+    let precision = (e_official * e_grown).sqrt();
+    let strict = evaluate(Some(&degraded), precision);
+    assert!(strict.met[0], "{:?}", strict.relative_errors);
+    assert_eq!(strict.values[0][0].to_bits(), official.values[0][0].to_bits());
+    assert_eq!(strict.errors[0][0].to_bits(), official.errors[0][0].to_bits());
     std::fs::remove_dir_all(&root).ok();
 }

@@ -108,15 +108,17 @@ def node_section(channel, pieces, output, target):
 
 
 def full_grid() -> bool:
-    """Whether the grid is installed (``pp_hj.grids.status()``: the official grid, or an
-    enhanced one made from it, and its quick checks pass)."""
+    """Whether the grid with the full two-loop QCD banks is installed (pp_hj.grids.status():
+    the official grid, or an enhanced one made from it, whose quick checks pass)."""
     import pp_hj
 
     try:
         status = pp_hj.grids.status()
     except pp_hj.PpHjError:
         return False
-    return status["kind"] in ("official", "enhanced") and status.ok
+    banks = {b["path"]: b["records"] for b in status["banks"] if b["layer"] == "base"}
+    full = all(banks.get(f"qcd/qcd-2l-{mass}.pphj", 0) >= 41_800 for mass in ("top", "bottom"))
+    return status["kind"] in ("official", "enhanced") and status.ok and full
 
 
 def between_section():
