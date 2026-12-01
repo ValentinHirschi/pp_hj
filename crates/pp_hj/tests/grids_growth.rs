@@ -291,8 +291,10 @@ fn the_official_banks_overrule_a_grown_record_that_misses_the_target() {
     let precision = (e_official * e_grown).sqrt();
     let strict = evaluate(Some(&degraded), precision);
     assert!(strict.met[0], "{:?}", strict.relative_errors);
-    assert_eq!(strict.values[0][0].to_bits(), official.values[0][0].to_bits());
-    assert_eq!(strict.errors[0][0].to_bits(), official.errors[0][0].to_bits());
+    // the official banks' result at that target, bit for bit
+    let alone = evaluate(None, precision);
+    assert_eq!(strict.values[0][0].to_bits(), alone.values[0][0].to_bits());
+    assert_eq!(strict.errors[0][0].to_bits(), alone.errors[0][0].to_bits());
 
     // the form factors, the finite remainder and the pole check of the piece keep the same
     // guarantee, form factor by form factor and pole by pole
@@ -474,13 +476,13 @@ fn the_guarantee_holds_term_by_term_and_for_form_factors() {
         let scale = e.values[0].iter().map(|v| v.re.hypot(v.im)).fold(0.0, f64::max);
         e.errors[0].iter().fold(0.0f64, |m, &x| m.max(x / scale))
     };
-    for (served, precision) in [(build(true, 1e-13), 1e-13)] {
-        let points = served.invariants(vec![s], vec![t]).unwrap();
-        let form_factors = served.qcd_form_factors(piece, Subprocess::GgHg, &points, 0, false).unwrap();
-        let remainder = served.qcd_finite_remainder(piece, Subprocess::GgHg, &points, false).unwrap();
-        println!("form factors {:.3e}, finite remainder {:.3e} at {precision:e}", worst(&form_factors), worst(&remainder));
-        assert!(worst(&form_factors) <= precision && worst(&remainder) <= precision);
-    }
+    let precision = 1e-13;
+    let served = build(true, precision);
+    let points = served.invariants(vec![s], vec![t]).unwrap();
+    let form_factors = served.qcd_form_factors(piece, Subprocess::GgHg, &points, 0, false).unwrap();
+    let remainder = served.qcd_finite_remainder(piece, Subprocess::GgHg, &points, false).unwrap();
+    println!("form factors {:.3e}, finite remainder {:.3e} at {precision:e}", worst(&form_factors), worst(&remainder));
+    assert!(worst(&form_factors) <= precision && worst(&remainder) <= precision);
     let served = build(true, 1e-15);
     let points = served.invariants(vec![s], vec![t]).unwrap();
     let poles = served.qcd_pole_check(piece, Subprocess::GgHg, &points).unwrap().relative[0];

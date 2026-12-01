@@ -1905,7 +1905,7 @@ impl Calculator {
     ) -> Result<()> {
         let Some(official) = self.official_source() else { return Ok(()) };
         let missed: Vec<usize> =
-            (0..results.len()).filter(|&i| results[i].as_ref().map_or(true, |served| misses(served))).collect();
+            (0..results.len()).filter(|&i| results[i].as_ref().map_or(true, &misses)).collect();
         if missed.is_empty() {
             return Ok(());
         }
