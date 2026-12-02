@@ -1653,7 +1653,7 @@ fn bridge_over(
 /// A path from the real point `start` to the real target through complex kinematics: the
 /// straight segment between them must cross the singular set at simple, distinct points of
 /// at most `max_bridges` factors (each a locus between their cells); around each crossing
-/// a bridge ([`bridge_over`]) leaves the real section between two real points with short
+/// a bridge (`bridge_over`) leaves the real section between two real points with short
 /// decimal coordinates on either side of the locus and returns to it on the side of the
 /// `+i0` prescription, and real straight segments join the start, the bridges and the
 /// target. A bridge's base runs along `t` at a fixed `s` where it can (its systems then

@@ -2220,6 +2220,15 @@ impl Calculator {
     /// target the evaluator's first request uses, `0.25 * target`). Failures at single
     /// points are reported per point.
     ///
+    /// The points are checked as on every other route ([`crate::matrix_element`], "Input
+    /// checks": the physical region, the Higgs mass of the parameters, and `s + t + u =
+    /// mh2` to the closure tolerance) and evaluated at `(mh2, t, u)`: HEFT and the quark
+    /// loops see `s = mh2 - t - u` ([`KinematicsBatch::closed`]), the HEFT error includes
+    /// the rounding of that `s` ([`crate::heft::closure_errors`]), and the electroweak
+    /// engine takes `t` and `u` as given and reports what an inconsistent `s` would change
+    /// in its estimate. An `s` that differs from `mh2 - t - u` within the tolerance
+    /// therefore does not change the HEFT and quark-loop values.
+    ///
     /// # Errors
     /// Invalid input (a point that fails validation is named), an electroweak engine
     /// that cannot be built, or without a Symbolica licence an electroweak contribution
@@ -2278,8 +2287,17 @@ impl Calculator {
                     Error::Unsupported(format!("no provider is registered for {contribution:?}"))
                 })?
                 .clone();
+            // One point for the provider and for the rounding bound, as on every other
+            // route: checked, then (mh2, t, u) with s = mh2 - t - u.
+            let closure = match points {
+                Points::Invariants(_) => self.base.closure_tolerance(),
+                Points::Momenta(_) => self.base.closure_tolerance().max(16.0 * self.momentum_tolerance),
+            };
+            self.base.check_points(&batch, closure)?;
+            let closed = batch.closed();
+            let closed = closed.as_ref();
             let call =
-                || provider.form_factors_estimated_per_point(contribution, &batch, &tolerances);
+                || provider.form_factors_estimated_per_point(contribution, closed, &tolerances);
             let monitor = crate::progress::current();
             let estimates = match &self.pool {
                 Some(pool) => pool.install(|| crate::progress::scoped(monitor.as_ref(), call))?,
@@ -2293,11 +2311,13 @@ impl Calculator {
                         // The HEFT closed form reports 0 ("rounding only"): its binary64
                         // rounding, bounded, is the error of the returned values.
                         let relative_error = if contribution == Contribution::Heft {
-                            let k = batch.get(index);
+                            let k = closed.get(index);
+                            let (rounding, closure) =
+                                (crate::heft::rounding_errors(&k), crate::heft::closure_errors(&k));
                             estimated.relative_error
                                 + crate::tensor::gram_relative_bound(
                                     &estimated.form_factors.values,
-                                    &crate::heft::rounding_errors(&k),
+                                    &std::array::from_fn(|i| rounding[i] + closure[i]),
                                     &k,
                                 )
                         } else {

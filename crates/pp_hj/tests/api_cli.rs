@@ -757,6 +757,24 @@ fn qcd_terms_orders_u_and_failed_validation_rows() {
     let given = form_factors(&["--u", "-688625"]);
     assert_eq!(given["u"], -688625.0);
     assert_eq!(given["form_factors"], inferred["form_factors"]);
+    // Both form-factor commands print the u they evaluated (close-out confirmation): next
+    // to u = 0 the completion of s and t from the exact MH^2 is not the binary64
+    // MH^2 - s - t (-1 here), and replaying the printed point gives the same numbers.
+    let json = |arguments: &[&str]| -> Value { serde_json::from_str(&stdout(&run(arguments))).unwrap() };
+    let completed = -0.999_999_999_977_275_729_179_382_324_218_75;
+    let qcd = ["qcd-form-factors", "--electroweak-reference", "--contribution", "heft", "--s", "1000000", "--t", "-984351.4919"];
+    let inferred = json(&qcd);
+    assert_eq!(inferred["u"], completed);
+    let printed = format!("{:?}", inferred["u"].as_f64().unwrap());
+    let replayed = json(&[&qcd[..], &["--u", &printed]].concat());
+    assert_eq!(replayed["u"], inferred["u"]);
+    assert_eq!(replayed["form_factors"], inferred["form_factors"]);
+    let generic = ["form-factors", "--electroweak-reference", "--contribution", "heft", "--s", "1000000", "--t", "-984351.4919", "--json"];
+    let inferred = json(&generic);
+    assert_eq!(inferred["point"]["u"], completed);
+    let replayed = json(&[&generic[..], &["--u", &printed]].concat());
+    assert_eq!(replayed["point"], inferred["point"]);
+    assert_eq!(replayed["form_factors"], inferred["form_factors"]);
     // qcd-check prints its whole table and fails when a row could not be computed
     // (closeout review C): two-loop rows need transports, which --qcd-region nodes forbids.
     let output = run(&["--qcd-region", "nodes", "qcd-check"]);

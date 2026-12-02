@@ -1922,6 +1922,13 @@ impl MatrixElement {
         self.closure_tolerance
     }
 
+    /// The input checks of the module documentation on a batch of invariants, with the
+    /// relative closure tolerance `closure_tolerance`: finite physical points, the Higgs
+    /// mass of the parameters, and `s + t + u = mh2`.
+    pub(crate) fn check_points(&self, points: &KinematicsBatch<f64>, closure_tolerance: f64) -> Result<()> {
+        check_batch(&self.parameters, points, closure_tolerance)
+    }
+
     /// The same evaluator with `threads` worker threads: 1 evaluates on the calling thread
     /// (the default); more starts a private rayon pool of that size on first use, shared
     /// by the clones of this evaluator. Batches of fewer than [`MIN_PARALLEL_BATCH`]

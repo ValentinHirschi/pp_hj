@@ -14,7 +14,7 @@
 #let two(g) = rows.find(r => r.group == "two" and r.amplitude == g and r.sub == "all")
 #let cat = D.catalog
 
-#set document(title: "pp_hj benchmark", author: "pp_hj developers")
+#set document(title: "pp_hj benchmark", author: "Valentin Hirschi")
 #set page(paper: "a4", margin: (x: 11mm, top: 14mm, bottom: 12mm),
   header: context {
     if counter(page).get().first() > 1 {

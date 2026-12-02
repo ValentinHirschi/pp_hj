@@ -1049,3 +1049,53 @@ fn two_invariant_input_completes_u_without_cancellation() {
         assert!(error > shifted.errors[0][0], "{error:e} vs {:e}", shifted.errors[0][0]);
     });
 }
+
+/// `form_factors` evaluates HEFT and the top loop at the closed point `(mh2, t, u)`, as
+/// every other route does: a redundant `s` within the closure tolerance changes nothing,
+/// and one outside it is refused (close-out confirmation, Astra's `offclosure.py`). Before
+/// the fix the HEFT closed form took the given `s`: at `s = 250000.01` with `t = -90000`,
+/// `u = -144375` (the closed `s` is exactly 250000) its values were off by 3.6e-8, which
+/// is 5.65e7 times the reported error, and `s = 250001` was accepted.
+#[test]
+fn form_factors_are_evaluated_at_the_closed_point() {
+    symbolic(|| {
+        let calculator = Calculator::builder().build().unwrap();
+        let (s, t, u) = (250000.0, -90000.0, -144375.0);
+        assert_eq!(s + t + u, calculator.parameters().mh2());
+        let at = |s: f64, contribution: Contribution| {
+            let points = calculator.invariants_with_u(vec![s], vec![t], vec![u]).unwrap();
+            calculator.form_factors(contribution, &points, Some(1e-13))
+        };
+        for contribution in [Contribution::Heft, Contribution::TopLoop] {
+            let closed = at(s, contribution).unwrap();
+            assert!(closed.failures[0].is_none(), "{contribution:?}");
+            assert!(closed.relative_errors[0] > 0.0 && closed.relative_errors[0] <= 1e-13, "{contribution:?}");
+            // inside the closure tolerance 1e-6 s = 0.25: the same values, bit for bit
+            for raw in [s + 0.01, s + 0.24, s - 0.24] {
+                let open = at(raw, contribution).unwrap();
+                assert!(open.failures[0].is_none(), "{contribution:?} at s = {raw}");
+                for (a, b) in open.values[0].iter().zip(&closed.values[0]) {
+                    assert_eq!((a.re, a.im), (b.re, b.im), "{contribution:?} at s = {raw}");
+                }
+                // (the exactly closed input also carries the rounding of a completed u)
+                assert!(
+                    open.relative_errors[0] > 0.0 && open.relative_errors[0] <= closed.relative_errors[0],
+                    "{contribution:?} at s = {raw}: {:e} vs {:e}",
+                    open.relative_errors[0],
+                    closed.relative_errors[0]
+                );
+            }
+            // outside it: refused, with the point named
+            for raw in [s + 1.0, s - 1.0] {
+                let error = at(raw, contribution).unwrap_err().to_string();
+                assert!(error.contains("point 0") && error.contains("s + t + u"), "{contribution:?} at s = {raw}: {error}");
+            }
+        }
+        // the closed form at the closed point: F1 = -4/t, F2 = -F3 = 4/s
+        let heft = at(s + 0.01, Contribution::Heft).unwrap();
+        assert_eq!(heft.values[0][0].re, -4.0 / t);
+        assert_eq!(heft.values[0][1].re, 4.0 / s);
+        assert_eq!(heft.values[0][2].re, -4.0 / s);
+        assert_eq!(heft.values[0][3].re, -4.0 * ((1.0 / s + 1.0 / t) + 1.0 / u));
+    });
+}

@@ -1114,7 +1114,9 @@ is reported as missed.
   rounded: the `u` column or array of `eval` and `evaluate`, `--u` of `form-factors` and
   `qcd-form-factors`, the `u` argument of Python's form-factor methods. Every provider
   evaluates at `(mH^2, t, u)`, including the one-loop `g g > H g` form factors of the QCD
-  evaluator.
+  evaluator and the form-factor methods; an `s` further than `1e-6 s` from `mH^2 - t - u`
+  is refused. `form-factors --json` and `qcd-form-factors` print the `u` they evaluated,
+  so that a printed point replays to the same numbers.
 - **Amplitude**: `f^{abc} A(l1, l2, l4)` with `A = sum_i C_i S_i`, where `S_1..S_4` are the
   tensor structures `gggHTensStruc1..4` of the old UFO model contracted with the
   polarisation vectors, `C_i = prefactor * F_i`, and `F_i` the form factors in the

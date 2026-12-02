@@ -477,6 +477,21 @@ class Calculator:
         progress: _Progress = None,
     ) -> _GgHDetailed: ...
     @overload
+    def ggh(
+        self,
+        piece: Literal["heft_born", "heft_virtual", "ew_heft_born", "ew_heft_virtual"],
+        *,
+        bosons: Literal["both", "w", "z"] = "both",
+        mu_r: float | None = None,
+        eps_order: int = 0,
+        ew_loops: int = 99,
+        alpha_s: float | None = None,
+        helicity: _GgHHelicity = None,
+        detailed: bool = False,
+        progress: _Progress = None,
+    ) -> float | _GgHDetailed:
+        """``ggh`` with ``detailed`` known at run time only."""
+    @overload
     def ggh_orders(
         self,
         orders: str,
@@ -505,6 +520,20 @@ class Calculator:
         detailed: Literal[True],
         progress: _Progress = None,
     ) -> _GgHDetailed: ...
+    @overload
+    def ggh_orders(
+        self,
+        orders: str,
+        *,
+        mu_r: float | None = None,
+        eps_order: int = 0,
+        ew_loops: int = 99,
+        alpha_s: float | None = None,
+        helicity: _GgHHelicity = None,
+        detailed: bool = False,
+        progress: _Progress = None,
+    ) -> float | _GgHDetailed:
+        """``ggh_orders`` with ``detailed`` known at run time only."""
     def bank_sources(self) -> list[dict[str, Any]]:
         """What was loaded into the point bank (loads it if needed)."""
     def bank_skipped(self) -> list[dict[str, str]]:

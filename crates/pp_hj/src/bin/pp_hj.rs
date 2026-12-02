@@ -1408,7 +1408,8 @@ fn form_factors(global: &Global, args: &FormFactorArgs) -> Outcome<()> {
         }
     }
     if args.json {
-        let point = json!({"s": args.s, "t": args.t, "u": args.u.unwrap_or(calculator.parameters().mh2() - args.s - args.t)});
+        // the u that was evaluated: the supplied one, else the exact completion of s and t
+        let point = json!({"s": args.s, "t": args.t, "u": calculator.kinematics(&points)?.u[0]});
         text = serde_json::to_string_pretty(&json!({"point": point, "form_factors": document}))
             .map_err(|e| Failure(format!("JSON: {e}")))?;
         text.push('\n');
@@ -1564,7 +1565,8 @@ fn qcd_form_factors(global: &Global, args: &QcdFormFactorArgs) -> Outcome<()> {
         "normalisation": if args.plugin { "plugin" } else { "pp_hj" },
         "s": args.s,
         "t": args.t,
-        "u": args.u.unwrap_or(parameters.mh2() - args.s - args.t),
+        // the u that was evaluated: the supplied one, else the exact completion of s and t
+        "u": calculator.kinematics(&points)?.u[0],
         "MH": parameters.mh(),
         "MT": parameters.mt(),
         "MB": parameters.mb(),

@@ -68,7 +68,7 @@ fn two_sum<T: FloatLike>(a: &T, b: &T) -> (T, T) {
     (s, e)
 }
 
-/// `mh2 - a - b` with compensated arithmetic ([`two_sum`]): the two subtractions are
+/// `mh2 - a - b` with compensated arithmetic (Knuth's two-sum): the two subtractions are
 /// carried exactly and only their sum is rounded, so the cancellation of `mh2 - a`
 /// against `b` (`u = mh2 - s - t` next to `u = 0`) loses no digit. In binary64 the result
 /// differs from the exact value by at most about one rounding of it
@@ -84,7 +84,7 @@ pub fn closing<T: FloatLike>(mh2: &T, a: &T, b: &T) -> T {
 /// binary64 `mH^2`, for which the value equals [`closing`]): the binary64 result and a
 /// rigorous bound on its absolute error.
 ///
-/// With [`two_sum`], `high - a - b = y + e1 + e2` exactly; the result is
+/// With the two-sum, `high - a - b = y + e1 + e2` exactly; the result is
 /// `r = fl(y + fl(fl(e1 + e2) + low))`, and each of the three roundings is at most
 /// `2^-53` of its computed value (sums are exact below the normal range), so
 /// `|r - (mH^2 - a - b)| <= 2^-53 (|r| + |fl(fl(e1 + e2) + low)| + |fl(e1 + e2)|) +

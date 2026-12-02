@@ -84,6 +84,21 @@ pub fn rounding_errors(k: &Mandelstam<f64>) -> [f64; 4] {
     ]
 }
 
+/// Bounds on the absolute errors that the rounding of a closed `s` leaves in
+/// [`form_factors`] at `k`, when `k.s` is `mh2 - t - u` in binary64
+/// ([`KinematicsBatch::closed`]) and stands for `MH^2 - t - u` with the exact squared Higgs
+/// mass of the parameters.
+///
+/// The two subtractions round a sum of three positive numbers, `2 * 2^-53 s` at most, and
+/// the binary64 `mh2 = fl(fl(MH)^2)` differs from `MH^2` by at most `3 * 2^-53 mh2 <=
+/// 3 * 2^-53 s`: `s` is known to `5 * 2^-53` relative, 6 with the margin for the second
+/// order. `F1 = -4/t` has no `s`; `F2`, `F3 = +-4/s` and the `4/s` of `F4` move by that
+/// fraction of `4/s`. These add to [`rounding_errors`].
+pub fn closure_errors(k: &Mandelstam<f64>) -> [f64; 4] {
+    let moved = 6.0 * (f64::EPSILON / 2.0) * (4.0 / k.s).abs();
+    [0.0, moved, moved, moved]
+}
+
 /// The coefficient `K = (s/u) F1 - (u/t) F2 + (t/u) F3 + 2 F4` of the helicity class
 /// `l1 = l2 = -l4` in closed form, `-4 mh2^2 / (s t u)`, free of the cancellation that
 /// forming it from [`form_factors`] suffers at `s >> mh2` (module documentation).
