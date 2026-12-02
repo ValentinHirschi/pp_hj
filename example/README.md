@@ -56,9 +56,14 @@ shared by a colleague installed: see [the end of this page](#installing-the-grid
 ```sh
 python example/steer.py              # the tour: about half a minute with the grid on 8 threads
 python example/steer.py --smoke      # the grid nodes only: seconds (what `just examples` runs)
-just notebook                        # = marimo edit example/notebook.py (interruptible with its ■ button)
-marimo run example/notebook.py       # the notebook as an app (code hidden; no interrupt button)
+just notebook                        # the notebook in marimo (interruptible with its ■ button)
+python -m marimo run example/notebook.py    # the notebook as an app (code hidden; no interrupt button)
 ```
+
+`just notebook` installs marimo and altair into pp_hj's environment if they are missing, then runs
+`python -m marimo edit example/notebook.py` with that environment's Python. Start marimo by hand
+the same way, as `python -m marimo`: a `marimo` installed elsewhere (pipx, uv, Homebrew) runs the
+notebook in its own environment, where `pp_hj` and `altair` are missing.
 
 The first two-loop call of a process loads (or, the first time on a machine, compiles) the
 coefficients of the amplitudes, and the first transport of a calculator builds its kernel: up to a

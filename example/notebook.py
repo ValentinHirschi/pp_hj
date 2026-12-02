@@ -12,7 +12,15 @@ def _():
     import marimo as mo
 
     sys.path.insert(0, str(mo.notebook_dir()))
-    import _display as show
+    try:
+        import _display as show
+    except ModuleNotFoundError as missing:
+        # marimo was started from another Python environment than the one pp_hj is installed in
+        raise ModuleNotFoundError(
+            f"{missing}. This marimo runs in {sys.prefix}, which lacks the notebook's packages: "
+            "start the notebook with `just notebook`, or install pp_hj and "
+            "example/requirements.txt in that environment."
+        ) from None
 
     show.title()
     return mo, show

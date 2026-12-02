@@ -134,7 +134,7 @@ monitor and a clean Ctrl-C. In the virtual environment above:
 ```sh
 just examples                       # marimo and altair, then the script on the grid nodes: seconds
 python example/steer.py             # the tour: off-grid points and a scan (needs the grid)
-just notebook                       # the notebook: tables, Feynman graphs, plots, controls
+just notebook                       # the notebook in marimo: tables, Feynman graphs, plots, controls
 pip install "symbolica[notebook-display]"   # optional: the notebook draws the Feynman graphs
 ```
 

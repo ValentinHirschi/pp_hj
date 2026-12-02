@@ -573,7 +573,8 @@ values ± errors, targets met or missed, eps-order tables), `pp_hj.amplitudes()`
 named amplitudes with their Feynman graphs, and `pp_hj.laurent(calc, "ytqcd", s=..., t=...)`
 gives the eps expansion of a two-loop piece with its poles against Catani's prediction.
 [`example/`](example/README.md) has a standalone script (`python example/steer.py`) and a
-marimo notebook (`marimo edit example/notebook.py`) that steer every two-loop matrix element.
+marimo notebook (`just notebook`, which runs `python -m marimo edit example/notebook.py` in the
+environment of pp_hj) that steer every two-loop matrix element.
 In Rust the same monitor is `pp_hj::progress::Monitor` (`monitor.run(|| calc.evaluate(...))`,
 `monitor.cancel()` from any thread, `Error::Cancelled`).
 

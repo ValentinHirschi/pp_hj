@@ -46,10 +46,27 @@ test:
     cd crates/pp_hj_py && "{{ python }}" -m pytest tests
 
 # Install the examples' dependencies, then run the script's short tour (the grid nodes only)
-examples:
-    "{{ python }}" -m pip install --quiet -r example/requirements.txt
+examples: _example-requirements
     "{{ python }}" example/steer.py --smoke
 
-# Open the example notebook in marimo (after `just examples`)
-notebook:
-    marimo edit example/notebook.py
+# Open the example notebook in marimo (arguments go to `marimo edit`, e.g. --port 2718)
+notebook *args: _example-requirements
+    "{{ python }}" -m marimo edit example/notebook.py "$@"
+
+# marimo and altair in the environment of pp_hj: installed once, then only checked
+_example-requirements:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -x "{{ python }}" ]; then
+        echo "no Python environment at {{ venv }}: run \`just dev-install\` first" >&2
+        exit 1
+    fi
+    has() { "{{ python }}" -c 'import importlib.util as u, sys; sys.exit(not all(u.find_spec(m) for m in sys.argv[1:]))' "$@"; }
+    if ! has pp_hj; then
+        echo "the Python module pp_hj is not installed in {{ venv }}: run \`just dev-install\` first" >&2
+        exit 1
+    fi
+    if ! has marimo altair; then
+        echo "installing marimo and altair (example/requirements.txt) into {{ venv }}"
+        "{{ python }}" -m pip install --quiet -r example/requirements.txt
+    fi
