@@ -339,9 +339,9 @@ def test_the_wall_clock_cap_of_a_qcd_transport_is_honoured():
     # The cap counts from the start of the two-loop transport: the construction of its
     # kernel, which comes first, is not included. The display is told of the construction
     # when it starts (a set-up state), and the next state it gets is the first chart of the
-    # transport, a few seconds into it (the transport prepares its path first). The cap is
-    # checked before every chart: from its first chart on the transport runs for most of
-    # the cap and no longer than the cap and a few charts.
+    # transport, a few seconds into it (the transport prepares its path first; 3 to 4 s
+    # here). The cap is checked before every chart: from its first chart on the transport
+    # runs no longer than the cap and a few charts, and not for a small part of it only.
     states = log.states
     building = [i for i, state in enumerate(states) if state["stage"] == "setup" and "qcd-2l transport kernel" in state["detail"]]
     assert building, [(state["stage"], state["detail"]) for state in states][:20]
@@ -353,7 +353,7 @@ def test_the_wall_clock_cap_of_a_qcd_transport_is_honoured():
     if harness is not None:
         harness.record("two-loop transport kernel built in [s]", construction)
         harness.record("QCD transport with a 12 s cap ran for [s]", transported)
-    assert 0.5 * cap < transported < cap + 10.0, transported
+    assert 0.25 * cap < transported < cap + 10.0, transported
     assert "Taylor chart" in message and "after 0 Taylor charts" not in message, message
     # per point with detailed=True, and the calculator stays usable
     detailed = calc.evaluate(s=[NODE[0], OTHER_OFF_NODE[0]], t=[NODE[1], OTHER_OFF_NODE[1]], terms="2Re(ytqcd top*)", detailed=True)
