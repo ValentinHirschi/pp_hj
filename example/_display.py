@@ -202,6 +202,22 @@ def _heap_mib() -> float | None:
         return None
 
 
+def _free_module_file(name: str) -> None:
+    """Remove the file of a loaded WebAssembly module from the page's file system, which is the
+    page's memory: the browser holds the module compiled, and nothing reads the file again
+    (160 MiB for HEPKit's module; the tab's memory fell by that much when the browser next
+    collected its garbage)."""
+    import gc
+    import os
+    import sys
+
+    try:
+        os.remove(sys.modules[name].__file__)
+    except (KeyError, AttributeError, TypeError, OSError):
+        pass
+    gc.collect()  # the downloaded wheels are garbage of the installer by now
+
+
 async def _hepkit_requirements() -> list[str]:
     """The packages that draw the graphs, as the page's manifest names them."""
     import json
@@ -255,6 +271,7 @@ async def load_graphs(catalogue, set_graphs) -> None:
         done("draw", "")
         if not drawn:
             raise _NotOnThisPage("was loaded and drew no graph")
+        _free_module_file("symbolica.core")
         GRAPHS_LOADED.update(drawn=drawn, packages={name.split("==")[0]: version(name.split("==")[0]) for name in requirements})
         outcome = "drawn"
     except _NotOnThisPage as told:
