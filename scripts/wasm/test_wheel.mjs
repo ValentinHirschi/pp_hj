@@ -142,8 +142,8 @@ for case in reference["cases"]:
         for k, (want, want_error) in enumerate(zip(case["values"][term], case["errors"][term])):
             got, got_error = float(out["values"][term][k]), float(out["errors"][term][k])
             worst = max(worst, abs(got - want) / abs(want))
-            good = good and math.isfinite(got) and (got == want if case["compare"] == "exact" else abs(got - want) <= got_error + want_error)
-        rule = "bit for bit" if case["compare"] == "exact" else "within the error estimates"
+            good = good and math.isfinite(got) and (got == want if term in case["exact"] else abs(got - want) <= got_error + want_error)
+        rule = "bit for bit" if term in case["exact"] else "within the error estimates"
         print(f"  {'ok     ' if good else 'FAILED '} {term:20s} {len(case['s'])} points, {rule}, largest relative difference {worst:.1e}")
         if not good:
             failed.append(f"{case['name']}: {term}")

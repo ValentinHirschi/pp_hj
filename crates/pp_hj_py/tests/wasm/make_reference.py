@@ -10,9 +10,8 @@ QCD banks are the 44 shipped nodes of ``data/cache/qcd`` (the files the browser 
 so both builds start from the same stored data. The off-node two-loop point takes one to two
 minutes (41 Taylor charts from the nearest shipped node).
 
-``test_browser_build.py`` (``just wasm-test``) compares every number: exactly where ``compare``
-says ``exact`` (the numbers both builds give bit for bit), else within the sum of the two
-error estimates.
+``test_browser_build.py`` (``just wasm-test``) compares every number: bit for bit for the terms
+a case lists under ``exact``, else within the sum of the two error estimates.
 """
 
 import json
@@ -45,11 +44,12 @@ T = [-282783.94857142857, -211000.0, -90000.0, -2.95745822106593405e5]
 NODE_S = [998001.0, 2001.0**2]
 NODE_T = [-(998001.0 - MH2) * 403.0 / 1400.0, -(2001.0**2 - MH2) * 667.0 / 1400.0]
 
-# What the cases compute. `compare`: "exact" where the WebAssembly build gives the native
-# numbers bit for bit (found so in the builds this file was made with), "errors" where the two
-# agree within their error estimates (different arithmetic: MPFR and GMP natively, Symbolica's
-# pure-Rust numbers in the browser, and RustFlow's double-double kernel with or without a fused
-# multiply-add).
+# What the cases compute. `exact` lists the terms that the WebAssembly build gives bit for bit
+# as the native build (found so with the builds this file was made with, in Pyodide 314.0.0 and
+# 314.0.7); the other terms agree within their error estimates and differ by a few units in the
+# last place: the two builds use different arithmetic (GMP and MPFR natively, Symbolica's
+# pure-Rust numbers in the browser), another C library for the elementary functions, and
+# RustFlow's double-double kernel with or without a fused multiply-add.
 CASES = [
     {
         "name": "closed forms, g g > H g",
@@ -58,7 +58,7 @@ CASES = [
         "s": S,
         "t": T,
         "terms": ["|HEFT|^2", "|top|^2", "|bottom|^2", "2Re(top HEFT*)"],
-        "compare": "exact",
+        "exact": ["|HEFT|^2", "|top|^2", "|bottom|^2"],
     },
     {
         "name": "closed forms, d d~ > H g",
@@ -67,7 +67,7 @@ CASES = [
         "s": S[:2],
         "t": T[:2],
         "terms": ["|top|^2", "2Re(top HEFT*)"],
-        "compare": "exact",
+        "exact": [],
     },
     {
         "name": "closed forms, d g > H d",
@@ -76,7 +76,7 @@ CASES = [
         "s": S[:2],
         "t": T[:2],
         "terms": ["|top|^2", "2Re(top HEFT*)"],
-        "compare": "exact",
+        "exact": [],
     },
     {
         "name": "electroweak, g g > H g",
@@ -85,7 +85,7 @@ CASES = [
         "s": S[:3],
         "t": T[:3],
         "terms": ["2Re(W HEFT*)", "2Re(Z HEFT*)", "|EW|^2"],
-        "compare": "exact",
+        "exact": ["2Re(W HEFT*)", "2Re(Z HEFT*)", "|EW|^2"],
     },
     {
         "name": "two-loop QCD at shipped nodes, g g > H g",
@@ -94,7 +94,7 @@ CASES = [
         "s": NODE_S,
         "t": NODE_T,
         "terms": ["2Re(ytqcd top*)", "2Re(qcd2l qcd1l*)"],
-        "compare": "errors",
+        "exact": [],
     },
     {
         "name": "two-loop QCD off the nodes, g g > H g",
@@ -103,7 +103,7 @@ CASES = [
         "s": S[1:2],
         "t": T[1:2],
         "terms": ["2Re(ytqcd top*)"],
-        "compare": "exact",
+        "exact": ["2Re(ytqcd top*)"],
         "slow": True,
     },
 ]
@@ -147,8 +147,8 @@ def compute() -> dict:
         ),
         "made_with": {"pp_hj": pp_hj.__version__, "build": pp_hj.build_info(), "numpy": np.__version__},
         "cases": cases,
-        "ggh": {"values": ggh, "compare": "exact"},
-        "inputs": {"values": inputs, "compare": "exact"},
+        "ggh": {"values": ggh, "exact": True},
+        "inputs": {"values": inputs, "exact": True},
     }
 
 

@@ -4,7 +4,7 @@ Run by ``just wasm-test`` (``scripts/wasm/test_wheel.mjs``): Node loads Pyodide,
 wheel with micropip and runs pytest inside it. Natively these tests are skipped.
 
 * the values of the native build (``reference.json``, written by ``make_reference.py``): bit
-  for bit where the two builds agree exactly, else within their error estimates;
+  for bit for the terms the reference lists as exact, else within the error estimates;
 * one thread: a request for more is taken as one, with one warning; nothing ever tries to
   start a thread (the run aborts if anything does: ``PP_HJ_ABORT_ON_THREAD``);
 * the 44 shipped QCD nodes are inside the library: the two-loop QCD pieces need no directory;
@@ -90,13 +90,14 @@ def compare_case(case: dict) -> None:
                 f"{distance} ulp apart, {'within' if within else 'OUTSIDE'} the error estimates"
             )
             print(("  " if got == want else "  ~ ") + line)
-            if not math.isfinite(got) or not (got == want if case["compare"] == "exact" else within):
-                problems.append(line)
+            exact = term in case["exact"]
+            if not math.isfinite(got) or not (got == want if exact else within):
+                problems.append(("bit for bit: " if exact else "within the error estimates: ") + line)
             # the estimate of the browser build is one of the same size
             if want_error > 0.0 and got_error > 0.0:
                 assert 1e-3 < got_error / want_error < 1e3, line
     print(f"  {case['name']}: {took:.1f} s")
-    assert not problems, f"{case['name']} ({case['compare']}):\n" + "\n".join(problems)
+    assert not problems, f"{case['name']}:\n" + "\n".join(problems)
 
 
 def test_this_is_the_browser_build():
@@ -134,7 +135,7 @@ def test_g_g_to_h_and_the_inputs():
     for piece, want in REFERENCE["ggh"]["values"].items():
         got = float(calc.ggh(piece))
         print(f"  {piece}: browser {got!r}, native {want!r}, {ulps(got, want)} ulp apart")
-        assert got == want if REFERENCE["ggh"]["compare"] == "exact" else abs(got / want - 1.0) < 1e-12, piece
+        assert got == want if REFERENCE["ggh"]["exact"] else abs(got / want - 1.0) < 1e-12, piece
     inputs = pp_hj.Calculator().inputs()
     for name, want in REFERENCE["inputs"]["values"].items():
         assert inputs[name] == want, (name, inputs[name], want)

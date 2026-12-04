@@ -37,7 +37,11 @@
     "|bottom|^2",
     "2Re(top HEFT*)"
    ],
-   "compare": "exact",
+   "exact": [
+    "|HEFT|^2",
+    "|top|^2",
+    "|bottom|^2"
+   ],
    "values": {
     "|HEFT|^2": [
      0.00225382880663427,
@@ -135,7 +139,7 @@
     "|top|^2",
     "2Re(top HEFT*)"
    ],
-   "compare": "exact",
+   "exact": [],
    "values": {
     "|top|^2": [
      7.79669145326902e-05,
@@ -185,7 +189,7 @@
     "|top|^2",
     "2Re(top HEFT*)"
    ],
-   "compare": "exact",
+   "exact": [],
    "values": {
     "|top|^2": [
      0.0003204167297427806,
@@ -238,7 +242,11 @@
     "2Re(Z HEFT*)",
     "|EW|^2"
    ],
-   "compare": "exact",
+   "exact": [
+    "2Re(W HEFT*)",
+    "2Re(Z HEFT*)",
+    "|EW|^2"
+   ],
    "values": {
     "2Re(W HEFT*)": [
      1.4634195652345912e-05,
@@ -309,7 +317,7 @@
     "2Re(ytqcd top*)",
     "2Re(qcd2l qcd1l*)"
    ],
-   "compare": "errors",
+   "exact": [],
    "values": {
     "2Re(ytqcd top*)": [
      -7.471722522562933e-05,
@@ -356,7 +364,9 @@
    "terms": [
     "2Re(ytqcd top*)"
    ],
-   "compare": "exact",
+   "exact": [
+    "2Re(ytqcd top*)"
+   ],
    "slow": true,
    "values": {
     "2Re(ytqcd top*)": [
@@ -382,7 +392,7 @@
    "ew_heft_born": 0.0005150820587109561,
    "ew_heft_virtual": 0.0003682408781451913
   },
-  "compare": "exact"
+  "exact": true
  },
  "inputs": {
   "values": {
@@ -397,6 +407,6 @@
    "aS": 0.118,
    "MW": 80.385
   },
-  "compare": "exact"
+  "exact": true
  }
 }
