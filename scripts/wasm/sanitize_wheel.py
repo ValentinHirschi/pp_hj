@@ -7,13 +7,23 @@ that names every crate taken from a directory by its absolute path: the checkout
 `path` dependency. MAP_FILE has one `FROM<tab>TO` pair per line (remap_paths.py); every text
 file of the wheel is rewritten with them, longest directory first, and RECORD gets the new
 hashes and sizes. The extension module is not touched: its paths are remapped by the compiler.
+
+The bill of materials names the crates by file URLs, in which a space of a directory's name is
+`%20`: a directory is replaced as it is and with any of its characters percent-encoded.
 """
 
 import base64
 import hashlib
+import re
 import sys
 from pathlib import Path
 from zipfile import ZipFile
+
+
+def anywhere(directory: str) -> "re.Pattern[bytes]":
+    """`directory` as it is written in a file: plainly, or with any of its bytes percent-encoded
+    (a file URL: `/a b` is `/a%20b`)."""
+    return re.compile(b"".join(b"(?:%s|%%%02X|%%%02x)" % (re.escape(bytes([byte])), byte, byte) for byte in directory.encode()))
 
 
 def main() -> None:
@@ -28,7 +38,7 @@ def main() -> None:
             continue
         new = data
         for old, replacement in pairs:
-            new = new.replace(old.encode(), replacement.encode())
+            new = anywhere(old).sub(replacement.encode(), new)
         if new != data:
             changed[info.filename] = new
     if not changed:

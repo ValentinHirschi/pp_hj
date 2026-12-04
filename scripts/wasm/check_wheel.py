@@ -6,14 +6,17 @@ The wheel must hold exactly one extension module, `pp_hj/_pp_hj.abi3.so`, and it
 WebAssembly module (a developer checkout can hold a native one left by `maturin develop`); no
 byte code; and none of the directories listed in PATHS_FILE (one per line: the directories of
 the build machine, see remap_paths.py) may occur in any of its files, the module or the
-metadata, unless KEEP is 1. It must carry pp_hj's own licence and, byte for byte, the licence
-file SYMBOLICA_LICENCE of the Symbolica it was compiled from (symbolica_licence.py), both named
-in its metadata: the module holds Symbolica, whose licence every copy must come with.
+metadata, plainly or percent-encoded as in a file URL, unless KEEP is 1. It must carry pp_hj's
+own licence and, byte for byte, the licence file SYMBOLICA_LICENCE of the Symbolica it was
+compiled from (symbolica_licence.py), both named in its metadata: the module holds Symbolica,
+whose licence every copy must come with.
 """
 
 import sys
 from pathlib import Path
 from zipfile import ZipFile
+
+from sanitize_wheel import anywhere
 
 
 def main() -> int:
@@ -41,7 +44,9 @@ def main() -> int:
                 if content[:4] != b"\0asm":
                     problems.append(f"{name} is not a WebAssembly module")
             for path in paths:
-                count = content.count(path.encode())
+                # in the metadata also with characters percent-encoded (file URLs); the module
+                # holds paths only as the compiler wrote them
+                count = content.count(path.encode()) if name in modules else len(anywhere(path).findall(content))
                 if count:
                     found[f"{path} in {name}"] = count
         unpacked = sum(info.file_size for info in archive.infolist())
