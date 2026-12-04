@@ -35,7 +35,7 @@ def _():
     import pp_hj
 
     # pp_hj's defaults are the QCD grid's masses; four light flavours, 8 threads (one in the
-    # browser build, which has none to start), and a live progress bar for every call
+    # browser build, which cannot start threads), and a live progress bar for every call
     # (grow_grid=True would keep the useful transports in an installed grid).
     threads = 8 if pp_hj.build_info()["threads"] else 1
     calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4), threads=threads, progress=True)
