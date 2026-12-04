@@ -32,6 +32,53 @@ pub fn embedded_files() -> &'static [(&'static str, &'static [u8])] {
     &EMBEDDED
 }
 
+/// Whether this build embeds the shipped QCD node banks (cargo feature
+/// `embedded-qcd-bank`; the WebAssembly build selects it).
+pub const EMBEDDED_QCD_BANK: bool = cfg!(feature = "embedded-qcd-bank");
+
+/// The name under which the embedded QCD node banks stand among the directories searched
+/// for QCD banks ([`crate::masters::banks::default_bank_dirs`]): a label, not a directory of
+/// the file system. `embedded:data/cache/qcd/<file>` names one of them, and
+/// [`super::v2::BankFile::open`] opens it from the library's own bytes.
+pub const EMBEDDED_QCD_DIRECTORY: &str = "embedded:data/cache/qcd";
+
+#[cfg(feature = "embedded-qcd-bank")]
+static EMBEDDED_QCD: [(&str, &[u8]); 4] = [
+    (
+        "qcd-1l-top.pphj",
+        include_bytes!("../../../../data/cache/qcd/qcd-1l-top.pphj"),
+    ),
+    (
+        "qcd-1l-bottom.pphj",
+        include_bytes!("../../../../data/cache/qcd/qcd-1l-bottom.pphj"),
+    ),
+    (
+        "qcd-2l-top.pphj",
+        include_bytes!("../../../../data/cache/qcd/qcd-2l-top.pphj"),
+    ),
+    (
+        "qcd-2l-bottom.pphj",
+        include_bytes!("../../../../data/cache/qcd/qcd-2l-bottom.pphj"),
+    ),
+];
+
+#[cfg(not(feature = "embedded-qcd-bank"))]
+static EMBEDDED_QCD: [(&str, &[u8]); 0] = [];
+
+/// The files of `data/cache/qcd` embedded in the library at compile time, as
+/// `(file name, content)`: the shipped QCD node banks (44 grid points per system and loop
+/// mass), byte for byte. Empty when the cargo feature `embedded-qcd-bank` is disabled.
+pub fn embedded_qcd_files() -> &'static [(&'static str, &'static [u8])] {
+    &EMBEDDED_QCD
+}
+
+/// The embedded QCD bank that `path` names (`embedded:data/cache/qcd/<file>`,
+/// [`EMBEDDED_QCD_DIRECTORY`]), if it is one.
+pub fn embedded_qcd_file(path: &Path) -> Option<&'static [u8]> {
+    let name = path.strip_prefix(EMBEDDED_QCD_DIRECTORY).ok()?.to_str()?;
+    EMBEDDED_QCD.iter().find(|(file, _)| *file == name).map(|(_, bytes)| *bytes)
+}
+
 /// Merge the embedded shipped bank into `bank` (lazily: only the tables of contents are
 /// read now). Returns one report per file, labelled `embedded:data/cache/<file>`; none
 /// when the feature `embedded-bank` is disabled.

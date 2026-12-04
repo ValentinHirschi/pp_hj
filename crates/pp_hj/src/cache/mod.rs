@@ -79,7 +79,10 @@ pub use bank::{
 };
 pub use format::{FILE_EXTENSION, SCHEMA_VERSION, other_schema};
 pub(crate) use bank::lock_unsupported;
-pub use lookup::{DefaultBanks, EMBEDDED_BANK, default_banks, default_banks_with, embedded_files, load_embedded};
+pub use lookup::{
+    DefaultBanks, EMBEDDED_BANK, EMBEDDED_QCD_BANK, EMBEDDED_QCD_DIRECTORY, default_banks, default_banks_with,
+    embedded_files, embedded_qcd_file, embedded_qcd_files, load_embedded,
+};
 
 /// Largest number of verified digits a record may claim. A record that claims more is
 /// refused on insert ([`Error::InvalidInput`]) and treated as corrupt in a file
@@ -107,13 +110,17 @@ pub const BANK_DIR_VARIABLE: &str = "PP_HJ_CACHE_DIR";
 /// empty (as for the grid, [`crate::grids::active_dir`]), otherwise `data/cache` of the source
 /// tree this crate was built from, which holds the thinned bank shipped with the repository.
 ///
-/// The second path is fixed at compile time and exists only where the source tree does.
+/// The second path is fixed at compile time and exists only where the source tree does (in
+/// the WebAssembly build, which has no source tree, it is the relative path `data/cache`).
 /// Use [`default_banks`] to obtain the banks every computation should use: it also finds
 /// the shipped bank embedded in the library, so it works without the source tree.
 pub fn default_bank_dir() -> std::path::PathBuf {
     match std::env::var_os(BANK_DIR_VARIABLE).filter(|directory| !directory.is_empty()) {
         Some(directory) => directory.into(),
-        None => std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/cache"),
+        None => match crate::platform::source_tree() {
+            Some(crate_directory) => crate_directory.join("../../data/cache"),
+            None => "data/cache".into(),
+        },
     }
 }
 

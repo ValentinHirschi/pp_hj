@@ -827,15 +827,29 @@ impl Writer {
     }
 }
 
-fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> Result<()> {
-    use std::os::unix::fs::FileExt;
-    file.read_exact_at(buffer, offset).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::UnexpectedEof {
-            Error::Cache(format!("bank file truncated at offset {offset}"))
-        } else {
-            Error::Io(error)
+/// Where the bytes of a sealed file are: a file on disk, or bytes inside the library (the
+/// embedded QCD node banks, [`super::lookup::embedded_qcd_files`]).
+enum Source {
+    File(File),
+    Static(&'static [u8]),
+}
+
+fn read_at(source: &Source, buffer: &mut [u8], offset: u64) -> Result<()> {
+    let truncated = || Error::Cache(format!("bank file truncated at offset {offset}"));
+    match source {
+        Source::File(file) => {
+            use std::os::unix::fs::FileExt;
+            file.read_exact_at(buffer, offset).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::UnexpectedEof { truncated() } else { Error::Io(error) }
+            })
         }
-    })
+        Source::Static(bytes) => {
+            let start = usize::try_from(offset).map_err(|_| truncated())?;
+            let end = start.checked_add(buffer.len()).ok_or_else(truncated)?;
+            buffer.copy_from_slice(bytes.get(start..end).ok_or_else(truncated)?);
+            Ok(())
+        }
+    }
 }
 
 /// A sealed version-2 file, opened lazily.
@@ -845,17 +859,32 @@ pub struct BankFile {
     /// The index, in file order.
     pub index: Vec<IndexEntry>,
     strings: HashMap<u64, String>,
-    file: File,
+    file: Source,
     path: PathBuf,
     size: u64,
     footer_offset: u64,
 }
 
 impl BankFile {
-    /// Open a file: read and verify header, trailer and footer.
+    /// Open a file: read and verify header, trailer and footer. A path that names an
+    /// embedded QCD node bank ([`super::lookup::embedded_qcd_file`]) opens that one, from
+    /// the bytes inside the library.
     pub fn open(path: &Path) -> Result<BankFile> {
+        if let Some(bytes) = super::lookup::embedded_qcd_file(path) {
+            return Self::from_static(bytes, path);
+        }
         let file = File::open(path)?;
         let size = file.metadata()?.len();
+        Self::from_source(Source::File(file), size, path)
+    }
+
+    /// Open a sealed file held in memory for the lifetime of the program; `label` stands
+    /// for its path in messages.
+    pub fn from_static(bytes: &'static [u8], label: &Path) -> Result<BankFile> {
+        Self::from_source(Source::Static(bytes), bytes.len() as u64, label)
+    }
+
+    fn from_source(file: Source, size: u64, path: &Path) -> Result<BankFile> {
         if size < HEADER_LEN + 9 + TRAILER_LEN {
             return Err(Error::Cache(format!("{}: too short for a sealed bank", path.display())));
         }
@@ -877,7 +906,9 @@ impl BankFile {
         if prefix[0] != FRAME_FOOTER || footer_offset + 9 + length != size - TRAILER_LEN {
             return Err(Error::Cache(format!("{}: damaged footer frame", path.display())));
         }
-        let mut footer = vec![0u8; length as usize];
+        let length = usize::try_from(length)
+            .map_err(|_| Error::Cache(format!("{}: footer too large for this platform", path.display())))?;
+        let mut footer = vec![0u8; length];
         read_at(&file, &mut footer, footer_offset + 9)?;
         let mut hasher = blake3::Hasher::new();
         hasher.update(&header);
@@ -905,6 +936,11 @@ impl BankFile {
         for _ in 0..record_count {
             let gap = reader.varint()?;
             let length = reader.varint_u32()?;
+            // the writer's bound; with it the frame length fits the address space of every
+            // platform
+            if length > MAX_FRAME_LEN {
+                return Err(corrupt("record frame longer than the format allows"));
+            }
             let check: [u8; 16] = reader.array()?;
             let head = read_head(&mut reader, &layout)?;
             let start = end
@@ -1127,6 +1163,62 @@ mod tests {
 
     fn layout() -> Layout {
         Layout::qcd(crate::masters::System::OneLoop).unwrap()
+    }
+
+    /// A sealed file read from memory gives what the same file gives from disk, record by
+    /// record, and a truncated one is refused: the shipped one-loop top bank.
+    #[test]
+    fn a_bank_in_memory_reads_like_the_file() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/cache/qcd/qcd-1l-top.pphj");
+        let on_disk = BankFile::open(&path).unwrap();
+        let bytes: &'static [u8] = Box::leak(std::fs::read(&path).unwrap().into_boxed_slice());
+        let in_memory = BankFile::from_static(bytes, Path::new("memory:qcd-1l-top.pphj")).unwrap();
+        assert_eq!((in_memory.len(), in_memory.size()), (on_disk.len(), on_disk.size()));
+        assert_eq!(in_memory.len(), 44);
+        for i in 0..on_disk.len() {
+            assert_eq!(in_memory.index[i].head, on_disk.index[i].head);
+            assert_eq!(in_memory.payload(i).unwrap(), on_disk.payload(i).unwrap());
+            let (a, b) = (in_memory.record(i).unwrap(), on_disk.record(i).unwrap());
+            assert_eq!((&a.point, &a.root_sheets, &a.cell), (&b.point, &b.root_sheets, &b.cell));
+            assert_eq!(a.coefficients, b.coefficients);
+            assert_eq!(a.errors, b.errors);
+            assert_eq!((a.verified_digits, &a.provenance), (b.verified_digits, &b.provenance));
+        }
+        in_memory.verify().unwrap();
+        // every cut of the bytes is refused, with a message that names the label
+        for cut in [0, 10, bytes.len() / 2, bytes.len() - 1] {
+            let Err(error) = BankFile::from_static(&bytes[..cut], Path::new("memory:cut.pphj")) else {
+                panic!("a bank cut at {cut} bytes opened")
+            };
+            assert!(matches!(error, Error::Cache(_)), "{error}");
+        }
+        let mut buffer = [0u8; 8];
+        assert!(read_at(&Source::Static(bytes), &mut buffer, bytes.len() as u64 - 8).is_ok());
+        assert!(read_at(&Source::Static(bytes), &mut buffer, bytes.len() as u64 - 7).is_err());
+        assert!(read_at(&Source::Static(bytes), &mut buffer, u64::MAX).is_err());
+    }
+
+    /// The embedded QCD node banks (cargo feature `embedded-qcd-bank`) open by their label
+    /// and equal the files of the source tree byte for byte.
+    #[test]
+    fn the_embedded_qcd_banks_open_by_their_label() {
+        use crate::cache::{EMBEDDED_QCD_BANK, EMBEDDED_QCD_DIRECTORY, embedded_qcd_file, embedded_qcd_files};
+        let files = embedded_qcd_files();
+        assert_eq!(files.len(), if EMBEDDED_QCD_BANK { 4 } else { 0 });
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/cache/qcd");
+        for (name, bytes) in files {
+            assert_eq!(*bytes, &std::fs::read(shipped.join(name)).unwrap()[..], "{name}");
+            let label = Path::new(EMBEDDED_QCD_DIRECTORY).join(name);
+            assert_eq!(embedded_qcd_file(&label), Some(*bytes));
+            let bank = BankFile::open(&label).unwrap();
+            assert_eq!(bank.len(), 44, "{name}");
+            bank.record(0).unwrap();
+        }
+        // other paths are files of the file system
+        for other in ["embedded:data/cache/qcd/other.pphj", "embedded:data/cache/qcd", "qcd-1l-top.pphj"] {
+            assert_eq!(embedded_qcd_file(Path::new(other)), None, "{other}");
+        }
+        assert!(BankFile::open(Path::new("embedded:data/cache/qcd/other.pphj")).is_err());
     }
 
     fn float(n: i64, exponent: i64, bits: u32) -> Float {

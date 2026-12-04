@@ -55,6 +55,7 @@ use super::systems::System;
 use crate::binary64::nearest_f64;
 use crate::cache::grid::{GridReal, Mark};
 use crate::cache::v2::{self, Layout, Record};
+use crate::cache::{EMBEDDED_QCD_BANK, EMBEDDED_QCD_DIRECTORY, embedded_qcd_file};
 use crate::{Error, Result};
 
 /// The loop mass of a grid record.
@@ -131,15 +132,23 @@ pub const BANK_SUBDIRECTORY: &str = "qcd";
 /// `$PP_HJ_CACHE_DIR` if the variable is set and not empty, else the data directory
 /// `~/.local/share/pp_hj/grids` if it exists, [`crate::grids::active_dir`]: where
 /// `pp_hj grids fetch` installs it), then `data/cache/qcd` of the source tree this crate was
-/// built from (the shipped test subset), if it exists.
+/// built from (the shipped subset of 44 nodes), if it exists, then the same subset embedded
+/// in the library when the build has it (cargo feature `embedded-qcd-bank`, selected by the
+/// WebAssembly build): the entry [`EMBEDDED_QCD_DIRECTORY`], a label that [`bank_files`]
+/// and [`crate::cache::v2::BankFile::open`] understand, not a directory of the file system.
 pub fn default_bank_dirs() -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(directory) = crate::grids::active_dir() {
         out.push(directory.join(BANK_SUBDIRECTORY));
     }
-    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/cache").join(BANK_SUBDIRECTORY);
-    if shipped.is_dir() {
-        out.push(shipped);
+    if let Some(crate_directory) = crate::platform::source_tree() {
+        let shipped = crate_directory.join("../../data/cache").join(BANK_SUBDIRECTORY);
+        if shipped.is_dir() {
+            out.push(shipped);
+        }
+    }
+    if EMBEDDED_QCD_BANK {
+        out.push(EMBEDDED_QCD_DIRECTORY.into());
     }
     out
 }
@@ -160,6 +169,13 @@ pub fn bank_files(directories: &[PathBuf], system: System, mass: Mass) -> Vec<Pa
     let stem = format!("{}-{}", system.name(), mass.name());
     for directory in directories {
         let whole = directory.join(format!("{stem}.{}", crate::cache::FILE_EXTENSION));
+        if directory == Path::new(EMBEDDED_QCD_DIRECTORY) {
+            // the banks inside the library: no file system to ask
+            if embedded_qcd_file(&whole).is_some() {
+                return vec![whole];
+            }
+            continue;
+        }
         if whole.is_file() {
             return vec![whole];
         }
@@ -694,6 +710,33 @@ mod tests {
     use super::*;
     use crate::cache::grid::{Decimal, GridValue};
     use crate::masters::systems::ORDERS;
+
+    /// The embedded node banks stand at the end of the default directories when the build
+    /// has them, and are found like the files of a directory; a real directory before them
+    /// wins.
+    #[test]
+    fn the_embedded_banks_are_the_last_of_the_default_directories() {
+        let directories = default_bank_dirs();
+        let label = PathBuf::from(EMBEDDED_QCD_DIRECTORY);
+        assert_eq!(directories.last() == Some(&label), EMBEDDED_QCD_BANK);
+        assert_eq!(directories.iter().filter(|d| **d == label).count(), usize::from(EMBEDDED_QCD_BANK));
+        for system in System::ALL {
+            for mass in Mass::ALL {
+                let name = format!("{}-{}.pphj", system.name(), mass.name());
+                let found = bank_files(std::slice::from_ref(&label), system, mass);
+                if EMBEDDED_QCD_BANK {
+                    assert_eq!(found, vec![label.join(&name)]);
+                    assert_eq!(v2::BankFile::open(&found[0]).unwrap().len(), 44);
+                } else {
+                    assert!(found.is_empty());
+                }
+                // the shipped files of the source tree come first
+                let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/cache/qcd");
+                let found = bank_files(&[shipped.clone(), label.clone()], system, mass);
+                assert_eq!(found, vec![shipped.join(&name)]);
+            }
+        }
+    }
 
     fn decimal(digits: &str, exponent: i64, mark: f64) -> GridReal {
         GridReal::Inexact(Decimal {
