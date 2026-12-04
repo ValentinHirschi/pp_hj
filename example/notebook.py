@@ -72,9 +72,16 @@ def _(pp_hj):
 
 
 @app.cell(hide_code=True)
-def _(amplitudes, show):
+def _(show):
+    # In the browser the Feynman graphs come last (the notebook's final cell): what the catalogue shows until then.
+    graphs, set_graphs = show.graphs_state()
+    return graphs, set_graphs
+
+
+@app.cell(hide_code=True)
+def _(amplitudes, graphs, show):
     # The catalogue, one tab per group.
-    show.amplitude_tabs(amplitudes)
+    show.amplitude_tabs(amplitudes, graphs)
     return
 
 
@@ -191,6 +198,13 @@ def _(pp_hj):
 def _(ggh, show):
     # The g g → H pieces as a table.
     show.ggh_table(ggh)
+    return
+
+
+@app.cell(hide_code=True)
+async def _(amplitudes, set_graphs, show):
+    # In the browser: load HEPKit and draw the Feynman graphs of the catalogue, after every other cell.
+    await show.load_graphs(amplitudes, set_graphs)
     return
 
 

@@ -132,12 +132,14 @@ _wasm-tools:
 # marimo is pinned: a release of marimo fixes the Pyodide its pages load, and 0.26.0 loads
 # Pyodide 314.0.0, a release `just wasm-test` tests the wheel in. Playwright drives the browser
 # of the page's test. Both live in .wasm-tools/notebook (or $PP_HJ_WASM_TOOLS/notebook).
+# HEPKit, which the page loads to draw its Feynman graphs (the `symbolica` package), is pinned
+# where the page is exported: GRAPHS in scripts/wasm/export_notebook.py.
 
 wasm_marimo := "0.26.0"
 wasm_playwright := "1.61.0"
 wasm_notebook_python := wasm_tools / "notebook" / "bin" / "python"
 
-# Export example/notebook.py as a static page that runs in the browser on the wheel of `just wasm-wheel` (arguments go to scripts/wasm/export_notebook.py: [OUTDIR, default dist/notebook] [--mode edit] [--offline])
+# Export example/notebook.py as a static page that runs in the browser on the wheel of `just wasm-wheel` (arguments go to scripts/wasm/export_notebook.py: [OUTDIR, default dist/notebook] [--mode edit] [--offline] [--no-graphs])
 wasm-notebook *args: _wasm-notebook-tools
     #!/usr/bin/env bash
     set -euo pipefail
@@ -153,7 +155,7 @@ wasm-notebook *args: _wasm-notebook-tools
 wasm-notebook-serve *args:
     @python3 scripts/wasm/serve_notebook.py "$@"
 
-# Test the page of `just wasm-notebook` in a headless browser, exporting it first if needed (arguments go to scripts/wasm/test_notebook.py: [DIRECTORY, default dist/notebook] [--browser firefox] [--screenshot FILE] [--report FILE])
+# Test the page of `just wasm-notebook` in a headless browser, exporting it first if needed (arguments go to scripts/wasm/test_notebook.py: [DIRECTORY, default dist/notebook] [--browser firefox] [--offline] [--block-graphs] [--screenshot FILE] [--report FILE])
 wasm-notebook-test *args: _wasm-notebook-tools
     #!/usr/bin/env bash
     set -euo pipefail

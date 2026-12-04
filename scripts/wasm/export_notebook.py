@@ -2,6 +2,7 @@
 """Export example/notebook.py as a static page that runs in the browser: `just wasm-notebook`.
 
     python scripts/wasm/export_notebook.py [OUTDIR] [--mode run|edit] [--offline] [--wheel WHEEL_OR_DIRECTORY]
+                                           [--no-graphs] [--hepkit-wheels DIRECTORY]
                                            [--if-needed] [--install-browser] [--keep-ld-library-path]
 
     OUTDIR         where the page goes (default dist/notebook). The page of an earlier export there is
@@ -16,6 +17,9 @@
                    OUTDIR and the page asks no other host for anything (needs Playwright with
                    Chromium in this Python). Without it the runtime comes from a CDN at each visit.
     --wheel        the Pyodide wheel of `just wasm-wheel`, or a directory with exactly one (default dist)
+    --no-graphs    a page without Feynman graphs: it loads no HEPKit (see below) and says so
+    --hepkit-wheels   with --offline: take HEPKit's wheels from this directory, under the names PyPI
+                   gives them, instead of downloading them from PyPI
     --if-needed    do nothing when OUTDIR already holds the page of this wheel, notebook and options
     --install-browser   with --offline: let Playwright download its Chromium first if it is missing
     --keep-ld-library-path   with --offline: start marimo, hence its Chromium, with this shell's
@@ -39,6 +43,17 @@ What it does:
    licence), and writes pp_hj-page.json: what was exported from what.
 4. Only then it puts the page into OUTDIR, in place of the one that was there.
 
+The Feynman graphs. HEPKit draws them, and HEPKit is not in pp_hj's wheel: it is the `symbolica`
+package, whose Pyodide wheel holds a Symbolica of its own. The page installs it while it runs,
+after its other cells (example/_display.py, `load_graphs`), and shows its table without graphs
+if that fails. Which release it installs is written here, in GRAPHS, and goes into the page's
+manifest (pp_hj-page.json, `graphs`), which the page reads. A page with its runtime from a CDN
+gets the two wheels from PyPI at each visit. A self-contained page holds them: they are
+downloaded from PyPI when the page is exported (checked against the SHA-256 PyPI gives), put
+next to the page's other packages (packages/, with an entry in the page's own package index, so
+that the page installs them as it installs from PyPI), and their licence files go into
+licenses/hepkit/.
+
 The page is static: any web server can serve OUTDIR (`just wasm-notebook-serve` does, locally).
 """
 
@@ -47,6 +62,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import html
 import json
 import os
 import re
@@ -54,6 +70,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.parse
+import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -77,6 +96,18 @@ EXPORTED = (
     "favicon.ico", "favicon-16x16.png", "favicon-32x32.png", "android-chrome-192x192.png", "android-chrome-512x512.png",
     "apple-touch-icon.png", "logo.png", "manifest.json", "site.webmanifest", ".nojekyll",
 )  # fmt: skip
+
+# HEPKit, which draws the Feynman graphs of the page: the release of the `symbolica` package the
+# page was tested with (`just wasm-notebook-test`), and the fonts package that release requires.
+# This is the one place that names it. The page installs exactly these two, without their further
+# requirements (anywidget and what it brings, for HEPKit's interactive displays: a dozen packages
+# that a still picture does not need). To move to another release: change both versions here,
+# run `just wasm-notebook-test` and `just wasm-notebook-test --offline`, and put the size of the
+# new wheels into example/_display.py (HEPKIT_DOWNLOAD) and the documents.
+GRAPHS = ("symbolica==3.0.3", "symbolica-fonts==3.0.3")
+# Where the licence files of HEPKit's wheels go in a page that holds them.
+HEPKIT_LICENCES = "hepkit"
+PYPI = "https://pypi.org/pypi/{name}/{version}/json"
 
 HEADER = """\
 # /// script
@@ -125,7 +156,7 @@ def marimo_version() -> str:
     return marimo.__version__
 
 
-def identity(wheel: Path, mode: str, offline: bool, licences: dict[str, bytes]) -> dict:
+def identity(wheel: Path, mode: str, offline: bool, licences: dict[str, bytes], graphs: tuple[str, ...]) -> dict:
     """What a page is exported from; equal identities give equal pages."""
     return {
         "wheel": {"name": wheel.name, "bytes": wheel.stat().st_size, "sha256": sha256(wheel)},
@@ -135,7 +166,95 @@ def identity(wheel: Path, mode: str, offline: bool, licences: dict[str, bytes]) 
         "mode": mode,
         "offline": offline,
         "marimo": marimo_version(),
+        # the packages the page loads for its Feynman graphs (none: a page without graphs)
+        "graphs": list(graphs),
     }
+
+
+def platform_tag(wheel: Path) -> str:
+    """The platform tag of a wheel's name, such as pyemscripten_2026_0_wasm32."""
+    return wheel.name[: -len(".whl")].rsplit("-", 1)[-1]
+
+
+def canonical(name: str) -> str:
+    """A distribution's name as a package index writes it: symbolica_fonts is symbolica-fonts."""
+    return re.sub(r"[-_.]+", "-", name).lower()
+
+
+def distribution(wheel_name: str) -> str:
+    """The distribution of a wheel, from its file name (which writes the name without hyphens)."""
+    return canonical(wheel_name.split("-", 1)[0])
+
+
+def fits(wheel_name: str, requirement: str, platform: str) -> bool:
+    """Whether a wheel of this name is the one the page installs for `requirement` (name==version)."""
+    name, _, version = requirement.partition("==")
+    parts = wheel_name[: -len(".whl")].split("-")
+    return (
+        wheel_name.endswith(".whl") and len(parts) >= 5 and distribution(wheel_name) == canonical(name)
+        and parts[1] == version and parts[-1] in (platform, "any")
+    )  # fmt: skip
+
+
+def hepkit_wheels(graphs: tuple[str, ...], platform: str, given: Path | None, scratch: Path) -> list[Path]:
+    """The wheels the page installs for its graphs, one per requirement: from the directory
+    `given`, else from PyPI into `scratch`, each checked against the SHA-256 PyPI gives."""
+    wheels = []
+    for requirement in graphs:
+        name, _, version = requirement.partition("==")
+        if given is not None:
+            found = sorted(p for p in given.glob("*.whl") if fits(p.name, requirement, platform))
+            if len(found) != 1:
+                fail(f"expected exactly one wheel of {requirement} for {platform} in {given}, found {len(found)}")
+            wheels.append(found[0])
+            continue
+        try:
+            with urllib.request.urlopen(PYPI.format(name=name, version=version), timeout=60) as response:
+                release = json.load(response)
+            files = [file for file in release["urls"] if fits(file["filename"], requirement, platform)]
+            if len(files) != 1:
+                fail(f"PyPI has {len(files)} wheels of {requirement} for {platform}, expected one")
+            target = scratch / files[0]["filename"]
+            print(f"downloading {target.name} from PyPI ({files[0]['size'] / 1e6:.1f} MB)", flush=True)
+            with urllib.request.urlopen(files[0]["url"], timeout=600) as response, target.open("wb") as file:
+                shutil.copyfileobj(response, file)
+        except (urllib.error.URLError, OSError, ValueError, KeyError) as error:
+            fail(
+                f"{requirement} could not be downloaded from PyPI ({error}): a self-contained page holds the wheels "
+                "that draw its Feynman graphs (--hepkit-wheels DIRECTORY takes them from a directory, --no-graphs "
+                "exports a page without graphs)"
+            )
+        if sha256(target) != files[0]["digests"]["sha256"]:
+            fail(f"{target.name} as downloaded does not have the SHA-256 PyPI gives for it")
+        wheels.append(target)
+    return wheels
+
+
+def bundle_graphs(out: Path, wheels: list[Path]) -> list[dict]:
+    """Put HEPKit's wheels into a self-contained page, where and how marimo puts the page's
+    other packages: packages/<sha256>/<wheel>, and an entry in the page's own package index,
+    which is where the page's installer looks. Their licence files go next to pp_hj's."""
+    listed = []
+    for wheel in wheels:
+        digest = sha256(wheel)
+        relative = f"{digest}/{wheel.name}"
+        target = out / "packages" / relative
+        index = out / "packages" / "index" / distribution(wheel.name) / "index.html"
+        if index.exists():
+            fail(f"the self-contained page already has a package {distribution(wheel.name)}: not replaced by HEPKit's")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(wheel, target)
+        index.parent.mkdir(parents=True)
+        index.write_text(f'<!doctype html><a href="../../{urllib.parse.quote(relative)}">{html.escape(wheel.name)}</a>', encoding="utf-8")
+        licences = wheel_licences(wheel)
+        if not licences:
+            fail(f"{wheel.name} carries no licence file (dist-info/licenses/): not put into a page")
+        for name, content in licences.items():
+            file = out / LICENCES / HEPKIT_LICENCES / "-".join(wheel.name.split("-")[:2]) / name
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_bytes(content)
+        listed.append({"name": wheel.name, "bytes": wheel.stat().st_size, "sha256": digest, "licences": sorted(licences)})
+    return listed
 
 
 def wheel_licences(wheel: Path) -> dict[str, bytes]:
@@ -260,6 +379,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", choices=["run", "edit"], default="run")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--wheel", default=str(REPOSITORY / "dist"))
+    parser.add_argument("--no-graphs", action="store_true")
+    parser.add_argument("--hepkit-wheels")
     parser.add_argument("--if-needed", action="store_true")
     parser.add_argument("--install-browser", action="store_true")
     parser.add_argument("--keep-ld-library-path", action="store_true")
@@ -281,7 +402,8 @@ def main(argv: list[str] | None = None) -> int:
 def export_into(args: argparse.Namespace, out: Path) -> int:
     wheel = find_wheel(Path(args.wheel))
     licences = wheel_licences(wheel)
-    made_from = identity(wheel, args.mode, args.offline, licences)
+    graphs = () if args.no_graphs else GRAPHS
+    made_from = identity(wheel, args.mode, args.offline, licences, graphs)
     manifest = out / MANIFEST
     if args.if_needed and manifest.is_file() and (out / "index.html").is_file():
         try:
@@ -314,7 +436,7 @@ def export_into(args: argparse.Namespace, out: Path) -> int:
     staging = beside(out, "new")
     remove(staging)  # of an export that was killed
     try:
-        export(args, wheel, made_from, licences, staging)
+        export(args, wheel, made_from, licences, graphs, staging)
         put_into_place(staging, out)
     finally:
         remove(staging)
@@ -324,14 +446,28 @@ def export_into(args: argparse.Namespace, out: Path) -> int:
     if not args.offline:
         print("the page loads the Python runtime and its packages from cdn.jsdelivr.net, files.pythonhosted.org and "
               "wasm.marimo.app at every visit; --offline puts them into the page")
+    if not page["graphs"]:
+        print("the page shows no Feynman graphs (--no-graphs)")
+    elif page["graphs"]["from"] == "pypi":
+        print(f"for its Feynman graphs the page loads HEPKit from PyPI at every visit, after its other cells ({', '.join(graphs)})")
+    else:
+        held = sum(file["bytes"] for file in page["graphs"]["wheels"])
+        print(f"for its Feynman graphs the page holds HEPKit ({', '.join(graphs)}: {held / 1e6:.1f} MB of it, their licence "
+              f"files in {LICENCES}/{HEPKIT_LICENCES}/)")
     print(f"the page runs Symbolica, whose licence is in {LICENCES}/{SYMBOLICA_LICENCE} (https://symbolica.io/license/)")
     print("serve it with `just wasm-notebook-serve` (a page opened from the disk does not run)")
     return 0
 
 
-def export(args: argparse.Namespace, wheel: Path, made_from: dict, licences: dict[str, bytes], out: Path) -> None:
+def export(args: argparse.Namespace, wheel: Path, made_from: dict, licences: dict[str, bytes], graphs: tuple[str, ...], out: Path) -> None:
     """Export the page into the new directory `out` and check it; any failure ends the script."""
     with tempfile.TemporaryDirectory(prefix="pp_hj-notebook-") as scratch:
+        hepkit = []
+        if args.offline and graphs:
+            # first, so that a download that fails costs no export
+            given = Path(args.hepkit_wheels).resolve() if args.hepkit_wheels else None
+            (Path(scratch) / "hepkit").mkdir()
+            hepkit = hepkit_wheels(graphs, platform_tag(wheel), given, Path(scratch) / "hepkit")
         copy = Path(scratch) / "notebook.py"
         copy.write_text(HEADER.format(wheel=wheel.as_posix()) + (EXAMPLE / "notebook.py").read_text())
         shutil.copyfile(EXAMPLE / "_display.py", Path(scratch) / "_display.py")
@@ -352,6 +488,13 @@ def export(args: argparse.Namespace, wheel: Path, made_from: dict, licences: dic
         if done.returncode != 0:
             fail(f"`marimo export html-wasm` failed (exit code {done.returncode}):\n{done.stdout}\n{done.stderr}")
         scratch_names = (str(Path(scratch)), str(Path(scratch).resolve()))
+        # what the page loads for its Feynman graphs, as the page reads it in its manifest
+        if not graphs:
+            page_graphs = None
+        elif args.offline:
+            page_graphs = {"install": list(graphs), "from": "page", "wheels": bundle_graphs(out, hepkit)}
+        else:
+            page_graphs = {"install": list(graphs), "from": "pypi"}
 
     # marimo copies its notes for coding assistants into every export: not part of the page
     (out / "CLAUDE.md").unlink(missing_ok=True)
@@ -387,7 +530,7 @@ def export(args: argparse.Namespace, wheel: Path, made_from: dict, licences: dic
     files = [p for p in out.rglob("*") if p.is_file()]
     size = sum(p.stat().st_size for p in files)
     entries = sorted({entry.name for entry in out.iterdir()} | {MANIFEST})
-    summary = {"made_from": made_from, "files": len(files) + 1, "bytes": size, "entries": entries}
+    summary = {"made_from": made_from, "graphs": page_graphs, "files": len(files) + 1, "bytes": size, "entries": entries}
     (out / MANIFEST).write_text(json.dumps(summary, indent=1) + "\n")
 
 

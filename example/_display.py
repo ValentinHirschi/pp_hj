@@ -7,14 +7,17 @@ violet, Z teal (validated as pairs for colour-vision deficiencies; a chart shows
 
 In the browser (`just wasm-notebook` exports the notebook as a static page that runs pp_hj's
 WebAssembly build: one thread, the data inside the wheel, no grid) the same notebook differs
-in three ways, all of them here (``BROWSER``): the texts say what holds in a browser, the scan
-between the nodes is left out, and the two cells that compute for long wait for a button that
-says what a click costs, instead of running when the page opens.
+in four ways, all of them here (``BROWSER``): the texts say what holds in a browser, the scan
+between the nodes is left out, the two cells that compute for long wait for a button that
+says what a click costs, instead of running when the page opens, and the Feynman graphs come
+last: HEPKit, which draws them, is a package of its own that the page loads when everything
+else is there (``load_graphs``).
 """
 
 from __future__ import annotations
 
 import math
+import time
 
 import altair as alt
 import marimo as mo
@@ -90,11 +93,14 @@ def _cross_origin_isolated() -> bool:
 
 
 # What the page says about Symbolica, which it runs: pp_hj's WebAssembly module holds it, compiled
-# and unchanged, under Symbolica's own licence. The export puts the licence file of the wheel next
-# to the page (`licenses/symbolica/License.md`). The page test looks for this sentence.
+# and unchanged, under Symbolica's own licence, and so does HEPKit's (the `symbolica` package the
+# page loads for the Feynman graphs: a second copy, of another revision with the same licence
+# file). The export puts the licence file of pp_hj's wheel next to the page
+# (`licenses/symbolica/License.md`). The page test looks for this sentence.
 SYMBOLICA_NOTICE = (
-    "**This page runs [Symbolica](https://symbolica.io)**, compiled into pp_hj's WebAssembly module. Symbolica has "
-    "its own licence: [the text](licenses/symbolica/License.md), and <https://symbolica.io/license/>."
+    "**This page runs [Symbolica](https://symbolica.io)**, compiled into pp_hj's WebAssembly module; HEPKit, which "
+    "draws the Feynman graphs, holds a second copy. Symbolica has its own licence: "
+    "[the text](licenses/symbolica/License.md), and <https://symbolica.io/license/>."
 )
 
 
@@ -115,7 +121,7 @@ def title():
                     "data inside its wheel, no grid, and nothing is sent to a server. Two cells compute for long "
                     "and wait for a button that says what a click costs (as measured in Chromium; another browser "
                     "or a slower machine can take several times as long); everything else is there when the page "
-                    "has loaded. A started cell runs to its end: a page in marimo's run mode has no interrupt "
+                    "has loaded, the Feynman graphs last. A started cell runs to its end: a page in marimo's run mode has no interrupt "
                     f"button (in edit mode ■ stops an evaluation on a cross-origin isolated page; {here}).\n\n"
                     + SYMBOLICA_NOTICE
                 ),
@@ -132,13 +138,154 @@ def inputs(values):
 
 
 def amplitudes_section():
-    graphs = "one call each" if BROWSER else "with a representative Feynman graph and one call each"
-    return mo.md(f"## The named amplitudes\n\nEvery piece pp_hj computes, {graphs}.")
+    return mo.md(
+        "## The named amplitudes\n\nEvery piece pp_hj computes, with a representative Feynman graph and one call each."
+    )
 
 
-def amplitude_tabs(catalogue):
-    """The named amplitudes, one tab per group."""
-    return mo.ui.tabs({name: mo.Html(group._repr_html_()) for name, group in catalogue.groups().items()})
+def amplitude_tabs(catalogue, graphs=None):
+    """The named amplitudes, one tab per group. In the browser with what became of the Feynman
+    graphs (``graphs``: the state of ``graphs_state``), which the page loads last."""
+    tabs = mo.ui.tabs({name: mo.Html(group._repr_html_()) for name, group in catalogue.groups().items()})
+    if graphs is None:
+        return tabs
+    return mo.vstack([tabs, _graphs_note(graphs())])
+
+
+# --- the Feynman graphs in the browser ---------------------------------------------------
+#
+# HEPKit draws them, and HEPKit is not in pp_hj's wheel: it is the `symbolica` package, whose
+# Pyodide wheel the page installs while it runs, after every other cell, so that the page is
+# there and usable first. The catalogue shows its table at once and gets the graphs when they
+# are drawn; if the package cannot be fetched or loaded, the table stays without graphs and the
+# page says why. Which release: `just wasm-notebook` writes it into the page's manifest
+# (scripts/wasm/export_notebook.py, GRAPHS), from PyPI or, in a self-contained page, from the
+# page itself.
+
+# The page's manifest, next to its index.html, and what HEPKit's two wheels weigh as a browser
+# downloads them (symbolica 3.0.3: 42.7 MB, symbolica-fonts: 0.6 MB).
+PAGE_MANIFEST = "pp_hj-page.json"
+HEPKIT_DOWNLOAD = "43 MB"
+
+# What the last load did, for the page's own sentence and for the page test: the seconds of each
+# step, the WebAssembly memory before and after in MiB, the packages, or the reason of a failure.
+GRAPHS_LOADED: dict = {}
+
+
+def graphs_state():
+    """``(graphs, set_graphs)``: what became of the Feynman graphs, for the catalogue's cell, and
+    the function that tells it. In the browser a marimo state, ``"loading"`` until ``load_graphs``
+    has set it to ``"drawn"`` or to what happened to HEPKit instead (the end of a sentence that
+    begins with "HEPKit"); the cells that read it run again then. Elsewhere ``(None, None)``:
+    pp_hj draws the graphs when it displays the table."""
+    if not BROWSER:
+        return None, None
+    return mo.state("loading")
+
+
+class _NotOnThisPage(Exception):
+    """The page is not meant to load HEPKit; the text ends the sentence "HEPKit ..."."""
+
+
+def _heap_mib() -> float | None:
+    """The WebAssembly memory of the page's Python in MiB (it only grows)."""
+    try:
+        import pyodide_js  # type: ignore[import-not-found]
+
+        return pyodide_js._module.HEAP8.length / 2**20
+    except Exception:
+        return None
+
+
+async def _hepkit_requirements() -> list[str]:
+    """The packages that draw the graphs, as the page's manifest names them."""
+    import json
+
+    from pyodide.http import pyfetch  # type: ignore[import-not-found]
+
+    try:
+        response = await pyfetch(str(mo.notebook_location() / PAGE_MANIFEST))
+        manifest = json.loads(await response.string()) if response.ok else None
+    except Exception:
+        manifest = None
+    if not isinstance(manifest, dict) or "graphs" not in manifest:
+        raise _NotOnThisPage("is not named by this page: it was not exported with `just wasm-notebook`, which says which release to load")
+    if not manifest["graphs"]:
+        raise _NotOnThisPage("was left out when this page was exported (`just wasm-notebook --no-graphs`)")
+    return [str(requirement) for requirement in manifest["graphs"]["install"]]
+
+
+async def load_graphs(catalogue, set_graphs) -> None:
+    """In the browser: install HEPKit into the page's Python, draw the graphs of ``catalogue``
+    and tell the catalogue's cell (``set_graphs`` of ``graphs_state``). Nothing can go wrong for
+    the page: a failure is told the same way, as what happened to HEPKit. Elsewhere this does
+    nothing."""
+    if set_graphs is None:
+        return
+    GRAPHS_LOADED.clear()
+    seconds = GRAPHS_LOADED.setdefault("seconds", {})
+    GRAPHS_LOADED["heap before [MiB]"] = _heap_mib()
+    began = step = time.perf_counter()
+    doing = "the page could not read which release to load"
+
+    def done(name: str, then: str) -> None:
+        nonlocal step, doing
+        seconds[name], step, doing = time.perf_counter() - step, time.perf_counter(), then
+
+    try:
+        import micropip  # type: ignore[import-not-found]
+
+        requirements = await _hepkit_requirements()
+        done("manifest", "its download failed")
+        # without their further requirements: widgets for HEPKit's interactive displays, a
+        # dozen packages that a still picture does not need
+        await micropip.install(requirements, deps=False)
+        done("download and install", "its WebAssembly module did not load")
+        from importlib.metadata import version
+
+        from symbolica.community import hepkit  # noqa: F401 (the module, 168 MB of WebAssembly)
+
+        done("import", "it failed to draw")
+        drawn = catalogue.draw_graphs()
+        done("draw", "")
+        if not drawn:
+            raise _NotOnThisPage("was loaded and drew no graph")
+        GRAPHS_LOADED.update(drawn=drawn, packages={name.split("==")[0]: version(name.split("==")[0]) for name in requirements})
+        outcome = "drawn"
+    except _NotOnThisPage as told:
+        outcome = GRAPHS_LOADED["failure"] = str(told)
+    except Exception as error:  # noqa: BLE001 (whatever it is, the page goes on without graphs)
+        reason = " ".join(f"{type(error).__name__}: {error}".split()).rstrip(".")
+        reason = reason if len(reason) <= 240 else reason[:240] + "…"
+        outcome = GRAPHS_LOADED["failure"] = f"could not be loaded: {doing} ({reason})"
+    GRAPHS_LOADED["seconds in all"] = time.perf_counter() - began
+    GRAPHS_LOADED["heap after [MiB]"] = _heap_mib()
+    set_graphs(outcome)
+
+
+def _graphs_note(state: str):
+    """What the page says under the catalogue about its graphs."""
+    package = f"the `symbolica` package, {HEPKIT_DOWNLOAD}"
+    if state == "loading":
+        return mo.md(
+            f"<small>**The Feynman graphs come last.** HEPKit draws them in your browser: {package}, which the page "
+            "loads when everything else is there.</small>"
+        )
+    if state == "drawn":
+        packages = ", ".join(f"{name} {version}" for name, version in GRAPHS_LOADED.get("packages", {}).items())
+        took = GRAPHS_LOADED.get("seconds in all")
+        cost = f" That took {took:.0f} s on this visit." if took is not None else ""
+        return mo.md(
+            f"<small>**The Feynman graphs were drawn in your browser** by HEPKit ({packages}), which the page loaded "
+            f"last: {HEPKIT_DOWNLOAD}.{cost}</small>"
+        )
+    return mo.callout(
+        mo.md(
+            f"**Without Feynman graphs.** HEPKit, which draws them ({package}), {state}. Everything else on this "
+            "page works without it."
+        ),
+        kind="warn",
+    )
 
 
 PIECES = {
