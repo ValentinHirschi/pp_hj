@@ -59,13 +59,30 @@ struct Journal {
     previous: Vec<String>,
 }
 
+/// How often, and how far apart, the installation lock is asked for again while another
+/// holder has it, before the installation is refused (two seconds in all).
+const LOCK_RETRIES: usize = 40;
+const LOCK_RETRY_PAUSE: Duration = Duration::from_millis(50);
+
 /// The exclusive lock of an installation in `directory`. Installations need file locks:
 /// on a file system without them they are refused.
 fn lock_work(directory: &Path) -> Result<File> {
     let work = directory.join(WORK);
     std::fs::create_dir_all(&work)?;
     let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(work.join("lock"))?;
-    match file.try_lock() {
+    // A lock that is held for an instant is not another installation: one that is just
+    // returning, or a child process this program started in another thread, which holds
+    // a copy of every open file from its fork until it executes. Ask again for two
+    // seconds before refusing; an installation holds the lock for longer than that.
+    let mut attempt = file.try_lock();
+    for _ in 0..LOCK_RETRIES {
+        if !matches!(attempt, Err(std::fs::TryLockError::WouldBlock)) {
+            break;
+        }
+        std::thread::sleep(LOCK_RETRY_PAUSE);
+        attempt = file.try_lock();
+    }
+    match attempt {
         Ok(()) => Ok(file),
         Err(std::fs::TryLockError::WouldBlock) => Err(Error::Unsupported(format!(
             "another installation into {}, or a pack of it, is running; wait for it to finish",
