@@ -15,13 +15,17 @@ wheel with micropip and runs pytest inside it. Natively these tests are skipped.
   transport, and the calculator stays usable;
 * progress states arrive while a call runs;
 * ``pp_hj.grids.fetch``, ``install`` and ``pack`` and ``Calculator(grow_grid=True)`` raise
-  ``UnsupportedError`` with a sentence that makes sense in a browser.
+  ``UnsupportedError`` with a sentence that makes sense in a browser;
+* the displays say what holds in a browser: the grid status is one sentence (no grid is how
+  this build runs), the catalogue does not advise installing a package, and a progress display
+  shows a set-up stage at once (on one thread no later state arrives while the stage runs).
 
 The interrupts need the harness: it gives Pyodide an interrupt buffer and has a second
 thread (a Node worker) write into it a given time after Python asks
 (``pp_hj_wasm_harness.interrupt_after``).
 """
 
+import io
 import json
 import math
 import os
@@ -214,6 +218,39 @@ def test_the_grid_commands_say_what_this_build_runs_on(tmp_path):
     # a grid directory that is there is still reported
     empty = pp_hj.grids.status(tmp_path)
     assert empty["exists"] and empty["kind"] == "none"
+
+
+def test_the_displays_say_what_holds_in_a_browser():
+    # no grid is how this build runs: one sentence, no list of problems, no directory to look into
+    status = pp_hj.grids.status()
+    page = status._repr_html_()
+    assert "runs without a grid" in page and "44 shipped QCD nodes" in page
+    assert "problems" not in page and "does not exist" not in page and "/home" not in page
+    assert status.to_text().startswith("the browser build runs without a grid")
+    assert status["kind"] == "none" and not status.ok  # the dict is what it is anywhere
+    # the catalogue has no graphs here, and says why instead of advising an install
+    catalogue = pp_hj.amplitudes()._repr_html_()
+    assert "install symbolica" not in catalogue and "not installed in the browser build" in catalogue
+    assert "<svg" not in catalogue
+
+
+def test_a_display_shows_a_set_up_stage_at_once():
+    # the default delay of a display (0.4 s) hides fast calls; a set-up stage blocks the one
+    # thread, so the state that announces it is the last one for seconds to a minute
+    stream = io.StringIO()
+    display = pp_hj.progress.TerminalDisplay("test", stream=stream)
+    state = dict(title="test", stage="idle", detail="", elapsed=0.0, fraction=None, finished=False, status="running")
+    display(state)
+    assert stream.getvalue() == ""
+    display({**state, "stage": "setup", "detail": "building the engine"})
+    assert "building the engine" in stream.getvalue() and "stands still" in stream.getvalue()
+    assert pp_hj.progress.describe({**state, "stage": "setup", "detail": "building"}).startswith("building")
+    # and a real call: the first electroweak evaluation of a calculator announces its engine
+    seen = []
+    calc = pp_hj.Calculator()
+    calc.evaluate(s=[250000.0], t=[-90000.0], terms="2Re(W HEFT*)", progress=lambda state: seen.append(dict(state)))
+    announced = [state for state in seen if state["stage"] == "setup"]
+    assert announced and announced[0]["elapsed"] < 5.0 and "electroweak engine" in announced[0]["detail"]
 
 
 def test_progress_states_arrive_during_an_electroweak_batch():

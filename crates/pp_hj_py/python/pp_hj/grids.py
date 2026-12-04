@@ -29,7 +29,8 @@ an extraction (nothing installed) or a pack.
 The browser build (the Pyodide wheel; ``pp_hj.build_info()["grid_archives"]`` is False) has
 no grid to install: it computes from the data inside the library (the electroweak bank and
 the 44 shipped QCD nodes). There ``fetch``, ``install`` and ``pack`` raise
-``pp_hj.UnsupportedError``; ``status`` and ``verify`` work.
+``pp_hj.UnsupportedError``; ``status`` and ``verify`` work, and ``status`` displays as the one
+sentence that says so (its dict is what it is anywhere: ``kind`` is ``"none"``).
 """
 
 from __future__ import annotations
@@ -126,10 +127,20 @@ class GridStatus(_GridResult):
             "unidentified": "files without a known identity",
         }.get(kind, "no grid")
 
+    def _no_grid_by_design(self) -> bool:
+        """The browser build with no grid directory: how it runs, not a problem to report."""
+        return (
+            _pp_hj.build_info()["platform"] == "webassembly" and self.get("kind") == "none" and not self.get("exists")
+        )
+
     def _subtitle(self) -> str:
+        if self._no_grid_by_design():
+            return ""
         return f"{self.get('directory')} ({self.get('origin')})"
 
     def _body(self) -> str:
+        if self._no_grid_by_design():
+            return f"<p>{H.esc(_NO_ARCHIVES)}</p>"
         badge = H.badge("ok", "checks out") if self.ok else H.badge("fail", "problems")
         summary = (
             f"<p>{H.esc(self._identity())} {badge}<br>"
@@ -156,6 +167,8 @@ class GridStatus(_GridResult):
         return summary + table + tail
 
     def to_text(self) -> str:
+        if self._no_grid_by_design():
+            return _NO_ARCHIVES
         lines = [f"grid directory: {self.get('directory')} ({self.get('origin')})", f"installed: {self._identity()}"]
         for b in self.get("banks", []):
             family = f"{b.get('family', '')} {b.get('mass') or ''}".strip()

@@ -30,6 +30,10 @@ computation, a dict:
 An exception raised by the callable stops the call like Ctrl-C: the work is cancelled and
 the exception raised once it has stopped.
 
+The browser build has one thread: a set-up stage (building an engine, compiling coefficients:
+seconds to a minute) runs without a state in between. Its displays therefore appear with the
+state that announces such a stage, without their usual delay, and say that they stand still.
+
 >>> import pp_hj
 >>> calc = pp_hj.Calculator(progress=True)        # every call shows its progress
 >>> log = pp_hj.progress.Recorder()                # or keep the states
@@ -41,6 +45,8 @@ from __future__ import annotations
 import shutil
 import sys
 import time
+
+from . import _pp_hj
 
 __all__ = [
     "JupyterDisplay",
@@ -54,6 +60,16 @@ __all__ = [
 
 # A display appears only for calls that run longer than this (no flicker for fast calls).
 DELAY = 0.4
+
+# The browser build: one thread, so no state arrives while a set-up stage runs.
+_ONE_THREAD = not _pp_hj.build_info()["threads"]
+
+
+def _blocks(state: dict) -> bool:
+    """Whether this state announces work during which no further state will arrive: a set-up
+    stage on a build with one thread. A display shows it at once, or it would show nothing
+    until the stage is over."""
+    return _ONE_THREAD and state.get("stage") == "setup" and not state.get("finished")
 
 
 def eta(state: dict) -> float | None:
@@ -83,6 +99,9 @@ def describe(state: dict) -> str:
     total = state.get("points_total", 0)
     if stage == "setup":
         parts.append(detail or "setting up")
+        if _blocks(state):
+            # the elapsed time would stay at what it was when the stage began
+            return " · ".join([*parts, "this display stands still until it is done"])
     if stage == "grid" and detail:
         parts.append(detail)
     if state.get("bytes_total"):
@@ -166,10 +185,10 @@ class TerminalDisplay:
                 self.stream.write("\r\x1b[2K" + _summary(state) + "\n")
                 self.stream.flush()
             return
-        if not self.shown and state.get("elapsed", 0.0) < self.delay:
+        if not self.shown and state.get("elapsed", 0.0) < self.delay and not _blocks(state):
             return
         now = time.monotonic()
-        if self.shown and now - self._last < 0.1:
+        if self.shown and now - self._last < 0.1 and not _blocks(state):
             return
         self._last = now
         self.shown = True
@@ -204,7 +223,7 @@ class MarimoDisplay:
                 self._context = None
             return
         if self._context is None:
-            if state.get("elapsed", 0.0) < self.delay:
+            if state.get("elapsed", 0.0) < self.delay and not _blocks(state):
                 return
             self._context = mo.status.progress_bar(
                 total=self._total(state),
@@ -266,12 +285,12 @@ class JupyterDisplay:
                 self._handle.update(HTML(_progress_html(state)))
             return
         if self._handle is None:
-            if state.get("elapsed", 0.0) < self.delay:
+            if state.get("elapsed", 0.0) < self.delay and not _blocks(state):
                 return
             self._handle = display(HTML(_progress_html(state)), display_id=True)
             self._last = time.monotonic()
             return
-        if time.monotonic() - self._last >= 0.25:
+        if time.monotonic() - self._last >= 0.25 or _blocks(state):
             self._last = time.monotonic()
             self._handle.update(HTML(_progress_html(state)))
 

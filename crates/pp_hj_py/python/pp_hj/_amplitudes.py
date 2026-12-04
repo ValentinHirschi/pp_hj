@@ -7,7 +7,8 @@ community modules, ``symbolica.community.hepkit``, with its Standard Model) when
 ``symbolica`` package is installed and Symbolica is licensed, tinted by the quark the
 Higgs couples to (top blue, bottom rust, W violet, Z teal); the effective HEFT vertex,
 which the Standard Model has not, is drawn here. Without the package the table has no
-graphs. The coupling structures are rendered by Symbolica the same way.
+graphs (as in the browser build, where no ``symbolica`` package is installed). The
+coupling structures are rendered by Symbolica the same way.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ import re
 from dataclasses import dataclass, field
 
 from . import _html as H
+from . import _pp_hj
 
 __all__ = ["Amplitude", "Amplitudes", "amplitudes", "SUMS"]
 
@@ -264,7 +266,12 @@ class Amplitudes(list):
                 "<code>ew_ref = pp_hj.Calculator(pp_hj.Parameters.electroweak_reference())</code>: the g g → H "
                 "electroweak constants hold at the electroweak reference masses (MH = 125.09 GeV, MT = 173 GeV)"
             )
-        source = "graphs by HEPKit (symbolica.community.hepkit)" if graphs else "install symbolica for the graphs"
+        if graphs:
+            source = "graphs by HEPKit (symbolica.community.hepkit)"
+        elif _pp_hj.build_info()["platform"] == "webassembly":
+            source = "without graphs: the symbolica package that draws them is not installed in the browser build"
+        else:
+            source = "install symbolica for the graphs"
         note = '<div class="note">' + "<br>".join(notes) + "</div>"
         return H.page(H.header("pp_hj · named amplitudes", source) + H.table(head, rows) + note)
 
