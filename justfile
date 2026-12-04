@@ -109,7 +109,8 @@ wasm-test *args:
 _wasm-tools:
     #!/usr/bin/env bash
     set -euo pipefail
-    for tool in uv rustup make cc ar; do
+    # git: Pyodide's cross-build environment clones the Emscripten SDK with it
+    for tool in uv rustup make cc ar git; do
         command -v "$tool" >/dev/null || { echo "just wasm-wheel needs $tool on the PATH" >&2; exit 1; }
     done
     if [ ! -x "{{ wasm_tools }}/venv/bin/pyodide" ] || [ ! -x "{{ wasm_tools }}/venv/bin/maturin" ]; then

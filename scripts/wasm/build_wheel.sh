@@ -148,7 +148,20 @@ fi
 # write into it (panic locations of every crate) are replaced by neutral names. The flags are
 # for the target only; build scripts and proc macros run on the host without them.
 remap="$(cargo metadata --locked --offline --format-version 1 | python3 "$root/scripts/wasm/remap_paths.py" "$root")"
-export RUSTFLAGS="${RUSTFLAGS:+$RUSTFLAGS }-C link-arg=-sSIDE_MODULE=2 $(printf '%s\n' "$remap" | sed -n 's/^flag //p' | tr '\n' ' ')"
+# One flag per argument in CARGO_ENCODED_RUSTFLAGS, whose separator is the unit separator (0x1f):
+# a directory with a space in its name stays one argument, which RUSTFLAGS (split at spaces)
+# cannot do. Cargo reads the encoded variable first; flags the caller set come before ours.
+separator=$'\x1f'
+flags="${CARGO_ENCODED_RUSTFLAGS:-}"
+if [ -z "$flags" ]; then
+    for flag in ${RUSTFLAGS:-}; do flags="${flags:+$flags$separator}$flag"; done
+fi
+flags="${flags:+$flags$separator}-C${separator}link-arg=-sSIDE_MODULE=2"
+while IFS= read -r flag; do
+    flags="$flags$separator$flag"
+done < <(printf '%s\n' "$remap" | sed -n 's/^flag //p')
+export CARGO_ENCODED_RUSTFLAGS="$flags"
+unset RUSTFLAGS
 
 # Only the module's entry point is exported; -Bsymbolic binds its own symbols locally.
 link_args="-C link-arg=-sEXPORTED_FUNCTIONS=_PyInit__pp_hj -C link-arg=-Wl,-Bsymbolic -C link-arg=-O3"
@@ -191,7 +204,12 @@ fi
 if [ -f "${WASM_OPT_LOG:-/nonexistent}" ]; then
     cp "$WASM_OPT_LOG" "$outdir/wasm-opt.log"
 fi
-(cd "$outdir" && sha256sum "$(basename "$wheel")" > "$(basename "$wheel").sha256")
+# the line `sha256sum` writes and `sha256sum -c` reads, without needing that tool here
+python3 - "$wheel" > "$wheel.sha256" <<'SHA256'
+import hashlib, pathlib, sys
+wheel = pathlib.Path(sys.argv[1])
+print(f"{hashlib.sha256(wheel.read_bytes()).hexdigest()}  {wheel.name}")
+SHA256
 ls -l "$wheel"
 echo "wheel: $wheel"
 echo "sha256: $(cut -d' ' -f1 "$wheel.sha256")"
