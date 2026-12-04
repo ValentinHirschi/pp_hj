@@ -45,8 +45,9 @@ What it does, in one browser page:
 7. Symbolica's licence. The page runs Symbolica, compiled into the wheel: the export must hold
    the licence file of the wheel (licenses/symbolica/License.md), the server must deliver it, and
    the page must say in a visible sentence that it runs Symbolica, that runtime rights are not
-   included, and that each user needs to qualify under Symbolica's free-use terms or hold a
-   licence, with links to the file and to https://symbolica.io/license/.
+   included, and that each user needs to qualify under Symbolica's free-use terms, hold a
+   licence or be covered by a written agreement, with links to the file and to
+   https://symbolica.io/license/.
 
 How cells are observed. marimo runs the notebook in a Web Worker and sends the page a stream of
 events (runs, executions, outputs). An init script wraps `window.Worker` and keeps a summary of
@@ -97,7 +98,8 @@ SYMBOLICA_TERMS = "https://symbolica.io/license/"
 SYMBOLICA_SAYS = (
     "This page runs Symbolica",
     "runtime rights for Symbolica are not included in or transferred with this page",
-    "each user must qualify under Symbolica's free-use terms or hold a Symbolica licence",
+    "each user must qualify under Symbolica's free-use terms, hold a Symbolica licence or be covered by a written "
+    "agreement with Ruijl Research",
 )
 # What the outputs of the page must not say: advice a browser cannot follow, the problems of a
 # missing grid (none is how the page runs), and marimo's notice under a cell that waits.

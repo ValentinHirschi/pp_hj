@@ -23,8 +23,10 @@ for no key; it carries 44 nodes of the QCD grid and cannot install the grid.
 A wheel of pp_hj holds Symbolica, compiled into its module and unchanged, and Symbolica has
 its own licence. Runtime rights for Symbolica are not included in or transferred with a
 wheel of pp_hj: before installing or running it, each user must qualify under Symbolica's
-free-use terms or hold a Symbolica licence (<https://symbolica.io/license/>). The browser
-wheel carries the text of that licence, `licenses/symbolica/License.md` in its `dist-info`;
+free-use terms, hold a Symbolica licence or be covered by a written agreement with Ruijl
+Research (<https://symbolica.io/license/>). The browser wheel carries the text of that
+licence, `licenses/symbolica/License.md` in its `dist-info`, and names both licences in its
+metadata;
 the repository's DOCUMENTATION.md ("Python wheel") says how a native wheel gets it.
 
 The repository's DOCUMENTATION.md documents pp_hj's own licence (the code, the QCD data

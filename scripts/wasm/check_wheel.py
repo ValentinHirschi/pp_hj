@@ -61,6 +61,10 @@ def main() -> int:
                 problems.append(f"{name} differs from the licence file of the Symbolica that was compiled")
             if f"License-File: {relative}" not in header:
                 problems.append(f"the metadata does not name the licence file {relative}")
+        # the licence expression describes the whole archive, which holds Symbolica
+        for line in header:
+            if line.startswith("License-Expression:") and "LicenseRef-Symbolica" not in line:
+                problems.append(f"the licence expression of the wheel does not name Symbolica's licence ({line})")
     print(f"{wheel.rsplit('/', 1)[-1]}: {len(names)} files, {unpacked / 1e6:.1f} MB unpacked, module {size / 1e6:.1f} MB")
     if not any("licen" in problem for problem in problems):
         print(f"pp_hj's licence and Symbolica's ({licence.name}, {licence.stat().st_size} bytes, unchanged) are in the wheel")

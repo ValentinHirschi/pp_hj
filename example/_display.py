@@ -96,8 +96,8 @@ def _cross_origin_isolated() -> bool:
 SYMBOLICA_NOTICE = (
     "**This page runs [Symbolica](https://symbolica.io)**, compiled into pp_hj's WebAssembly module, under "
     "[Symbolica's licence](licenses/symbolica/License.md): runtime rights for Symbolica are not included in or "
-    "transferred with this page, and each user must qualify under Symbolica's free-use terms or hold a Symbolica "
-    "licence (<https://symbolica.io/license/>)."
+    "transferred with this page, and each user must qualify under Symbolica's free-use terms, hold a Symbolica "
+    "licence or be covered by a written agreement with Ruijl Research (<https://symbolica.io/license/>)."
 )
 
 

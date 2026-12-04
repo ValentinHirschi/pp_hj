@@ -966,7 +966,9 @@ banks:
   also checked before and after every stage of a segment, so it can be overrun by one
   exact stage, 2-10 minutes; the general route's error-carrying kernel runs within the same
   budget, with at least the kernel's 64 charts of its own, and its construction, like that of
-  every kernel, is not counted). A transport whose repetition at
+  every kernel, is not counted; the time a progress display takes while it is set up is
+  counted, so a display slower than the cap ends the general route before it starts). A
+  transport whose repetition at
   more digits (after its own error missed the target) uses up the budget returns the attempt
   that finished, with its honest, larger errors, flagged in the transport's report
   (`target_met = false`) and in the terms' error estimates, instead of failing. Every kernel transport we measured stays far below it (at
@@ -1838,17 +1840,21 @@ under the "Symbolica Source-Available License 1.0" of the pinned revision. That 
 three things of every copy that is passed on: a complete copy of its text, its copyright and
 licence notices kept, and a statement in the documentation or notices that come with the copy
 that runtime rights are not included or transferred. It also says that each recipient must,
-before installing or running Symbolica, qualify under its free-use terms or hold a licence;
-the terms are at <https://symbolica.io/license/>. The recipes do this much:
+before installing or running Symbolica, qualify under its free-use terms, hold a runtime
+licence or be covered by a written agreement with Ruijl Research; the terms are at
+<https://symbolica.io/license/>. The recipes do this much:
 
 - `just wasm-wheel` takes the licence file from the very Symbolica source it compiled and puts
   it into the wheel unchanged, as `licenses/symbolica/License.md` of the wheel's `dist-info`,
-  next to pp_hj's `LICENSE`; without the file there is no wheel;
+  next to pp_hj's `LICENSE`; without the file there is no wheel. The wheel's metadata names
+  both licences (`License-Expression: 0BSD AND LicenseRef-Symbolica-Source-Available-1.0`),
+  since that expression describes the whole archive;
 - `just wasm-notebook` copies both files from the wheel into `licenses/` of the page, and
   refuses a wheel without them;
 - the note under the page's title says that the page runs Symbolica, that runtime rights are
   not included in or transferred with the page, and that each user must qualify under
-  Symbolica's free-use terms or hold a licence, with links to the file and to the terms;
+  Symbolica's free-use terms, hold a licence or be covered by a written agreement with Ruijl
+  Research, with links to the file and to the terms;
 - the description inside the wheel (its `METADATA`) says the same of the wheel.
 
 That the browser build asks for no licence key changes none of this: the terms apply to whoever

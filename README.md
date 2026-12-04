@@ -149,8 +149,8 @@ host.
 The wheel and the page hold Symbolica, compiled and unchanged, under Symbolica's own licence,
 not pp_hj's. That licence asks every copy that is passed on to carry its text and its notices
 and to say that runtime rights are not included or transferred, and it asks each user to qualify
-under Symbolica's free-use terms or to hold a licence before running it
-(<https://symbolica.io/license/>). The recipes put the licence file into the wheel and into the
+under Symbolica's free-use terms, to hold a licence or to be covered by a written agreement with
+Ruijl Research before running it (<https://symbolica.io/license/>). The recipes put the licence file into the wheel and into the
 page (`licenses/symbolica/License.md`), and the page says so under its title. That the browser
 build asks for no key changes none of this: read Symbolica's terms before you publish a wheel or
 a page.

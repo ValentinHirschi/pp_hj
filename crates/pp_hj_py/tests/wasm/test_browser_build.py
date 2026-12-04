@@ -453,6 +453,8 @@ def test_the_wheel_carries_symbolicas_licence():
     assert len(text) > 10000, len(text)
     assert "BSD Zero Clause" in licences["LICENSE"].read_text() or "0BSD" in licences["LICENSE"].read_text()
     assert set(distribution.metadata.get_all("License-File")) == {"LICENSE", "symbolica/License.md"}
+    # the wheel as a whole is not under pp_hj's licence alone
+    assert distribution.metadata.get("License-Expression") == "0BSD AND LicenseRef-Symbolica-Source-Available-1.0"
     # the description that travels with the wheel says whose terms apply to running it
     description = distribution.metadata.get_payload() or distribution.metadata.get("Description", "")
     assert "runtime rights for symbolica are not included" in description.lower() and "https://symbolica.io/license/" in description
