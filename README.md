@@ -107,13 +107,14 @@ or a grid a colleague shared, installs with `pp_hj grids install FILE`
 pp_hj also builds for WebAssembly: a wheel for [Pyodide](https://pyodide.org) (Python in the
 browser), and the example notebook as a static [marimo](https://marimo.io) page that computes
 in the visitor's browser, without a server and without an installation. You need `uv`, `rustup`,
-GNU `make`, a C compiler with `ar`, `python3`, `curl`, `tar`, `sha256sum`, Node 24 or later and
-network access. The recipes install the rest into `.wasm-tools`, once (Pyodide's cross-build
+`git`, GNU `make`, a C compiler with `ar`, `python3`, `curl`, `tar`, `sha256sum`, Node 24 or later
+and network access. The recipes install the rest, once: a Rust toolchain through `rustup` (where
+`rustup` keeps its toolchains), and everything else into `.wasm-tools` (Pyodide's cross-build
 environment alone is 0.7 GB).
 
 ```sh
-just wasm-wheel             # the Pyodide wheel in dist/ (29.6 MB); 7 to 10 minutes on our host
-just wasm-test              # the wheel under Node, against the native values; 9 minutes
+just wasm-wheel             # the Pyodide wheel in dist/ (29.7 MB); 7 to 11 minutes on our host
+just wasm-test              # the wheel under Node, against the native values; 9 to 11 minutes
 just wasm-notebook          # example/notebook.py as a static page in dist/notebook (53 MB)
 just wasm-notebook-serve    # serves the page on http://127.0.0.1:8000/
 just wasm-notebook-test     # opens the page in headless Chromium, checks its cells and its numbers
@@ -121,22 +122,38 @@ just wasm-notebook-test     # opens the page in headless Chromium, checks its ce
 
 **What the browser build is.** The same code on one thread, with the data inside the wheel: the
 electroweak bank and the 44 shipped nodes of the QCD grid. It reproduces the native build
-without a grid, bit for bit or within the error estimates. It needs no Symbolica licence key.
+without a grid, bit for bit or within the error estimates. It asks for no Symbolica licence key
+(Symbolica's licence terms apply to it all the same: see Publishing below).
 It has no grid (`pp_hj.grids.fetch`, `install` and `pack` and `Calculator(grow_grid=True)` raise
 `UnsupportedError`; two-loop QCD points off the 44 nodes are transported from far away), no
 `pp_hj grids` and no other command line, and its page draws no Feynman graphs.
 
-**What a visitor waits for.** In headless Chromium 149 on our loaded host the page was ready 15
-to 22 s after opening. Its two long cells wait for a button: the two-loop QCD terms at two nodes
-took 41 to 48 s at the first click, which compiles their coefficients and brings the page to
-1.3 GiB of memory, and the W and Z scan 33 to 38 s. Playwright's Firefox build passed the same
-test five to six times slower; its WebKit build could not load the module. Safari and the
-release builds of Firefox and Chrome were not tested.
+**What a visitor waits for.** A first visit downloads about 54 MB, the wheel 29.7 MB of them.
+With the page served from the same machine, in headless Chromium 149 on our loaded host, it was
+ready 15 to 22 s after opening. Its two long cells wait for a button: the two-loop QCD terms at
+two nodes took 41 to 48 s at the first click, which compiles their coefficients, and the W and Z
+scan 33 to 38 s. Memory: the WebAssembly memory of the page is 0.3 GiB after opening and 1.3 GiB
+after the first click, for as long as the page is open; the browser tab as a whole took about
+1 GiB after opening and 1.7 to 1.8 GiB at the end in Chromium, and 2.7 GiB in Playwright's
+Firefox build. That build passed the same test five to six times slower; Playwright's WebKit
+build could not load the module. Safari and the release builds of Firefox and Chrome were not
+tested.
 
-**Publishing.** `dist/notebook` is a static folder: copy it to any web server (a page opened
+**Publishing.** `dist/notebook` is a static folder that any web server can serve (a page opened
 from the disk does not run). `just wasm-notebook --offline` makes it self-contained (78 MB);
-otherwise the page loads its Python runtime from a CDN at every visit. `--mode edit` gives
-marimo's editor, whose interrupt button needs two response headers from the host.
+otherwise the page loads its Python runtime and four packages from other hosts at every visit,
+at whatever version those hosts then serve, so a page that is meant to last is better
+self-contained. `--mode edit` gives marimo's editor, whose interrupt button needs two response
+headers from the host.
+
+The wheel and the page hold Symbolica, compiled and unchanged, under Symbolica's own licence,
+not pp_hj's. That licence asks every copy that is passed on to carry its text and its notices
+and to say that runtime rights are not included or transferred, and it asks each user to qualify
+under Symbolica's free-use terms or to hold a licence before running it
+(<https://symbolica.io/license/>). The recipes put the licence file into the wheel and into the
+page (`licenses/symbolica/License.md`), and the page says so under its title. That the browser
+build asks for no key changes none of this: read Symbolica's terms before you publish a wheel or
+a page.
 [The browser build](DOCUMENTATION.md#the-browser-build-webassembly) has the cargo features, the
 toolchain, the steps without `just`, the measurements, the tests and the known limits.
 

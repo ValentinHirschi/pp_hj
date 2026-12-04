@@ -14,9 +14,11 @@
 // What it does, in one Pyodide instance:
 //   1. installs the wheel with micropip, numpy from the Pyodide distribution, no directory of the
 //      host mounted and no environment variable of pp_hj set;
-//   2. the smoke test: |HEFT|^2, |top|^2, 2Re(W HEFT*), |EW|^2 and 2Re(ytqcd top*) at a shipped QCD
-//      node against the native values of crates/pp_hj_py/tests/wasm/reference.json, with nothing
-//      but the wheel in the file system;
+//   2. the smoke test, with nothing but the wheel in the file system: every case of g g > H g in
+//      crates/pp_hj_py/tests/wasm/reference.json that is not marked slow, against its native
+//      values (the closed forms |HEFT|^2, |top|^2, |bottom|^2 and 2Re(top HEFT*); the electroweak
+//      terms 2Re(W HEFT*), 2Re(Z HEFT*) and |EW|^2; the 13 points of the notebook's W and Z scan;
+//      2Re(ytqcd top*) and 2Re(qcd2l qcd1l*) at two shipped QCD nodes);
 //   3. copies crates/pp_hj_py/tests and data/cache/qcd to the same places below /repo (the tests
 //      find the repository three directories above their own) and runs pytest there: the part of
 //      the Python suite that makes sense in a browser (the rest is skipped with a reason, marker

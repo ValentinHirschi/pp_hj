@@ -855,7 +855,9 @@ the shape a property of the family. The Rust API is `pp_hj::cache::v2`; the comm
 tool is `pp_hj_cache qcd`. Version-1 files and code are unchanged; a version-1 reader
 refuses a version-2 file by its schema number when asked to load it. The QCD banks belong
 in `<grid>/qcd/` (`pp_hj::masters::banks::default_bank_dirs`, which falls back to the
-shipped subset in `data/cache/qcd/`) and the grown ones in `<grid>/grown/qcd/` (section 15);
+shipped subset in `data/cache/qcd/` of the source tree and then, in a build with the cargo
+feature `embedded-qcd-bank`, to the copy of that subset inside the library) and the grown
+ones in `<grid>/grown/qcd/` (section 15);
 a version-2 file found in a directory that `PointBank::load_dir` reads (such as the grid
 directory itself) is skipped with a note
 (`PointBank::load_dir_noting`, `DefaultBanks::skipped`, `pp_hj_cache defaults`), so a

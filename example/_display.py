@@ -209,9 +209,10 @@ def node_section(controls):
             controls,
             mo.md(
                 "<small>**What a click costs.** The first evaluation of g g → H g compiles the two-loop "
-                "coefficients of that subprocess: about 45 s, during which the progress bar stands still, and "
-                "1.3 GB of memory for as long as the page is open. After that an evaluation takes about 6 s; "
-                "q q̄ → H g and q g → H q take about 6 s and 0.3 GB from the first click.</small>"
+                "coefficients of that subprocess: about 45 s, during which the progress bar stands still. It "
+                "brings the WebAssembly memory of the page to 1.3 GiB for as long as the page is open (the "
+                "browser tab as a whole took about 1.8 GiB in Chromium). After that an evaluation takes about "
+                "6 s; q q̄ → H g and q g → H q take about 6 s and 0.3 GiB from the first click.</small>"
             ),
         ]
     )
@@ -297,7 +298,7 @@ def electroweak_section(start=None):
             mo.md(
                 "<small>**What a click costs.** About 35 s: the first electroweak call of the page builds the "
                 "electroweak engine (13 s, the progress bar stands still), then 26 two-loop evaluations follow "
-                "with a live bar; 0.4 GB of memory.</small>"
+                "with a live bar; 0.4 GiB of WebAssembly memory.</small>"
             ),
         ]
     )

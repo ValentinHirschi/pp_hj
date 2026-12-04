@@ -294,15 +294,21 @@ impl TransportBudget {
         Ok(())
     }
 
-    /// How to raise the budget, for messages.
+    /// How to raise the budget, for messages. A build without the command-line tools (the
+    /// browser build) does not name their options.
     pub fn how_to_raise(&self) -> String {
+        let how = if cfg!(feature = "cli") {
+            "`--qcd-transport-charts N` and `--qcd-transport-seconds S` (Python `qcd_transport_charts=`, \
+             `qcd_transport_seconds=`; Rust `CalculatorBuilder::qcd_transport_budget`)"
+        } else {
+            "`qcd_transport_charts=` and `qcd_transport_seconds=` of the calculator (Rust \
+             `CalculatorBuilder::qcd_transport_budget`)"
+        };
         format!(
             "raise the transport budget (now {} Taylor chart{} per two-loop transport, {ONE_LOOP_CHART_FACTOR} \
              times as many at one loop, and {} s; defaults {DEFAULT_TRANSPORT_CHARTS} and \
              {DEFAULT_TRANSPORT_SECONDS:.0} s with the kernel, {GENERAL_ROUTE_TRANSPORT_CHARTS} and \
-             {GENERAL_ROUTE_TRANSPORT_SECONDS:.0} s on the general route) with `--qcd-transport-charts N` and \
-             `--qcd-transport-seconds S` (Python `qcd_transport_charts=`, `qcd_transport_seconds=`; \
-             Rust `CalculatorBuilder::qcd_transport_budget`)",
+             {GENERAL_ROUTE_TRANSPORT_SECONDS:.0} s on the general route) with {how}",
             self.charts_text(),
             if self.charts == 1 { "" } else { "s" },
             self.seconds_text()
