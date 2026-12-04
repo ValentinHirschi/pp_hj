@@ -30,8 +30,9 @@
 #                        keep the Deflate wheel (the form PyPI accepts) in OUTDIR/pypi    [1]
 #   WASM_FETCH           1: `cargo fetch --locked` first (RustFlow's build script reads the
 #                        dependency graph offline)                                       [1]
-#   WASM_KEEP_PATHS      1: do not fail when the module contains directories of this
-#                        machine (they are remapped at compile time and checked for)     [0]
+#   WASM_KEEP_PATHS      1: do not fail when the wheel contains directories of this
+#                        machine (they are remapped at compile time, replaced in the
+#                        wheel's metadata, and checked for)                              [0]
 #   CARGO_BUILD_JOBS     compiler processes (at 16 the largest one reached 4-6 GB); also
 #                        bounds Binaryen's threads
 # CARGO_TARGET_DIR is honoured; nothing else of cargo's configuration is changed.
@@ -167,6 +168,10 @@ else
 fi
 
 built="$(ls "$build"/pp_hj-*-pyemscripten_"${platform_version}"_wasm32.whl)"
+# maturin's bill of materials in the wheel's metadata names the local crates by their
+# directories: the same neutral names there.
+printf '%s\n' "$remap" | sed -n 's/^map //p' > "$scratch/map.txt"
+python3 "$root/scripts/wasm/sanitize_wheel.py" "$built" "$scratch/map.txt"
 # What must not be in a wheel for a public page: files of a developer checkout (a native
 # module left by `maturin develop`, byte code) and the directories of this machine.
 printf '%s\n' "$remap" | sed -n 's/^path //p' > "$scratch/paths.txt"

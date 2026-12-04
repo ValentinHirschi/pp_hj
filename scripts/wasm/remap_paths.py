@@ -4,9 +4,10 @@ flags that replace them by neutral names.
     cargo metadata --format-version 1 | python3 remap_paths.py REPOSITORY_ROOT
 
 prints one line `flag --remap-path-prefix=FROM=TO` per directory, in the order rustc must get
-them (when several match a path the last one wins, so the longer directory comes later), and
-one line `path FROM` per directory that must not appear in the module: the same directories and
-the home directory. `check_wheel.py` searches the built module for the `path` lines.
+them (when several match a path the last one wins, so the longer directory comes later), the
+same pairs as `map FROM<tab>TO` for `sanitize_wheel.py` (which rewrites the wheel's metadata),
+and one line `path FROM` per directory that must not appear in the wheel: the same directories
+and the home directory. `check_wheel.py` searches the finished wheel for the `path` lines.
 """
 
 import json
@@ -38,6 +39,7 @@ def main() -> None:
         pass
     for directory in sorted(remap, key=lambda path: len(str(path))):
         print(f"flag --remap-path-prefix={directory}={remap[directory]}")
+        print(f"map {directory}\t{remap[directory]}")
     forbidden = set(remap) | {Path.home().resolve()}
     for directory in sorted(forbidden, key=str):
         # a directory as short as `/` or `/usr` would match everything
