@@ -5,7 +5,9 @@
                                            [--if-needed] [--install-browser] [--keep-ld-library-path]
 
     OUTDIR         where the page goes (default dist/notebook). The page of an earlier export there is
-                   replaced once the new one is complete; if the export fails it stays as it was. Other
+                   replaced once the new one is complete; if the export fails or is interrupted it
+                   stays as it was (an export that was killed while it put its page into place is
+                   undone by the next one). One export into a directory at a time. Other
                    files in OUTDIR (a host's configuration, say) are left alone; a directory that holds
                    something else and no page is refused.
     --mode         run (default): the cells' results with their code, nothing editable;
@@ -43,6 +45,7 @@ The page is static: any web server can serve OUTDIR (`just wasm-notebook-serve` 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -61,6 +64,9 @@ MANIFEST = "pp_hj-page.json"
 # Where the licence files of the wheel go in the page, and the one a page must have: the wheel
 # holds Symbolica, compiled, and Symbolica's licence asks that every copy carries its text.
 LICENCES = "licenses"
+# What `put_into_place` notes in the directory of the page it moves aside: the names it moves
+# in and the names that were there, so that a killed export can be undone.
+JOURNAL = ".pp_hj-export-journal.json"
 SYMBOLICA_LICENCE = "symbolica/License.md"
 # What an export writes at the top of its directory: marimo 0.26's files, and ours. A page that
 # is replaced loses these and what its own pp_hj-page.json lists; nothing else in OUTDIR is
@@ -168,33 +174,84 @@ def beside(out: Path, what: str) -> Path:
     return out.with_name(f".{out.name}.pp_hj-export-{what}")
 
 
+def present(path: Path) -> bool:
+    return path.exists() or path.is_symlink()
+
+
+def put_back(out: Path) -> bool:
+    """Undo an export that stopped while it put its page into `out`: remove what it had moved
+    in, move back what it had moved aside. True if there was something to undo."""
+    aside = beside(out, "old")
+    if not aside.is_dir():
+        return False
+    try:
+        journal = json.loads((aside / JOURNAL).read_text())
+        new, old = list(journal["new"]), set(journal["old"])
+    except (OSError, ValueError, KeyError, TypeError):
+        # stopped before the journal was complete, which is before anything was moved
+        remove(aside)
+        return False
+    for name in new:
+        # a name of the new page in `out` is the new entry unless the old one is still there
+        if name not in old or present(aside / name):
+            remove(out / name)
+    for name in sorted(old):
+        if present(aside / name):
+            shutil.move(aside / name, out / name)
+    remove(aside)
+    return True
+
+
 def put_into_place(staging: Path, out: Path) -> None:
     """Replace the page in `out` by the finished one in `staging`: the entries of the earlier
     page are moved aside, the new ones moved in, the old ones deleted. What else `out` holds
-    stays. If a move fails the earlier page is put back."""
+    stays. If a move fails or the export is interrupted the earlier page is put back; if the
+    process is killed, the next export puts it back (`put_back`)."""
     out.mkdir(parents=True, exist_ok=True)
     aside = beside(out, "old")
     remove(aside)
     aside.mkdir()
     new = sorted(entry.name for entry in staging.iterdir())
-    moved_aside, moved_in = [], []
+    old = sorted(name for name in earlier_page(out) | set(new) if present(out / name))
+    (aside / JOURNAL).write_text(json.dumps({"new": new, "old": old}))
     try:
-        for name in sorted(earlier_page(out) | set(new)):
-            if (out / name).exists() or (out / name).is_symlink():
-                shutil.move(out / name, aside / name)
-                moved_aside.append(name)
+        for name in old:
+            shutil.move(out / name, aside / name)
         for name in new:
             shutil.move(staging / name, out / name)
-            moved_in.append(name)
-    except OSError as error:
-        for name in moved_in:
-            remove(out / name)
-        for name in moved_aside:
-            shutil.move(aside / name, out / name)
-        remove(aside)
-        fail(f"the finished page could not be put into {out} ({error}); the page that was there is unchanged")
-    remove(aside)
+    except BaseException as error:
+        put_back(out)
+        if isinstance(error, OSError):
+            fail(f"the finished page could not be put into {out} ({error}); the page that was there is unchanged")
+        raise
+    # the new page is complete: from here on the old one is only deleted, under a name that
+    # `put_back` does not look at
+    finished = beside(out, "done")
+    remove(finished)
+    aside.rename(finished)
+    remove(finished)
     remove(staging)
+
+
+@contextlib.contextmanager
+def only_export_into(out: Path):
+    """One export into `out` at a time: a second one would use the same directories beside it."""
+    try:
+        import fcntl
+    except ImportError:  # no advisory locks on this platform: as before
+        yield
+        return
+    lock = beside(out, "lock")
+    with open(lock, "w") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            fail(f"another export into {out} is running: wait for it, or export into another directory")
+        try:
+            yield
+        finally:
+            with contextlib.suppress(OSError):
+                lock.unlink()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -209,6 +266,19 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     out = Path(args.outdir).resolve()
+    if out.exists() and not out.is_dir():
+        fail(f"{out} is not a directory")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with only_export_into(out):
+        # an export that was killed while it put its page into place is undone before anything
+        # is decided from what OUTDIR holds
+        if put_back(out):
+            print(f"{out}: put back the page that an interrupted export had moved aside")
+        remove(beside(out, "done"))
+        return export_into(args, out)
+
+
+def export_into(args: argparse.Namespace, out: Path) -> int:
     wheel = find_wheel(Path(args.wheel))
     licences = wheel_licences(wheel)
     made_from = identity(wheel, args.mode, args.offline, licences)
@@ -241,10 +311,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # The export goes into a directory of its own beside OUTDIR and takes its place only when it
     # is complete and checked: a failure or an interrupt leaves the page that was there.
-    out.parent.mkdir(parents=True, exist_ok=True)
     staging = beside(out, "new")
     remove(staging)  # of an export that was killed
-    remove(beside(out, "old"))
     try:
         export(args, wheel, made_from, licences, staging)
         put_into_place(staging, out)

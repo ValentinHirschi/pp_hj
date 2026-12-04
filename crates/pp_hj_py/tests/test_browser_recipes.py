@@ -6,6 +6,8 @@ directory it exports into.
   (an earlier version deleted the old page first and then refused its own leftovers);
 * what an interrupted export of that earlier version left behind is not refused; a directory
   with other files and no page is, and other files next to a page are kept;
+* an export that is interrupted, or killed, while it puts its finished page into place leaves
+  or gives back the page that was there, and two exports into one directory do not run at once;
 * the page carries the licence files of its wheel, Symbolica's among them, and a wheel
   without Symbolica's licence is not exported.
 
@@ -15,9 +17,11 @@ The real export and the page in a browser are tested by ``just wasm-notebook-tes
 """
 
 import hashlib
+import importlib.util
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -180,3 +184,96 @@ def test_the_page_carries_the_licences_of_its_wheel(export, tmp_path):
     assert refused.returncode == 1, refused.stdout
     assert "does not carry Symbolica's licence" in refused.stderr and "just wasm-wheel" in refused.stderr, refused.stderr
     assert files(out) == before
+
+
+def test_an_export_killed_while_its_page_went_into_place_is_undone_by_the_next(export, tmp_path):
+    out = tmp_path / "site" / "notebook"
+    first = export(out, page="the first page")
+    assert first.returncode == 0, first.stdout + first.stderr
+    (out / "_headers").write_text("not part of the page")
+    before = files(out)
+    # what a killed export leaves: two entries of the old page moved aside, with its note of
+    # what it was doing, and two entries of the new page already in the directory
+    old = sorted(p.name for p in out.iterdir() if p.name != "_headers")
+    aside = out.parent / f".{out.name}.pp_hj-export-old"
+    aside.mkdir()
+    (aside / ".pp_hj-export-journal.json").write_text(json.dumps({"new": [*old, "new-only.txt"], "old": old}))
+    for name in ("assets", "index.html"):
+        shutil.move(out / name, aside / name)
+    (out / "index.html").write_text("<html>the page of the killed export</html>")
+    (out / "new-only.txt").write_text("of the killed export")
+    # the next export fails in marimo: the first page must be back, whole
+    failed = export(out, page="the second page", fails=True)
+    assert failed.returncode == 1, failed.stdout + failed.stderr
+    assert "put back the page" in failed.stdout, failed.stdout
+    assert files(out) == before
+    assert beside(out) == []
+    # and one that succeeds replaces it
+    done = export(out, page="the third page")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "the third page" in (out / "index.html").read_text() and (out / "_headers").exists()
+    assert beside(out) == []
+
+
+def test_an_interrupt_while_the_page_goes_into_place_keeps_the_old_page(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("pp_hj_export_notebook", SCRIPT)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    out, staging = tmp_path / "notebook", tmp_path / ".notebook.pp_hj-export-new"
+    for directory, text in ((out, "old"), (staging, "new")):
+        (directory / "assets").mkdir(parents=True)
+        (directory / "assets" / "app.js").write_text(text)
+        (directory / "index.html").write_text(text)
+        (directory / "pp_hj-page.json").write_text(json.dumps({"entries": ["assets", "index.html", "pp_hj-page.json"]}))
+    (staging / "licenses").mkdir()
+    (staging / "licenses" / "LICENSE").write_text("new")
+    before = files(out)
+    move, moves = shutil.move, []
+    for interrupted_at in range(1, 8):  # three moves aside, four moves in
+        def interrupted(source, destination, at=interrupted_at):
+            moves.append(str(source))
+            if len(moves) == at:
+                raise KeyboardInterrupt
+            return move(source, destination)
+
+        moves.clear()
+        monkeypatch.setattr(script.shutil, "move", interrupted)
+        try:
+            script.put_into_place(staging, out)
+        except KeyboardInterrupt:
+            pass
+        else:
+            raise AssertionError(f"move {interrupted_at} was not reached")
+        monkeypatch.setattr(script.shutil, "move", move)
+        assert files(out) == before, f"interrupted at move {interrupted_at}"
+        assert not (tmp_path / ".notebook.pp_hj-export-old").exists()
+        # what was moved in went back out with the old page, not into the staging directory:
+        # the export is run again, and the test restores what the next round needs
+        for name, text in (("index.html", "new"), ("pp_hj-page.json", None)):
+            if not (staging / name).exists():
+                (staging / name).write_text(text or json.dumps({"entries": ["assets", "index.html", "pp_hj-page.json"]}))
+        (staging / "assets").mkdir(exist_ok=True)
+        (staging / "assets" / "app.js").write_text("new")
+        (staging / "licenses").mkdir(exist_ok=True)
+        (staging / "licenses" / "LICENSE").write_text("new")
+    # and without an interrupt the new page is in place, nothing left beside it
+    script.put_into_place(staging, out)
+    assert (out / "index.html").read_text() == "new" and (out / "licenses" / "LICENSE").read_text() == "new"
+    assert beside(out) == []
+
+
+def test_two_exports_into_one_directory_do_not_run_at_once(export, tmp_path):
+    fcntl = pytest.importorskip("fcntl")
+    out = tmp_path / "notebook"
+    first = export(out, page="the first page")
+    assert first.returncode == 0, first.stdout + first.stderr
+    before = files(out)
+    with open(out.parent / f".{out.name}.pp_hj-export-lock", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)  # as a running export holds it
+        refused = export(out, page="the second page")
+    assert refused.returncode == 1 and "another export into" in refused.stderr, refused.stdout + refused.stderr
+    assert files(out) == before
+    (out.parent / f".{out.name}.pp_hj-export-lock").unlink()
+    again = export(out, page="the third page")
+    assert again.returncode == 0, again.stdout + again.stderr
+    assert beside(out) == []
