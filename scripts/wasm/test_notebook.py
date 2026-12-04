@@ -544,6 +544,7 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict) -> tuple[Che
             session.click(NODES_BUTTON)
             first = session.wait_text("stands still until it is done", 60)
             checks.ok(f"'{NODES_BUTTON}': a progress display after {first:.1f} s, while the cell computes")
+            checks.check("Ancestor stopped" not in session.text(), "no notice of marimo under the cell that is queued behind the computing one")
             state = session.wait_idle(args.cell_timeout, since=mark)
             took, heap = time.monotonic() - began, session.heap()
             report["nodes"] = {"idle after [s]": round(took, 1), "progress display after [s]": round(first, 1), "heap [MiB]": round(heap)}

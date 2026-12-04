@@ -65,10 +65,18 @@ Squared matrix elements of **p p → H j** at two loops: QCD with the exact top-
 dependence and, for g g → H g, mixed QCD–electroweak; plus **g g → H**. The visible cells are the
 whole API."""
 
-# marimo prints "Ancestor stopped" under every cell that waits for a button or is left out; on
-# the page the section texts say why. (The selector is marimo 0.26's markup: if a later marimo
-# changes it, the notices are shown again, nothing else.)
-_PAGE_STYLE = '<style>.marimo-cell.stopped .output-area > [role="alert"]{display:none}</style>'
+# marimo prints "Ancestor stopped" under every cell that waits for a button or is left out, and
+# keeps the notice while such a cell is queued behind the one that computes; on the page the
+# section texts say why. The rules hide the notice of a cell that did not run because of
+# another one, and a notice that is out of date; a cell that fails still shows its own error.
+# (The selectors are marimo 0.26's markup: if a later marimo changes it, the notices are shown
+# again, nothing else.)
+_PAGE_STYLE = (
+    "<style>"
+    '.marimo-cell.stopped .output-area > [role="alert"],'
+    '.output-area.marimo-output-loading > [role="alert"]{display:none}'
+    "</style>"
+)
 
 
 def _cross_origin_isolated() -> bool:

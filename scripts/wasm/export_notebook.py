@@ -2,16 +2,15 @@
 """Export example/notebook.py as a static page that runs in the browser: `just wasm-notebook`.
 
     python scripts/wasm/export_notebook.py [OUTDIR] [--mode run|edit] [--offline] [--wheel WHEEL_OR_DIRECTORY]
-                                           [--hide-code] [--if-needed] [--install-browser]
+                                           [--if-needed] [--install-browser]
 
     OUTDIR         where the page goes (default dist/notebook); a page of an earlier export there is replaced
-    --mode         run (default): the cells' results, the code readable, nothing editable;
+    --mode         run (default): the cells' results with their code, nothing editable;
                    edit: marimo's editor in the browser (cells are started by the reader)
     --offline      a self-contained page: the Python runtime and every package are copied into
                    OUTDIR and the page asks no other host for anything (needs Playwright with
                    Chromium in this Python). Without it the runtime comes from a CDN at each visit.
     --wheel        the Pyodide wheel of `just wasm-wheel`, or a directory with exactly one (default dist)
-    --hide-code    run mode without the code of the cells
     --if-needed    do nothing when OUTDIR already holds the page of this wheel, notebook and options
     --install-browser   with --offline: let Playwright download its Chromium first if it is missing
 
@@ -98,14 +97,13 @@ def marimo_version() -> str:
     return marimo.__version__
 
 
-def identity(wheel: Path, mode: str, offline: bool, show_code: bool) -> dict:
+def identity(wheel: Path, mode: str, offline: bool) -> dict:
     """What a page is exported from; equal identities give equal pages."""
     return {
         "wheel": {"name": wheel.name, "bytes": wheel.stat().st_size, "sha256": sha256(wheel)},
         "notebook": {"sha256": sha256(EXAMPLE / "notebook.py")},
         "display": {"sha256": sha256(EXAMPLE / "_display.py")},
         "mode": mode,
-        "show_code": show_code,
         "offline": offline,
         "marimo": marimo_version(),
     }
@@ -117,15 +115,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--mode", choices=["run", "edit"], default="run")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--wheel", default=str(REPOSITORY / "dist"))
-    parser.add_argument("--hide-code", action="store_true")
     parser.add_argument("--if-needed", action="store_true")
     parser.add_argument("--install-browser", action="store_true")
     args = parser.parse_args(argv)
 
     out = Path(args.outdir).resolve()
     wheel = find_wheel(Path(args.wheel))
-    show_code = args.mode == "run" and not args.hide_code
-    made_from = identity(wheel, args.mode, args.offline, show_code)
+    made_from = identity(wheel, args.mode, args.offline)
     manifest = out / MANIFEST
     if args.if_needed and manifest.is_file() and (out / "index.html").is_file():
         try:
@@ -157,7 +153,9 @@ def main(argv: list[str] | None = None) -> int:
         command = [sys.executable, "-m", "marimo", "export", "html-wasm", str(copy), "-o", str(out)]
         command += ["--mode", args.mode, "--no-sandbox", "--force"]
         if args.mode == "run":
-            command.append("--show-code" if show_code else "--no-show-code")
+            # the code is part of the page: the notebook shows an API, and a cell that fails
+            # shows its error only next to its code
+            command.append("--show-code")
         if args.offline:
             command.append("--offline")
         print(f"marimo {made_from['marimo']}: exporting example/notebook.py with {wheel.name} ({args.mode} mode"
