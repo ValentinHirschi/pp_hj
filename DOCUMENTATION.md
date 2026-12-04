@@ -1606,7 +1606,7 @@ has spaces (one of the nine was built so, and its wheel passed the smoke test).
   engine or a transport kernel, compiling coefficients: seconds to more than a minute). A
   display therefore appears with the state that announces such a stage, without its usual
   delay of 0.4 s, and says that it stands still until the stage is done. During an 8-point
-  electroweak call 38 to 39 states arrived. A display may compute: it is called while pp_hj
+  electroweak call 38 to 40 states arrived. A display may compute: it is called while pp_hj
   holds nothing but what belongs to the request in flight, so an evaluation with another
   calculator from inside a display returns its values at any stage, also when it needs the
   very coefficients whose compilation the display was just told of. A display must not call
@@ -1659,8 +1659,8 @@ ten, host load 150 to 515):
 |---|---|---|
 | `micropip.install` of the wheel, then `import pp_hj` | about 2 s, then 0.5 to 0.6 s | 275 to 276 MiB |
 | first electroweak call | 16 to 21 s | 396 to 397 MiB |
-| first two-loop QCD call at a node, `g g > H g` | 35 to 48 s | 1302 to 1328 MiB |
-| first two-loop point off the nodes of a calculator | 125 to 138 s, of which 62 to 80 s build its two-loop kernel | |
+| first two-loop QCD call at a node, `g g > H g` | 35 to 48 s | 1302 to 1329 MiB |
+| first two-loop point off the nodes of a calculator | 123 to 138 s, of which 62 to 80 s build its two-loop kernel | |
 
 The first calls are long because they build the electroweak engine and compile the
 coefficients, which a native installation reads from
@@ -1740,8 +1740,8 @@ The tests of displays that compute therefore run in a Pyodide of their own, a se
 process that the harness ends after a time limit (10 and 15 minutes), so that such a call
 fails its test instead of stopping the run.
 
-The exit code is 0 only if everything passed. A run took 541 to 667 s per release, and 299 s
-with `--quick` (before the tests in a Pyodide of their own were added, which take about 75 s
+The exit code is 0 only if everything passed. A run took 541 to 674 s per release, and 299 s
+with `--quick` (before the tests in a Pyodide of their own were added, which take 72 to 81 s
 together). Natively `test_browser_build.py` is skipped.
 
 **The `native` marker.** A test of the Python suite that needs what the browser build does not
