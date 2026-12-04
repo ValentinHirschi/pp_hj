@@ -80,7 +80,7 @@ use symbolica_amflow::algebraic::{AlgebraicKernel, KernelRequest, KernelSolution
 use symbolica_amflow::transport_cache::{RootGerm, RootSheet};
 use symbolica_amflow::{FlowOptions, RunContext};
 
-use super::engine::{Deadline, MasterTransport, RunControl, TransportJob, TransportOutcome, cancelled_transport};
+use super::engine::{MasterTransport, RunControl, TransportJob, TransportOutcome, cancelled_transport};
 use super::systems::{ParsedSystem, System};
 use super::transport::{ChartCounts, StageSeconds};
 use crate::binary64::nearest_f64;
@@ -172,8 +172,9 @@ pub struct KernelSettings {
     pub digits: Option<u32>,
     /// The largest Taylor order of a chart (the kernel takes what each step needs).
     pub series_order: usize,
-    /// Threads of the construction of a kernel (with a Symbolica licence; one without). The
-    /// default is 8; a calculator's transports use its threads
+    /// Threads of the construction of a kernel (with a Symbolica licence; one without, and
+    /// one on a platform without threads). The default is 8; a calculator's transports use
+    /// its threads
     /// ([`super::engine::QcdTransport::build_with_workers`]).
     pub workers: usize,
     /// Repetitions of a transport with more working digits when its own error missed its
@@ -216,7 +217,9 @@ impl KernelRoute {
         crate::progress::check()?;
         let namespace = format!("pp_hj_qcd_kernel_{}", system.name().replace('-', "_"));
         let parsed = ParsedSystem::load(system, &namespace)?;
-        let workers = if crate::symbolic_guard::is_licensed() { workers.max(1) } else { 1 };
+        // one worker without a licence and on a platform without threads: RustFlow starts a
+        // thread per further worker
+        let workers = crate::platform::threads(if crate::symbolic_guard::is_licensed() { workers.max(1) } else { 1 });
         if workers == 1 && system == System::TwoLoop && crate::symbolic_guard::is_licensed() {
             one_thread_hint();
         }
@@ -455,11 +458,10 @@ impl MasterTransport for KernelTransport {
         let digits = self.digits_for(job);
         let target = 10f64.powi(-(digits as i32));
         // the charts of every segment and attempt; a cancellation before the first one
-        // beyond the limit, and at once when the monitor is cancelled
-        let control = RunControl::new(limit);
-        let context = &control.context;
+        // beyond the limit, at the wall-clock cap, and at once when the monitor is cancelled
         let clock = Instant::now();
-        let deadline = Deadline::arm(context, job.budget.seconds)?;
+        let control = RunControl::new(limit, job.budget.seconds)?;
+        let context = &control.context;
         let budget_error = |error: Option<&Error>| -> Option<Error> {
             let elapsed = clock.elapsed().as_secs_f64();
             let used = control.charts();
@@ -469,7 +471,7 @@ impl MasterTransport for KernelTransport {
                      the path",
                     if limit == 1 { "" } else { "s" }
                 )))
-            } else if Deadline::fired(&deadline) {
+            } else if control.timed_out() {
                 Some(Error::Budget(format!(
                     "the transport reached its wall-clock cap of {} s after {used} Taylor chart{}",
                     job.budget.seconds_text(),

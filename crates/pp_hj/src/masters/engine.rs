@@ -382,58 +382,104 @@ impl QcdTransport {
 }
 
 /// The control of one RustFlow run of a transport: the cancellation flag that the chart
-/// budget, the wall-clock cap ([`Deadline`]) and a cancelled [`crate::progress::Monitor`]
-/// set, the count of the charts built over every segment and attempt of the run, and their
-/// report to the monitor of the calling thread.
+/// budget, the wall-clock cap and a cancelled [`crate::progress::Monitor`] set, the count of
+/// the charts built over every segment and attempt of the run, and their report to the
+/// monitor of the calling thread.
+///
+/// The wall-clock cap is checked on the thread of the run, in the progress callback that
+/// RustFlow calls before every Taylor chart ([`RunControl::poll`]): that needs no thread, so
+/// the cap holds on a platform without threads ([`crate::platform::THREADS`]). Where threads
+/// exist a timer thread sets the same flags at the deadline as well, so that the checks
+/// RustFlow makes inside a chart stop the run there. Either way [`RunControl::timed_out`]
+/// tells that the cap ended the run.
 pub(super) struct RunControl {
     /// The context to give RustFlow.
     pub(super) context: RunContext,
     built: Arc<AtomicUsize>,
     over: Arc<AtomicBool>,
+    timed_out: Arc<AtomicBool>,
     monitor: Option<crate::progress::Monitor>,
     limit: usize,
+    /// The timer thread of the cap; it ends when the control is dropped.
+    _timer: Option<Timer>,
 }
 
 impl RunControl {
     /// A control that cancels the run before it builds chart `limit + 1` (RustFlow
-    /// announces every chart, then checks the cancellation before building it), and at
-    /// once when the calling thread's monitor is cancelled.
-    pub(super) fn new(limit: usize) -> RunControl {
+    /// announces every chart, then checks the cancellation before building it), `seconds`
+    /// from now (infinite: no cap), and at once when the calling thread's monitor is
+    /// cancelled.
+    pub(super) fn new(limit: usize, seconds: f64) -> Result<RunControl> {
+        Self::with_timer(limit, seconds, crate::platform::THREADS)
+    }
+
+    /// [`RunControl::new`] with or without the timer thread of the cap.
+    fn with_timer(limit: usize, seconds: f64, timer: bool) -> Result<RunControl> {
         let monitor = crate::progress::current();
         let built = Arc::new(AtomicUsize::new(0));
         let over = Arc::new(AtomicBool::new(false));
+        let timed_out = Arc::new(AtomicBool::new(false));
         let cancellation = symbolica_amflow::CancellationToken::default();
         let flag = cancellation.flag();
         if let Some(monitor) = &monitor {
             monitor.link(&flag);
         }
+        let cap = seconds.is_finite().then(|| Duration::try_from_secs_f64(seconds.max(0.0)).unwrap_or(Duration::MAX));
+        let started = Instant::now();
         let progress: Arc<dyn Fn(Progress) + Send + Sync> = {
-            let (built, over, monitor) = (built.clone(), over.clone(), monitor.clone());
+            let (built, over, timed_out, monitor, flag) =
+                (built.clone(), over.clone(), timed_out.clone(), monitor.clone(), flag.clone());
             Arc::new(move |event| {
+                // the wall-clock cap, with every event: the chart just announced is not built
+                if cap.is_some_and(|cap| started.elapsed() >= cap) {
+                    timed_out.store(true, Ordering::Relaxed);
+                    flag.store(true, Ordering::Relaxed);
+                    return;
+                }
                 if let Progress::Step { .. } = event {
                     if built.fetch_add(1, Ordering::Relaxed) >= limit {
                         over.store(true, Ordering::Relaxed);
                         flag.store(true, Ordering::Relaxed);
-                    } else if let Some(monitor) = &monitor {
+                        return;
+                    }
+                    if let Some(monitor) = &monitor {
                         monitor.add_charts(1);
-                        monitor.poll();
-                        if monitor.is_cancelled() {
-                            flag.store(true, Ordering::Relaxed);
-                        }
+                    }
+                }
+                if let Some(monitor) = &monitor {
+                    monitor.poll();
+                    if monitor.is_cancelled() {
+                        flag.store(true, Ordering::Relaxed);
                     }
                 }
             })
         };
-        RunControl {
+        let timer = match cap {
+            Some(cap) if timer => Some(Timer::arm(cap, flag, timed_out.clone())?),
+            _ => None,
+        };
+        Ok(RunControl {
             context: RunContext {
                 cancellation,
                 progress: Some(progress),
             },
             built,
             over,
+            timed_out,
             monitor,
             limit,
+            _timer: timer,
+        })
+    }
+
+    /// A check of the wall-clock cap and of the monitor between two stages of the run that
+    /// RustFlow does not announce: what the progress callback does with an event, then the
+    /// cancellation.
+    pub(super) fn poll(context: &RunContext, stage: &str) -> Result<()> {
+        if let Some(progress) = &context.progress {
+            progress(Progress::Stage { name: stage.into() });
         }
+        Ok(context.cancellation.check()?)
     }
 
     /// The charts built so far (at most the limit).
@@ -444,6 +490,12 @@ impl RunControl {
     /// Whether the run was stopped for its chart limit.
     pub(super) fn over(&self) -> bool {
         self.over.load(Ordering::Relaxed)
+    }
+
+    /// Whether the run was stopped at its wall-clock cap: by the check before a chart or by
+    /// the timer thread.
+    pub(super) fn timed_out(&self) -> bool {
+        self.timed_out.load(Ordering::Relaxed)
     }
 
     /// Whether the calling thread's monitor was cancelled.
@@ -457,38 +509,25 @@ pub(super) fn cancelled_transport() -> Error {
     Error::Cancelled("the transport of the master integrals was cancelled".into())
 }
 
-/// A deadline that cancels a RustFlow run: a thread waits until the deadline or until
-/// the guard is dropped (the transport ended), whichever comes first.
-pub(super) struct Deadline {
+/// The timer thread of a wall-clock cap: it waits until the cap or until the guard is
+/// dropped (the transport ended), whichever comes first, and at the cap sets the run's
+/// cancellation flag and the mark that tells why.
+struct Timer {
     _stop: std::sync::mpsc::Sender<()>,
-    fired: Arc<AtomicBool>,
 }
 
-impl Deadline {
-    /// Arm a deadline `seconds` from now on the run's cancellation flag; `None` without a
-    /// cap.
-    pub(super) fn arm(context: &RunContext, seconds: f64) -> Result<Option<Deadline>> {
-        if !seconds.is_finite() {
-            return Ok(None);
-        }
-        let duration = Duration::try_from_secs_f64(seconds.max(0.0)).unwrap_or(Duration::MAX);
+impl Timer {
+    fn arm(cap: Duration, flag: Arc<AtomicBool>, timed_out: Arc<AtomicBool>) -> Result<Timer> {
         let (stop, wait) = std::sync::mpsc::channel::<()>();
-        let flag = context.cancellation.flag();
-        let fired = Arc::new(AtomicBool::new(false));
-        let mark = fired.clone();
         std::thread::Builder::new()
             .name("pp_hj-qcd-deadline".into())
             .spawn(move || {
-                if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(duration) {
-                    mark.store(true, Ordering::Relaxed);
+                if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = wait.recv_timeout(cap) {
+                    timed_out.store(true, Ordering::Relaxed);
                     flag.store(true, Ordering::Relaxed);
                 }
             })?;
-        Ok(Some(Deadline { _stop: stop, fired }))
-    }
-
-    pub(super) fn fired(deadline: &Option<Deadline>) -> bool {
-        deadline.as_ref().is_some_and(|d| d.fired.load(Ordering::Relaxed))
+        Ok(Timer { _stop: stop })
     }
 }
 
@@ -566,7 +605,8 @@ fn physical(point: &[Rational; 3]) -> (f64, f64) {
 #[derive(Clone, Debug)]
 pub struct EngineOptions {
     /// Directories searched for the banks, in order ([`default_bank_dirs`]: the installed
-    /// release in `$PP_HJ_CACHE_DIR/qcd`, then the shipped subset). Per system and grid
+    /// release in `$PP_HJ_CACHE_DIR/qcd`, then the shipped subset in the source tree or,
+    /// with the cargo feature `embedded-qcd-bank`, inside the library). Per system and grid
     /// mass the first directory that has the bank is used ([`bank_files`]).
     pub directories: Vec<PathBuf>,
     /// Bank files given explicitly (`qcd-*.pphj`); they are used before the directories.
@@ -1065,9 +1105,8 @@ impl MasterTransport for GeneralRouteTransport {
         // RustFlow announces every chart it is about to build (a progress event, then a
         // cancellation check before the chart): the count over every segment and attempt,
         // and a cancellation once it would exceed the limit or the monitor is cancelled
-        let control = RunControl::new(limit);
+        let control = RunControl::new(limit, remaining)?;
         let context = &control.context;
-        let deadline = Deadline::arm(context, remaining)?;
         let exhausted = |error: Option<&Error>| -> Option<Error> {
             let charts = control.charts();
             let elapsed = clock.elapsed().as_secs_f64();
@@ -1077,7 +1116,7 @@ impl MasterTransport for GeneralRouteTransport {
                      the path",
                     if limit == 1 { "" } else { "s" }
                 )))
-            } else if Deadline::fired(&deadline) {
+            } else if control.timed_out() {
                 Some(Error::Budget(format!(
                     "the transport reached its wall-clock cap of {} s after {charts} Taylor chart{}",
                     job.budget.seconds_text(),
@@ -1945,13 +1984,13 @@ impl MasterEngine {
                 .map(|p| p.display().to_string())
                 .collect();
             return Err(Error::MissingBank(format!(
-                "no {} bank of the {} grid mass ({}-{}.pphj) in {}; install the grid with \
-                 `pp_hj grids fetch`",
+                "no {} bank of the {} grid mass ({}-{}.pphj) in {}; {}",
                 system,
                 mass.name(),
                 system.name(),
                 mass.name(),
-                if searched.is_empty() { "no directory".to_string() } else { searched.join(", ") }
+                if searched.is_empty() { "no directory".to_string() } else { searched.join(", ") },
+                crate::grids::install_hint()
             )));
         }
         let mut opened = paths
@@ -2372,7 +2411,9 @@ impl MasterEngine {
         official_only: bool,
     ) -> Vec<Result<Arc<MasterVector>>> {
         let one = |r: &VectorRequest| if official_only { self.vector_official(r) } else { self.vector(r) };
-        let parallel = !self.transport.uses_symbolic_kernel() || crate::symbolic_guard::is_licensed();
+        // on a platform without threads rayon's global pool would become the calling thread
+        let parallel = crate::platform::THREADS
+            && (!self.transport.uses_symbolic_kernel() || crate::symbolic_guard::is_licensed());
         if !parallel || requests.len() <= 1 {
             return requests.iter().map(one).collect();
         }
@@ -2769,5 +2810,68 @@ mod tests {
         assert!(!job(&[vec![1e-20, -1.0]]));
         assert!(!job(&[vec![f64::NAN, 0.0]]));
         assert!(!job(&[vec![1e-20, 0.0], vec![0.0, 0.0]]));
+    }
+
+    /// What RustFlow does with an event: the cancellation first, then the callback.
+    fn announce(control: &RunControl) -> bool {
+        control.context.emit(Progress::Step { index: 0 }).is_ok()
+    }
+
+    #[test]
+    fn the_wall_clock_cap_is_seen_before_a_chart_without_a_thread() {
+        // no timer thread: the platform without threads
+        let control = RunControl::with_timer(8, 0.05, false).unwrap();
+        assert!(announce(&control), "the first chart is announced within the cap");
+        assert_eq!((control.charts(), control.timed_out(), control.over()), (1, false, false));
+        std::thread::sleep(Duration::from_millis(120));
+        // nothing set the flag while the chart was built
+        assert!(control.context.cancellation.check().is_ok());
+        // the announcement of the next chart sees the cap; that chart is not built or counted
+        assert!(announce(&control));
+        assert!(control.context.cancellation.check().is_err());
+        assert_eq!((control.charts(), control.timed_out(), control.over()), (1, true, false));
+        assert!(!announce(&control));
+        assert_eq!(control.charts(), 1);
+    }
+
+    #[test]
+    fn the_wall_clock_cap_is_seen_between_stages_without_a_thread() {
+        let control = RunControl::with_timer(8, 0.05, false).unwrap();
+        assert!(RunControl::poll(&control.context, "pullback").is_ok());
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(RunControl::poll(&control.context, "pullback").is_err());
+        assert_eq!((control.charts(), control.timed_out(), control.over()), (0, true, false));
+    }
+
+    #[test]
+    fn a_timer_that_fires_inside_a_chart_marks_the_cap() {
+        // with the timer thread: it sets the flag while a chart is being built, RustFlow's
+        // checks inside the chart end the run, and no event reaches the callback any more
+        let control = RunControl::with_timer(8, 0.05, true).unwrap();
+        assert!(announce(&control));
+        assert!(!control.timed_out());
+        let waited = Instant::now();
+        while control.context.cancellation.check().is_ok() && waited.elapsed() < Duration::from_secs(20) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(control.context.cancellation.check().is_err(), "the timer did not fire");
+        // the reason is known although the callback never saw the deadline
+        assert_eq!((control.charts(), control.timed_out(), control.over()), (1, true, false));
+        assert!(!announce(&control));
+    }
+
+    #[test]
+    fn the_chart_limit_and_no_cap() {
+        let control = RunControl::with_timer(2, f64::INFINITY, crate::platform::THREADS).unwrap();
+        assert!(announce(&control) && announce(&control));
+        // the third chart is announced, not built
+        assert!(announce(&control));
+        assert!(control.context.cancellation.check().is_err());
+        assert_eq!((control.charts(), control.timed_out(), control.over()), (2, false, true));
+        // a cap of zero seconds stops the run at its first event
+        let control = RunControl::with_timer(2, 0.0, false).unwrap();
+        assert!(announce(&control));
+        assert!(control.context.cancellation.check().is_err());
+        assert_eq!((control.charts(), control.timed_out(), control.over()), (0, true, false));
     }
 }

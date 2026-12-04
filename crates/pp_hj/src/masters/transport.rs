@@ -326,9 +326,9 @@ impl GeneralRoute {
         let pulled = self.kinematic.pullback(&path, self.parsed.orders - 1)?;
         seconds.pullback = clock.elapsed().as_secs_f64();
         progress("pullback", seconds.pullback);
-        // the pullback cannot be interrupted: a cancellation (a deadline) that came during
-        // it stops the segment here
-        context.cancellation.check()?;
+        // the pullback cannot be interrupted: a cancellation or the wall-clock cap that came
+        // during it stops the segment here
+        super::engine::RunControl::poll(context, "pullback")?;
         let clock = Instant::now();
         let prepared = pulled.prepare_with_context(context)?;
         seconds.prepare = clock.elapsed().as_secs_f64();

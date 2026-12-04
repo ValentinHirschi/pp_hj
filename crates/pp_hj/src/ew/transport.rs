@@ -875,8 +875,9 @@ impl EwEvaluator {
             SingularSet::of_system(&planar)?,
             SingularSet::of_system(&nonplanar)?,
         ];
-        // Without a licence a second thread may not use Symbolica: no pool.
-        let pool = if options.threads > 1 && crate::symbolic_guard::is_licensed() {
+        // Without a licence a second thread may not use Symbolica, and a platform without
+        // threads has none: no pool.
+        let pool = if crate::platform::threads(options.threads) > 1 && crate::symbolic_guard::is_licensed() {
             Some(
                 rayon::ThreadPoolBuilder::new()
                     .num_threads(options.threads)
