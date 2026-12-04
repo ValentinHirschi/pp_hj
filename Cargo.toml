@@ -33,7 +33,7 @@ spenso = { git = "https://github.com/alphal00p/gammaloop", rev = "cd79757a5285b4
 idenso = { git = "https://github.com/alphal00p/gammaloop", rev = "cd79757a5285b44dbe29feed37040a731ace795e", default-features = false }
 # OneLoopMaster (HEPKit): scalar one-loop integrals A0..D0 in f64, double-double and MPFR, used by the
 # finite-top one-loop form factors. `generated-evaluators` selects the ahead-of-time Rust kernels.
-oneloop = { git = "https://github.com/alphal00p/oneloopmaster", rev = "35d7d3cfd70694f06a25da4f1e1aa48d998e6abf", default-features = false, features = ["generated-evaluators"] }
+oneloop = { git = "https://github.com/alphal00p/oneloopmaster", rev = "ffdf9b1fe4726d49a5a48e60f58cd91094199929", default-features = false, features = ["generated-evaluators"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

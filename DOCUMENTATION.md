@@ -2024,7 +2024,8 @@ All from public git repositories (versions pinned in `Cargo.lock`):
   transport, the single-pass kernel of the QCD masters' algebraic systems, and the
   general route. RustRed comes in through it (commit `7142e80e`, pinned by revision).
 - [OneLoopMaster](https://github.com/alphal00p/oneloopmaster): scalar one-loop integrals
-  in binary64, double-double and MPFR for the top loop. Pinned to the revision `35d7d3cf` of
+  in binary64, double-double and MPFR for the top loop. Pinned to the revision `ffdf9b1f` of
+  its `main`, the merge of
   [alphal00p/oneloopmaster#41](https://github.com/alphal00p/oneloopmaster/pull/41), which
   gives it the features `native` and `wasm`.
 - rayon, serde, serde_json, flate2, blake3, sha2, bincode, thiserror; clap and signal-hook

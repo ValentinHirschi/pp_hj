@@ -2160,7 +2160,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "oneloop"
 version = "0.1.0"
-source = "git+https://github.com/alphal00p/oneloopmaster?rev=35d7d3cfd70694f06a25da4f1e1aa48d998e6abf#35d7d3cfd70694f06a25da4f1e1aa48d998e6abf"
+source = "git+https://github.com/alphal00p/oneloopmaster?rev=ffdf9b1fe4726d49a5a48e60f58cd91094199929#ffdf9b1fe4726d49a5a48e60f58cd91094199929"
 dependencies = [
  "bincode",
  "symbolica",
