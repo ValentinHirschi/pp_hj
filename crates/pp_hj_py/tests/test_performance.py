@@ -10,6 +10,8 @@ import pytest
 
 from conftest import run_python
 
+pytestmark = pytest.mark.native("timings of the native build, measured in child processes")
+
 CHILD = r"""
 import json, os, resource, time
 import numpy as np

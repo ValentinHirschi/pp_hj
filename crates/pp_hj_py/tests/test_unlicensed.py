@@ -9,7 +9,11 @@ private ``SYMBOLICA_LOCK_DIR``; the tests pass with and without a licence in the
 import json
 import os
 
+import pytest
+
 from conftest import EW2, GRID_RATIO_SHIFT, HEFT2, run_python, unlicensed_environment
+
+pytestmark = pytest.mark.native("child processes without a Symbolica licence, and threads")
 
 PRELUDE = r"""
 import json, threading

@@ -144,6 +144,7 @@ def child(code, env=None):
     return json.loads(line[len("RESULT ") :])
 
 
+@pytest.mark.native("a child process, a thread and SIGINT (the interrupt of the browser build: tests/wasm)")
 @licensed
 def test_ctrl_c_stops_a_batch_cleanly_in_a_child_process(tmp_path):
     import os
@@ -192,6 +193,7 @@ print("RESULT " + json.dumps(result))
 """
 
 
+@pytest.mark.native("a child process without a Symbolica licence")
 def test_without_a_licence_the_checks_of_the_work_poll_python():
     result = child(UNLICENSED, unlicensed_environment())
     assert result["interrupted"], result

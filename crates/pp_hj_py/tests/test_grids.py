@@ -31,6 +31,7 @@ def small_grid(tmp_path):
     return grid
 
 
+@pytest.mark.native("grid archives (pack and install)")
 def test_status_pack_install_verify(small_grid, tmp_path):
     status = pp_hj.grids.status(small_grid)
     assert isinstance(status, pp_hj.grids.GridStatus) and isinstance(status, dict)
@@ -72,6 +73,7 @@ def test_status_pack_install_verify(small_grid, tmp_path):
     assert pickle.loads(pickle.dumps(status)).to_text() == status.to_text()
 
 
+@pytest.mark.native("the browser build has no command that installs a grid (its status: tests/wasm)")
 def test_the_status_of_a_missing_grid_names_the_command(tmp_path):
     status = pp_hj.grids.status(tmp_path / "nothing")
     assert status["kind"] == "none" and not status.ok

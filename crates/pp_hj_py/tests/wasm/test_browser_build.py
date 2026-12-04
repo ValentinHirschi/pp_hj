@@ -1,0 +1,372 @@
+"""The browser build of pp_hj: the Pyodide wheel (WebAssembly) of ``just wasm-wheel``.
+
+Run by ``just wasm-test`` (``scripts/wasm/test_wheel.mjs``): Node loads Pyodide, installs the
+wheel with micropip and runs pytest inside it. Natively these tests are skipped.
+
+* the values of the native build (``reference.json``, written by ``make_reference.py``): bit
+  for bit where the two builds agree exactly, else within their error estimates;
+* one thread: a request for more is taken as one, with one warning; nothing ever tries to
+  start a thread (the run aborts if anything does: ``PP_HJ_ABORT_ON_THREAD``);
+* the 44 shipped QCD nodes are inside the library: the two-loop QCD pieces need no directory;
+* the wall-clock cap of a QCD transport is honoured without a timer thread, and reported as
+  natively (``BudgetError``);
+* an interrupt through Pyodide's interrupt buffer (what a notebook's interrupt button
+  writes) raises ``KeyboardInterrupt`` during an electroweak batch and during a QCD
+  transport, and the calculator stays usable;
+* progress states arrive while a call runs;
+* ``pp_hj.grids.fetch``, ``install`` and ``pack`` and ``Calculator(grow_grid=True)`` raise
+  ``UnsupportedError`` with a sentence that makes sense in a browser.
+
+The interrupts need the harness: it gives Pyodide an interrupt buffer and has a second
+thread (a Node worker) write into it a given time after Python asks
+(``pp_hj_wasm_harness.interrupt_after``).
+"""
+
+import json
+import math
+import os
+import pathlib
+import struct
+import time
+
+import numpy as np
+import pytest
+
+import pp_hj
+from conftest import BROWSER
+
+pytestmark = pytest.mark.skipif(not BROWSER, reason="the browser build (the Pyodide wheel) is tested by `just wasm-test`")
+
+REFERENCE = json.loads(pathlib.Path(__file__).with_name("reference.json").read_text())
+MH2 = 125.0**2
+# a node of the shipped QCD subset (sqrt(s) = 999 GeV, z = 403/1400) and points between the nodes
+NODE = (998001.0, -282783.94857142857)
+OFF_NODE = (640000.0, -211000.0)
+OTHER_OFF_NODE = (640000.0, -200000.0)
+
+try:
+    import pp_hj_wasm_harness as harness
+except ImportError:  # pytest in a browser page, without the harness of `just wasm-test`
+    harness = None
+
+needs_harness = pytest.mark.skipif(harness is None, reason="needs the interrupt buffer of scripts/wasm/test_wheel.mjs")
+slow = pytest.mark.skipif(
+    os.environ.get("PP_HJ_WASM_QUICK", "") not in ("", "0"), reason="PP_HJ_WASM_QUICK is set: the off-node QCD transports are left out"
+)
+
+
+def ulps(a: float, b: float) -> int:
+    """The distance of two doubles of one sign in units of the last place."""
+    x, y = (struct.unpack("<q", struct.pack("<d", v))[0] for v in (a, b))
+    return abs(x - y)
+
+
+_calculators: dict[str, pp_hj.Calculator] = {}
+
+
+def calculator(qcd: dict) -> pp_hj.Calculator:
+    """One calculator per set of QCD options for the whole run: a calculator builds its
+    transport kernels once (about a minute for the two-loop one here)."""
+    key = json.dumps(qcd, sort_keys=True)
+    if key not in _calculators:
+        _calculators[key] = pp_hj.Calculator(qcd=pp_hj.QcdOptions(**qcd))
+    return _calculators[key]
+
+
+def compare_case(case: dict) -> None:
+    calc = calculator(case["qcd"])
+    began = time.perf_counter()
+    out = calc.evaluate(s=case["s"], t=case["t"], terms=case["terms"], process=case["process"], detailed=True)
+    took = time.perf_counter() - began
+    assert all(failure is None for failure in out["failures"]), out["failures"]
+    problems = []
+    for term in case["terms"]:
+        for k, (want, want_error) in enumerate(zip(case["values"][term], case["errors"][term])):
+            got, got_error = float(out["values"][term][k]), float(out["errors"][term][k])
+            distance = ulps(got, want) if math.copysign(1.0, got) == math.copysign(1.0, want) else -1
+            within = abs(got - want) <= got_error + want_error
+            line = (
+                f"{term} at point {k}: browser {got!r} +- {got_error:.1e}, native {want!r} +- {want_error:.1e}, "
+                f"{distance} ulp apart, {'within' if within else 'OUTSIDE'} the error estimates"
+            )
+            print(("  " if got == want else "  ~ ") + line)
+            if not math.isfinite(got) or not (got == want if case["compare"] == "exact" else within):
+                problems.append(line)
+            # the estimate of the browser build is one of the same size
+            if want_error > 0.0 and got_error > 0.0:
+                assert 1e-3 < got_error / want_error < 1e3, line
+    print(f"  {case['name']}: {took:.1f} s")
+    assert not problems, f"{case['name']} ({case['compare']}):\n" + "\n".join(problems)
+
+
+def test_this_is_the_browser_build():
+    assert pp_hj.build_info() == {
+        "platform": "webassembly",
+        "arithmetic": "portable",
+        "threads": False,
+        "grid_archives": False,
+        "embedded_bank": True,
+        "embedded_qcd_bank": True,
+    }
+    status = pp_hj.licence_status()
+    assert status["licensed"] and status["usable_here"] and status["max_threads"] == 1
+    assert "WebAssembly" in status["summary"] and "one thread" in status["summary"]
+    # no grid, and none of the environment variables that would name one
+    assert not os.environ.get("PP_HJ_CACHE_DIR")
+    grid = pp_hj.grids.status()
+    assert grid["kind"] == "none" and not grid["exists"] and not grid.get("hint")
+
+
+@pytest.mark.parametrize("case", [c for c in REFERENCE["cases"] if not c.get("slow")], ids=lambda c: c["name"])
+def test_the_values_of_the_native_build(case):
+    compare_case(case)
+
+
+@slow
+@pytest.mark.parametrize("case", [c for c in REFERENCE["cases"] if c.get("slow")], ids=lambda c: c["name"])
+def test_the_values_of_the_native_build_off_the_nodes(case):
+    compare_case(case)
+
+
+def test_g_g_to_h_and_the_inputs():
+    # the electroweak pieces of g g > H exist at the masses of the old electroweak code
+    calc = pp_hj.Calculator(pp_hj.Parameters.electroweak_reference())
+    for piece, want in REFERENCE["ggh"]["values"].items():
+        got = float(calc.ggh(piece))
+        print(f"  {piece}: browser {got!r}, native {want!r}, {ulps(got, want)} ulp apart")
+        assert got == want if REFERENCE["ggh"]["compare"] == "exact" else abs(got / want - 1.0) < 1e-12, piece
+    inputs = pp_hj.Calculator().inputs()
+    for name, want in REFERENCE["inputs"]["values"].items():
+        assert inputs[name] == want, (name, inputs[name], want)
+
+
+def test_more_threads_are_taken_as_one_with_one_warning():
+    eight = pp_hj.Calculator(threads=8)
+    assert eight.threads == 1 and eight.ew_threads == 1
+    assert len(eight.warnings) == 1, eight.warnings
+    assert "one thread" in eight.warnings[0] and "threads=8" in eight.warnings[0] and "WebAssembly" in eight.warnings[0]
+    one = pp_hj.Calculator(threads=1)
+    assert one.threads == 1 and one.warnings == []
+    with pytest.raises(ValueError):
+        pp_hj.Calculator(threads=0)
+    # a batch large enough for the parallel code of a native build: the same numbers
+    rng = np.random.default_rng(7)
+    s = np.exp(rng.uniform(np.log(150.0**2), np.log(3000.0**2), 2000))
+    c = rng.uniform(-0.9, 0.9, 2000)
+    t = -(s - MH2) * (1 - c) / 2
+    terms = ["|HEFT|^2", "|top|^2", "2Re(top HEFT*)"]
+    a, b = eight.evaluate(s=s, t=t, terms=terms), one.evaluate(s=s, t=t, terms=terms)
+    for term in terms:
+        assert np.array_equal(a[term], b[term]) and np.all(np.isfinite(a[term]))
+    form_factors = eight.form_factors("top", s=s[:200], t=t[:200])
+    assert form_factors["values"].shape == (200, 4)
+    assert len(eight.warnings) == 1
+
+
+def test_no_thread_is_ever_started():
+    from pp_hj import _pp_hj
+
+    # the run is set to abort on any attempt to start a thread; this test makes one attempt
+    # itself, with the switch off, to show that attempts are seen and fail cleanly
+    assert os.environ.get("PP_HJ_ABORT_ON_THREAD") == "1", "run by scripts/wasm/test_wheel.mjs"
+    before = _pp_hj._thread_start_attempts()
+    os.environ["PP_HJ_ABORT_ON_THREAD"] = "0"
+    try:
+        error = _pp_hj._try_thread()
+    finally:
+        os.environ["PP_HJ_ABORT_ON_THREAD"] = "1"
+    assert error is not None and "Unsupported" in error, error
+    assert _pp_hj._thread_start_attempts() == before + 1
+    if harness is not None:
+        harness.expect_thread_attempts(1)
+
+
+def test_the_embedded_qcd_nodes_need_no_directory():
+    calc = calculator({"nf": 4})
+    out = calc.evaluate(s=[NODE[0]], t=[NODE[1]], terms=["2Re(ytqcd top*)"], detailed=True)
+    assert out["failures"] == [None] and np.isfinite(out["values"]["2Re(ytqcd top*)"][0])
+    # all four banks: both loop orders, both masses
+    bottom = calc.evaluate(s=[NODE[0]], t=[NODE[1]], terms=["2Re(ybqcd bottom*)"], detailed=True)
+    assert bottom["failures"] == [None] and np.isfinite(bottom["values"]["2Re(ybqcd bottom*)"][0])
+    # off the nodes a calculator restricted to them refuses, naming the reason
+    nodes_only = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4), qcd_region="nodes")
+    with pytest.raises(pp_hj.UnsupportedError, match="not a stored node"):
+        nodes_only.evaluate(s=[OFF_NODE[0]], t=[OFF_NODE[1]], terms=["2Re(ytqcd top*)"])
+
+
+def test_the_grid_commands_say_what_this_build_runs_on(tmp_path):
+    status = pp_hj.grids.status()
+    assert "fetch" not in status.to_text() and "fetch" not in status._repr_html_()
+    assert "browser build" in status.to_text()
+    calls = {
+        "fetch": lambda: pp_hj.grids.fetch(progress=False),
+        "install": lambda: pp_hj.grids.install(tmp_path / "grid.tar.zst", progress=False),
+        "pack": lambda: pp_hj.grids.pack(tmp_path / "grid.tar.zst", progress=False),
+    }
+    for name, call in calls.items():
+        with pytest.raises(pp_hj.UnsupportedError, match=f"pp_hj grids {name} is not part of the WebAssembly build") as raised:
+            call()
+        assert "44 QCD nodes" in str(raised.value)
+    for growth in ({"grow_grid": True}, {"grow_bank": True}):
+        with pytest.raises(pp_hj.UnsupportedError, match="cannot grow in the WebAssembly build"):
+            pp_hj.Calculator(**growth)
+    # a grid directory that is there is still reported
+    empty = pp_hj.grids.status(tmp_path)
+    assert empty["exists"] and empty["kind"] == "none"
+
+
+def test_progress_states_arrive_during_an_electroweak_batch():
+    calc = pp_hj.Calculator()
+    arrivals = []
+
+    def display(state):
+        arrivals.append((time.perf_counter(), dict(state)))
+
+    n = 8
+    s = np.array([(420.0 + 9.0 * i) ** 2 for i in range(n)])
+    t = np.array([-(0.27 + 0.006 * i) * (s[i] - MH2) for i in range(n)])
+    began = time.perf_counter()
+    out = calc.evaluate(s=s, t=t, terms="2Re(W HEFT*)", progress=display)
+    ended = time.perf_counter()
+    assert np.all(np.isfinite(out["2Re(W HEFT*)"]))
+    states = [state for _, state in arrivals]
+    during = [at for at, state in arrivals if not state["finished"]]
+    print(f"  {len(states)} states, {len(during)} of them before the call returned ({ended - began:.1f} s)")
+    # the display was called from inside the call, several times, spread over it
+    assert len(during) >= 3 and during[-1] - during[0] > 0.2 * (ended - began)
+    assert states[-1]["finished"] and states[-1]["status"] == "done" and states[-1]["points_done"] == n
+    done = [state["points_done"] for state in states]
+    assert done == sorted(done) and len(set(done)) >= 3
+    assert {state["stage"] for state in states} >= {"electroweak", "finished"}
+
+
+def test_a_display_that_raises_stops_the_call():
+    class Stop(Exception):
+        pass
+
+    calc = pp_hj.Calculator()
+    seen = []
+
+    def impatient(state):
+        seen.append(dict(state))
+        if not state["finished"] and state["points_done"] >= 1:
+            raise Stop("enough")
+
+    n = 12
+    s = np.array([(520.0 + 11.0 * i) ** 2 for i in range(n)])
+    t = np.array([-(0.31 + 0.004 * i) * (s[i] - MH2) for i in range(n)])
+    with pytest.raises(Stop):
+        calc.evaluate(s=s, t=t, terms="2Re(W HEFT*)", progress=impatient)
+    assert seen[-1]["finished"] and seen[-1]["status"] == "cancelled" and seen[-1]["points_done"] < n
+    again = calc.evaluate(s=s[:1], t=t[:1], terms="2Re(W HEFT*)")
+    assert np.isfinite(again["2Re(W HEFT*)"][0])
+
+
+def test_set_precision_target_from_a_display_is_refused_not_awaited():
+    calc = pp_hj.Calculator()
+    errors = []
+
+    def display(state):
+        if not state["finished"] and not errors:
+            try:
+                calc.set_precision_target(1e-6)
+            except pp_hj.UnsupportedError as error:
+                errors.append(str(error))
+
+    calc.evaluate(s=[1.0e6], t=[-3.0e5], terms="|top|^2", progress=display)
+    assert len(errors) == 1 and "one thread" in errors[0], errors
+    calc.set_precision_target(1e-6)
+    assert calc.precision_target == 1e-6
+
+
+@needs_harness
+def test_an_interrupt_stops_an_electroweak_batch():
+    calc = pp_hj.Calculator()
+    n = 40
+    s = np.array([(400.0 + 7.0 * i) ** 2 for i in range(n)])
+    t = np.array([-(0.25 + 0.004 * i) * (s[i] - MH2) for i in range(n)])
+    first = calc.evaluate(s=s[:1], t=t[:1], terms="2Re(W HEFT*)")["2Re(W HEFT*)"][0]  # the engine is built
+    log = pp_hj.progress.Recorder()
+    delay = 3.0
+    harness.interrupt_after(delay * 1000.0)
+    began = time.perf_counter()
+    with pytest.raises(KeyboardInterrupt):
+        calc.evaluate(s=s, t=t, terms="2Re(W HEFT*)", progress=log)
+    latency = time.perf_counter() - began - delay
+    harness.record("interrupt latency, electroweak batch [s]", latency)
+    print(f"  KeyboardInterrupt {latency:.2f} s after the interrupt was written; {log.last['points_done']} of {n} points done")
+    assert -0.2 < latency < 15.0
+    assert log.last["status"] == "cancelled" and log.last["cancelled"] and log.last["points_done"] < n
+    # usable afterwards, with the same number
+    assert calc.evaluate(s=s[:1], t=t[:1], terms="2Re(W HEFT*)")["2Re(W HEFT*)"][0] == first
+
+
+@slow
+@needs_harness
+def test_an_interrupt_stops_a_qcd_transport():
+    calc = calculator({"nf": 4})
+    node = calc.evaluate(s=[NODE[0]], t=[NODE[1]], terms="2Re(ytqcd top*)")["2Re(ytqcd top*)"][0]
+    # the transport kernels are built by the off-node reference point (or here)
+    calc.evaluate(s=[OFF_NODE[0]], t=[OFF_NODE[1]], terms="2Re(ytqcd top*)")
+    log = pp_hj.progress.Recorder()
+    delay = 4.0
+    harness.interrupt_after(delay * 1000.0)
+    began = time.perf_counter()
+    with pytest.raises(KeyboardInterrupt):
+        calc.evaluate(s=[OTHER_OFF_NODE[0]], t=[OTHER_OFF_NODE[1]], terms="2Re(ytqcd top*)", progress=log)
+    latency = time.perf_counter() - began - delay
+    harness.record("interrupt latency, two-loop QCD transport [s]", latency)
+    print(f"  KeyboardInterrupt {latency:.2f} s after the interrupt was written; {log.last['charts']} charts built")
+    assert -0.2 < latency < 30.0
+    assert log.last["status"] == "cancelled" and log.last["charts"] >= 1
+    assert log.last["transports_done"] < log.last["transports_planned"]
+    assert calc.evaluate(s=[NODE[0]], t=[NODE[1]], terms="2Re(ytqcd top*)")["2Re(ytqcd top*)"][0] == node
+
+
+@slow
+def test_the_wall_clock_cap_of_a_qcd_transport_is_honoured():
+    cap = 12.0
+    calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4), qcd_transport_seconds=cap)
+    log = pp_hj.progress.Recorder()
+    began = time.perf_counter()
+    with pytest.raises(pp_hj.BudgetError, match="wall-clock cap of 12 s") as raised:
+        calc.evaluate(s=[OFF_NODE[0]], t=[OFF_NODE[1]], terms="2Re(ytqcd top*)", progress=log)
+    total = time.perf_counter() - began
+    message = str(raised.value)
+    print(f"  BudgetError after {total:.1f} s (the kernels were built first): {message[:300]}")
+    assert "qcd_transport_seconds" in message and isinstance(raised.value, pp_hj.TransportError)
+    # The cap counts from the first segment of the two-loop transport: the construction of
+    # its kernel, which comes first, is not included. The display is told of the
+    # construction when it starts (a set-up state), and the next state it gets is the
+    # first chart of the transport. The cap is checked before every chart: the transport
+    # runs for the cap and at most a few charts more.
+    states = log.states
+    building = [i for i, state in enumerate(states) if state["stage"] == "setup" and "qcd-2l transport kernel" in state["detail"]]
+    assert building, [(state["stage"], state["detail"]) for state in states][:20]
+    first = states[building[-1] + 1]
+    assert first["stage"] != "setup" and first["charts"] >= 1, first
+    transported = states[-1]["elapsed"] - first["elapsed"]
+    construction = first["elapsed"] - states[building[-1]]["elapsed"]
+    print(f"  the two-loop kernel was built in {construction:.1f} s; the transport ran {transported:.1f} s under a cap of {cap} s")
+    if harness is not None:
+        harness.record("two-loop transport kernel built in [s]", construction)
+        harness.record("QCD transport with a 12 s cap ran for [s]", transported)
+    assert cap - 1.0 < transported < cap + 10.0, transported
+    # per point with detailed=True, and the calculator stays usable
+    detailed = calc.evaluate(s=[NODE[0], OTHER_OFF_NODE[0]], t=[NODE[1], OTHER_OFF_NODE[1]], terms="2Re(ytqcd top*)", detailed=True)
+    assert detailed["failures"][0] is None and "budget" in detailed["failures"][1]
+    # the chart budget is deterministic and the same error class
+    charted = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4), qcd_transport_charts=2)
+    with pytest.raises(pp_hj.BudgetError, match="2 Taylor charts"):
+        charted.evaluate(s=[OFF_NODE[0]], t=[OFF_NODE[1]], terms="2Re(ytqcd top*)")
+
+
+def test_banks_are_written_and_read_in_the_memory_file_system(tmp_path):
+    calc = pp_hj.Calculator()
+    calc.evaluate(s=[1.0e6], t=[-3.0e5], terms="2Re(W HEFT*)")
+    path = tmp_path / "planar.pphj"
+    saved = calc.save_bank("planar", path)
+    assert saved["records"] >= 1177 and path.stat().st_size > 1_000_000
+    # no file locks here: the read goes on without one and says so
+    report = pp_hj.verify_bank(path)
+    assert report["live_records"] == saved["records"] and report["unlocked"]

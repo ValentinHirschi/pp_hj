@@ -18,6 +18,28 @@ import pp_hj
 
 REPOSITORY = pathlib.Path(__file__).resolve().parents[3]
 
+# The browser build: the Pyodide wheel of `just wasm-wheel`, tested by `just wasm-test` under
+# Node with this directory and data/cache/qcd copied to the same places below /repo.
+BROWSER = sys.platform == "emscripten"
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers",
+        "native(reason): the test needs what the browser build (WebAssembly, Pyodide) does not have: threads, "
+        "child processes, signals, file locks or grid archives. It is skipped there, with the reason.",
+    )
+
+
+def pytest_collection_modifyitems(config, items):
+    if not BROWSER:
+        return
+    for item in items:
+        marker = item.get_closest_marker("native")
+        if marker is not None:
+            reason = marker.args[0] if marker.args else marker.kwargs.get("reason", "native only")
+            item.add_marker(pytest.mark.skip(reason=f"not in the browser build: {reason}"))
+
 # The old code's numbers at MadGraph's check point (the old plugin's param_card).
 S = 1.0e6
 T = -2.95745822106593405e5
