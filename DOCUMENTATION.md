@@ -1643,8 +1643,20 @@ has spaces (one of the nine was built so, and its wheel passed the smoke test).
   ([symbolica-dev/symbolica#181](https://github.com/symbolica-dev/symbolica/issues/181)).
   pp_hj carries its own exact conversion for that backend; with MPFR the conversion is
   MPFR's.
-- **No Feynman graphs.** The `symbolica` Python package that draws them is not installed in
-  the browser build; `pp_hj.amplitudes()` lists the amplitudes without graphs and says why.
+- **Feynman graphs need HEPKit in the same Pyodide.** HEPKit, which draws them, is the
+  `symbolica` Python package, with a WebAssembly module and a Symbolica of its own. pp_hj's
+  wheel does not contain it: with the wheel alone `pp_hj.amplitudes()` lists the amplitudes
+  without graphs and says so. With the package installed (`await
+  micropip.install("symbolica")`) the graphs are drawn as natively. pp_hj needed no change
+  for that: Symbolica asks for no licence key on WebAssembly, so the guard that keeps a second
+  unlicensed Symbolica out of a native process lets HEPKit in, and the two copies run side by
+  side (pp_hj's electroweak reference values come out bit for bit next to it, whichever is
+  imported first). `pp_hj.amplitudes().draw_graphs()` looks for the package again when it
+  arrived after a table was displayed. typst has no build for Pyodide, so the labels are
+  MathML in a font of the reader's system; otherwise the pictures are those native HEPKit
+  draws without typst, the same bytes for all 12 graphs (symbolica 3.0.3, after pp_hj's
+  clean-up, which cuts coordinates to a tenth of a point). The page of `just wasm-notebook`
+  loads the package by itself ([The notebook page](#the-notebook-page)).
 
 ### Measurements
 
@@ -1671,31 +1683,68 @@ call took 4.7 s instead of 15.7 s, and the first two-loop QCD call 3.8 s and 476
 of 36.6 s and 1302 MiB. A quark channel evaluated first at a node costs 6 to 7 s and 0.3 GB:
 the long compilation is that of `g g > H g`.
 
-In the page of `just wasm-notebook`, headless, with `just wasm-notebook-test` (host load 100
-to 290):
+HEPKit next to pp_hj (symbolica 3.0.3 and symbolica-fonts 3.0.3, 43.2 MB, without their
+further requirements), under Node 24 in Pyodide 314.0.0 and 314.0.7: two runs of ours from
+local files, one for each order, and the two tests of `just wasm-test`, which fetch the wheels
+from PyPI.
 
-| | Chromium 149 | Playwright's Firefox 151 |
+| | time | heap before and after |
 |---|---|---|
-| idle after opening | 15 to 22 s | 58 to 72 s |
-| "Evaluate at the two nodes", first click | 41 to 48 s | 222 to 259 s |
-| "Scan W and Z" | 33 to 38 s | 228 to 263 s |
-| heap after opening | 307 to 308 MiB | 308 MiB |
-| largest heap | 1236 to 1292 MiB | 1253 to 1294 MiB |
-| the largest browser process after opening, and at the end | about 1.0 GiB, and 1.7 to 1.8 GiB | 1.7 GiB, and 2.6 to 2.7 GiB |
-| all browser processes at the end | 1.9 to 2.0 GiB | 2.9 to 3.0 GiB |
+| `micropip.install` of the two wheels after pp_hj, which loads the module | 3.1 to 3.7 s | 275 and 411 MiB (229 and 411 MiB in the Pyodide of the tests) |
+| the same before pp_hj is installed | 2.8 s | 36 and 283 MiB |
+| `import symbolica`, then HEPKit's Standard Model | 0.2 s, then 0.01 to 0.05 s | unchanged |
+| the 12 graphs of the catalogue | 0.5 to 1.2 s | unchanged |
 
-The times and heaps are ranges over all our runs, more than ten in Chromium and a few in
-Firefox; the memory of the browser processes (resident memory, sampled every few seconds) was
-taken in several of the Chromium runs and in two Firefox runs.
+HEPKit's module is a file of 160 MiB with 5 MiB of static data, and loading it alone raised
+the heap by 194 MiB. The heap never shrinks, but most of that is free again afterwards and
+pp_hj's computations use it: loaded first, HEPKit raises the largest heap of a visit by 0.15
+GiB (the table of the page below), and loaded after the first two-loop call it did not raise
+it at all (1306 MiB before and after, one run). The wheel's metadata asks for more on this
+platform, `anywidget` and what it brings: 19 packages, 5.6 MB, for HEPKit's interactive
+displays. A still picture needs none of them and the page leaves them out; with them the
+installation took 10.4 s (one run). symbolica-fonts is needed: without it HEPKit refuses to
+draw.
 
-In Chromium a later click on the first button took 6 to 9 s. After a click the progress bar
+In the page of `just wasm-notebook`, headless, with `just wasm-notebook-test`: the page as it
+is exported, and the page without HEPKit (`--no-graphs`, and the page of the revision before
+it drew graphs). The columns with the graphs and the Chromium column without were measured at
+the revision that added the graphs (host load 200 to 260); the Firefox column without graphs
+is from earlier runs (host load 100 to 290) and one at that revision.
+
+| | Chromium 149 | Chromium 149, without graphs | Playwright's Firefox 151 (one run) | Playwright's Firefox 151, without graphs |
+|---|---|---|---|---|
+| idle after opening | 20 to 26 s | 16 to 21 s | 75 s | 58 to 72 s |
+| of that the Feynman graphs: HEPKit's download and installation, its import, the drawing | 4.1 to 5.8 s: 2.9 to 4.3 s, 0.1 s, 1.0 to 1.5 s | | 15.0 s: 11.6 s, 0.1 s, 3.1 s | |
+| "Evaluate at the two nodes", first click | 42 to 58 s | 47 to 64 s | 226 s | 222 to 259 s |
+| "Scan W and Z" | 33 to 38 s | 38 to 44 s | 231 s | 228 to 263 s |
+| heap after opening | 540 to 541 MiB | 256 MiB | 541 MiB | 256 to 308 MiB |
+| largest heap | 1409 to 1421 MiB | 1253 to 1291 MiB | 1410 MiB | 1253 to 1294 MiB |
+| the largest browser process: after opening, and at most during the visit | 1.2 GiB, and 2.1 to 2.3 GiB | 0.8 GiB, and 1.7 to 1.8 GiB | 3.8 GiB, and 5.1 GiB | 1.7 to 1.9 GiB, and 2.6 to 2.7 GiB |
+| all browser processes, at most | 2.4 to 2.7 GiB | 2.0 to 2.1 GiB | 5.8 GiB | 2.9 to 3.2 GiB |
+
+The Chromium figures: the opening is from 12 visits of each page, taken in turns, the rest
+from six complete tests with the graphs (one of them in edit mode) and four without. The
+page with the graphs was idle 2.0 to 7.9 s later than the page without in the 12 pairs, 5.3 s
+on average. The self-contained page, which takes HEPKit from itself, was idle after 22 and 31 s
+in its two tests, 3.8 and 5.9 s of that for HEPKit and the graphs; its other figures are
+within the first column. The memory of the browser's processes is resident memory,
+sampled every second in each complete test. In Chromium "after opening" is one visit of each
+page left alone for a minute, by which time the browser has collected its garbage (right
+after HEPKit is loaded the largest process holds up to 1.8 GiB). In Firefox it is what the
+process held when the test went on. There HEPKit costs far more memory than in Chromium:
+2 GiB, after opening and at the end of the visit (4.5 GiB against 2.6 GiB). That is one run,
+in a build of Firefox that runs WebAssembly without its optimising compiler
+([Known limits](#known-limits)); a release build was not tested.
+
+In Chromium a later click on the first button took 6 to 12 s. After a click the progress bar
 appeared within 1.4 to 2.4 s (7 s in Firefox); it stands still while the coefficients
-compile (first button) and for the 12 to 14 s in which the electroweak engine is built (scan).
-The first button therefore takes 1.3 GiB of WebAssembly memory for as long as the page is
-open, and the tab about 1.8 GiB in Chromium (2.1 GiB in edit mode); a machine with
-less than 2 GB free was not tried. The page was served from the same machine in all of this:
-a visitor first downloads about 54 MB, the wheel 29.7 MB of them (one visit with an empty
-cache, counted in Chromium).
+compile (first button) and for the 12 to 20 s in which the electroweak engine is built (scan).
+With the graphs the first button therefore takes 1.4 GiB of WebAssembly memory for as long as
+the page is open, and the tab 2.1 to 2.3 GiB in Chromium (2.6 GiB in edit mode, one run);
+without them 1.3 GiB and 1.7 to 1.8 GiB. A machine with less than 2 GB free was not tried.
+The page was served from the same machine in all of this, and PyPI over a fast line: a
+visitor first downloads about 97 MB, the wheel 29.7 MB and HEPKit 43.3 MB of them, and 54 MB
+when the page has no graphs (the page test counts the bytes of every run).
 
 ### Values against the native build
 
@@ -1730,7 +1779,11 @@ it
    display of a chart takes longer than the cap; interrupts through the interrupt buffer,
    written by a second thread of the harness; progress states during a call; displays that
    evaluate with another calculator at every stage of a call; the errors of `pp_hj.grids` and
-   of growth; the displays; the two licence files in the wheel);
+   of growth; the displays; the two licence files in the wheel; and the Feynman graphs: none
+   with the wheel alone, and all of them, as still pictures, with HEPKit in the same Pyodide,
+   which the test installs from PyPI at the release the page installs, imported after pp_hj
+   and before it, while pp_hj's electroweak reference values stay bit for bit; it is skipped
+   when PyPI is out of reach);
 3. aborts on any attempt of the module to start a thread, so a run that ends has started none.
    One test also calls the Rust entry points that Python does not reach and that go to a
    thread pool natively (a batch of the one-loop top form factors, the bank conversion
@@ -1743,7 +1796,9 @@ fails its test instead of stopping the run.
 
 The exit code is 0 only if everything passed. A run took 541 to 674 s per release, and 299 s
 with `--quick` (before the tests in a Pyodide of their own were added, which take 72 to 81 s
-together). Natively `test_browser_build.py` is skipped.
+together). The two tests with HEPKit take 25 to 30 s each, its download included; with them
+two runs took 861 and 882 s, on the host at load 225 to 260. Natively
+`test_browser_build.py` is skipped.
 
 **The `native` marker.** A test of the Python suite that needs what the browser build does not
 have (threads, child processes, signals, file locks, grid archives) carries
@@ -1769,10 +1824,19 @@ the two-loop QCD terms at the two nodes and the W and Z scan equal the reference
 where it says so, and the page displays them; another choice of the controls drives the
 cells; the outputs advise nothing a browser cannot do; there is no console error, uncaught
 exception or failed request; and the page holds and delivers Symbolica's licence file, the one
-of its wheel, and shows the sentence about it with its two links. With `--offline` every request
+of its wheel, and shows the sentence about it with its two links. The Feynman graphs: after
+opening, every row of the catalogue, in each of its four tabs, must show a graph, a still
+picture with the loop in the colour of its quark or boson, and the page must name the release
+of HEPKit that drew them, the one its export names; the test reports what loading HEPKit cost
+(the seconds of each step as the page measured them, the WebAssembly memory before and after,
+the bytes of the wheels as received). With `--offline` every request
 to another host is refused and
 must not have been made; with `--mode edit --interrupt` it presses marimo's interrupt button
-during the scan. The exit code is 0 when it passed, 1 for a failed check, 2 for wrong usage
+during the scan. Three more variants test the page that has no graphs: `--block-graphs`
+refuses every request for HEPKit and `--stall-graphs` leaves them without an answer (the page
+must open, stop waiting after its minute, show the table without graphs and say why; these two
+end there), and `--no-graphs` tests a page that was exported without them.
+The exit code is 0 when it passed, 1 for a failed check, 2 for wrong usage
 and 124 when the deadline expired. It observes the cells through marimo's event stream, which
 is internal to marimo: it was written for marimo 0.26.0 and fails rather than passes when the
 stream is missing.
@@ -1780,8 +1844,11 @@ stream is missing.
 What the export does with its directory is tested without marimo and without a browser, in the
 native Python suite (`crates/pp_hj_py/tests/test_browser_recipes.py`, with a stand-in for
 marimo): a failed export leaves the earlier page as it was, what an interrupted export left is
-not refused, files that are not part of a page are kept, and a wheel without Symbolica's
-licence is not exported.
+not refused, files that are not part of a page are kept, a wheel without Symbolica's
+licence is not exported, the page's manifest names the packages that draw its graphs, and a
+self-contained page holds their wheels, in its own package index, with their licence files.
+`crates/pp_hj_py/tests/test_amplitudes.py` tests the graphs themselves without HEPKit, on a
+drawing of the shape HEPKit writes, and with it where it is installed.
 
 ### The notebook page
 
@@ -1795,10 +1862,43 @@ before its first cell. The notebook is one source for both builds and adapts thr
 - the two cells that compute for long wait for a button with its cost next to it ("Evaluate
   at the two nodes", "Scan W and Z"), so that opening the page starts no long computation;
 - the scan between the nodes, which needs the grid, is left out with one sentence;
-- the amplitudes are listed without Feynman graphs.
+- the Feynman graphs of the named amplitudes come last: the table is there at once, and the
+  page's last cell loads HEPKit and draws them (below).
 
-Of its 21 cells, 15 have run when the page is idle after opening and 19 after both buttons;
+Of its 23 cells, 17 have run when the page is idle after opening and 21 after both buttons;
 the two cells of the left-out scan never run.
+
+**The Feynman graphs.** HEPKit is not in pp_hj's wheel; it is the `symbolica` package, whose
+Pyodide wheel (42.7 MB, a module of 160 MiB) holds a Symbolica of its own. The page installs
+it with micropip while it runs, in the notebook's last cell, so that everything else is
+there and usable first: the table of the named amplitudes appears without graphs, with a
+line that says they are on their way, and is shown again with them when they are drawn. In
+Chromium that was 4 to 6 s after the rest of the page ([Measurements](#measurements)), for
+43 MB more to download and, for the tab, 0.4 GiB more memory after opening and at the end
+of a visit. The page then also prints the ε expansion under the Laurent series with
+Symbolica, as the native notebook does.
+
+- *Which release.* One place names it, `GRAPHS` in `scripts/wasm/export_notebook.py`:
+  `symbolica==3.0.3` and the fonts package that release requires, `symbolica-fonts==3.0.3`.
+  The export writes them into the page's manifest (`pp_hj-page.json`, `graphs`), which the
+  page reads, and the page installs exactly these two, without their further requirements
+  (widgets for HEPKit's interactive displays). To move to another release, change both
+  versions there, run `just wasm-notebook-test`, `just wasm-notebook-test --offline` and
+  `just wasm-test`, and put the size of the new wheels into `example/_display.py`
+  (`HEPKIT_DOWNLOAD`) and into this document. The release must have a wheel for the platform
+  of pp_hj's wheel (`pyemscripten_2026_0_wasm32`), which symbolica has from 3.0.0 on.
+- *If it fails.* The page never depends on the graphs. If HEPKit cannot be fetched, does not
+  arrive within a minute, cannot be loaded or draws nothing, the table stays as it is without
+  graphs and one sentence under it says what happened; everything else works. While the
+  last cell waits for the download, a click on a button waits too (the page's Python does one
+  thing at a time), which is why the wait is bounded.
+- *Without them.* `just wasm-notebook --no-graphs` exports a page that loads no HEPKit and
+  says so: 43 MB less to download and 0.4 GiB less memory for the tab.
+- *What is drawn.* Each graph is a still picture of 10 to 25 kB, HEPKit's drawing without its
+  interactive viewer and without the font it embeds (0.7 MB per graph). The labels are MathML
+  in a font of the reader's system, since typst, which outlines them natively, has no build
+  for Pyodide. Once the module is loaded the page removes its file from its file system,
+  which is memory: the tab then settled at 1.20 GiB after opening instead of 1.36 GiB.
 
 **Modes.** `--mode run` (the default) shows the results with their code; nothing is editable
 and there is no interrupt button, so a started cell runs to its end. `--mode edit` gives
@@ -1808,11 +1908,17 @@ the page was idle 1.9 s after the click, 1.5 s of which the test waits itself.
 
 **Self-contained or not.** By default the page is 53 MB (527 files, the wheel 29.7 MB of
 them) and loads the Python runtime and its packages from `cdn.jsdelivr.net`,
-`files.pythonhosted.org` and `wasm.marimo.app` at every visit: 28 or 29 requests in our runs, four
-of them for packages from PyPI (`marimo-base`, `markdown`, `pymdown-extensions`, `narwhals`),
-which the page takes at the version PyPI then offers. `--offline` copies all of it into
-the page: 78.3 MB in 565 files, and the page asks no other host for anything, so it keeps
-working as it was exported; prefer it for a page that is meant to last. The export then
+`files.pythonhosted.org`, `pypi.org` and `wasm.marimo.app` at every visit: 33 requests in our
+runs. Four of them are for packages from PyPI (`marimo-base`, `markdown`, `pymdown-extensions`,
+`narwhals`), which the page takes at the version PyPI then offers, and four for HEPKit, at the
+release the export names (its two wheels and their two entries in PyPI's index). `--offline`
+copies all of it into the page: 121.7 MB in 577 files, HEPKit's two wheels 43.2 MB of them
+(78.3 MB in 565 files with `--no-graphs`), and the page asks no other host for anything, so
+it keeps working as it was exported; prefer it for a page that is meant to last. HEPKit's
+wheels are downloaded from PyPI when such a page is exported and checked against the SHA-256
+PyPI gives (`--hepkit-wheels DIRECTORY` takes them from a directory instead); they go next to
+the page's other packages, with an entry each in the page's own package index, where the
+page's installer looks. The export then
 needs Playwright's Chromium, which the recipe installs (marimo starts it without the caller's
 `LD_LIBRARY_PATH`, which breaks a downloaded browser on some systems;
 `--keep-ld-library-path` keeps it). The export itself needs network access either way.
@@ -1846,8 +1952,16 @@ under the "Symbolica Source-Available License 1.0" of the pinned revision
 - `just wasm-notebook` copies both files from the wheel into `licenses/` of the page, and
   refuses a wheel without them;
 - the note under the page's title says that the page runs Symbolica, with links to the file
-  and to Symbolica's licence terms;
+  and to Symbolica's licence terms, and that HEPKit holds a second copy;
 - the description inside the wheel (its `METADATA`) names Symbolica's licence as well.
+
+HEPKit's wheel holds its own Symbolica, another revision of the same repository whose licence
+file is the same, byte for byte, as the one the page carries. That wheel does not carry the
+file. A page with its runtime from a CDN does not hold HEPKit: the visitor's browser fetches
+it from PyPI. A self-contained page does hold the two wheels, and `just wasm-notebook
+--offline` copies the licence files they carry into `licenses/hepkit/` of the page (the MIT
+licence of Symbolica's community modules, typst's Apache licence and notice, and the notices
+of the fonts).
 
 The browser build asks for no licence key.
 
@@ -1862,7 +1976,20 @@ The browser build asks for no licence key.
   Chromium ([Measurements](#measurements)): every WebAssembly program, CPython and numpy
   included, runs 5 to 10 times slower in that build, while plain JavaScript is as fast. A
   release build of Firefox was not tested, so what a Firefox visitor waits is not known. Edit
-  mode, the self-contained page and the interrupt were tested in Chromium only.
+  mode, the self-contained page and the interrupt were tested in Chromium only. With the
+  Feynman graphs the page passed its test there once: HEPKit was loaded and had drawn after
+  15 s, and the tab took 2 GiB more than without it.
+- **The Feynman graphs cost a second module.** HEPKit adds 43 MB to the download of a visit,
+  0.3 GiB to the WebAssembly memory after opening (0.15 GiB to its largest size) and 0.4 GiB
+  to the memory of the tab ([Measurements](#measurements)); `just wasm-notebook --no-graphs`
+  exports the page without it. Those are the figures of Chromium; in Playwright's Firefox the
+  tab took 2 GiB more with HEPKit, 4.5 GiB at the end of a visit (one run). On a slow line the
+  43 MB take longer than the 3 to 4 s measured here, and a click made meanwhile waits until
+  the graphs are drawn or the page has given up (60 s). A browser that fails to load the
+  second module was not at hand: the page's answer to a failure was tested with requests
+  that are refused and requests that are never answered. The graphs' labels use a font of
+  the reader's system and can sit a little off the positions HEPKit computed for its own
+  font.
 - **Not tested at all:** release builds of Chrome, phones, a machine with less than 2 GB of
   free memory, a public host, and the browsers Playwright downloads itself (our runs used
   browsers named by `PLAYWRIGHT_BROWSERS_PATH`).

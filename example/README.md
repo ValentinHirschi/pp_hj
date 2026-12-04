@@ -21,8 +21,8 @@ export SYMBOLICA_LICENSE=<your licence key>      # see the README, "Symbolica li
 ```
 
 Without `symbolica` the notebook shows the same tables without graphs; its `notebook-display`
-extra (typst) draws the graphs' labels as outlines (without it HEPKit embeds a math font in every
-graph). Without a licence
+extra (typst) draws the graphs' labels as outlines (without it they are MathML in a font of your
+system). Without a licence
 everything runs on one thread; the monitor and Ctrl-C still work between points and transports
 ([The Symbolica licence](../DOCUMENTATION.md#the-symbolica-licence)).
 
@@ -97,7 +97,11 @@ just wasm-notebook-serve     # http://127.0.0.1:8000/ (a page opened from the di
 The page is the notebook above without what the browser build cannot do. That build has one
 thread and no grid: the scan between the nodes is left out, and `pp_hj.grids.status()` says so in
 one sentence.
-The named amplitudes come without Feynman graphs. The two long cells, the grid nodes and the W
+The Feynman graphs of the named amplitudes come last: HEPKit is not in pp_hj's wheel, so the page
+loads it when everything else is there (the `symbolica` package for Pyodide, 43 MB from PyPI,
+about 5 s in Chromium) and then draws them; if that fails the table stays without graphs and says
+why, and `just wasm-notebook --no-graphs` exports a page that does not try. The two long cells,
+the grid nodes and the W
 and Z scan, wait for a button that says what a click costs (about 45 s and 35 s in Chromium), so
 that opening the page starts no long computation. A page in marimo's run mode has no interrupt
 button; `just wasm-notebook --mode edit` gives marimo's editor.
