@@ -18,11 +18,16 @@ wheel with micropip and runs pytest inside it. Natively these tests are skipped.
   ``UnsupportedError`` with a sentence that makes sense in a browser;
 * the displays say what holds in a browser: the grid status is one sentence (no grid is how
   this build runs), the catalogue does not advise installing a package, and a progress display
-  shows a set-up stage at once (on one thread no later state arrives while the stage runs).
+  shows a set-up stage at once (on one thread no later state arrives while the stage runs);
+* a progress display that evaluates with another calculator gets its values at every stage of
+  the call it reports on (a call that waits for itself would never return on one thread).
 
 The interrupts need the harness: it gives Pyodide an interrupt buffer and has a second
 thread (a Node worker) write into it a given time after Python asks
-(``pp_hj_wasm_harness.interrupt_after``).
+(``pp_hj_wasm_harness.interrupt_after``). The tests of displays that compute run in a Pyodide
+of their own, which the harness starts and ends after a time limit
+(``pp_hj_wasm_harness.isolated``): on one thread a call that waits for itself cannot be
+interrupted from inside, and must fail its test, not stop the run.
 """
 
 import io
@@ -298,6 +303,97 @@ def test_a_display_that_raises_stops_the_call():
     assert seen[-1]["finished"] and seen[-1]["status"] == "cancelled" and seen[-1]["points_done"] < n
     again = calc.evaluate(s=s[:1], t=t[:1], terms="2Re(W HEFT*)")
     assert np.isfinite(again["2Re(W HEFT*)"][0])
+
+
+# A progress display that computes. Each scenario runs in a Pyodide of its own with a time
+# limit (the harness ends it): before pp_hj announced its set-up stages outside the slots they
+# fill, the first one never returned.
+_TWO_CALCULATORS = """
+import time
+import pp_hj
+
+NODE = (998001.0, -282783.94857142857)
+calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4))
+other = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4))
+entered = []
+
+def display(state):
+    # the two-loop coefficients are one set for the process: the other calculator needs the
+    # very set whose compilation this state announces
+    if state["stage"] == "setup" and "coefficients" in state["detail"] and not entered:
+        entered.append(state["detail"])
+        began = time.perf_counter()
+        value = other.evaluate(s=NODE[0], t=NODE[1], terms="2Re(ytqcd top*)")["2Re(ytqcd top*)"][0]
+        entered.append(float(value))
+        print(f"the other calculator, from inside the display of '{state['detail']}': {value!r} in {time.perf_counter() - began:.1f} s", flush=True)
+
+began = time.perf_counter()
+value = float(calc.evaluate(s=NODE[0], t=NODE[1], terms="2Re(ytqcd top*)", progress=display)["2Re(ytqcd top*)"][0])
+print(f"the calculator that reported: {value!r} in {time.perf_counter() - began:.1f} s", flush=True)
+assert len(entered) == 2 and "2-loop gghg coefficients" in entered[0], entered
+assert value == entered[1], (value, entered)
+"""
+
+_EVERY_STAGE = """
+import time
+import pp_hj
+
+MH2 = 125.0**2
+OFF_NODE = (640000.0, -211000.0)   # some forty Taylor charts from the nearest node
+one_loop = pp_hj.QcdOptions(output="orders:1,0")
+
+def reentering(make, call, what):
+    # the display of one calculator runs the same call on another calculator the first time
+    # it sees each stage: set-up stages always (they are shown at once), and whatever else
+    # arrives while the call runs (transports, form factors, electroweak points)
+    calc, other = make(), make()
+    seen, values = [], []
+    def display(state):
+        key = state["stage"], state["detail"]
+        if state["finished"] or key in seen:
+            return
+        seen.append(key)
+        values.append(call(other, None))
+    began = time.perf_counter()
+    value = call(calc, display)
+    print(f"{what}: {value!r} in {time.perf_counter() - began:.1f} s; the display evaluated at {seen}", flush=True)
+    assert seen and all(v == value for v in values), (value, values, seen)
+    return seen
+
+# one-loop QCD off the nodes: a transport kernel, transports, form factors
+qcd = lambda c, display: float(c.evaluate(s=OFF_NODE[0], t=OFF_NODE[1], terms="|top|^2", progress=display)["|top|^2"][0])
+seen = reentering(lambda: pp_hj.Calculator(qcd=one_loop), qcd, "one-loop QCD off the nodes")
+assert any(stage == "setup" and "transport kernel" in detail for stage, detail in seen), seen
+
+# two-loop electroweak: the engine's set-up stage and the points
+s = [250000.0, 260000.0, 270000.0]
+t = [-0.3 * (x - MH2) for x in s]
+ew = lambda c, display: [float(v) for v in c.evaluate(s=s, t=t, terms="2Re(W HEFT*)", progress=display)["2Re(W HEFT*)"]]
+seen = reentering(pp_hj.Calculator, ew, "two-loop electroweak")
+assert any(stage == "setup" and "electroweak engine" in detail for stage, detail in seen), seen
+"""
+
+
+def run_isolated(code: str, seconds: float) -> None:
+    began = time.perf_counter()
+    result = harness.isolated(code, seconds)
+    result = result.to_py() if hasattr(result, "to_py") else result
+    for line in str(result["output"]).splitlines():
+        print("  | " + line)
+    print(f"  a Pyodide of its own: {time.perf_counter() - began:.1f} s of at most {seconds:.0f} s")
+    assert not result["timed_out"], f"no result after {seconds:.0f} s: the call waits for itself"
+    assert result["status"] == 0, f"exit code {result['status']}"
+
+
+@needs_harness
+def test_a_display_that_evaluates_with_another_calculator_gets_its_value():
+    # the first two-loop evaluation of the process compiles the coefficients (about 40 s)
+    run_isolated(_TWO_CALCULATORS, 600.0)
+
+
+@needs_harness
+def test_a_display_may_evaluate_with_another_calculator_at_every_stage():
+    run_isolated(_EVERY_STAGE, 900.0)
 
 
 def test_set_precision_target_from_a_display_is_refused_not_awaited():

@@ -212,35 +212,31 @@ struct KernelRoute {
 }
 
 impl KernelRoute {
-    fn new(system: System, workers: usize) -> Result<KernelRoute> {
-        crate::symbolic_guard::enter("building a QCD transport kernel")?;
-        crate::progress::check()?;
+    /// The threads a kernel is built on when `workers` are asked for: one without a licence
+    /// and on a platform without threads (RustFlow starts a thread per further worker).
+    fn workers(workers: usize) -> usize {
+        crate::platform::threads(if crate::symbolic_guard::is_licensed() { workers.max(1) } else { 1 })
+    }
+
+    /// Build the kernel of `system` on `workers` threads ([`Self::workers`]). The caller has
+    /// announced the construction to `monitor` and holds the slot of the kernel: nothing in
+    /// here runs a monitor's poll (a progress display must never run under that lock,
+    /// [`KernelTransport::route`]).
+    fn new(system: System, workers: usize, monitor: Option<&crate::progress::Monitor>) -> Result<KernelRoute> {
         let namespace = format!("pp_hj_qcd_kernel_{}", system.name().replace('-', "_"));
         let parsed = ParsedSystem::load(system, &namespace)?;
-        // one worker without a licence and on a platform without threads: RustFlow starts a
-        // thread per further worker
-        let workers = crate::platform::threads(if crate::symbolic_guard::is_licensed() { workers.max(1) } else { 1 });
         if workers == 1 && system == System::TwoLoop && crate::symbolic_guard::is_licensed() {
             one_thread_hint();
         }
         // the construction checks the cancellation between its conversions: a cancelled
         // monitor stops it (the next transport builds the kernel again)
         let context = RunContext::default();
-        let monitor = crate::progress::current();
-        let stage = monitor.as_ref().map(|m| (m.stage(), m.snapshot().detail));
-        if let Some(monitor) = &monitor {
+        if let Some(monitor) = monitor {
             monitor.link(&context.cancellation.flag());
-            monitor.set_stage(
-                Stage::Setup,
-                format!("building the {system} transport kernel on {workers} thread{} (once per calculator)", if workers == 1 { "" } else { "s" }),
-            );
         }
         let built = AlgebraicKernel::new(&parsed.kinematic_system(), parsed.orders.max(ORDERS), workers, &context);
-        if let (Some(monitor), Some((stage, detail))) = (&monitor, stage) {
-            monitor.set_stage(stage, detail);
-        }
         let kernel = match built {
-            Err(_) if monitor.as_ref().is_some_and(crate::progress::Monitor::is_cancelled) => {
+            Err(_) if monitor.is_some_and(crate::progress::Monitor::is_cancelled) => {
                 return Err(Error::Cancelled(format!("the construction of the {system} transport kernel was cancelled")));
             }
             other => other?,
@@ -346,20 +342,51 @@ impl KernelTransport {
 
     /// The kernel of a system, built on first use; returns it and the seconds spent
     /// building. A build that fails is tried again by the next transport.
+    ///
+    /// The construction is announced to the monitor of this thread before the slot of the
+    /// kernel is locked, and nothing runs the monitor's poll while the lock is held: the
+    /// announcement of a set-up stage calls a progress display, and a display that asks this
+    /// transport for another point would otherwise wait for the lock of the call that
+    /// invoked it. A kernel that such a call (or another thread) built meanwhile is used.
     fn route(&self, system: System) -> Result<(Arc<KernelRoute>, f64)> {
         let slot = {
             let mut routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
             routes.entry(system).or_insert_with(|| Arc::new(Mutex::new(None))).clone()
         };
         // another call may be building the kernel: wait for it, but stop when cancelled
-        let mut guard = crate::progress::lock(&slot)?;
-        if let Some(route) = guard.as_ref() {
+        if let Some(route) = crate::progress::lock(&slot)?.as_ref() {
             return Ok((route.clone(), 0.0));
         }
-        let clock = Instant::now();
-        let route = Arc::new(KernelRoute::new(system, self.settings.workers)?);
-        *guard = Some(route.clone());
-        Ok((route, clock.elapsed().as_secs_f64()))
+        crate::symbolic_guard::enter("building a QCD transport kernel")?;
+        crate::progress::check()?;
+        let workers = KernelRoute::workers(self.settings.workers);
+        let monitor = crate::progress::current();
+        let stage = monitor.as_ref().map(|m| (m.stage(), m.snapshot().detail));
+        if let Some(monitor) = &monitor {
+            monitor.set_stage(
+                Stage::Setup,
+                format!("building the {system} transport kernel on {workers} thread{} (once per calculator)", if workers == 1 { "" } else { "s" }),
+            );
+        }
+        let built = (|| {
+            // a cancellation that came with the announcement stops the call before the
+            // construction, which checks only between its conversions
+            if let Some(monitor) = &monitor {
+                monitor.check()?;
+            }
+            let mut guard = crate::progress::lock(&slot)?;
+            if let Some(route) = guard.as_ref() {
+                return Ok((route.clone(), 0.0));
+            }
+            let clock = Instant::now();
+            let route = Arc::new(KernelRoute::new(system, workers, monitor.as_ref())?);
+            *guard = Some(route.clone());
+            Ok((route, clock.elapsed().as_secs_f64()))
+        })();
+        if let (Some(monitor), Some((stage, detail))) = (&monitor, stage) {
+            monitor.set_stage(stage, detail);
+        }
+        built
     }
 
     /// The digits of a job's first attempt (module documentation, "Precision").

@@ -394,10 +394,10 @@ fn on_this_thread<T: Send>(
         let title = report.title.clone();
         monitor.poll_on_this_thread(POLL, move |snapshot| {
             Python::attach(|py| {
-                let mut pending = pending.lock().unwrap_or_else(|e| e.into_inner());
-                if pending.is_some() {
+                if pending.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
                     return true;
                 }
+                // the display is called with no lock held: it may make pp_hj calls of its own
                 let checked = py.check_signals().and_then(|()| match &display {
                     Some(display) => display
                         .bind(py)
@@ -408,7 +408,7 @@ fn on_this_thread<T: Send>(
                 match checked {
                     Ok(()) => false,
                     Err(error) => {
-                        *pending = Some(error);
+                        *pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(error);
                         true
                     }
                 }

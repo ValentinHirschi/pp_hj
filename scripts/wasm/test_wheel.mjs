@@ -26,8 +26,15 @@
 // module is told to abort on any attempt to start a thread (PP_HJ_ABORT_ON_THREAD), so a run that
 // ends at all has started none.
 //
+// A test can run Python in a Pyodide of its own with a time limit (`pp_hj_wasm_harness.isolated`):
+// a second Node process of this script (`--isolated`, the Python on its standard input, the wheel
+// installed, the same abort on a thread), which is ended when the limit passes. That is for calls
+// that could wait for ever: Pyodide has one thread, and nothing inside it can end such a call.
+//
 // The exit code is 0 only if everything passed.
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { readFile, readdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -59,6 +66,33 @@ const started = performance.now();
 const seconds = () => ((performance.now() - started) / 1000).toFixed(1);
 const { loadPyodide } = await import(pathToFileURL(path.join(path.resolve(dist), "pyodide.mjs")).href);
 const pyodide = await loadPyodide({ indexURL: path.resolve(dist) + path.sep });
+
+if (flag("--isolated")) {
+  // the Pyodide of one test: the wheel, then the Python given on standard input
+  const code = readFileSync(0, "utf8");
+  await pyodide.loadPackage(["numpy", "micropip"], { messageCallback: () => {} });
+  pyodide.FS.writeFile("/" + path.basename(wheelPath), await readFile(wheelPath));
+  pyodide.globals.set("WHEEL_URI", "emfs:/" + path.basename(wheelPath));
+  await pyodide.runPythonAsync(`
+import os
+import micropip
+await micropip.install(WHEEL_URI)
+os.environ["PP_HJ_ABORT_ON_THREAD"] = "1"
+`);
+  let status = 0;
+  try {
+    await pyodide.runPythonAsync(code);
+  } catch (error) {
+    console.error(String(error));
+    status = 1;
+  }
+  const attempts = pyodide.runPython("from pp_hj import _pp_hj; _pp_hj._thread_start_attempts()");
+  if (attempts !== 0) {
+    console.error(`attempts to start a thread: ${attempts}`);
+    status = 1;
+  }
+  process.exit(status);
+}
 
 // An interrupt buffer, as a page sets it for its interrupt button, and a thread that writes
 // SIGINT (2) into it after a delay: the main thread is inside Python and cannot.
@@ -93,6 +127,22 @@ pyodide.registerJsModule("pp_hj_wasm_harness", {
   },
   expect_thread_attempts: (count) => {
     expected.threadAttempts += count;
+  },
+  // run Python in a Pyodide of its own (another process of this script), ended after `limit`
+  // seconds: {status, timed_out, output}
+  isolated: (code, limit) => {
+    const done = spawnSync(process.execPath, [fileURLToPath(import.meta.url), "--pyodide", dist, "--wheel", wheelPath, "--isolated"], {
+      input: code,
+      encoding: "utf8",
+      timeout: limit * 1000,
+      killSignal: "SIGKILL",
+      maxBuffer: 1 << 26,
+    });
+    return pyodide.toPy({
+      status: done.status ?? -1,
+      timed_out: done.error?.code === "ETIMEDOUT",
+      output: (done.stdout ?? "") + (done.stderr ?? "") + (done.error && done.error.code !== "ETIMEDOUT" ? String(done.error) : ""),
+    });
   },
 });
 

@@ -404,6 +404,12 @@ impl Monitor {
     /// This is for hosts whose own checks must run on this thread while the work cannot
     /// leave it (Python's signal handlers when Symbolica is not licensed and the work must
     /// stay on the thread that owns it). [`Self::clear_poll`] removes it.
+    ///
+    /// `poll` runs inside the call it reports on, at its checks, without this monitor as
+    /// the thread's monitor. pp_hj runs it while it holds nothing that another call could
+    /// need, except what belongs to the request in flight: `poll` may evaluate with another
+    /// calculator, but must not call the calculator it reports on (for the request in flight
+    /// that call waits for the one it interrupted, [`lock`]).
     pub fn poll_on_this_thread(&self, interval: Duration, poll: impl Fn(&Snapshot) -> bool + Send + Sync + 'static) {
         *self.shared.poll.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Poll {
             thread: std::thread::current().id(),
@@ -449,7 +455,11 @@ impl Monitor {
             }
             *last = Some(Instant::now());
         }
-        if (poll.call)(&self.snapshot()) {
+        // The function runs without a monitor on this thread: pp_hj calls that it makes itself
+        // (a display that evaluates a point) are not counted into the call it reports on, and
+        // their checks do not run this poll again from inside it.
+        let snapshot = self.snapshot();
+        if scoped(None, || (poll.call)(&snapshot)) {
             self.cancel();
         }
     }
@@ -540,12 +550,16 @@ const LOCK_POLL: Duration = Duration::from_millis(10);
 ///
 /// On a platform without threads ([`crate::platform::THREADS`]) a mutex that is held is
 /// held by a call further up this very thread: a progress display that called pp_hj again
-/// while the call it reports on builds a kernel or runs a transport. Waiting would never
-/// end, so that is an error at once.
+/// for what the call it reports on has in flight. Waiting would never end, so that is an
+/// error at once, where the platform's mutex tells: Emscripten's C library without threads
+/// (the Pyodide wheel) grants a mutex to the thread that already holds it, so there such a
+/// call goes on and repeats the work in flight. pp_hj therefore holds no mutex with data
+/// behind it while a monitor's poll can run, only the markers of requests in flight.
 ///
 /// # Errors
 /// [`crate::Error::Cancelled`] when the monitor is cancelled while waiting;
-/// [`crate::Error::Unsupported`] for a held mutex on a platform without threads.
+/// [`crate::Error::Unsupported`] for a held mutex on a platform without threads whose
+/// mutex reports it.
 pub fn lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>> {
     let monitor = current();
     if monitor.is_none() && crate::platform::THREADS {
