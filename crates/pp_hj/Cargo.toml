@@ -21,11 +21,14 @@ embedded-bank = []
 embedded-qcd-bank = []
 # Exactly one of `native` and `wasm` selects the arithmetic of the whole dependency graph.
 # GMP/MPFR arithmetic and the native (threaded) RustFlow engine, including automatic boundary generation.
+# A native library has the grid archives: `native` selects `grid-archives`, so that a dependant
+# that names `native` without the default features keeps `pp_hj::grids::{fetch, install, pack}`.
 native = [
     "symbolica/integer-gmp", "symbolica/float-mpfr",
     "symbolica-amflow/native", "symbolica-amflow/automatic",
     "feynkit-kinematics/native", "feynkit-amplitude/native", "feynkit-tensor/native",
     "spenso/native", "idenso/native", "oneloop/native",
+    "grid-archives",
 ]
 # Symbolica's pure-Rust arithmetic (Malachite integers, Astro floats) and no SymJIT: the
 # configuration of the WebAssembly build for Pyodide (wasm32-unknown-emscripten). It also
@@ -38,7 +41,8 @@ wasm = [
     "spenso/wasm", "idenso/wasm", "oneloop/wasm",
 ]
 # The archives of the grid: `pp_hj::grids::{fetch, install, pack}` (tar, zstd, a `curl`
-# subprocess). Without it the three functions return an "unsupported" error.
+# subprocess). Without it the three functions return an "unsupported" error: the `wasm`
+# build for the browser, which does not select it.
 grid-archives = ["dep:tar", "dep:zstd"]
 # The command-line tools pp_hj, pp_hj_cache and pp_hj_qcd_systems.
 cli = ["dep:clap", "dep:signal-hook", "grid-archives"]

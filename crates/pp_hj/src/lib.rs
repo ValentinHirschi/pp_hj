@@ -18,6 +18,10 @@ compile_error!(
     "pp_hj: the `native` and `wasm` features are mutually exclusive; build with `--no-default-features` to select \
      `wasm`."
 );
+// The contract of a native dependant: `native` selects `grid-archives` in Cargo.toml, so that
+// one which names `native` without the default features has `grids::{fetch, install, pack}`.
+#[cfg(all(feature = "native", not(feature = "grid-archives")))]
+compile_error!("pp_hj: the `native` feature must select `grid-archives` (crates/pp_hj/Cargo.toml)");
 
 mod binary64;
 pub mod cache;
