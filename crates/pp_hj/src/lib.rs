@@ -7,6 +7,18 @@
 //! (`symbolica-amflow`); model information, tensor algebra and polarisation vectors come
 //! from HEPKit / FeynKIT; exact algebra and multi-precision arithmetic come from Symbolica.
 
+#[cfg(not(any(feature = "native", feature = "wasm")))]
+compile_error!(
+    "pp_hj: select one arithmetic configuration: the `native` feature (GMP and MPFR; in the default features) or \
+     the `wasm` feature (Symbolica's pure-Rust arithmetic, the configuration of the WebAssembly build). A \
+     dependency declared with `default-features = false` names one of them."
+);
+#[cfg(all(feature = "native", feature = "wasm"))]
+compile_error!(
+    "pp_hj: the `native` and `wasm` features are mutually exclusive; build with `--no-default-features` to select \
+     `wasm`."
+);
+
 mod binary64;
 pub mod cache;
 pub mod calculator;
@@ -20,6 +32,7 @@ pub mod kinematics;
 pub mod masters;
 pub mod matrix_element;
 pub mod params;
+pub mod platform;
 pub mod progress;
 pub mod qcd;
 pub mod qcd_amplitude;

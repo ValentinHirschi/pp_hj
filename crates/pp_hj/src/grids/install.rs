@@ -40,105 +40,15 @@ use serde::{Deserialize, Serialize};
 
 use super::archive::{extract, sync_directory};
 use super::layout::{Slot, classify, validate_bank};
+use super::types::{ArchiveFile, FetchOptions, INSTALLED, InstallOptions, InstallReport, Installed, InstalledBank, JOURNAL};
 use super::{
-    BaseIdentity, COMMIT_LOCK, MANIFEST, MadeWith, OFFICIAL, PackManifest, SUMS, WORK, grid_digest, grown, human_bytes,
-    identify, parse_sums, read_bounded, sha256_of_file,
+    COMMIT_LOCK, MANIFEST, OFFICIAL, PackManifest, SUMS, WORK, grid_digest, grown, human_bytes, identify, parse_sums,
+    read_bounded, sha256_of_file,
 };
 use crate::cache::PointBank;
 use crate::cache::v2::{BankFile, Layout};
 use crate::progress::Stage;
 use crate::{Error, Result};
-
-/// The journal of an installation's last step.
-pub(crate) const JOURNAL: &str = "commit.json";
-
-/// Options of [`fetch`].
-#[derive(Clone, Debug, Default)]
-pub struct FetchOptions {
-    /// The grid directory (default [`super::default_dir`]: `$PP_HJ_CACHE_DIR`, else the
-    /// data directory).
-    pub directory: Option<PathBuf>,
-    /// A copy of the official archive on disk, used instead of the download (checked the
-    /// same way, never deleted).
-    pub from: Option<PathBuf>,
-    /// Another URL of the official archive (a mirror).
-    pub url: Option<String>,
-    /// Keep the downloaded archive (in `<grid>/.pp_hj-grids/download/`).
-    pub keep: bool,
-    /// Install again even when the official grid is installed and checks out.
-    pub force: bool,
-}
-
-/// Options of [`install`].
-#[derive(Clone, Debug, Default)]
-pub struct InstallOptions {
-    /// The grid directory (default [`super::default_dir`]).
-    pub directory: Option<PathBuf>,
-    /// The archive's SHA-256, checked before anything is extracted.
-    pub sha256: Option<String>,
-    /// Keep an archive downloaded from a URL.
-    pub keep: bool,
-}
-
-/// One bank of an installation ([`InstallReport::banks`]).
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct InstalledBank {
-    /// Path inside the grid.
-    pub path: String,
-    /// Family or system.
-    pub family: String,
-    /// For a QCD bank: `top` or `bottom`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mass: Option<String>,
-    /// Records in the file.
-    pub records: usize,
-    /// Records added to the base (an enhanced grid: its grown records; an overlay: the
-    /// records new to the local grown layer).
-    pub added: usize,
-}
-
-/// What [`fetch`] or [`install`] did.
-#[derive(Clone, Debug, Serialize)]
-pub struct InstallReport {
-    /// The grid directory.
-    pub directory: PathBuf,
-    /// `installed`, `present` (the official grid was installed and checks out already),
-    /// `merged` (an overlay) or `finished` (an interrupted installation was completed).
-    pub action: String,
-    /// `official`, `full` (an enhanced grid) or `overlay`.
-    pub kind: String,
-    /// The name of what was installed.
-    pub name: String,
-    /// The archive: path, size and SHA-256.
-    pub archive: Option<ArchiveFile>,
-    /// For an enhanced grid or an overlay: the base it extends.
-    pub base: Option<BaseIdentity>,
-    /// Who made it, as they gave it.
-    pub author: Option<String>,
-    /// Its description.
-    pub description: Option<String>,
-    /// What made it.
-    pub made_with: Option<MadeWith>,
-    /// The banks.
-    pub banks: Vec<InstalledBank>,
-    /// Seconds per step: `download`, `check`, `extract`, `verify`, `install`.
-    pub seconds: BTreeMap<String, f64>,
-    /// Notes (a resumed download, a completed earlier installation, a deleted archive).
-    pub notes: Vec<String>,
-}
-
-/// An archive file.
-#[derive(Clone, Debug, Serialize)]
-pub struct ArchiveFile {
-    /// Where it is (or was).
-    pub path: PathBuf,
-    /// Size in bytes.
-    pub bytes: u64,
-    /// SHA-256.
-    pub sha256: String,
-    /// Whether it was deleted after the installation.
-    pub deleted: bool,
-}
 
 /// The journal of a full installation's last step: the files to move from `staging/` into
 /// place, in order (`SHA256SUMS` last), and the files of the previous base layer moved aside
@@ -148,23 +58,6 @@ struct Journal {
     files: Vec<String>,
     previous: Vec<String>,
 }
-
-/// The identity of the installed base layer, written by an installation
-/// (`.pp_hj-grids/installed.json`), so that [`super::verify`] can tell a changed grid.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct Installed {
-    /// `official` or `full`.
-    pub kind: String,
-    /// The name of what was installed.
-    pub name: String,
-    /// [`super::grid_digest`] of the installed files.
-    pub digest: String,
-    /// The SHA-256 of the archive.
-    pub archive_sha256: String,
-}
-
-/// The file of [`Installed`].
-pub(crate) const INSTALLED: &str = "installed.json";
 
 /// The exclusive lock of an installation in `directory`. Installations need file locks:
 /// on a file system without them they are refused.

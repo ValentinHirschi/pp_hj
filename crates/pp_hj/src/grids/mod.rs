@@ -54,14 +54,43 @@ use sha2::{Digest, Sha256};
 
 use crate::{Error, Result};
 
+#[cfg(feature = "grid-archives")]
 mod archive;
 pub mod grown;
+#[cfg(feature = "grid-archives")]
 mod install;
 pub(crate) mod layout;
+#[cfg(feature = "grid-archives")]
 mod pack;
+mod types;
+#[cfg(not(feature = "grid-archives"))]
+mod unavailable;
 
-pub use install::{FetchOptions, InstallOptions, InstallReport, InstalledBank, fetch, install};
-pub use pack::{DEFAULT_LEVEL, PackOptions, PackReport, pack};
+#[cfg(feature = "grid-archives")]
+pub use install::{fetch, install};
+#[cfg(feature = "grid-archives")]
+pub use pack::pack;
+pub use types::{ArchiveFile, DEFAULT_LEVEL, FetchOptions, InstallOptions, InstallReport, InstalledBank, PackOptions, PackReport};
+#[cfg(not(feature = "grid-archives"))]
+pub use unavailable::{fetch, install, pack};
+
+/// Whether this build has the grid archives: [`fetch`], [`install`] and [`pack`] (cargo
+/// feature `grid-archives`, on by default; off in the WebAssembly build, where the three
+/// return [`Error::Unsupported`]).
+pub const ARCHIVES: bool = cfg!(feature = "grid-archives");
+
+/// What to do about a grid that is not installed, for messages: the command that installs
+/// it, or what a build without the grid archives runs on.
+pub fn install_hint() -> &'static str {
+    if ARCHIVES {
+        "install the grid with `pp_hj grids fetch`"
+    } else if crate::platform::WEBASSEMBLY {
+        "the WebAssembly build cannot install the grid: it computes from the data it ships"
+    } else {
+        "this build has no `pp_hj grids fetch` (cargo feature `grid-archives`): point PP_HJ_CACHE_DIR at an \
+         installed grid"
+    }
+}
 
 /// One file of the official package.
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -367,6 +396,7 @@ pub(crate) fn read_bounded(path: &Path, limit: u64) -> Result<String> {
 
 /// A name part that no other call of this process or another uses at the same time: the
 /// process id, a counter and the time.
+#[cfg_attr(not(feature = "grid-archives"), allow(dead_code))] // used by the archive code only
 pub(crate) fn unique() -> String {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -391,7 +421,7 @@ pub(crate) const COMMIT_LOCK: &str = "commit.lock";
 /// directory or the file system no locks).
 pub(crate) fn reading(grid: &Path) -> Result<Option<File>> {
     let work = grid.join(WORK);
-    if work.join(install::JOURNAL).exists() {
+    if work.join(types::JOURNAL).exists() {
         return Err(Error::Cache(format!(
             "an installation into the grid {} was interrupted; run `pp_hj grids fetch` (or the install command \
              again) to finish it",
@@ -408,6 +438,7 @@ pub(crate) fn reading(grid: &Path) -> Result<Option<File>> {
 }
 
 /// The text of a `SHA256SUMS` file for `(path, sha256)` pairs, in the given order.
+#[cfg_attr(not(feature = "grid-archives"), allow(dead_code))] // used by the archive code only
 pub(crate) fn format_sums(entries: &[(String, String)]) -> String {
     entries.iter().map(|(path, sum)| format!("{sum}  {path}\n")).collect()
 }
@@ -573,6 +604,7 @@ impl PackManifest {
 
 /// The summary key of a provenance text: up to its first `": "` (so that `arXiv:...` and
 /// `doi:...` stay whole), at most 120 characters.
+#[cfg_attr(not(feature = "grid-archives"), allow(dead_code))] // used by the archive code only
 pub(crate) fn provenance_key(text: &str) -> String {
     let head = text.split(": ").next().unwrap_or(text).trim();
     head.chars().take(120).collect()
@@ -729,7 +761,7 @@ pub(crate) fn resolve(directory: Option<&Path>) -> Result<PathBuf> {
 pub(crate) type Identity = (String, Option<String>, Option<String>, Option<PackManifest>);
 
 pub(crate) fn identify(directory: &Path) -> Result<Identity> {
-    if directory.join(WORK).join(install::JOURNAL).is_file() {
+    if directory.join(WORK).join(types::JOURNAL).is_file() {
         return Ok(("incomplete".into(), None, None, None));
     }
     let Some(digest) = grid_digest(directory)? else {
@@ -777,8 +809,10 @@ pub fn status(directory: Option<&Path>) -> Result<GridStatus> {
         problems: Vec::new(),
         hint: None,
     };
+    // the command that installs the grid, in a build that has it
+    let fetch = ARCHIVES.then(|| format!("pp_hj grids fetch{}", dir_argument(&directory)));
     if !out.exists {
-        out.hint = Some(format!("pp_hj grids fetch{}", dir_argument(&directory)));
+        out.hint = fetch;
         out.problems.push(format!("{} does not exist", directory.display()));
         return Ok(out);
     }
@@ -801,7 +835,7 @@ pub fn status(directory: Option<&Path>) -> Result<GridStatus> {
         ));
     }
     if out.kind == "none" {
-        out.hint = Some(format!("pp_hj grids fetch{}", dir_argument(&directory)));
+        out.hint = fetch;
     }
     // the base layer's files, as SHA256SUMS lists them
     let listed: Vec<(String, String)> = match std::fs::read_to_string(directory.join(SUMS)) {
@@ -955,8 +989,8 @@ pub fn verify(directory: Option<&Path>, deep: bool) -> Result<VerifyReport> {
         }
     };
     // the identity recorded by the installation, against the files now
-    if let Ok(text) = read_bounded(&directory.join(WORK).join(install::INSTALLED), 1 << 20)
-        && let Ok(installed) = serde_json::from_str::<install::Installed>(&text)
+    if let Ok(text) = read_bounded(&directory.join(WORK).join(types::INSTALLED), 1 << 20)
+        && let Ok(installed) = serde_json::from_str::<types::Installed>(&text)
         && state.digest.as_deref() != Some(installed.digest.as_str())
     {
         report.problems.push(format!(
@@ -1034,12 +1068,14 @@ pub fn verify(directory: Option<&Path>, deep: bool) -> Result<VerifyReport> {
 }
 
 /// A writer that hashes and counts what passes through it.
+#[cfg_attr(not(feature = "grid-archives"), allow(dead_code))] // used by the archive code only
 pub(crate) struct HashingWriter<W: Write> {
     pub(crate) inner: W,
     hash: Sha256,
     pub(crate) bytes: u64,
 }
 
+#[cfg_attr(not(feature = "grid-archives"), allow(dead_code))] // used by the archive code only
 impl<W: Write> HashingWriter<W> {
     pub(crate) fn new(inner: W) -> Self {
         HashingWriter { inner, hash: Sha256::new(), bytes: 0 }
@@ -1066,6 +1102,7 @@ impl<W: Write> Write for HashingWriter<W> {
 
 /// Write `bytes` to `path` atomically (a temporary file in the same directory, synced,
 /// renamed).
+#[cfg_attr(not(feature = "grid-archives"), allow(dead_code))] // used by the archive code only
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let temporary = path.with_file_name(format!(
         ".{}.tmp-{}",
