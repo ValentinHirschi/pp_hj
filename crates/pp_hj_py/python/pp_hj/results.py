@@ -553,7 +553,8 @@ def _expansion_html(coefficients: list, orders: list[int]) -> str:
 def symbolic(text: str):
     """A Symbolica expression parsed from ``text`` when the ``symbolica`` package is
     installed and Symbolica is licensed (two unlicensed Symbolica instances cannot share a
-    process), else None."""
+    process), else None. The WebAssembly build of Symbolica asks for no licence key, so in
+    the browser build the package is enough."""
     try:
         from . import licence_status
 

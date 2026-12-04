@@ -246,10 +246,11 @@ def test_the_displays_say_what_holds_in_a_browser():
     assert "problems" not in page and "does not exist" not in page and "/home" not in page
     assert status.to_text().startswith("the browser build runs without a grid")
     assert status["kind"] == "none" and not status.ok  # the dict is what it is anywhere
-    # the catalogue has no graphs here, and says why instead of advising an install
+    # the wheel alone draws no graphs (HEPKit is a package of its own, which the page loads): the
+    # catalogue says so instead of advising an install
     catalogue = pp_hj.amplitudes()._repr_html_()
-    assert "install symbolica" not in catalogue and "not installed in the browser build" in catalogue
-    assert "<svg" not in catalogue
+    assert "install symbolica" not in catalogue and "HEPKit, which draws them, is not loaded" in catalogue
+    assert "<svg" not in catalogue and pp_hj.amplitudes().draw_graphs() == 0
 
 
 def test_a_display_shows_a_set_up_stage_at_once():
