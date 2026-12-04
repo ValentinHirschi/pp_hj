@@ -44,6 +44,12 @@ T = [-282783.94857142857, -211000.0, -90000.0, -2.95745822106593405e5]
 NODE_S = [998001.0, 2001.0**2]
 NODE_T = [-(998001.0 - MH2) * 403.0 / 1400.0, -(2001.0**2 - MH2) * 667.0 / 1400.0]
 
+# The W and Z scan of the example notebook (example/notebook.py), formed as the notebook forms
+# it: the page of `just wasm-notebook` is compared with these values (`just wasm-notebook-test`).
+SCAN_Z = np.linspace(0.04, 0.96, 13)
+SCAN_S = np.full_like(SCAN_Z, 500.0**2)
+SCAN_T = -SCAN_Z * (SCAN_S - MH2)
+
 # What the cases compute. `exact` lists the terms that the WebAssembly build gives bit for bit
 # as the native build (found so with the builds this file was made with, in Pyodide 314.0.0 and
 # 314.0.7); the other terms agree within their error estimates and differ by a few units in the
@@ -86,6 +92,15 @@ CASES = [
         "t": T[:3],
         "terms": ["2Re(W HEFT*)", "2Re(Z HEFT*)", "|EW|^2"],
         "exact": ["2Re(W HEFT*)", "2Re(Z HEFT*)", "|EW|^2"],
+    },
+    {
+        "name": "the notebook's W and Z scan, g g > H g",
+        "qcd": {"nf": 4},
+        "process": "g g > h g",
+        "s": [float(x) for x in SCAN_S],
+        "t": [float(x) for x in SCAN_T],
+        "terms": ["2Re(W HEFT*)", "2Re(Z HEFT*)", "|HEFT|^2"],
+        "exact": ["2Re(W HEFT*)", "2Re(Z HEFT*)", "|HEFT|^2"],
     },
     {
         "name": "two-loop QCD at shipped nodes, g g > H g",
