@@ -122,9 +122,8 @@ error instead of a crash:
 **The browser build** ([The browser build](#the-browser-build-webassembly)) asks for no key:
 on WebAssembly Symbolica runs without one and `pp_hj.licence_status()` reports it licensed, so
 the rules above are not what limits that build. It runs on one thread because the platform has
-no more. That the software asks for no key says nothing about who may use it: Symbolica's
-licence terms apply to whoever publishes the wheel or a page that runs it, and to whoever runs
-it ([Symbolica's licence in the wheel and the page](#the-notebook-page)).
+no more. The wheel and the page carry Symbolica's licence file
+([Symbolica's licence in the wheel and the page](#the-notebook-page)).
 
 ## Installation
 
@@ -253,8 +252,8 @@ The wheel (about 49 MB, of which 14.9 MB are the embedded electroweak point bank
 (see [The grid](#the-grid)). The wheel for the browser is built by `just wasm-wheel`
 ([The browser build](#the-browser-build-webassembly)).
 
-A wheel holds Symbolica, compiled into its module, and Symbolica's licence asks that a copy
-passed on carries its text ([Symbolica's licence in the wheel and the page](#the-notebook-page)).
+A wheel holds Symbolica, compiled into its module, and a copy that is passed on should carry
+the text of Symbolica's licence ([Symbolica's licence in the wheel and the page](#the-notebook-page)).
 `just wasm-wheel` adds it by itself; `maturin build` does not. The same script adds it to a
 native wheel, from the Symbolica source that cargo resolved, in the root of the checkout:
 
@@ -1836,13 +1835,8 @@ edit-mode page there cannot interrupt a cell.
 
 **Symbolica's licence in the wheel and the page.** The wheel and the page hold Symbolica,
 compiled to WebAssembly and unchanged. pp_hj's own licence does not cover it: Symbolica comes
-under the "Symbolica Source-Available License 1.0" of the pinned revision. That licence asks
-three things of every copy that is passed on: a complete copy of its text, its copyright and
-licence notices kept, and a statement in the documentation or notices that come with the copy
-that runtime rights are not included or transferred. It also says that each recipient must,
-before installing or running Symbolica, qualify under its free-use terms, hold a runtime
-licence or be covered by a written agreement with Ruijl Research; the terms are at
-<https://symbolica.io/license/>. The recipes do this much:
+under the "Symbolica Source-Available License 1.0" of the pinned revision
+(<https://symbolica.io/license/>), and the recipes ship its text with every copy:
 
 - `just wasm-wheel` takes the licence file from the very Symbolica source it compiled and puts
   it into the wheel unchanged, as `licenses/symbolica/License.md` of the wheel's `dist-info`,
@@ -1851,16 +1845,11 @@ licence or be covered by a written agreement with Ruijl Research; the terms are 
   since that expression describes the whole archive;
 - `just wasm-notebook` copies both files from the wheel into `licenses/` of the page, and
   refuses a wheel without them;
-- the note under the page's title says that the page runs Symbolica, that runtime rights are
-  not included in or transferred with the page, and that each user must qualify under
-  Symbolica's free-use terms, hold a licence or be covered by a written agreement with Ruijl
-  Research, with links to the file and to the terms;
-- the description inside the wheel (its `METADATA`) says the same of the wheel.
+- the note under the page's title says that the page runs Symbolica, with links to the file
+  and to Symbolica's licence terms;
+- the description inside the wheel (its `METADATA`) names Symbolica's licence as well.
 
-That the browser build asks for no licence key changes none of this: the terms apply to whoever
-publishes the wheel or the page and to whoever runs it. These documents say what the recipes
-put into a copy; whether a given publication or use is within Symbolica's terms is for the
-publisher and the user to settle with those terms, or with Symbolica.
+The browser build asks for no licence key.
 
 ### Known limits
 

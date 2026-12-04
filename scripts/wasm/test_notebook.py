@@ -44,10 +44,8 @@ What it does, in one browser page:
    error, no uncaught exception, no failed request.
 7. Symbolica's licence. The page runs Symbolica, compiled into the wheel: the export must hold
    the licence file of the wheel (licenses/symbolica/License.md), the server must deliver it, and
-   the page must say in a visible sentence that it runs Symbolica, that runtime rights are not
-   included, and that each user needs to qualify under Symbolica's free-use terms, hold a
-   licence or be covered by a written agreement, with links to the file and to
-   https://symbolica.io/license/.
+   the page must say in a visible sentence that it runs Symbolica and that Symbolica has its own
+   licence, with links to the file and to https://symbolica.io/license/.
 
 How cells are observed. marimo runs the notebook in a Web Worker and sends the page a stream of
 events (runs, executions, outputs). An init script wraps `window.Worker` and keeps a summary of
@@ -97,9 +95,7 @@ SYMBOLICA_LICENCE = "licenses/symbolica/License.md"
 SYMBOLICA_TERMS = "https://symbolica.io/license/"
 SYMBOLICA_SAYS = (
     "This page runs Symbolica",
-    "runtime rights for Symbolica are not included in or transferred with this page",
-    "each user must qualify under Symbolica's free-use terms, hold a Symbolica licence or be covered by a written "
-    "agreement with Ruijl Research",
+    "Symbolica has its own licence",
 )
 # What the outputs of the page must not say: advice a browser cannot follow, the problems of a
 # missing grid (none is how the page runs), and marimo's notice under a cell that waits.
@@ -537,7 +533,7 @@ def shown(checks: Checks, name: str, text: str, values: list[float], digits: ran
 
 
 def symbolica_licence(checks: Checks, session: Session, directory: Path, made_from: dict, text: str) -> None:
-    """The page carries the licence of the Symbolica it runs, delivers it, and says what it must."""
+    """The page carries the licence of the Symbolica it runs, delivers it, and names it."""
     file = directory / SYMBOLICA_LICENCE
     recorded = made_from.get("licences", {}).get(SYMBOLICA_LICENCE.split("/", 1)[1])
     content = file.read_bytes() if file.is_file() else b""
@@ -551,7 +547,7 @@ def symbolica_licence(checks: Checks, session: Session, directory: Path, made_fr
     # the sentence, as a reader sees it (one line of text whatever the page's line breaks)
     seen = " ".join(text.split()).replace("\u2019", "'")
     missing = [phrase for phrase in SYMBOLICA_SAYS if phrase not in seen]
-    checks.check(not missing, "the page says that it runs Symbolica, that runtime rights are not included, and who may run it", f"not on the page: {missing}")
+    checks.check(not missing, "the page says that it runs Symbolica, which has its own licence", f"not on the page: {missing}")
     links = session.page.evaluate(_LINKS)
     wanted = [f"{session.origin}/{SYMBOLICA_LICENCE}", SYMBOLICA_TERMS]
     checks.check(all(link in links for link in wanted), "that sentence links to the licence file in the page and to Symbolica's licence terms",

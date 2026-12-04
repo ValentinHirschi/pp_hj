@@ -324,8 +324,7 @@ def export_into(args: argparse.Namespace, out: Path) -> int:
     if not args.offline:
         print("the page loads the Python runtime and its packages from cdn.jsdelivr.net, files.pythonhosted.org and "
               "wasm.marimo.app at every visit; --offline puts them into the page")
-    print(f"the page runs Symbolica, whose licence is in {LICENCES}/{SYMBOLICA_LICENCE}: its terms apply to whoever "
-          "publishes the page and to whoever runs it (https://symbolica.io/license/)")
+    print(f"the page runs Symbolica, whose licence is in {LICENCES}/{SYMBOLICA_LICENCE} (https://symbolica.io/license/)")
     print("serve it with `just wasm-notebook-serve` (a page opened from the disk does not run)")
     return 0
 

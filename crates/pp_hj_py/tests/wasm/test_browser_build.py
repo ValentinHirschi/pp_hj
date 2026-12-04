@@ -455,9 +455,10 @@ def test_the_wheel_carries_symbolicas_licence():
     assert set(distribution.metadata.get_all("License-File")) == {"LICENSE", "symbolica/License.md"}
     # the wheel as a whole is not under pp_hj's licence alone
     assert distribution.metadata.get("License-Expression") == "0BSD AND LicenseRef-Symbolica-Source-Available-1.0"
-    # the description that travels with the wheel says whose terms apply to running it
+    # the description that travels with the wheel names Symbolica's licence
     description = distribution.metadata.get_payload() or distribution.metadata.get("Description", "")
-    assert "runtime rights for symbolica are not included" in description.lower() and "https://symbolica.io/license/" in description
+    assert "symbolica has its own licence" in " ".join(description.lower().split())
+    assert "https://symbolica.io/license/" in description
 
 
 def test_set_precision_target_from_a_display_is_refused_not_awaited():

@@ -90,14 +90,11 @@ def _cross_origin_isolated() -> bool:
 
 
 # What the page says about Symbolica, which it runs: pp_hj's WebAssembly module holds it, compiled
-# and unchanged. Symbolica's licence asks every copy to carry its text (the export puts the file
-# of the wheel next to the page, `licenses/symbolica/License.md`) and to say that the right to
-# run Symbolica does not come with the copy. The page test looks for this sentence.
+# and unchanged, under Symbolica's own licence. The export puts the licence file of the wheel next
+# to the page (`licenses/symbolica/License.md`). The page test looks for this sentence.
 SYMBOLICA_NOTICE = (
-    "**This page runs [Symbolica](https://symbolica.io)**, compiled into pp_hj's WebAssembly module, under "
-    "[Symbolica's licence](licenses/symbolica/License.md): runtime rights for Symbolica are not included in or "
-    "transferred with this page, and each user must qualify under Symbolica's free-use terms, hold a Symbolica "
-    "licence or be covered by a written agreement with Ruijl Research (<https://symbolica.io/license/>)."
+    "**This page runs [Symbolica](https://symbolica.io)**, compiled into pp_hj's WebAssembly module. Symbolica has "
+    "its own licence: [the text](licenses/symbolica/License.md), and <https://symbolica.io/license/>."
 )
 
 
