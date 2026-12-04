@@ -396,6 +396,37 @@ def test_a_display_may_evaluate_with_another_calculator_at_every_stage():
     run_isolated(_EVERY_STAGE, 900.0)
 
 
+def test_the_wall_clock_cap_holds_when_the_display_is_slow():
+    # One Taylor chart from a node at one loop: well below the cap. The display of that chart
+    # takes three times the cap: no timer thread stops the chart here, so the transport would
+    # come back complete, after its cap, and must not be accepted.
+    cap = 0.1
+    calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(output="orders:1,0"), qcd_transport_seconds=cap)
+    slept = []
+
+    def busy(seconds):
+        end = time.perf_counter() + seconds
+        while time.perf_counter() < end:
+            pass
+
+    def slow(state):
+        if state["stage"] == "setup" and "transport kernel" in state["detail"]:
+            # The construction of the kernel is not part of a transport's cap. A display is
+            # called at most every 0.1 s: staying here longer makes sure that it is called
+            # again when the first chart is announced.
+            busy(0.15)
+        elif not state["finished"] and state["charts"] >= 1 and state["transports_done"] < state["transports_planned"] and not slept:
+            slept.append(state["charts"])
+            busy(3 * cap)
+
+    with pytest.raises(pp_hj.BudgetError, match="wall-clock cap of 0.1 s") as raised:
+        calc.evaluate(s=[998003.0], t=[-282785.0], terms=["|top|^2"], progress=slow)
+    print(f"  the display took {3 * cap:.1f} s when chart {slept} of a transport was announced: {str(raised.value)[:260]}")
+    assert slept == [1], slept
+    # the same kind of point is served within the cap when the display does not hold it up
+    assert calc.evaluate(s=[998005.0], t=[-282787.0], terms=["|top|^2"], detailed=True)["failures"] == [None]
+
+
 def test_set_precision_target_from_a_display_is_refused_not_awaited():
     calc = pp_hj.Calculator()
     errors = []

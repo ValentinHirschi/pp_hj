@@ -526,7 +526,15 @@ impl MasterTransport for KernelTransport {
         let mut finished: Option<(KernelSolution, u32, f64)> = None;
         let (solution, target_met) = loop {
             let max_steps = limit.saturating_mul(PROPOSALS_PER_CHART);
-            let miss = match self.attempt(&route, job, attempt, max_steps, context) {
+            // An attempt that came back complete after the cap is not accepted: where no
+            // timer thread stops a chart in progress, and where the display of its last chart
+            // took long, a run can finish after its cap. It is then treated as stopped at the
+            // cap (an earlier attempt that finished in time is still returned, below).
+            let attempted = match self.attempt(&route, job, attempt, max_steps, context) {
+                Ok(_) if control.expired() => Err(Error::Budget("the wall-clock cap passed before the end of the path".into())),
+                other => other,
+            };
+            let miss = match attempted {
                 Ok(solution) => {
                     // the transport's own error against its target
                     let mut worst = 0.0f64;

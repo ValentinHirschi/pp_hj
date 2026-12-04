@@ -232,10 +232,13 @@ pub struct TransportBudget {
     pub charts: usize,
     /// The wall-clock cap of a transport in seconds, counted from its first segment
     /// (building the kernel or the route, once per process, is not included) and checked
-    /// before every chart (and on the general route between the stages of a segment: an
-    /// exact pullback in progress, 2-10 minutes, is not interrupted, so the cap can be
-    /// overrun by one) ([`DEFAULT_TRANSPORT_SECONDS`], [`GENERAL_ROUTE_TRANSPORT_SECONDS`];
-    /// `inf`: no cap). It bounds one transport, not a batch. Positive.
+    /// before every chart, after the progress display that the chart's announcement may
+    /// run, and before a transport that came back complete is accepted (and on the general
+    /// route before and after every stage of a segment: an exact pullback in progress, 2-10
+    /// minutes, is not interrupted, so the cap can be overrun by one)
+    /// ([`DEFAULT_TRANSPORT_SECONDS`], [`GENERAL_ROUTE_TRANSPORT_SECONDS`]; `inf`: no cap).
+    /// Where threads exist a timer also stops a chart in progress. It bounds one transport,
+    /// not a batch. Positive.
     pub seconds: f64,
 }
 
@@ -388,7 +391,10 @@ impl QcdTransport {
 ///
 /// The wall-clock cap is checked on the thread of the run, in the progress callback that
 /// RustFlow calls before every Taylor chart ([`RunControl::poll`]): that needs no thread, so
-/// the cap holds on a platform without threads ([`crate::platform::THREADS`]). Where threads
+/// the cap holds on a platform without threads ([`crate::platform::THREADS`]). The callback
+/// looks at the clock before the chart is counted and again after the monitor's poll, which
+/// can be a progress display that takes its time; and a run that comes back complete is
+/// accepted only if the cap has not passed meanwhile ([`RunControl::expired`]). Where threads
 /// exist a timer thread sets the same flags at the deadline as well, so that the checks
 /// RustFlow makes inside a chart stop the run there. Either way [`RunControl::timed_out`]
 /// tells that the cap ended the run.
@@ -400,6 +406,9 @@ pub(super) struct RunControl {
     timed_out: Arc<AtomicBool>,
     monitor: Option<crate::progress::Monitor>,
     limit: usize,
+    /// When the run began, and its wall-clock cap (`None`: no cap).
+    started: Instant,
+    cap: Option<Duration>,
     /// The timer thread of the cap; it ends when the control is dropped.
     _timer: Option<Timer>,
 }
@@ -436,7 +445,8 @@ impl RunControl {
                     flag.store(true, Ordering::Relaxed);
                     return;
                 }
-                if let Progress::Step { .. } = event {
+                let step = matches!(event, Progress::Step { .. });
+                if step {
                     if built.fetch_add(1, Ordering::Relaxed) >= limit {
                         over.store(true, Ordering::Relaxed);
                         flag.store(true, Ordering::Relaxed);
@@ -449,6 +459,15 @@ impl RunControl {
                 if let Some(monitor) = &monitor {
                     monitor.poll();
                     if monitor.is_cancelled() {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                    // the poll can be a progress display that took long: the cap again,
+                    // before the chart is built (which is then not one of the run's charts)
+                    if cap.is_some_and(|cap| started.elapsed() >= cap) {
+                        if step {
+                            built.fetch_sub(1, Ordering::Relaxed);
+                        }
+                        timed_out.store(true, Ordering::Relaxed);
                         flag.store(true, Ordering::Relaxed);
                     }
                 }
@@ -468,8 +487,23 @@ impl RunControl {
             timed_out,
             monitor,
             limit,
+            started,
+            cap,
             _timer: timer,
         })
+    }
+
+    /// Whether the wall-clock cap has passed now; if so the run is marked as stopped at its
+    /// cap ([`RunControl::timed_out`]) and cancelled. Asked before a run that came back
+    /// complete is accepted: without a timer thread nothing stops the last chart of a run,
+    /// and the callback's own checks come before it.
+    pub(super) fn expired(&self) -> bool {
+        let expired = self.cap.is_some_and(|cap| self.started.elapsed() >= cap);
+        if expired {
+            self.timed_out.store(true, Ordering::Relaxed);
+            self.context.cancellation.flag().store(true, Ordering::Relaxed);
+        }
+        expired
     }
 
     /// A check of the wall-clock cap and of the monitor between two stages of the run that
@@ -1088,8 +1122,10 @@ impl MasterTransport for GeneralRouteTransport {
                 )),
                 other => other,
             })?;
-        // positive or infinite (the budget is validated)
-        let remaining = job.budget.seconds - clock.elapsed().as_secs_f64();
+        // what remains of the cap: positive or infinite (the budget is validated). Building the
+        // error kernel, once per transport, is not part of a transport's cap
+        // ([`TransportBudget::seconds`]), here as for the kernel's own transports.
+        let remaining = job.budget.seconds - (clock.elapsed().as_secs_f64() - carried.route_seconds).max(0.0);
         if remaining <= 0.0 {
             return Err(Error::Budget(format!(
                 "the transport reached its wall-clock cap of {} s while the kernel carried the source's errors, \
@@ -1139,6 +1175,12 @@ impl MasterTransport for GeneralRouteTransport {
                 route.transport_complex_path(job.start, job.values, job.path, job.imaginary, &flow, context)
             } else {
                 route.transport_path(job.start, job.values, job.path, &flow, context)
+            };
+            // a path that was completed after the cap is not accepted: without a timer thread
+            // nothing stops its last chart, and its last stage is not followed by a check
+            let transported = match transported {
+                Ok(_) if control.expired() => Err(Error::Budget("the wall-clock cap passed before the end of the path".into())),
+                other => other,
             };
             match transported {
                 Ok(done) => {
@@ -2841,6 +2883,44 @@ mod tests {
         std::thread::sleep(Duration::from_millis(120));
         assert!(RunControl::poll(&control.context, "pullback").is_err());
         assert_eq!((control.charts(), control.timed_out(), control.over()), (0, true, false));
+    }
+
+    #[test]
+    fn the_wall_clock_cap_is_seen_after_a_slow_display_without_a_thread() {
+        // No timer thread. The monitor's poll (a progress display) takes longer than the cap:
+        // the chart it was told of is announced within the cap, but must not be built.
+        let monitor = crate::progress::Monitor::new();
+        monitor.poll_on_this_thread(Duration::ZERO, |_| {
+            std::thread::sleep(Duration::from_millis(120));
+            false
+        });
+        monitor.run(|| {
+            let control = RunControl::with_timer(8, 0.05, false).unwrap();
+            assert!(announce(&control), "the chart is announced within the cap");
+            assert!(control.context.cancellation.check().is_err(), "the cap passed while the display ran");
+            // stopped at the cap, and the chart that was not built is not counted
+            assert_eq!((control.charts(), control.timed_out(), control.over()), (0, true, false));
+            assert!(!control.cancelled(), "the cap, not a cancelled monitor");
+        });
+        assert_eq!(monitor.snapshot().charts, 1, "the display was told of the chart");
+    }
+
+    #[test]
+    fn a_run_that_ends_after_its_cap_is_not_accepted() {
+        // no timer thread: the last chart of a run is followed by no event, so nothing has
+        // looked at the clock when the run comes back complete
+        let control = RunControl::with_timer(8, 0.05, false).unwrap();
+        assert!(announce(&control));
+        assert!(!control.expired(), "within the cap");
+        std::thread::sleep(Duration::from_millis(120));
+        assert!(control.context.cancellation.check().is_ok() && !control.timed_out());
+        assert!(control.expired());
+        assert_eq!((control.charts(), control.timed_out(), control.over()), (1, true, false));
+        assert!(control.context.cancellation.check().is_err());
+        // without a cap a run never expires
+        let control = RunControl::with_timer(8, f64::INFINITY, false).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(!control.expired() && !control.timed_out());
     }
 
     #[test]
