@@ -1564,9 +1564,10 @@ module is 114.5 MB. Next to pp_hj's own `LICENSE` its `dist-info/licenses` holds
 ([Symbolica's licence in the wheel and the page](#the-notebook-page)). Pyodide 314
 (Python 3.14) reads Zstandard wheels: host that one and
 install it in a page with `micropip.install` and its URL, with numpy from the Pyodide
-distribution. Eight full builds took 396 to 635 s with `CARGO_BUILD_JOBS=16` on our loaded
-host (the largest compiler process 4.5 to 4.8 GB); a repack without Rust changes took
-90 s. The checkout may lie in a directory whose name has spaces.
+distribution. Nine full builds took 396 to 635 s with `CARGO_BUILD_JOBS=16` on our loaded
+host (the largest compiler process 4.5 to 4.8 GB); a build that compiled only pp_hj again took
+383 s, and a repack without Rust changes 90 s. The checkout may lie in a directory whose name
+has spaces (one of the nine was built so, and its wheel passed the smoke test).
 
 ### What differs in the browser
 
@@ -1656,10 +1657,10 @@ ten, host load 150 to 515):
 
 | | time | heap afterwards |
 |---|---|---|
-| `micropip.install` of the wheel, then `import pp_hj` | about 2 s, then 0.5 to 0.6 s | 275 MiB |
-| first electroweak call | 16 to 21 s | 396 MiB |
-| first two-loop QCD call at a node, `g g > H g` | 35 to 48 s | 1302 to 1323 MiB |
-| first two-loop point off the nodes of a calculator | 125 to 127 s, of which 62 to 80 s build its two-loop kernel | |
+| `micropip.install` of the wheel, then `import pp_hj` | about 2 s, then 0.5 to 0.6 s | 275 to 276 MiB |
+| first electroweak call | 16 to 21 s | 396 to 397 MiB |
+| first two-loop QCD call at a node, `g g > H g` | 35 to 48 s | 1302 to 1328 MiB |
+| first two-loop point off the nodes of a calculator | 125 to 138 s, of which 62 to 80 s build its two-loop kernel | |
 
 The first calls are long because they build the electroweak engine and compile the
 coefficients, which a native installation reads from
@@ -1678,19 +1679,19 @@ to 290):
 | "Evaluate at the two nodes", first click | 41 to 48 s | 222 to 259 s |
 | "Scan W and Z" | 33 to 38 s | 228 to 263 s |
 | heap after opening | 307 to 308 MiB | 308 MiB |
-| largest heap | 1236 to 1292 MiB | 1253 to 1289 MiB |
-| the largest browser process after opening, and at the end | about 1.0 GiB, and 1.7 to 1.8 GiB | 2.7 GiB at the end |
-| all browser processes at the end | 1.9 to 2.0 GiB | 3.0 GiB |
+| largest heap | 1236 to 1292 MiB | 1253 to 1294 MiB |
+| the largest browser process after opening, and at the end | about 1.0 GiB, and 1.7 to 1.8 GiB | 1.7 GiB, and 2.6 to 2.7 GiB |
+| all browser processes at the end | 1.9 to 2.0 GiB | 2.9 to 3.0 GiB |
 
 The times and heaps are ranges over all our runs, more than ten in Chromium and a few in
 Firefox; the memory of the browser processes (resident memory, sampled every few seconds) was
-taken in two Chromium runs and one Firefox run.
+taken in several of the Chromium runs and in two Firefox runs.
 
-In Chromium a later click on the first button took 6 to 8 s. After a click the progress bar
-appeared within 1.4 to 2.0 s (6.9 s in Firefox); it stands still while the coefficients
-compile (first button) and for the 12 to 13 s in which the electroweak engine is built (scan).
+In Chromium a later click on the first button took 6 to 9 s. After a click the progress bar
+appeared within 1.4 to 2.4 s (7 s in Firefox); it stands still while the coefficients
+compile (first button) and for the 12 to 14 s in which the electroweak engine is built (scan).
 The first button therefore takes 1.3 GiB of WebAssembly memory for as long as the page is
-open, and the tab about 1.8 GiB in Chromium (2.1 GiB in edit mode, one run); a machine with
+open, and the tab about 1.8 GiB in Chromium (2.1 GiB in edit mode); a machine with
 less than 2 GB free was not tried. The page was served from the same machine in all of this:
 a visitor first downloads about 54 MB, the wheel 29.7 MB of them (one visit with an empty
 cache, counted in Chromium).
@@ -1739,7 +1740,7 @@ The tests of displays that compute therefore run in a Pyodide of their own, a se
 process that the harness ends after a time limit (10 and 15 minutes), so that such a call
 fails its test instead of stopping the run.
 
-The exit code is 0 only if everything passed. A run took 541 to 644 s per release, and 299 s
+The exit code is 0 only if everything passed. A run took 541 to 667 s per release, and 299 s
 with `--quick` (before the tests in a Pyodide of their own were added, which take about 75 s
 together). Natively `test_browser_build.py` is skipped.
 
@@ -1806,7 +1807,7 @@ the page was idle 1.9 s after the click, 1.5 s of which the test waits itself.
 
 **Self-contained or not.** By default the page is 53 MB (527 files, the wheel 29.7 MB of
 them) and loads the Python runtime and its packages from `cdn.jsdelivr.net`,
-`files.pythonhosted.org` and `wasm.marimo.app` at every visit: 29 requests in our runs, four
+`files.pythonhosted.org` and `wasm.marimo.app` at every visit: 28 or 29 requests in our runs, four
 of them for packages from PyPI (`marimo-base`, `markdown`, `pymdown-extensions`, `narwhals`),
 which the page takes at the version PyPI then offers. `--offline` copies all of it into
 the page: 78.3 MB in 565 files, and the page asks no other host for anything, so it keeps
@@ -1873,7 +1874,7 @@ publisher and the user to settle with those terms, or with Symbolica.
 - **What cannot be interrupted.** A set-up stage has no checkpoint: the construction of a
   two-loop transport kernel (62 to 80 s), the compilation of the two-loop coefficients of
   `g g > H g` (about 37 s in the page) and the construction of the electroweak engine (12 to
-  13 s).
+  14 s).
   An interrupt written meanwhile takes effect when the stage ends; that was not measured. A
   run-mode page has no interrupt button.
 - **No compiled evaluators are shipped.** Every visit compiles them again

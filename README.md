@@ -134,17 +134,17 @@ ready 15 to 22 s after opening. Its two long cells wait for a button: the two-lo
 two nodes took 41 to 48 s at the first click, which compiles their coefficients, and the W and Z
 scan 33 to 38 s. Memory: the WebAssembly memory of the page is 0.3 GiB after opening and 1.3 GiB
 after the first click, for as long as the page is open; the browser tab as a whole took about
-1 GiB after opening and 1.7 to 1.8 GiB at the end in Chromium, and 2.7 GiB in Playwright's
-Firefox build. That build passed the same test five to six times slower; Playwright's WebKit
-build could not load the module. Safari and the release builds of Firefox and Chrome were not
-tested.
+1 GiB after opening and 1.7 to 1.8 GiB at the end in Chromium, and 2.6 to 2.7 GiB in
+Playwright's Firefox build. That build passed the same test five to six times slower;
+Playwright's WebKit build could not load the module. Safari and the release builds of Firefox
+and Chrome were not tested.
 
 **Publishing.** `dist/notebook` is a static folder that any web server can serve (a page opened
 from the disk does not run). `just wasm-notebook --offline` makes it self-contained (78 MB);
-otherwise the page loads its Python runtime and four packages from other hosts at every visit,
-at whatever version those hosts then serve, so a page that is meant to last is better
-self-contained. `--mode edit` gives marimo's editor, whose interrupt button needs two response
-headers from the host.
+otherwise the page loads its Python runtime from a CDN at every visit, and four packages from
+PyPI at the version PyPI then offers, so a page that is meant to last is better self-contained.
+`--mode edit` gives marimo's editor, whose interrupt button needs two response headers from the
+host.
 
 The wheel and the page hold Symbolica, compiled and unchanged, under Symbolica's own licence,
 not pp_hj's. That licence asks every copy that is passed on to carry its text and its notices
