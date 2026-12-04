@@ -20,7 +20,8 @@ wheel with micropip and runs pytest inside it. Natively these tests are skipped.
   this build runs), the catalogue does not advise installing a package, and a progress display
   shows a set-up stage at once (on one thread no later state arrives while the stage runs);
 * a progress display that evaluates with another calculator gets its values at every stage of
-  the call it reports on (a call that waits for itself would never return on one thread).
+  the call it reports on (a call that waits for itself would never return on one thread);
+* the wheel carries Symbolica's licence next to pp_hj's own.
 
 The interrupts need the harness: it gives Pyodide an interrupt buffer and has a second
 thread (a Node worker) write into it a given time after Python asks
@@ -437,6 +438,24 @@ def test_the_wall_clock_cap_holds_when_the_display_is_slow():
     assert slept == [1], slept
     # the same kind of point is served within the cap when the display does not hold it up
     assert calc.evaluate(s=[998005.0], t=[-282787.0], terms=["|top|^2"], detailed=True)["failures"] == [None]
+
+
+def test_the_wheel_carries_symbolicas_licence():
+    # the module holds Symbolica, compiled: its licence asks every copy to come with its text
+    from importlib import metadata
+
+    distribution = metadata.distribution("pp_hj")
+    files = {str(file): file for file in distribution.files}
+    licences = {name.split(".dist-info/licenses/")[1]: file for name, file in files.items() if ".dist-info/licenses/" in name}
+    assert set(licences) == {"LICENSE", "symbolica/License.md"}, sorted(licences)
+    text = licences["symbolica/License.md"].read_text()
+    assert text.startswith("# Symbolica Source-Available License") and "https://symbolica.io/license/" in text
+    assert len(text) > 10000, len(text)
+    assert "BSD Zero Clause" in licences["LICENSE"].read_text() or "0BSD" in licences["LICENSE"].read_text()
+    assert set(distribution.metadata.get_all("License-File")) == {"LICENSE", "symbolica/License.md"}
+    # the description that travels with the wheel says whose terms apply to running it
+    description = distribution.metadata.get_payload() or distribution.metadata.get("Description", "")
+    assert "runtime rights for symbolica are not included" in description.lower() and "https://symbolica.io/license/" in description
 
 
 def test_set_precision_target_from_a_display_is_refused_not_awaited():

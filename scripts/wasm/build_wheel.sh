@@ -147,7 +147,11 @@ fi
 # The module goes onto public pages: the directories of this machine that the compiler would
 # write into it (panic locations of every crate) are replaced by neutral names. The flags are
 # for the target only; build scripts and proc macros run on the host without them.
-remap="$(cargo metadata --locked --offline --format-version 1 | python3 "$root/scripts/wasm/remap_paths.py" "$root")"
+cargo metadata --locked --offline --format-version 1 > "$scratch/metadata.json"
+remap="$(python3 "$root/scripts/wasm/remap_paths.py" "$root" < "$scratch/metadata.json")"
+# The wheel will hold Symbolica, compiled: it must carry Symbolica's licence, the file of the
+# very source cargo resolved. Found before anything is compiled; without it there is no wheel.
+symbolica_licence="$(python3 "$root/scripts/wasm/symbolica_licence.py" locate < "$scratch/metadata.json")"
 # One flag per argument in CARGO_ENCODED_RUSTFLAGS, whose separator is the unit separator (0x1f):
 # a directory with a space in its name stays one argument, which RUSTFLAGS (split at spaces)
 # cannot do. Cargo reads the encoded variable first; flags the caller set come before ours.
@@ -185,10 +189,13 @@ built="$(ls "$build"/pp_hj-*-pyemscripten_"${platform_version}"_wasm32.whl)"
 # directories: the same neutral names there.
 printf '%s\n' "$remap" | sed -n 's/^map //p' > "$scratch/map.txt"
 python3 "$root/scripts/wasm/sanitize_wheel.py" "$built" "$scratch/map.txt"
+# Symbolica's licence next to pp_hj's own, byte for byte (after the step above, which rewrites text files).
+python3 "$root/scripts/wasm/symbolica_licence.py" add "$built" "$symbolica_licence"
 # What must not be in a wheel for a public page: files of a developer checkout (a native
-# module left by `maturin develop`, byte code) and the directories of this machine.
+# module left by `maturin develop`, byte code) and the directories of this machine. And what
+# must be in it: the two licences.
 printf '%s\n' "$remap" | sed -n 's/^path //p' > "$scratch/paths.txt"
-python3 "$root/scripts/wasm/check_wheel.py" "$built" "$scratch/paths.txt" "${WASM_KEEP_PATHS:-0}"
+python3 "$root/scripts/wasm/check_wheel.py" "$built" "$scratch/paths.txt" "${WASM_KEEP_PATHS:-0}" "$symbolica_licence"
 
 rm -f "$outdir"/pp_hj-*-pyemscripten_*_wasm32.whl "$outdir"/pypi/pp_hj-*-pyemscripten_*_wasm32.whl
 wheel="$outdir/$(basename "$built")"
