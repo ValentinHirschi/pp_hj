@@ -813,15 +813,18 @@ impl TopLoop {
     }
 
     /// The form factors of a slice of points, evaluated in parallel on the current rayon
-    /// thread pool; element `i` of the result belongs to `points[i]`. Below 64 points the
-    /// evaluation runs on the calling thread.
+    /// thread pool; element `i` of the result belongs to `points[i]`. Below 64 points, and on
+    /// a platform without threads ([`crate::platform::THREADS`]), the evaluation runs on the
+    /// calling thread.
     pub fn evaluate_batch<P>(&self, points: &[P], mt: f64) -> Vec<Result<Evaluation>>
     where
         P: Sync,
         for<'a> &'a P: Into<Point>,
     {
-        // Below a few dozen points the thread hand-over costs more than the evaluation.
-        if points.len() < 64 {
+        // Below a few dozen points the thread hand-over costs more than the evaluation. On a
+        // platform without threads there is no pool: rayon's global one would try to start
+        // its threads before it falls back to this thread.
+        if points.len() < 64 || !crate::platform::THREADS {
             let mut evaluator = self.clone();
             return points.iter().map(|p| evaluator.evaluate(p, mt)).collect();
         }

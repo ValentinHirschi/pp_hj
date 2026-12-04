@@ -159,17 +159,33 @@ pub fn parse_family(name: &str) -> Result<Family> {
 pub const FAMILIES: [Family; 2] = [Family::Planar, Family::Nonplanar];
 
 /// A private pool of `threads` rayon worker threads; zero threads is an
-/// [`Error::InvalidInput`].
-pub(crate) fn worker_pool(threads: usize) -> Result<rayon::ThreadPool> {
+/// [`Error::InvalidInput`]. `None` on a platform without threads
+/// ([`crate::platform::THREADS`]): no pool can be started there, not even one of a single
+/// worker, and the work runs on the calling thread whatever `threads` says. Its loops then
+/// must not go to rayon either, whose global pool would try to start its threads first: they
+/// ask [`crate::platform::THREADS`] as well.
+pub(crate) fn worker_pool(threads: usize) -> Result<Option<rayon::ThreadPool>> {
     if threads == 0 {
         return Err(Error::InvalidInput(
             "at least one worker thread is needed".into(),
         ));
     }
+    if !crate::platform::THREADS {
+        return Ok(None);
+    }
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()
+        .map(Some)
         .map_err(|error| Error::InvalidInput(format!("cannot start worker threads: {error}")))
+}
+
+/// Run `work` on [`worker_pool`]`(threads)`, or on the calling thread where there is none.
+pub(crate) fn on_workers<R: Send>(threads: usize, work: impl FnOnce() -> R + Send) -> Result<R> {
+    Ok(match worker_pool(threads)? {
+        Some(pool) => pool.install(work),
+        None => work(),
+    })
 }
 
 pub(crate) fn family_index(family: Family) -> usize {

@@ -492,33 +492,35 @@ pub fn list_data_points(system: System, mass: Mass, grid_root: &Path, threads: u
         .filter(|p| p.extension().is_some_and(|x| x == "m"))
         .collect();
     paths.sort();
-    let pool = crate::cache::worker_pool(threads)?;
     let pp4 = mass.pp4();
-    let files: Vec<Option<GridFile>> = pool.install(|| {
-        paths
-            .par_iter()
-            .map(|path| -> Result<Option<GridFile>> {
-                use std::io::Read;
-                let mut head = vec![0u8; 4096];
-                let mut file = std::fs::File::open(path)?;
-                let mut length = 0;
-                loop {
-                    let n = file.read(&mut head[length..])?;
-                    if n == 0 {
-                        break;
-                    }
-                    length += n;
-                    if head[..length].windows(2).any(|w| w == b"|>") || length == head.len() {
-                        break;
-                    }
-                }
-                let point = grid::parse_point(&head[..length])?;
-                let record = GridRecord { point, values: vec![], errors: None };
-                let point = record.one_mass_point()?;
-                Ok((point[0] == pp4).then(|| GridFile { path: path.clone(), point }))
-            })
-            .collect::<Result<Vec<_>>>()
-    })?;
+    let read = |path: &PathBuf| -> Result<Option<GridFile>> {
+        use std::io::Read;
+        let mut head = vec![0u8; 4096];
+        let mut file = std::fs::File::open(path)?;
+        let mut length = 0;
+        loop {
+            let n = file.read(&mut head[length..])?;
+            if n == 0 {
+                break;
+            }
+            length += n;
+            if head[..length].windows(2).any(|w| w == b"|>") || length == head.len() {
+                break;
+            }
+        }
+        let point = grid::parse_point(&head[..length])?;
+        let record = GridRecord { point, values: vec![], errors: None };
+        let point = record.one_mass_point()?;
+        Ok((point[0] == pp4).then(|| GridFile { path: path.clone(), point }))
+    };
+    // on a private pool of `threads` workers; on a platform without threads on this thread
+    let files: Vec<Option<GridFile>> = crate::cache::on_workers(threads, || {
+        if crate::platform::THREADS {
+            paths.par_iter().map(read).collect::<Result<Vec<_>>>()
+        } else {
+            paths.iter().map(read).collect()
+        }
+    })??;
     let mut files: Vec<GridFile> = files.into_iter().flatten().collect();
     files.sort_by(|a, b| {
         a.point[1]
@@ -568,29 +570,30 @@ pub fn convert_files(
     let layout = Layout::qcd(system)?;
     let text = provenance(system, mass, model);
     let mut writer = v2::Writer::create(output, &layout)?;
+    // one pool for all chunks; none on a platform without threads, where the records are
+    // encoded on this thread
     let pool = crate::cache::worker_pool(threads)?;
     let mut digits: BTreeMap<u32, usize> = BTreeMap::new();
     let (mut zeros, mut total) = (0usize, 0usize);
     for chunk in files.chunks(256) {
-        let encoded: Vec<(Vec<u8>, v2::Head, u32, usize)> = pool.install(|| {
-            chunk
-                .par_iter()
-                .map(|file| -> Result<(Vec<u8>, v2::Head, u32, usize)> {
-                    let record = grid::parse_record(&std::fs::read(&file.path)?)
-                        .map_err(|e| Error::InvalidInput(format!("{}: {e}", file.path.display())))?;
-                    let converted = convert_record(system, mass, cells, &record, model, &text)
-                        .map_err(|e| Error::InvalidInput(format!("{}: {e}", file.path.display())))?;
-                    let zeros = converted
-                        .coefficients
-                        .iter()
-                        .flatten()
-                        .filter(|z| z.re.to_f64() == 0.0 && z.im.to_f64() == 0.0)
-                        .count();
-                    let (payload, head) = v2::encode(&layout, &converted)?;
-                    Ok((payload, head, converted.verified_digits, zeros))
-                })
-                .collect::<Result<Vec<_>>>()
-        })?;
+        let encode = |file: &GridFile| -> Result<(Vec<u8>, v2::Head, u32, usize)> {
+            let record = grid::parse_record(&std::fs::read(&file.path)?)
+                .map_err(|e| Error::InvalidInput(format!("{}: {e}", file.path.display())))?;
+            let converted = convert_record(system, mass, cells, &record, model, &text)
+                .map_err(|e| Error::InvalidInput(format!("{}: {e}", file.path.display())))?;
+            let zeros = converted
+                .coefficients
+                .iter()
+                .flatten()
+                .filter(|z| z.re.to_f64() == 0.0 && z.im.to_f64() == 0.0)
+                .count();
+            let (payload, head) = v2::encode(&layout, &converted)?;
+            Ok((payload, head, converted.verified_digits, zeros))
+        };
+        let encoded: Vec<(Vec<u8>, v2::Head, u32, usize)> = match &pool {
+            Some(pool) => pool.install(|| chunk.par_iter().map(encode).collect::<Result<Vec<_>>>())?,
+            None => chunk.iter().map(encode).collect::<Result<Vec<_>>>()?,
+        };
         for (payload, head, verified, zero_count) in encoded {
             writer.add_encoded(&payload, head, &text)?;
             *digits.entry(verified).or_insert(0) += 1;

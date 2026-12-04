@@ -2180,6 +2180,51 @@ fn _try_thread() -> Option<String> {
     }
 }
 
+/// For the tests of the WebAssembly build: the Rust entry points that hand work to rayon, or
+/// take a number of threads, where threads exist, each called with enough work and with four
+/// threads asked for. On a platform without threads every one of them must run on the calling
+/// thread without trying to start one (`_thread_start_attempts`). Python reaches none of
+/// them otherwise. `scratch`: a directory for the files they read and write. Returns what ran.
+#[pyfunction]
+fn _thread_free_entry_points(py: Python<'_>, scratch: PathBuf) -> PyResult<Vec<String>> {
+    use pp_hj::masters::{System, banks};
+    use pp_hj::top_loop::{Point, TopLoop};
+    py.detach(|| -> pp_hj::Result<Vec<String>> {
+        let mut ran = Vec::new();
+        // 64 points and more go to rayon's global pool where threads exist
+        let points: Vec<Point> = (0..96)
+            .map(|i| {
+                let s = (300.0 + 5.0 * f64::from(i)).powi(2);
+                Point::Invariants { s, t: -0.3 * (s - 15625.0), mh2: 15625.0 }
+            })
+            .collect();
+        let values = TopLoop::new()?.evaluate_batch(&points, 173.0);
+        if let Some(error) = values.iter().find_map(|value| value.as_ref().err()) {
+            return Err(Error::Unsupported(format!("TopLoop::evaluate_batch: {error}")));
+        }
+        ran.push(format!("TopLoop::evaluate_batch: {} points", values.len()));
+        // the bank helpers, each on "a private pool of four worker threads"
+        let bank = pp_hj::cache::default_banks_with(&[], None)?.bank;
+        let coverage = pp_hj::cache::thin::coverage_with_threads(&bank, &bank, 4)?;
+        ran.push(format!("cache::thin::coverage_with_threads: {} groups of the shipped bank", coverage.groups));
+        let grid = scratch.join("grid");
+        for directory in [grid.join("BClist"), grid.join(System::OneLoop.grid_name()).join("DataPoints")] {
+            std::fs::create_dir_all(&directory)?;
+        }
+        let empty = pp_hj::cache::PointBank::new();
+        let options = pp_hj::cache::grid::GridOptions::default();
+        pp_hj::cache::grid::convert_grid_with_threads(pp_hj::ew::Family::Planar, &grid, None, &options, &empty, 4)?;
+        ran.push("cache::grid::convert_grid_with_threads: a grid directory without files".to_owned());
+        let files = banks::list_data_points(System::OneLoop, banks::Mass::Top, &grid, 4)?;
+        ran.push(format!("masters::banks::list_data_points: {} files", files.len()));
+        let model = banks::ErrorModel { relative: 1e-30, guard_bits: 16, digits_cap: 30 };
+        let written = banks::convert_files(System::OneLoop, banks::Mass::Top, &files, &model, &scratch.join("empty.pphj"), 4)?;
+        ran.push(format!("masters::banks::convert_files: {} records", written.records));
+        Ok(ran)
+    })
+    .py_err()
+}
+
 /// The named quantities: a list of ``{"name", "identifier", "orders"}``.
 #[pyfunction]
 fn terms(py: Python<'_>) -> PyResult<Bound<'_, PyList>> {
@@ -2349,6 +2394,7 @@ fn _pp_hj(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(licence_status_dict, m)?)?;
     m.add_function(wrap_pyfunction!(build_info, m)?)?;
     m.add_function(wrap_pyfunction!(_thread_start_attempts, m)?)?;
+    m.add_function(wrap_pyfunction!(_thread_free_entry_points, m)?)?;
     m.add_function(wrap_pyfunction!(_try_thread, m)?)?;
     m.add_function(wrap_pyfunction!(terms, m)?)?;
     m.add_function(wrap_pyfunction!(term_name, m)?)?;

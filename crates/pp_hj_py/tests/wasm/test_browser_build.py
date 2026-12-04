@@ -173,7 +173,7 @@ def test_more_threads_are_taken_as_one_with_one_warning():
     assert len(eight.warnings) == 1
 
 
-def test_no_thread_is_ever_started():
+def test_no_thread_is_ever_started(tmp_path):
     from pp_hj import _pp_hj
 
     # the run is set to abort on any attempt to start a thread; this test makes one attempt
@@ -183,12 +183,24 @@ def test_no_thread_is_ever_started():
     os.environ["PP_HJ_ABORT_ON_THREAD"] = "0"
     try:
         error = _pp_hj._try_thread()
+        # The Rust entry points that go to rayon or take a number of threads where threads
+        # exist, and that no Python call reaches: a batch of the one-loop top form factors
+        # large enough for the pool, and the bank helpers, each asked for four worker threads.
+        # Here each runs on the calling thread (with the switch off, so that an attempt fails
+        # this test instead of ending the run).
+        after_the_attempt = _pp_hj._thread_start_attempts()
+        ran = _pp_hj._thread_free_entry_points(str(tmp_path))
+        after_the_entry_points = _pp_hj._thread_start_attempts()
     finally:
         os.environ["PP_HJ_ABORT_ON_THREAD"] = "1"
     assert error is not None and "Unsupported" in error, error
-    assert _pp_hj._thread_start_attempts() == before + 1
+    assert after_the_attempt == before + 1
     if harness is not None:
         harness.expect_thread_attempts(1)
+    for line in ran:
+        print("  " + line)
+    assert len(ran) == 5 and ran[0].startswith("TopLoop::evaluate_batch: 96 points"), ran
+    assert after_the_entry_points == after_the_attempt, f"{after_the_entry_points - after_the_attempt} attempts to start a thread by {ran}"
 
 
 def test_the_embedded_qcd_nodes_need_no_directory():

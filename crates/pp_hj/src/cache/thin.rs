@@ -490,13 +490,14 @@ pub struct CoverageReport {
     pub chambers: Vec<ChamberCoverage>,
 }
 
-/// [`coverage`] on a private pool of `threads` worker threads (at least one).
+/// [`coverage`] on a private pool of `threads` worker threads (at least one; on a platform
+/// without threads on the calling thread).
 pub fn coverage_with_threads(
     full: &PointBank,
     thinned: &PointBank,
     threads: usize,
 ) -> Result<CoverageReport> {
-    Ok(super::worker_pool(threads)?.install(|| coverage(full, thinned)))
+    super::on_workers(threads, || coverage(full, thinned))
 }
 
 /// Measure how well `thinned` covers `full`: the distribution of the distance from every
@@ -504,7 +505,8 @@ pub fn coverage_with_threads(
 ///
 /// **Threads:** the per-record searches run on the *current* rayon pool, which outside
 /// [`rayon::ThreadPool::install`] is the global pool with one thread per logical CPU. Use
-/// [`coverage_with_threads`] to bound the number of threads.
+/// [`coverage_with_threads`] to bound the number of threads. On a platform without threads
+/// ([`crate::platform::THREADS`]) they run on the calling thread.
 pub fn coverage(full: &PointBank, thinned: &PointBank) -> CoverageReport {
     let full_groups = grouping(full).complete;
     let retained = grouping(thinned).complete;
@@ -557,21 +559,24 @@ pub fn coverage(full: &PointBank, thinned: &PointBank) -> CoverageReport {
             ..Query::default()
         };
         for (b, members) in by_b {
-            let nearest: Vec<Option<(f64, f64)>> = members
-                .par_iter()
-                .map(|info| {
-                    thinned
-                        .nearest_info(family, &info.point, &same_boson)
-                        .first()
-                        .map(|(distance2, _)| {
-                            let distance = distance2.to_f64().sqrt();
-                            let norm = (info.point[0].to_f64().powi(2)
-                                + info.point[1].to_f64().powi(2))
-                            .sqrt();
-                            (distance, distance / norm)
-                        })
-                })
-                .collect();
+            let search = |info: &&RecordInfo| {
+                thinned
+                    .nearest_info(family, &info.point, &same_boson)
+                    .first()
+                    .map(|(distance2, _)| {
+                        let distance = distance2.to_f64().sqrt();
+                        let norm = (info.point[0].to_f64().powi(2)
+                            + info.point[1].to_f64().powi(2))
+                        .sqrt();
+                        (distance, distance / norm)
+                    })
+            };
+            // on the current rayon pool; on a platform without threads on the calling thread
+            let nearest: Vec<Option<(f64, f64)>> = if crate::platform::THREADS {
+                members.par_iter().map(search).collect()
+            } else {
+                members.iter().map(search).collect()
+            };
             let mut samples: BTreeMap<Chamber, (usize, Vec<f64>, Vec<f64>)> = BTreeMap::new();
             for (info, found) in members.iter().zip(nearest) {
                 let entry = samples
