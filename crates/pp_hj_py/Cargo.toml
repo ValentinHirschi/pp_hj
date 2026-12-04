@@ -14,8 +14,17 @@ publish = false
 name = "_pp_hj"
 crate-type = ["cdylib"]
 
+[features]
+default = ["native"]
+# The module of a native wheel: pp_hj with its default features (GMP/MPFR, threads, the grid
+# archives), exactly what the command-line tools are built with.
+native = ["pp_hj/default"]
+# The module of the Pyodide wheel (wasm32-unknown-emscripten, `just wasm-wheel`): Symbolica's
+# pure-Rust arithmetic, the shipped QCD node banks inside the library, no grid archives.
+wasm = ["pp_hj/wasm", "pp_hj/embedded-qcd-bank"]
+
 [dependencies]
-pp_hj = { path = "../pp_hj" }
+pp_hj = { path = "../pp_hj", default-features = false, features = ["embedded-bank"] }
 # One wheel for every CPython >= 3.10 (stable ABI).
 pyo3 = { version = "0.28", features = ["extension-module", "abi3-py310"] }
 numpy = "0.28"

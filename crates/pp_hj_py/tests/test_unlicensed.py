@@ -9,7 +9,11 @@ private ``SYMBOLICA_LOCK_DIR``; the tests pass with and without a licence in the
 import json
 import os
 
+import pytest
+
 from conftest import EW2, GRID_RATIO_SHIFT, HEFT2, run_python, unlicensed_environment
+
+pytestmark = pytest.mark.native("child processes without a Symbolica licence, and threads")
 
 PRELUDE = r"""
 import json, threading
@@ -120,6 +124,26 @@ print("RESULT " + json.dumps(result))
 """
 
 
+# Without a licence the work of a call stays on the calling thread, and its progress display
+# runs from the work's own checks. A display that evaluates with another calculator at the
+# moment the two-loop coefficients are announced needs the very set that is about to be
+# compiled (one set per process): it must get its value, not wait for the call it interrupted.
+DISPLAY_THAT_EVALUATES = PRELUDE + r"""
+NODE = (998001.0, -282783.94857142857)   # a node of the shipped QCD subset
+calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4))
+other = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4))
+entered = []
+
+def display(state):
+    if state["stage"] == "setup" and "coefficients" in state["detail"] and not entered:
+        entered.append(state["detail"])
+        entered.append(float(other.evaluate(s=NODE[0], t=NODE[1], terms="2Re(ytqcd top*)")["2Re(ytqcd top*)"][0]))
+
+value = float(calc.evaluate(s=NODE[0], t=NODE[1], terms="2Re(ytqcd top*)", progress=display)["2Re(ytqcd top*)"][0])
+print("RESULT " + json.dumps({"value": value, "entered": entered}))
+"""
+
+
 def run(code, env=None):
     result = run_python(code, env or unlicensed_environment())
     lines = [l for l in result.stdout.splitlines() if l.startswith("RESULT ")]
@@ -178,3 +202,21 @@ def test_owner_thread_exit_hands_over():
     assert r["usable_after_exit"] is True
     assert close(r["main_ew2"], EW2)
     assert close(r["main_new_calculator"], EW2)
+
+
+def test_a_display_that_evaluates_with_another_calculator_gets_its_value():
+    import subprocess
+    import sys
+
+    # a time limit of its own: a call that waits for itself never returns
+    try:
+        result = subprocess.run([sys.executable, "-c", DISPLAY_THAT_EVALUATES], env=unlicensed_environment(),
+                                capture_output=True, text=True, timeout=900)
+    except subprocess.TimeoutExpired:
+        pytest.fail("no result after 900 s: the call waits for its own display")
+    lines = [l for l in result.stdout.splitlines() if l.startswith("RESULT ")]
+    assert result.returncode == 0 and lines, f"child failed with {result.returncode}:\n{result.stdout}\n{result.stderr}"
+    r = json.loads(lines[-1][len("RESULT "):])
+    print(json.dumps(r, indent=1))
+    assert len(r["entered"]) == 2 and "2-loop gghg coefficients" in r["entered"][0], r
+    assert r["value"] == r["entered"][1]

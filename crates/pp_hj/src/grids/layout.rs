@@ -4,6 +4,9 @@
 //! ([`classify`]) before a byte is written, within budgets ([`Admission`]), and every bank
 //! is decoded and checked before anything is put into place ([`validate_bank`]).
 
+// Most of this module serves the archive reader; a build without it keeps what `verify` uses.
+#![cfg_attr(not(feature = "grid-archives"), allow(dead_code))]
+
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 

@@ -30,3 +30,5 @@ module-name = "pp_hj._pp_hj"
 features = ["pyo3/extension-module"]
 # The release profile keeps debug information; the wheel does not need it.
 strip = true
+# A checkout that was used holds byte code next to the package's sources: not for a wheel.
+exclude = ["**/__pycache__/**", "**/*.pyc"]

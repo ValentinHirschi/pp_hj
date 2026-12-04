@@ -926,9 +926,11 @@ fn bad_descriptor(error: &std::io::Error) -> bool {
 }
 
 /// Whether a failed hard link means that the file system has no hard links (`EPERM` on
-/// FAT, `EOPNOTSUPP`, `ENOSYS`).
+/// FAT, `EOPNOTSUPP`, `ENOSYS`; `EMLINK` in the in-memory file system of a WebAssembly
+/// build).
 fn link_unsupported(error: &std::io::Error) -> bool {
-    not_supported(error) || error.kind() == std::io::ErrorKind::PermissionDenied
+    not_supported(error)
+        || matches!(error.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::TooManyLinks)
 }
 
 /// The error of an append or compaction on a file system without file locks.

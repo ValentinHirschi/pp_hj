@@ -135,6 +135,7 @@ print("DONE", calc.precision_target, flush=True)
 
 
 @licensed
+@pytest.mark.native("threads in a child process")
 def test_set_precision_target_while_another_thread_evaluates():
     done = subprocess.run(
         [sys.executable, "-c", WRITER], capture_output=True, text=True, timeout=600, env=dict(os.environ)

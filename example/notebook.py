@@ -15,6 +15,8 @@ def _():
     try:
         import _display as show
     except ModuleNotFoundError as missing:
+        if sys.platform == "emscripten":  # the browser page: `just wasm-notebook` names its packages
+            raise
         # marimo was started from another Python environment than the one pp_hj is installed in
         raise ModuleNotFoundError(
             f"{missing}. This marimo runs in {sys.prefix}, which lacks the notebook's packages: "
@@ -32,11 +34,13 @@ def _():
 
     import pp_hj
 
-    # pp_hj's defaults are the QCD grid's masses; four light flavours, 8 threads, and a live
-    # progress bar for every call (grow_grid=True would keep the useful transports in the grid).
-    calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4), threads=8, progress=True)
+    # pp_hj's defaults are the QCD grid's masses; four light flavours, 8 threads (one in the
+    # browser build, which cannot start threads), and a live progress bar for every call
+    # (grow_grid=True would keep the useful transports in an installed grid).
+    threads = 8 if pp_hj.build_info()["threads"] else 1
+    calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4), threads=threads, progress=True)
     MH2 = calc.parameters.mh**2
-    return MH2, calc, np, pp_hj
+    return MH2, calc, np, pp_hj, threads
 
 
 @app.cell(hide_code=True)
@@ -48,19 +52,16 @@ def _(calc, show):
 
 @app.cell
 def _(pp_hj):
-    # The grid of master integrals: where it is, what it holds (pp_hj.grids.fetch() installs it).
+    # The grid of master integrals: where it is and what it holds (pp_hj.grids.fetch() installs
+    # it; the browser build has none and says so).
     pp_hj.grids.status()
     return
 
 
 @app.cell(hide_code=True)
-def _(mo):
+def _(show):
     # Section text.
-    mo.md(r"""
-    ## The named amplitudes
-
-    Every piece pp_hj computes, with a representative Feynman graph and one call each.
-    """)
+    show.amplitudes_section()
     return
 
 
@@ -79,34 +80,41 @@ def _(amplitudes, show):
 
 @app.cell(hide_code=True)
 def _(show):
-    # The controls of the next cell, and the section text.
-    channel, pieces, output, target = show.node_controls()
-    show.node_section(channel, pieces, output, target)
+    # The section text and the controls of the next cell (in the browser a form with its button).
+    node_controls = show.node_controls()
+    show.node_section(node_controls)
+    return (node_controls,)
+
+
+@app.cell(hide_code=True)
+def _(node_controls, show):
+    # What the controls say (in the browser: once their button is pressed).
+    channel, pieces, output, target = show.node_choices(node_controls)
     return channel, output, pieces, target
 
 
 @app.cell
-def _(MH2, channel, np, output, pieces, pp_hj, target):
+def _(MH2, channel, np, output, pieces, pp_hj, target, threads):
     # Two nodes of the shipped QCD grid: √s = 999 and 2001 GeV at z = −t/(s − MH²) = 403/1400, 667/1400.
     nodes_s = np.array([999.0, 2001.0]) ** 2
     nodes_t = -np.array([403 / 1400, 667 / 1400]) * (nodes_s - MH2)
     node_calc = pp_hj.Calculator(
-        qcd=pp_hj.QcdOptions(nf=4, output=output.value), precision_target=target.value, threads=8, progress=True
+        qcd=pp_hj.QcdOptions(nf=4, output=output), precision_target=target, threads=threads, progress=True
     )
-    node_calc.evaluate(s=nodes_s, t=nodes_t, terms=pieces.value, process=channel.value, detailed=True)
+    node_calc.evaluate(s=nodes_s, t=nodes_t, terms=pieces, process=channel, detailed=True)
     return nodes_s, nodes_t
 
 
 @app.cell
 def _(calc, channel, nodes_s, nodes_t, pp_hj):
     # The ε expansion of ytqcd's form factors at the first node, its poles against Catani's prediction.
-    pp_hj.laurent(calc, "ytqcd", s=nodes_s[:1], t=nodes_t[:1], process=channel.value)
+    pp_hj.laurent(calc, "ytqcd", s=nodes_s[:1], t=nodes_t[:1], process=channel)
     return
 
 
 @app.cell(hide_code=True)
 def _(mo, show):
-    # Section text; without the full QCD grid the scan is skipped.
+    # Section text; without the full QCD grid (always in the browser) the scan is skipped.
     mo.stop(not show.full_grid(), show.missing_grid())
     scan_channels = ["g g > h g", "q q~ > h g", "q g > h q"]
     show.between_section()
@@ -133,16 +141,24 @@ def _(calc, scan, show):
 
 @app.cell(hide_code=True)
 def _(show):
-    # Section text.
-    show.electroweak_section()
-    return
+    # Section text (in the browser with the button the scan waits for).
+    ew_start = show.start_button("Scan W and Z")
+    show.electroweak_section(ew_start)
+    return (ew_start,)
+
+
+@app.cell(hide_code=True)
+def _(ew_start, show):
+    # √s of the scan in GeV (in the browser: once its button is pressed).
+    ew_root = show.once_started(ew_start, 500.0)
+    return (ew_root,)
 
 
 @app.cell
-def _(MH2, calc, np):
-    # W and Z against the angle at √s = 500 GeV.
+def _(MH2, calc, ew_root, np):
+    # W and Z against the angle at √s = ew_root = 500 GeV.
     z_vals = np.linspace(0.04, 0.96, 13)
-    ew_s = np.full_like(z_vals, 500.0**2)
+    ew_s = np.full_like(z_vals, ew_root**2)
     ew = calc.evaluate(
         s=ew_s, t=-z_vals * (ew_s - MH2), terms=["2Re(W HEFT*)", "2Re(Z HEFT*)", "|HEFT|^2"], detailed=True
     )
@@ -150,9 +166,9 @@ def _(MH2, calc, np):
 
 
 @app.cell(hide_code=True)
-def _(calc, ew, show):
+def _(calc, ew, ew_root, show):
     # The figure of the W and Z scan.
-    show.ew_chart(ew, 500.0, calc.precision_target)
+    show.ew_chart(ew, ew_root, calc.precision_target)
     return
 
 

@@ -112,6 +112,7 @@ use super::transport::{
     cached_boundary_unchecked, coordinates,
 };
 use super::{BoundarySource, Family};
+use crate::binary64::nearest_f64;
 use crate::cache::{PointBank, RecordInfo};
 use crate::kinematics::Mandelstam;
 use crate::progress::Stage;
@@ -993,8 +994,13 @@ impl Budget {
         }
     }
 
-    /// Whether the wall-time cap has passed.
+    /// Whether the wall-time cap has passed or the point was cancelled. The checks between
+    /// the transports of a point ask here, so this is also where a monitor polled on this
+    /// thread gets its turn ([`crate::progress::Monitor::poll_on_this_thread`]: the calls of
+    /// a process without a licence, and of a platform without threads): an interrupt then
+    /// takes effect after the transport in flight, not after the point.
     fn expired(&self) -> bool {
+        crate::progress::report(crate::progress::Monitor::poll);
         self.context.cancellation.is_cancelled()
             || self.deadline.is_some_and(|d| Instant::now() >= d)
     }
@@ -1452,7 +1458,7 @@ fn largest_error(boundary: &CachedBoundary) -> f64 {
         .comparison_errors()
         .iter()
         .flatten()
-        .map(|e| e.to_f64())
+        .map(nearest_f64)
         .fold(0.0, f64::max)
 }
 
@@ -1614,6 +1620,13 @@ impl EwEngine {
             warnings.push(warning);
             threads = 1;
         }
+        if threads > 1 && !crate::platform::THREADS {
+            warnings.push(format!(
+                "{} of pp_hj runs on one thread: the electroweak engine takes threads={threads} as threads=1",
+                crate::platform::name()
+            ));
+            threads = 1;
+        }
         let pool = if threads > 1 {
             Some(
                 rayon::ThreadPoolBuilder::new()
@@ -1773,9 +1786,11 @@ impl EwEngine {
                 ..unlimited
             };
         };
+        // no timer thread on a platform without threads: the cap is compared with the
+        // clock between the transports of the point (Budget::expired)
         let watchdog = self
             .watchdog
-            .get_or_init(|| Watchdog::start().ok())
+            .get_or_init(|| if crate::platform::THREADS { Watchdog::start().ok() } else { None })
             .as_ref();
         let flag = Arc::new(AtomicBool::new(false));
         match watchdog {

@@ -127,15 +127,35 @@ pub struct LicenceStatus {
     /// Whether a valid licence is active (`SYMBOLICA_LICENSE`).
     pub licensed: bool,
     /// The number of threads the electroweak engine may use: `None` for any number
-    /// (licensed), `Some(1)` without a licence.
+    /// (licensed), `Some(1)` without a licence and on a platform without threads
+    /// ([`crate::platform::THREADS`]).
     pub max_threads: Option<usize>,
     /// A sentence for users.
     pub summary: String,
 }
 
+/// The warning of a calculator that was asked for `requested` threads on a platform without
+/// threads ([`crate::platform::THREADS`]).
+fn one_thread_warning(requested: usize) -> String {
+    format!(
+        "{} of pp_hj runs on one thread: threads={requested} is taken as threads=1",
+        crate::platform::name()
+    )
+}
+
 /// The licence state of Symbolica in this process.
 pub fn licence_status() -> LicenceStatus {
     let licensed = crate::symbolic_guard::is_licensed();
+    if !crate::platform::THREADS {
+        // Symbolica asks for no licence key on this platform, and nothing can use a second thread
+        return LicenceStatus {
+            licensed,
+            max_threads: Some(1),
+            summary: "WebAssembly build: Symbolica needs no licence key here, and every computation runs on one \
+                      thread (a request for more threads is taken as one)."
+                .into(),
+        };
+    }
     let summary = if licensed {
         "Symbolica is licensed: the electroweak engine may use any number of threads.".into()
     } else {
@@ -823,7 +843,9 @@ impl CalculatorBuilder {
         self
     }
 
-    /// The number of threads (module documentation).
+    /// The number of threads (module documentation). On a platform without threads (the
+    /// WebAssembly build, [`crate::platform::THREADS`]) a request for more than one is taken
+    /// as one, with a warning ([`Calculator::warnings`]).
     pub fn threads(mut self, threads: usize) -> Self {
         self.threads = threads;
         self
@@ -946,16 +968,17 @@ impl CalculatorBuilder {
             None => Parameters::new(self.inputs)?,
         };
         let licensed = crate::symbolic_guard::is_licensed();
-        let pool = if self.threads > 1 {
+        // a platform without threads serves every request on one, with a warning
+        let threads = crate::platform::threads(self.threads);
+        let pool = if threads > 1 {
             Some(Arc::new(
                 rayon::ThreadPoolBuilder::new()
-                    .num_threads(self.threads)
+                    .num_threads(threads)
                     .thread_name(|index| format!("pp_hj-calculator-{index}"))
                     .build()
                     .map_err(|error| {
                         Error::Unsupported(format!(
-                            "cannot start a pool of {} threads: {error}",
-                            self.threads
+                            "cannot start a pool of {threads} threads: {error}"
                         ))
                     })?,
             ))
@@ -968,18 +991,26 @@ impl CalculatorBuilder {
             base = base.with_thread_pool(pool.clone());
         }
         let mut warnings = Vec::new();
-        if self.threads > 1 && !licensed {
+        if threads != self.threads {
+            let warning = one_thread_warning(self.threads);
+            // on standard error once per process: a notebook builds many calculators
+            static PRINTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !PRINTED.swap(true, Ordering::Relaxed) {
+                eprintln!("pp_hj: {warning}");
+            }
+            warnings.push(warning);
+        }
+        if threads > 1 && !licensed {
             let warning = format!(
                 "Symbolica is not licensed: evaluations with electroweak amplitudes run on \
-                 one thread instead of {} (HEFT and top-loop evaluations use all of them); \
-                 request a licence at {SYMBOLICA_WEBSITE} and set SYMBOLICA_LICENSE",
-                self.threads
+                 one thread instead of {threads} (HEFT and top-loop evaluations use all of them); \
+                 request a licence at {SYMBOLICA_WEBSITE} and set SYMBOLICA_LICENSE"
             );
             eprintln!("pp_hj: {warning}");
             warnings.push(warning);
         }
         let mut engine_options = self.engine_options;
-        engine_options.threads = if licensed { self.threads } else { 1 };
+        engine_options.threads = if licensed { threads } else { 1 };
         if let Some(missing) = self.qcd_banks.iter().find(|path| !path.exists()) {
             return Err(Error::InvalidInput(format!(
                 "the QCD bank {} does not exist",
@@ -988,6 +1019,14 @@ impl CalculatorBuilder {
         }
         let qcd_budget = self.qcd_budget.unwrap_or_else(|| self.qcd_transport.default_budget());
         qcd_budget.validate()?;
+        if self.grow_grid && crate::platform::WEBASSEMBLY {
+            return Err(Error::Unsupported(
+                "the grid cannot grow in the WebAssembly build of pp_hj (grow_grid): growth writes a grown layer \
+                 under file locks, which this platform does not have. Results are the same without it; a native \
+                 installation of pp_hj can grow and pack a grid"
+                    .into(),
+            ));
+        }
         // the grown layer written by growth: the one given, else the grid's
         let growth_layer = match (&self.grown_dir, self.grow_grid) {
             (Some(directory), true) => Some(directory.clone()),
@@ -1028,7 +1067,7 @@ impl CalculatorBuilder {
             }
             // the calculator's threads bound the transports too (one thread: one after
             // the other)
-            options.threads = Some(self.threads);
+            options.threads = Some(threads);
             Some(Arc::new(GridProvider::new(options)))
         } else {
             None
@@ -1046,7 +1085,7 @@ impl CalculatorBuilder {
             official: std::sync::OnceLock::new(),
             base,
             pool,
-            threads: self.threads,
+            threads,
             licensed,
             momentum_tolerance: self.momentum_tolerance,
             bank_paths: self.bank_paths,
@@ -1257,7 +1296,8 @@ impl Calculator {
         Ok(())
     }
 
-    /// The number of threads requested.
+    /// The number of threads of the calculator: the number requested, or 1 on a platform
+    /// without threads ([`crate::platform::THREADS`]).
     pub fn threads(&self) -> usize {
         self.threads
     }
@@ -1424,16 +1464,21 @@ impl Calculator {
     }
 
     fn ew_state(&self) -> Result<Arc<EwState>> {
-        let mut slot = self.ew.lock().expect("electroweak state");
-        if let Some(state) = slot.as_ref() {
+        if let Some(state) = self.ew.lock().expect("electroweak state").as_ref() {
             return Ok(state.clone());
         }
+        // announced before the lock is taken: the announcement of a set-up stage runs a
+        // monitor's poll (a display), which must not run under this lock
         crate::progress::report(|monitor| {
             monitor.set_stage(
                 crate::progress::Stage::Setup,
                 "loading the electroweak point bank and building the electroweak engine (once per calculator)",
             );
         });
+        let mut slot = self.ew.lock().expect("electroweak state");
+        if let Some(state) = slot.as_ref() {
+            return Ok(state.clone());
+        }
         let bank = self.bank_state()?;
         let provider = Arc::new(EwProvider::from_bank(
             &self.parameters,

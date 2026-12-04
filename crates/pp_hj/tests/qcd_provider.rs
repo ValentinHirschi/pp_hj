@@ -1099,6 +1099,58 @@ fn kernel_transports_stay_within_their_budget() {
 }
 
 #[test]
+fn a_wall_clock_cap_that_falls_inside_a_chart_is_a_budget_error() {
+    symbolic(|| {
+        let kernel: Arc<dyn MasterTransport> = Arc::new(KernelTransport::default());
+        // two loops, the next angle: several Taylor charts of a few tenths of a second each
+        let request = VectorRequest {
+            system: System::TwoLoop,
+            mass: Mass::Top,
+            point: grid_point(Mass::Top, 999, 7),
+        };
+        // the first transport builds the kernel; the second one is timed
+        let (engine, file) = one_record_engine(System::TwoLoop, kernel.clone(), TransportBudget::default(), "kernel_cap_warm");
+        engine.vector(&request).unwrap();
+        std::fs::remove_dir_all(file.parent().unwrap()).ok();
+        let (engine, file) = one_record_engine(System::TwoLoop, kernel.clone(), TransportBudget::default(), "kernel_cap_timed");
+        let clock = std::time::Instant::now();
+        engine.vector(&request).unwrap();
+        let seconds = clock.elapsed().as_secs_f64();
+        std::fs::remove_dir_all(file.parent().unwrap()).ok();
+        // A cap of a third of that time ends inside one of the charts: RustFlow announces a
+        // chart and then builds it, and nothing between two charts takes time. No event
+        // reaches the transport's callback at that moment; the timer thread sets the run's
+        // flag, the checks inside the chart end the run, and the error must still be the
+        // budget's, not a cancellation or a failed transport. A repetition that runs faster
+        // (another load of the machine) can finish within its cap: then half the cap.
+        let mut cap = seconds / 3.0;
+        let mut stopped = None;
+        for attempt in 0..8 {
+            let budget = TransportBudget {
+                seconds: cap,
+                ..TransportBudget::default()
+            };
+            let (engine, file) = one_record_engine(System::TwoLoop, kernel.clone(), budget, &format!("kernel_cap_{attempt}"));
+            let result = engine.vector(&request);
+            std::fs::remove_dir_all(file.parent().unwrap()).ok();
+            match result {
+                Ok(_) => cap /= 2.0,
+                Err(error) => {
+                    assert_eq!(error.kind(), ErrorKind::Budget, "{error}");
+                    stopped = Some(error.to_string());
+                    break;
+                }
+            }
+        }
+        let text = stopped.expect("no repetition was stopped by its cap");
+        println!("an uncapped transport took {seconds:.2} s; with a cap of {cap:.3} s: {text}");
+        assert!(text.contains("wall-clock cap"), "{text}");
+        // at least one chart was announced before the cap: it came while a chart was built
+        assert!(!text.contains("after 0 Taylor charts"), "{text}");
+    });
+}
+
+#[test]
 fn a_budget_failure_is_per_point() {
     symbolic(|| {
         // a millisecond: no transport fits, nodes are served (the general route, whose exact

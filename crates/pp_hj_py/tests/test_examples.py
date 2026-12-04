@@ -13,6 +13,8 @@ from conftest import REPOSITORY
 
 EXAMPLE = REPOSITORY / "example"
 
+pytestmark = pytest.mark.native("the examples run in child processes")
+
 
 def test_the_script_runs_its_smoke_mode():
     done = subprocess.run(

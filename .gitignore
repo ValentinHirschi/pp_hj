@@ -3,3 +3,6 @@
 *.so
 .venv/
 **/__marimo__/
+/dist/
+/.wasm-tools/
+.pyodide_build/

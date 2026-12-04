@@ -7,7 +7,7 @@ use std::collections::HashMap;
 
 use symbolica::domains::backend::float::RoundingDirection;
 use symbolica::domains::backend::integer::{from_lsf_bytes, write_lsf_bytes};
-use symbolica::domains::float::{Complex, Float, RealLike};
+use symbolica::domains::float::{Complex, Float};
 use symbolica::domains::integer::Integer;
 use symbolica::domains::rational::Rational;
 
@@ -487,18 +487,10 @@ pub(crate) fn heads_equal(a: &RecordHead, b: &RecordHead) -> bool {
         && a.max_error.to_bits() == b.max_error.to_bits()
 }
 
-/// An upper bound of a non-negative finite number in double precision.
-pub(crate) fn upper_f64(value: &Float) -> f64 {
-    let nearest = value.to_f64();
-    if !nearest.is_finite() {
-        return f64::MAX;
-    }
-    if Float::with_val(64, nearest) < *value {
-        nearest.next_up()
-    } else {
-        nearest
-    }
-}
+/// An upper bound of a non-negative finite number in double precision: the smallest one,
+/// which is the same number on every float backend and word size. It is stored in the index
+/// of a bank file and compared with the value recomputed from the record.
+pub(crate) use crate::binary64::upper_f64;
 
 /// Check the shape of a record: five rows of `dimension` coefficients and errors, and one
 /// sheet per root.

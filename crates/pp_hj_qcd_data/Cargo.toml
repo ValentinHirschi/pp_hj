@@ -9,9 +9,21 @@ repository.workspace = true
 description = "Generator of pp_hj's QCD amplitude data from the plain-text export of the old linlo plugin (build-time tool)"
 publish = false
 
+[features]
+default = ["native"]
+# The generator is a native tool. Its backend is a feature of its own, so that resolving the
+# workspace without default features (the WebAssembly build of pp_hj_py does, and RustFlow's
+# build script checks the graph that results) does not bring GMP and MPFR into that graph.
+native = ["pp_hj/default", "symbolica/integer-gmp", "symbolica/float-mpfr"]
+
+[[bin]]
+name = "pp_hj_qcd_data"
+path = "src/main.rs"
+required-features = ["native"]
+
 [dependencies]
-pp_hj = { path = "../pp_hj" }
-symbolica = { workspace = true, features = ["integer-gmp", "float-mpfr"] }
+pp_hj = { path = "../pp_hj", default-features = false }
+symbolica = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 flate2 = { workspace = true }

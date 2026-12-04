@@ -1197,8 +1197,7 @@ pub fn convert_grid_with_threads(
     bank: &PointBank,
     threads: usize,
 ) -> Result<GridReport> {
-    super::worker_pool(threads)?
-        .install(|| convert_grid(family, grid_dir, inventory, options, bank))
+    super::on_workers(threads, || convert_grid(family, grid_dir, inventory, options, bank))?
 }
 
 /// Convert a grid directory into records and insert them into `bank`.
@@ -1294,81 +1293,86 @@ pub fn convert_grid(
         delta_min: f64::INFINITY,
         ..Tally::default()
     });
-    jobs.par_iter()
-        .try_for_each(|(file_name, expected)| -> Result<()> {
-            let context = |error: Error| match error {
-                Error::InvalidInput(message) => {
-                    Error::InvalidInput(format!("{file_name}: {message}"))
-                }
-                other => other,
-            };
-            let text = std::fs::read_to_string(directory.join(file_name)).map_err(|error| {
-                Error::InvalidInput(format!("cannot read grid file {file_name}: {error}"))
-            })?;
-            let boundary = match parse_bclist(&text) {
-                Ok(boundary) => boundary,
-                // The one file of the old grid that is expected to have symbolic entries:
-                // the boundary condition at the origin. It must be listed (if there is an
-                // inventory) and stored at the origin; any other unsupported content is
-                // damage and stops the conversion.
-                Err(Error::Unsupported(reason))
-                    if expected.as_ref().is_none_or(is_origin)
-                        && parse_bclist_point(&text).is_ok_and(|point| is_origin(&point)) =>
-                {
-                    let mut tally = tally.lock().unwrap_or_else(|e| e.into_inner());
-                    tally.skipped.push((file_name.clone(), reason));
-                    return Ok(());
-                }
-                Err(Error::Unsupported(reason)) => {
-                    return Err(Error::InvalidInput(format!(
-                        "{file_name}: {reason}; only the file of the origin (0,0,0) may hold symbolic entries"
-                    )));
-                }
-                Err(error) => return Err(context(error)),
-            };
-            if let Some(expected) = expected
-                && *expected != boundary.point
-            {
-                return Err(Error::InvalidInput(format!(
-                    "{file_name}: the stored point differs from the inventory entry"
-                )));
-            }
-            let listing = listing_of
-                .get(&boundary.point)
-                .copied()
-                .unwrap_or(Listing::Unlisted);
-            let record = grid_record(
-                family,
-                &boundary,
-                &grid_provenance(family, listing, options),
-                options,
-            )
-            .map_err(context)?;
-            let mut largest_part = 0f64;
-            for value in record.coefficients.iter().flatten() {
-                use symbolica::domains::float::RealLike;
-                largest_part = largest_part
-                    .max(value.re.to_f64().abs())
-                    .max(value.im.to_f64().abs());
-            }
-            let bits = super::record_bits(&record);
-            let delta = boundary.delta.to_rational().to_f64();
-            let outcome = bank.insert_record(&record).map_err(context)?;
+    let convert = |(file_name, expected): &(String, Option<[Rational; 3]>)| -> Result<()> {
+    let context = |error: Error| match error {
+        Error::InvalidInput(message) => {
+            Error::InvalidInput(format!("{file_name}: {message}"))
+        }
+        other => other,
+    };
+    let text = std::fs::read_to_string(directory.join(file_name)).map_err(|error| {
+        Error::InvalidInput(format!("cannot read grid file {file_name}: {error}"))
+    })?;
+    let boundary = match parse_bclist(&text) {
+        Ok(boundary) => boundary,
+        // The one file of the old grid that is expected to have symbolic entries:
+        // the boundary condition at the origin. It must be listed (if there is an
+        // inventory) and stored at the origin; any other unsupported content is
+        // damage and stops the conversion.
+        Err(Error::Unsupported(reason))
+            if expected.as_ref().is_none_or(is_origin)
+                && parse_bclist_point(&text).is_ok_and(|point| is_origin(&point)) =>
+        {
             let mut tally = tally.lock().unwrap_or_else(|e| e.into_inner());
-            tally.converted += 1;
-            *tally.by_listing.entry(listing).or_insert(0) += 1;
-            tally.delta_min = tally.delta_min.min(delta);
-            tally.delta_max = tally.delta_max.max(delta);
-            tally.largest_part = tally.largest_part.max(largest_part);
-            *tally.by_bits.entry(bits).or_insert(0) += 1;
-            match outcome {
-                InsertOutcome::Added => tally.outcomes.0 += 1,
-                InsertOutcome::Replaced => tally.outcomes.1 += 1,
-                InsertOutcome::Kept => tally.outcomes.2 += 1,
-            }
-            tally.points.push(boundary.point);
-            Ok(())
-        })?;
+            tally.skipped.push((file_name.clone(), reason));
+            return Ok(());
+        }
+        Err(Error::Unsupported(reason)) => {
+            return Err(Error::InvalidInput(format!(
+                "{file_name}: {reason}; only the file of the origin (0,0,0) may hold symbolic entries"
+            )));
+        }
+        Err(error) => return Err(context(error)),
+    };
+    if let Some(expected) = expected
+        && *expected != boundary.point
+    {
+        return Err(Error::InvalidInput(format!(
+            "{file_name}: the stored point differs from the inventory entry"
+        )));
+    }
+    let listing = listing_of
+        .get(&boundary.point)
+        .copied()
+        .unwrap_or(Listing::Unlisted);
+    let record = grid_record(
+        family,
+        &boundary,
+        &grid_provenance(family, listing, options),
+        options,
+    )
+    .map_err(context)?;
+    let mut largest_part = 0f64;
+    for value in record.coefficients.iter().flatten() {
+        use symbolica::domains::float::RealLike;
+        largest_part = largest_part
+            .max(value.re.to_f64().abs())
+            .max(value.im.to_f64().abs());
+    }
+    let bits = super::record_bits(&record);
+    let delta = boundary.delta.to_rational().to_f64();
+    let outcome = bank.insert_record(&record).map_err(context)?;
+    let mut tally = tally.lock().unwrap_or_else(|e| e.into_inner());
+    tally.converted += 1;
+    *tally.by_listing.entry(listing).or_insert(0) += 1;
+    tally.delta_min = tally.delta_min.min(delta);
+    tally.delta_max = tally.delta_max.max(delta);
+    tally.largest_part = tally.largest_part.max(largest_part);
+    *tally.by_bits.entry(bits).or_insert(0) += 1;
+    match outcome {
+        InsertOutcome::Added => tally.outcomes.0 += 1,
+        InsertOutcome::Replaced => tally.outcomes.1 += 1,
+        InsertOutcome::Kept => tally.outcomes.2 += 1,
+    }
+    tally.points.push(boundary.point);
+    Ok(())
+    };
+    // on the current rayon pool; on a platform without threads on the calling thread
+    if crate::platform::THREADS {
+        jobs.par_iter().try_for_each(convert)?;
+    } else {
+        jobs.iter().try_for_each(convert)?;
+    }
 
     let mut tally = tally.into_inner().unwrap_or_else(|e| e.into_inner());
     tally.skipped.sort();

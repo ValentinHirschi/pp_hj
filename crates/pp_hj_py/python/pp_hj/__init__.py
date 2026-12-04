@@ -36,6 +36,13 @@ The pre-filled grid of master integrals: ``pp_hj.grids.fetch()`` installs it,
 ``pp_hj.grids.status()`` shows it; ``Calculator(grow_grid=True)`` grows it during a run and
 ``pp_hj.grids.pack(...)`` packs the grown grid into an archive to share
 (``pp_hj.grids``).
+
+The browser build (the Pyodide wheel, WebAssembly; ``build_info()`` tells which build this
+is) computes from the data inside the library: the electroweak bank and the 44 shipped
+nodes of the QCD grid, from which the two-loop QCD pieces are transported elsewhere (slower
+than from the grid). It has one thread (``threads=N`` is taken as 1, with a warning), no
+grid to install (``pp_hj.grids.fetch``, ``install`` and ``pack`` raise
+``UnsupportedError``) and no growth; progress displays and interrupts work as natively.
 """
 
 from ._pp_hj import (
@@ -53,6 +60,7 @@ from ._pp_hj import (
     TransportError,
     UnsupportedError,
     __version__,
+    build_info,
     check_momenta,
     merge_banks,
     term_name,
@@ -105,6 +113,7 @@ __all__ = [
     "Values",
     "__version__",
     "amplitudes",
+    "build_info",
     "check_momenta",
     "grids",
     "laurent",

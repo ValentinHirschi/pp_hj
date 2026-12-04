@@ -25,6 +25,12 @@ useful transported results and write them into ``<grid>/grown`` at the end of ev
 evaluation. Results are dicts with displays for marimo and Jupyter; ``progress`` works as
 for evaluations (``pp_hj.progress``), and Ctrl-C stops a download (kept, to be resumed),
 an extraction (nothing installed) or a pack.
+
+The browser build (the Pyodide wheel; ``pp_hj.build_info()["grid_archives"]`` is False) has
+no grid to install: it computes from the data inside the library (the electroweak bank and
+the 44 shipped QCD nodes). There ``fetch``, ``install`` and ``pack`` raise
+``pp_hj.UnsupportedError``; ``status`` and ``verify`` work, and ``status`` displays as the one
+sentence that says so (its dict is what it is anywhere: ``kind`` is ``"none"``).
 """
 
 from __future__ import annotations
@@ -35,6 +41,15 @@ from . import _html as H
 from . import _pp_hj
 
 __all__ = ["GridReport", "GridStatus", "fetch", "install", "pack", "status", "verify"]
+
+# What a build without the grid archives says where a native build names the command that
+# installs the grid.
+_NO_ARCHIVES = (
+    "the browser build runs without a grid: it computes from the data inside the library (the electroweak bank "
+    "and the 44 shipped QCD nodes)"
+    if _pp_hj.build_info()["platform"] == "webassembly"
+    else "this build cannot install a grid (it was compiled without the grid archives)"
+)
 
 
 def _path(value) -> str | None:
@@ -112,10 +127,20 @@ class GridStatus(_GridResult):
             "unidentified": "files without a known identity",
         }.get(kind, "no grid")
 
+    def _no_grid_by_design(self) -> bool:
+        """The browser build with no grid directory: how it runs, not a problem to report."""
+        return (
+            _pp_hj.build_info()["platform"] == "webassembly" and self.get("kind") == "none" and not self.get("exists")
+        )
+
     def _subtitle(self) -> str:
+        if self._no_grid_by_design():
+            return ""
         return f"{self.get('directory')} ({self.get('origin')})"
 
     def _body(self) -> str:
+        if self._no_grid_by_design():
+            return f"<p>{H.esc(_NO_ARCHIVES)}</p>"
         badge = H.badge("ok", "checks out") if self.ok else H.badge("fail", "problems")
         summary = (
             f"<p>{H.esc(self._identity())} {badge}<br>"
@@ -137,9 +162,13 @@ class GridStatus(_GridResult):
         tail = (f"<ul>{problems}</ul>" if problems else "") + (
             f"<p>install it with <code>{H.esc(hint)}</code> or <code>pp_hj.grids.fetch()</code></p>" if hint else ""
         )
+        if not hint and self.get("kind") == "none" and not _pp_hj.build_info()["grid_archives"]:
+            tail += f"<p>{H.esc(_NO_ARCHIVES)}</p>"
         return summary + table + tail
 
     def to_text(self) -> str:
+        if self._no_grid_by_design():
+            return _NO_ARCHIVES
         lines = [f"grid directory: {self.get('directory')} ({self.get('origin')})", f"installed: {self._identity()}"]
         for b in self.get("banks", []):
             family = f"{b.get('family', '')} {b.get('mass') or ''}".strip()
@@ -150,6 +179,8 @@ class GridStatus(_GridResult):
         )
         if self.get("hint"):
             lines.append(f"install it with: {self['hint']} (or pp_hj.grids.fetch())")
+        elif self.get("kind") == "none" and not _pp_hj.build_info()["grid_archives"]:
+            lines.append(_NO_ARCHIVES)
         return "\n".join(lines)
 
 

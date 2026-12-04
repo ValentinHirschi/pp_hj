@@ -322,21 +322,26 @@ impl GeneralRoute {
         let precision = Precision::decimal(flow.digits + flow.guard_digits)?;
         let path = KinematicPath::straight_line(self.parameter, start, end)?;
         let mut seconds = StageSeconds::default();
+        // The wall-clock cap and a cancellation are looked at where a stage of the segment
+        // ends and the next begins: before the pullback, between the stages, and before the
+        // transport. No stage is interrupted from here (the pullback has no checkpoint at
+        // all), so each check stops the segment for what came during the stage before it.
+        super::engine::RunControl::poll(context, "segment")?;
         let clock = Instant::now();
         let pulled = self.kinematic.pullback(&path, self.parsed.orders - 1)?;
         seconds.pullback = clock.elapsed().as_secs_f64();
         progress("pullback", seconds.pullback);
-        // the pullback cannot be interrupted: a cancellation (a deadline) that came during
-        // it stops the segment here
-        context.cancellation.check()?;
+        super::engine::RunControl::poll(context, "pullback")?;
         let clock = Instant::now();
         let prepared = pulled.prepare_with_context(context)?;
         seconds.prepare = clock.elapsed().as_secs_f64();
         progress("prepare", seconds.prepare);
+        super::engine::RunControl::poll(context, "prepare")?;
         let clock = Instant::now();
         let compiled = prepared.compile_with_context(precision, context)?;
         seconds.compile = clock.elapsed().as_secs_f64();
         progress("compile", seconds.compile);
+        super::engine::RunControl::poll(context, "compile")?;
         Ok((compiled, seconds))
     }
 
@@ -748,4 +753,75 @@ pub fn grid_values(record: &super::grid::GridRecord, bits: u32) -> Vec<Vec<Compl
 /// A zero of the right precision, for callers that build tables by hand.
 pub fn zero(bits: u32) -> ComplexFloat {
     Complex::new(Float::with_val(bits, 0), Float::with_val(bits, 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use symbolica_amflow::{CancellationToken, Progress};
+
+    use super::*;
+    use crate::masters::banks::Mass;
+    use crate::masters::release::grid_point;
+
+    /// The stages of one one-loop segment as they end, and the checks between them
+    /// ([`super::super::engine::RunControl::poll`]: the wall-clock cap, a cancelled monitor).
+    /// `cancel_after`: the stage after whose end the check cancels the run.
+    fn stages(cancel_after: Option<&'static str>) -> (Vec<String>, bool) {
+        let route = GeneralRoute::at_mass_ratio(System::OneLoop, &Mass::Top.pp4()).unwrap();
+        let log = Arc::new(Mutex::new(Vec::<String>::new()));
+        let cancellation = CancellationToken::default();
+        let flag = cancellation.flag();
+        let checks = log.clone();
+        let context = RunContext {
+            cancellation,
+            progress: Some(Arc::new(move |event| {
+                if let Progress::Stage { name } = event {
+                    let mut log = checks.lock().unwrap();
+                    // a check of ours follows the end of its stage (RustFlow announces
+                    // stages of its own inside them)
+                    if name == "segment" || log.last().is_some_and(|last| *last == format!("end {name}")) {
+                        log.push(format!("check {name}"));
+                        if cancel_after == Some(name.as_str()) {
+                            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                        }
+                    }
+                }
+            })),
+        };
+        let flow = FlowOptions {
+            digits: 30,
+            guard_digits: 10,
+            series_order: 60,
+            ..Default::default()
+        };
+        let ends = log.clone();
+        let compiled = route.compile_segment(
+            &grid_point(Mass::Top, 999, 6),
+            &grid_point(Mass::Top, 1001, 6),
+            &flow,
+            &context,
+            &|stage, _| ends.lock().unwrap().push(format!("end {stage}")),
+        );
+        let log = log.lock().unwrap().clone();
+        (log, compiled.is_ok())
+    }
+
+    #[test]
+    fn the_stages_of_a_segment_are_separated_by_checks() {
+        crate::masters::test_support::symbolic(|| {
+            let (log, compiled) = stages(None);
+            assert!(compiled);
+            let expected = ["check segment", "end pullback", "check pullback", "end prepare", "check prepare", "end compile", "check compile"];
+            assert_eq!(log, expected);
+            // a cap or a cancellation that comes during a stage stops the segment at the end of
+            // that stage: the next stage is not started
+            for (stage, last) in [("pullback", "check pullback"), ("prepare", "check prepare"), ("compile", "check compile")] {
+                let (log, compiled) = stages(Some(stage));
+                assert!(!compiled, "{stage}: {log:?}");
+                assert_eq!(log.last().map(String::as_str), Some(last), "{log:?}");
+            }
+        });
+    }
 }

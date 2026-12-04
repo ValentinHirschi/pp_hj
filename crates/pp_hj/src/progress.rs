@@ -339,10 +339,17 @@ impl Monitor {
         }
     }
 
-    /// Report the current stage and what it works on (for providers).
+    /// Report the current stage and what it works on (for providers). A set-up stage is a
+    /// construction that does not come back to the checks for a while (an electroweak
+    /// engine, a transport kernel, compiled coefficients): a monitor polled on this thread
+    /// is polled at once ([`Self::poll_now`]), so that its display names the construction
+    /// before the thread goes silent.
     pub fn set_stage(&self, stage: Stage, detail: impl Into<String>) {
         self.shared.stage.store(stage.code(), Ordering::SeqCst);
         *self.shared.detail.lock().unwrap_or_else(|e| e.into_inner()) = detail.into();
+        if stage == Stage::Setup {
+            self.poll_now();
+        }
     }
 
     /// The current stage.
@@ -397,6 +404,12 @@ impl Monitor {
     /// This is for hosts whose own checks must run on this thread while the work cannot
     /// leave it (Python's signal handlers when Symbolica is not licensed and the work must
     /// stay on the thread that owns it). [`Self::clear_poll`] removes it.
+    ///
+    /// `poll` runs inside the call it reports on, at its checks, without this monitor as
+    /// the thread's monitor. pp_hj runs it while it holds nothing that another call could
+    /// need, except what belongs to the request in flight: `poll` may evaluate with another
+    /// calculator, but must not call the calculator it reports on (for the request in flight
+    /// that call waits for the one it interrupted, [`lock`]).
     pub fn poll_on_this_thread(&self, interval: Duration, poll: impl Fn(&Snapshot) -> bool + Send + Sync + 'static) {
         *self.shared.poll.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(Poll {
             thread: std::thread::current().id(),
@@ -416,6 +429,16 @@ impl Monitor {
     /// Run the function of [`Self::poll_on_this_thread`] if this is its thread and its
     /// interval has passed (called by the checks).
     pub fn poll(&self) {
+        self.poll_within(true);
+    }
+
+    /// Run the function of [`Self::poll_on_this_thread`] if this is its thread, whatever
+    /// its interval: before a stretch of work without checks.
+    pub fn poll_now(&self) {
+        self.poll_within(false);
+    }
+
+    fn poll_within(&self, interval: bool) {
         if !self.shared.polled.load(Ordering::Relaxed) {
             return;
         }
@@ -427,12 +450,16 @@ impl Monitor {
         }
         {
             let mut last = poll.last.lock().unwrap_or_else(|e| e.into_inner());
-            if last.is_some_and(|at| at.elapsed() < poll.interval) {
+            if interval && last.is_some_and(|at| at.elapsed() < poll.interval) {
                 return;
             }
             *last = Some(Instant::now());
         }
-        if (poll.call)(&self.snapshot()) {
+        // The function runs without a monitor on this thread: pp_hj calls that it makes itself
+        // (a display that evaluates a point) are not counted into the call it reports on, and
+        // their checks do not run this poll again from inside it.
+        let snapshot = self.snapshot();
+        if scoped(None, || (poll.call)(&snapshot)) {
             self.cancel();
         }
     }
@@ -521,17 +548,36 @@ const LOCK_POLL: Duration = Duration::from_millis(10);
 /// ([`Monitor::poll_on_this_thread`]). Without a monitor it waits as [`Mutex::lock`]. A
 /// poisoned mutex is taken as it is.
 ///
+/// On a platform without threads ([`crate::platform::THREADS`]) a mutex that is held is
+/// held by a call further up this very thread: a progress display that called pp_hj again
+/// for what the call it reports on has in flight. Waiting would never end, so that is an
+/// error at once, where the platform's mutex tells: Emscripten's C library without threads
+/// (the Pyodide wheel) grants a mutex to the thread that already holds it, so there such a
+/// call goes on and repeats the work in flight. pp_hj therefore holds no mutex with data
+/// behind it while a monitor's poll can run, only the markers of requests in flight.
+///
 /// # Errors
-/// [`crate::Error::Cancelled`] when the monitor is cancelled while waiting.
+/// [`crate::Error::Cancelled`] when the monitor is cancelled while waiting;
+/// [`crate::Error::Unsupported`] for a held mutex on a platform without threads whose
+/// mutex reports it.
 pub fn lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>> {
-    let Some(monitor) = current() else {
+    let monitor = current();
+    if monitor.is_none() && crate::platform::THREADS {
         return Ok(mutex.lock().unwrap_or_else(PoisonError::into_inner));
-    };
+    }
     loop {
         match mutex.try_lock() {
             Ok(guard) => return Ok(guard),
             Err(TryLockError::Poisoned(poisoned)) => return Ok(poisoned.into_inner()),
             Err(TryLockError::WouldBlock) => {
+                let Some(monitor) = monitor.as_ref().filter(|_| crate::platform::THREADS) else {
+                    return Err(Error::Unsupported(
+                        "a pp_hj call was made from inside another one that is still running (from its progress \
+                         display) and needs what that one holds; this build has one thread and cannot wait for it: \
+                         a progress display must not call the calculator it reports on"
+                            .into(),
+                    ));
+                };
                 monitor.poll();
                 monitor.check()?;
                 std::thread::sleep(LOCK_POLL);
@@ -627,6 +673,34 @@ mod tests {
         monitor.clear_poll();
         monitor.poll();
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_set_up_stage_is_shown_at_once() {
+        let monitor = Monitor::new();
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let seen = shown.clone();
+        // an interval that does not pass again during the test
+        monitor.poll_on_this_thread(Duration::from_secs(3600), move |snapshot| {
+            seen.lock().unwrap().push((snapshot.stage, snapshot.detail.clone()));
+            false
+        });
+        monitor.run(|| {
+            assert!(check().is_ok());
+            // within the interval: the checks and another stage do not poll
+            assert!(check().is_ok());
+            report(|m| m.set_stage(Stage::Transports, "master integrals"));
+            // a construction that will not check for a while is shown before it starts
+            report(|m| m.set_stage(Stage::Setup, "building a kernel"));
+            assert!(check().is_ok());
+            report(Monitor::poll_now);
+        });
+        let building = (Stage::Setup, "building a kernel".to_owned());
+        assert_eq!(*shown.lock().unwrap(), vec![(Stage::Idle, String::new()), building.clone(), building]);
+        // on another thread a set-up stage polls nothing
+        let other = monitor.clone();
+        std::thread::spawn(move || other.set_stage(Stage::Setup, "elsewhere")).join().expect("a thread");
+        assert_eq!(shown.lock().unwrap().len(), 3);
     }
 
     #[test]

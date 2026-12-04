@@ -550,6 +550,9 @@ pub fn lock_file() -> Option<PathBuf> {
 }
 
 mod probe {
+    // what a platform without a known lock directory leaves unused
+    #![cfg_attr(not(any(target_os = "linux", target_os = "macos")), allow(dead_code, unused_imports))]
+
     use std::path::{Path, PathBuf};
 
     /// Who holds Symbolica's restricted-thread lock.

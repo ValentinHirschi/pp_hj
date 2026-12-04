@@ -571,10 +571,13 @@ class Calculator:
     @property
     def parameters(self) -> Parameters: ...
     @property
-    def threads(self) -> int: ...
+    def threads(self) -> int:
+        """The threads of the calculator: the number requested (1 in the browser build,
+        whatever was requested, with a warning in ``warnings``)."""
     @property
     def ew_threads(self) -> int:
-        """Threads of the electroweak engine (1 without a Symbolica licence)."""
+        """Threads of the electroweak engine (1 without a Symbolica licence, and in the
+        browser build)."""
     @property
     def licensed(self) -> bool: ...
     @property
@@ -604,6 +607,13 @@ class Calculator:
 
 def version() -> str: ...
 def licence_status_dict() -> dict[str, Any]: ...
+def build_info() -> dict[str, Any]:
+    """What this build is: ``platform`` (``"native"`` or ``"webassembly"``), ``arithmetic``
+    (``"gmp-mpfr"`` or ``"portable"``), ``threads`` (whether it can start threads: the
+    WebAssembly build cannot and takes ``threads=N`` as 1, with a warning), ``grid_archives``
+    (whether ``pp_hj.grids.fetch``, ``install`` and ``pack`` exist; else they raise
+    ``UnsupportedError``), ``embedded_bank`` and ``embedded_qcd_bank`` (whether the shipped
+    electroweak bank and the 44 shipped QCD nodes are inside the library)."""
 def terms() -> list[dict[str, str | None]]:
     """The named quantities: name, identifier and old coupling orders."""
 def term_name(text: str) -> str:

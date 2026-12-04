@@ -316,34 +316,38 @@ impl CompiledAmplitude {
     /// The process-wide compiled amplitude of `set` at `loops`, built on first use.
     pub fn shared(set: AmplitudeSet, loops: u8) -> Result<Arc<CompiledAmplitude>> {
         let slot = &SHARED[(set as usize) * 2 + usize::from(loops.saturating_sub(1).min(1))];
-        if slot.get().is_none() {
-            crate::symbolic_guard::enter("building the QCD amplitude coefficients")?;
-            crate::progress::check()?;
+        if let Some(built) = slot.get() {
+            return built.clone().map_err(Error::Unsupported);
         }
-        slot.get_or_init(|| {
-            // reported to a monitor (it cannot be interrupted; the compiled programs are
-            // cached on disk, so later processes load them in a moment)
-            let monitor = crate::progress::current();
-            let before = monitor.as_ref().map(|m| (m.stage(), m.snapshot().detail));
-            if let Some(monitor) = &monitor {
-                monitor.set_stage(
-                    crate::progress::Stage::Setup,
-                    format!(
-                        "loading or compiling the {loops}-loop {} coefficients (once per process)",
-                        set.name()
-                    ),
-                );
-            }
-            let built = CompiledAmplitude::new(set, loops, 1)
-                .map(Arc::new)
-                .map_err(|e| e.to_string());
-            if let (Some(monitor), Some((stage, detail))) = (&monitor, before) {
-                monitor.set_stage(stage, detail);
-            }
-            built
-        })
-        .clone()
-        .map_err(Error::Unsupported)
+        crate::symbolic_guard::enter("building the QCD amplitude coefficients")?;
+        crate::progress::check()?;
+        // Reported to a monitor before the initialiser of the slot is entered, never inside
+        // it: announcing a set-up stage runs the monitor's poll (a progress display, the
+        // host's interrupt check) on this thread, and a display that itself evaluates a point
+        // needing these coefficients would wait inside the initialiser for the very call that
+        // invoked it. Announced outside, that display's call builds them, and this one then
+        // finds them built. The compilation cannot be interrupted (the compiled programs are
+        // cached on disk, so later processes load them in a moment): a cancellation that
+        // came with the announcement stops the call before it starts.
+        let monitor = crate::progress::current();
+        let before = monitor.as_ref().map(|m| (m.stage(), m.snapshot().detail));
+        if let Some(monitor) = &monitor {
+            monitor.set_stage(
+                crate::progress::Stage::Setup,
+                format!(
+                    "loading or compiling the {loops}-loop {} coefficients (once per process)",
+                    set.name()
+                ),
+            );
+        }
+        let built = monitor.as_ref().map_or(Ok(()), crate::progress::Monitor::check).map(|()| {
+            slot.get_or_init(|| CompiledAmplitude::new(set, loops, 1).map(Arc::new).map_err(|e| e.to_string()))
+                .clone()
+        });
+        if let (Some(monitor), Some((stage, detail))) = (&monitor, before) {
+            monitor.set_stage(stage, detail);
+        }
+        built?.map_err(Error::Unsupported)
     }
 
     /// Parse and compile (Horner iterations `horner`; Symbolica's symbolic kernel).

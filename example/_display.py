@@ -4,6 +4,12 @@ figures.
 
 Palette of the benchmark report: top-Yukawa pieces blue, bottom-Yukawa pieces rust, W
 violet, Z teal (validated as pairs for colour-vision deficiencies; a chart shows one pair).
+
+In the browser (`just wasm-notebook` exports the notebook as a static page that runs pp_hj's
+WebAssembly build: one thread, the data inside the wheel, no grid) the same notebook differs
+in three ways, all of them here (``BROWSER``): the texts say what holds in a browser, the scan
+between the nodes is left out, and the two cells that compute for long wait for a button that
+says what a click costs, instead of running when the page opens.
 """
 
 from __future__ import annotations
@@ -14,7 +20,11 @@ import altair as alt
 import marimo as mo
 import numpy as np
 
+import pp_hj
 from pp_hj import _html as H
+
+# The browser build of pp_hj (the Pyodide wheel), hence the page of `just wasm-notebook`.
+BROWSER = pp_hj.build_info()["platform"] == "webassembly"
 
 TOP, BOTTOM, W, Z = "#2a6cb0", "#c8501f", "#7a4fb0", "#009a8f"
 INK, INK2, HAIR = "#16202e", "#5a6573", "#e3e7ec"
@@ -48,22 +58,82 @@ def _theme() -> alt.theme.ThemeConfig:
 # --- text and controls -------------------------------------------------------------------
 
 
-def title():
-    return mo.md(
-        r"""
+_TITLE = r"""
 # pp_hj · two-loop matrix elements
 
 Squared matrix elements of **p p → H j** at two loops: QCD with the exact top- and bottom-mass
 dependence and, for g g → H g, mixed QCD–electroweak; plus **g g → H**. The visible cells are the
-whole API. Press ■ (interrupt) to stop a running cell: the calculation stops within about a second
-and the calculator stays usable.
-"""
+whole API."""
+
+# marimo prints "Ancestor stopped" under every cell that waits for a button or is left out, and
+# keeps the notice while such a cell is queued behind the one that computes; on the page the
+# section texts say why. The rules hide the notice of a cell that did not run because of
+# another one, and a notice that is out of date; a cell that fails still shows its own error.
+# (The selectors are marimo 0.26's markup: if a later marimo changes it, the notices are shown
+# again, nothing else.)
+_PAGE_STYLE = (
+    "<style>"
+    '.marimo-cell.stopped .output-area > [role="alert"],'
+    '.output-area.marimo-output-loading > [role="alert"]{display:none}'
+    "</style>"
+)
+
+
+def _cross_origin_isolated() -> bool:
+    """Whether the page may share memory with its worker, which marimo's interrupt needs."""
+    try:
+        import js  # type: ignore[import-not-found]
+
+        return bool(js.crossOriginIsolated)
+    except Exception:
+        return False
+
+
+# What the page says about Symbolica, which it runs: pp_hj's WebAssembly module holds it, compiled
+# and unchanged, under Symbolica's own licence. The export puts the licence file of the wheel next
+# to the page (`licenses/symbolica/License.md`). The page test looks for this sentence.
+SYMBOLICA_NOTICE = (
+    "**This page runs [Symbolica](https://symbolica.io)**, compiled into pp_hj's WebAssembly module. Symbolica has "
+    "its own licence: [the text](licenses/symbolica/License.md), and <https://symbolica.io/license/>."
+)
+
+
+def title():
+    if not BROWSER:
+        return mo.md(
+            _TITLE
+            + " Press ■ (interrupt) to stop a running cell: the calculation stops within about a second\n"
+            "and the calculator stays usable.\n"
+        )
+    here = "this one is" if _cross_origin_isolated() else "this one is not"
+    return mo.vstack(
+        [
+            mo.md(_TITLE),
+            mo.callout(
+                mo.md(
+                    "**This page computes in your browser.** It runs pp_hj's WebAssembly build: one thread, the "
+                    "data inside its wheel, no grid, and nothing is sent to a server. Two cells compute for long "
+                    "and wait for a button that says what a click costs (as measured in Chromium; another browser "
+                    "or a slower machine can take several times as long); everything else is there when the page "
+                    "has loaded. A started cell runs to its end: a page in marimo's run mode has no interrupt "
+                    f"button (in edit mode ■ stops an evaluation on a cross-origin isolated page; {here}).\n\n"
+                    + SYMBOLICA_NOTICE
+                ),
+                kind="info",
+            ),
+            mo.Html(_PAGE_STYLE),
+        ]
     )
 
 
 def inputs(values):
     """The calculator's inputs, folded behind a one-line summary."""
     return mo.accordion({f"Calculator inputs: {values.summary()}": values})
+
+
+def amplitudes_section():
+    graphs = "one call each" if BROWSER else "with a representative Feynman graph and one call each"
+    return mo.md(f"## The named amplitudes\n\nEvery piece pp_hj computes, {graphs}.")
 
 
 def amplitude_tabs(catalogue):
@@ -83,28 +153,79 @@ PIECES = {
 
 
 def node_controls():
-    """The controls of the grid-node cell: subprocess, pieces (as terms), output, target."""
-    channel = mo.ui.dropdown({label: name for name, label in CHANNELS.items()}, value="g g → H g", label="subprocess")
-    pieces = mo.ui.multiselect(PIECES, value=["ytqcd", "ybqcd", "all six"], label="two-loop pieces")
-    output = mo.ui.dropdown(
-        ["orders:0,0", "laurent:-2", "laurent:-1", "laurent:0", "remainder"], value="orders:0,0", label="output"
+    """The controls of the grid-node cell, one element whose value is a dict: ``channel`` (the
+    subprocess), ``pieces`` (as terms), ``output``, ``target``. In the browser they are a form:
+    its value is None until its button is pressed, then what the controls said at that moment."""
+    controls = mo.md(
+        '<div style="display:flex;flex-wrap:wrap;gap:0.5rem 1.5rem;align-items:center">'
+        "{channel}{pieces}{output}{target}</div>"
+    ).batch(
+        channel=mo.ui.dropdown({label: name for name, label in CHANNELS.items()}, value="g g → H g", label="subprocess"),
+        pieces=mo.ui.multiselect(PIECES, value=["ytqcd", "ybqcd", "all six"], label="two-loop pieces"),
+        output=mo.ui.dropdown(
+            ["orders:0,0", "laurent:-2", "laurent:-1", "laurent:0", "remainder"], value="orders:0,0", label="output"
+        ),
+        target=mo.ui.dropdown({"10⁻⁵": 1e-5, "10⁻⁸": 1e-8, "10⁻¹⁰": 1e-10}, value="10⁻⁵", label="precision target"),
     )
-    target = mo.ui.dropdown({"10⁻⁵": 1e-5, "10⁻⁸": 1e-8, "10⁻¹⁰": 1e-10}, value="10⁻⁵", label="precision target")
-    return channel, pieces, output, target
+    if BROWSER:
+        return controls.form(submit_button_label="Evaluate at the two nodes", bordered=False)
+    return controls
 
 
-def node_section(channel, pieces, output, target):
+def node_choices(controls):
+    """What the node controls say: ``(subprocess, terms, output, target)``. In the browser the
+    cell that asks stops here until the form's button is pressed (``mo.stop``), and with it
+    the cells that use these values."""
+    values = controls.value
+    mo.stop(values is None)
+    return values["channel"], values["pieces"], values["output"], values["target"]
+
+
+def node_section(controls):
+    modes = (
+        "the output modes: the plugin's ε orders, one Laurent coefficient of the squared terms, or the "
+        "Catani-subtracted finite remainder."
+    )
+    if not BROWSER:
+        return mo.vstack(
+            [
+                mo.md(
+                    "## At two nodes of the QCD grid\n\nThe master integrals of a node are read from the grid "
+                    f"(the shipped subset holds these two), not transported. Each control drives the next cell only; {modes}"
+                ),
+                controls,
+            ]
+        )
     return mo.vstack(
         [
             mo.md(
-                "## At two nodes of the QCD grid\n\nThe master integrals of a node are read from the grid "
-                "(the shipped subset holds these two), not transported. Each control drives the next cell "
-                "only; the output modes: the plugin's ε orders, one Laurent coefficient of the squared terms, "
-                "or the Catani-subtracted finite remainder."
+                "## At two nodes of the QCD grid\n\nThe master integrals of a node are stored, not transported; "
+                "the wheel of this page holds 44 nodes, these two among them. The controls drive the next two "
+                f"cells, which run when the button is pressed; {modes}"
             ),
-            mo.hstack([channel, pieces, output, target], justify="start", gap=1.5, wrap=True),
+            controls,
+            mo.md(
+                "<small>**What a click costs.** The first evaluation of g g → H g compiles the two-loop "
+                "coefficients of that subprocess: about 45 s, during which the progress bar stands still. It "
+                "brings the WebAssembly memory of the page to 1.3 GiB for as long as the page is open (the "
+                "browser tab as a whole took about 1.8 GiB in Chromium). After that an evaluation takes about "
+                "6 s; q q̄ → H g and q g → H q take about 6 s and 0.3 GiB from the first click.</small>"
+            ),
         ]
     )
+
+
+def start_button(label: str):
+    """In the browser: the button a cell that computes for long waits for. Elsewhere None: the
+    cell runs with the notebook."""
+    return mo.ui.run_button(label=label) if BROWSER else None
+
+
+def once_started(button, value):
+    """``value``. In the browser the cell that asks stops here (``mo.stop``) unless ``button``
+    was just pressed, and with it the cells that use the value."""
+    mo.stop(button is not None and not button.value)
+    return value
 
 
 def full_grid() -> bool:
@@ -129,6 +250,19 @@ def between_section():
 
 
 def missing_grid():
+    if BROWSER:
+        return mo.vstack(
+            [
+                between_section(),
+                mo.callout(
+                    mo.md(
+                        "**This page runs without a grid**, so the scan of the next cell is left out: from the 44 "
+                        "nodes inside the wheel each of its points would take minutes."
+                    ),
+                    kind="info",
+                ),
+            ]
+        )
     return mo.vstack(
         [
             between_section(),
@@ -145,10 +279,25 @@ def missing_grid():
     )
 
 
-def electroweak_section():
-    return mo.md(
+def electroweak_section(start=None):
+    """The section text; with the button of the scan (``start_button``: in the browser) also
+    the button and what a click costs."""
+    text = mo.md(
         "## Mixed QCD–electroweak, g g → H g\n\nThe two-loop light-quark amplitude with W and Z bosons, "
         "interfered with HEFT, against the scattering angle."
+    )
+    if start is None:
+        return text
+    return mo.vstack(
+        [
+            text,
+            start,
+            mo.md(
+                "<small>**What a click costs.** About 35 s: the first electroweak call of the page builds the "
+                "electroweak engine (13 s, the progress bar stands still), then 26 two-loop evaluations follow "
+                "with a live bar; 0.4 GiB of WebAssembly memory.</small>"
+            ),
+        ]
     )
 
 

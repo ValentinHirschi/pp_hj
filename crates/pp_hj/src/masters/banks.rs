@@ -52,8 +52,10 @@ use symbolica::domains::rational::Rational;
 use super::grid::{self, GridRecord};
 use super::singular::SingularSet;
 use super::systems::System;
+use crate::binary64::nearest_f64;
 use crate::cache::grid::{GridReal, Mark};
 use crate::cache::v2::{self, Layout, Record};
+use crate::cache::{EMBEDDED_QCD_BANK, EMBEDDED_QCD_DIRECTORY, embedded_qcd_file};
 use crate::{Error, Result};
 
 /// The loop mass of a grid record.
@@ -130,15 +132,23 @@ pub const BANK_SUBDIRECTORY: &str = "qcd";
 /// `$PP_HJ_CACHE_DIR` if the variable is set and not empty, else the data directory
 /// `~/.local/share/pp_hj/grids` if it exists, [`crate::grids::active_dir`]: where
 /// `pp_hj grids fetch` installs it), then `data/cache/qcd` of the source tree this crate was
-/// built from (the shipped test subset), if it exists.
+/// built from (the shipped subset of 44 nodes), if it exists, then the same subset embedded
+/// in the library when the build has it (cargo feature `embedded-qcd-bank`, selected by the
+/// WebAssembly build): the entry [`EMBEDDED_QCD_DIRECTORY`], a label that [`bank_files`]
+/// and [`crate::cache::v2::BankFile::open`] understand, not a directory of the file system.
 pub fn default_bank_dirs() -> Vec<PathBuf> {
     let mut out = Vec::new();
     if let Some(directory) = crate::grids::active_dir() {
         out.push(directory.join(BANK_SUBDIRECTORY));
     }
-    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/cache").join(BANK_SUBDIRECTORY);
-    if shipped.is_dir() {
-        out.push(shipped);
+    if let Some(crate_directory) = crate::platform::source_tree() {
+        let shipped = crate_directory.join("../../data/cache").join(BANK_SUBDIRECTORY);
+        if shipped.is_dir() {
+            out.push(shipped);
+        }
+    }
+    if EMBEDDED_QCD_BANK {
+        out.push(EMBEDDED_QCD_DIRECTORY.into());
     }
     out
 }
@@ -159,6 +169,13 @@ pub fn bank_files(directories: &[PathBuf], system: System, mass: Mass) -> Vec<Pa
     let stem = format!("{}-{}", system.name(), mass.name());
     for directory in directories {
         let whole = directory.join(format!("{stem}.{}", crate::cache::FILE_EXTENSION));
+        if directory == Path::new(EMBEDDED_QCD_DIRECTORY) {
+            // the banks inside the library: no file system to ask
+            if embedded_qcd_file(&whole).is_some() {
+                return vec![whole];
+            }
+            continue;
+        }
         if whole.is_file() {
             return vec![whole];
         }
@@ -399,8 +416,8 @@ pub fn convert_record(
                 dyadic_float(&((Integer::one() << model.guard_bits as u64) + Integer::one()), grid_exponent)
             };
             let [re, im] = rounded;
-            let size = re.to_f64().hypot(im.to_f64());
-            let e = stored_error.to_f64();
+            let size = nearest_f64(&re).hypot(nearest_f64(&im));
+            let e = nearest_f64(&stored_error);
             if e > 0.0 {
                 digits = digits.min(-(e / size.max(1.0)).log10());
             }
@@ -475,33 +492,35 @@ pub fn list_data_points(system: System, mass: Mass, grid_root: &Path, threads: u
         .filter(|p| p.extension().is_some_and(|x| x == "m"))
         .collect();
     paths.sort();
-    let pool = crate::cache::worker_pool(threads)?;
     let pp4 = mass.pp4();
-    let files: Vec<Option<GridFile>> = pool.install(|| {
-        paths
-            .par_iter()
-            .map(|path| -> Result<Option<GridFile>> {
-                use std::io::Read;
-                let mut head = vec![0u8; 4096];
-                let mut file = std::fs::File::open(path)?;
-                let mut length = 0;
-                loop {
-                    let n = file.read(&mut head[length..])?;
-                    if n == 0 {
-                        break;
-                    }
-                    length += n;
-                    if head[..length].windows(2).any(|w| w == b"|>") || length == head.len() {
-                        break;
-                    }
-                }
-                let point = grid::parse_point(&head[..length])?;
-                let record = GridRecord { point, values: vec![], errors: None };
-                let point = record.one_mass_point()?;
-                Ok((point[0] == pp4).then(|| GridFile { path: path.clone(), point }))
-            })
-            .collect::<Result<Vec<_>>>()
-    })?;
+    let read = |path: &PathBuf| -> Result<Option<GridFile>> {
+        use std::io::Read;
+        let mut head = vec![0u8; 4096];
+        let mut file = std::fs::File::open(path)?;
+        let mut length = 0;
+        loop {
+            let n = file.read(&mut head[length..])?;
+            if n == 0 {
+                break;
+            }
+            length += n;
+            if head[..length].windows(2).any(|w| w == b"|>") || length == head.len() {
+                break;
+            }
+        }
+        let point = grid::parse_point(&head[..length])?;
+        let record = GridRecord { point, values: vec![], errors: None };
+        let point = record.one_mass_point()?;
+        Ok((point[0] == pp4).then(|| GridFile { path: path.clone(), point }))
+    };
+    // on a private pool of `threads` workers; on a platform without threads on this thread
+    let files: Vec<Option<GridFile>> = crate::cache::on_workers(threads, || {
+        if crate::platform::THREADS {
+            paths.par_iter().map(read).collect::<Result<Vec<_>>>()
+        } else {
+            paths.iter().map(read).collect()
+        }
+    })??;
     let mut files: Vec<GridFile> = files.into_iter().flatten().collect();
     files.sort_by(|a, b| {
         a.point[1]
@@ -551,29 +570,30 @@ pub fn convert_files(
     let layout = Layout::qcd(system)?;
     let text = provenance(system, mass, model);
     let mut writer = v2::Writer::create(output, &layout)?;
+    // one pool for all chunks; none on a platform without threads, where the records are
+    // encoded on this thread
     let pool = crate::cache::worker_pool(threads)?;
     let mut digits: BTreeMap<u32, usize> = BTreeMap::new();
     let (mut zeros, mut total) = (0usize, 0usize);
     for chunk in files.chunks(256) {
-        let encoded: Vec<(Vec<u8>, v2::Head, u32, usize)> = pool.install(|| {
-            chunk
-                .par_iter()
-                .map(|file| -> Result<(Vec<u8>, v2::Head, u32, usize)> {
-                    let record = grid::parse_record(&std::fs::read(&file.path)?)
-                        .map_err(|e| Error::InvalidInput(format!("{}: {e}", file.path.display())))?;
-                    let converted = convert_record(system, mass, cells, &record, model, &text)
-                        .map_err(|e| Error::InvalidInput(format!("{}: {e}", file.path.display())))?;
-                    let zeros = converted
-                        .coefficients
-                        .iter()
-                        .flatten()
-                        .filter(|z| z.re.to_f64() == 0.0 && z.im.to_f64() == 0.0)
-                        .count();
-                    let (payload, head) = v2::encode(&layout, &converted)?;
-                    Ok((payload, head, converted.verified_digits, zeros))
-                })
-                .collect::<Result<Vec<_>>>()
-        })?;
+        let encode = |file: &GridFile| -> Result<(Vec<u8>, v2::Head, u32, usize)> {
+            let record = grid::parse_record(&std::fs::read(&file.path)?)
+                .map_err(|e| Error::InvalidInput(format!("{}: {e}", file.path.display())))?;
+            let converted = convert_record(system, mass, cells, &record, model, &text)
+                .map_err(|e| Error::InvalidInput(format!("{}: {e}", file.path.display())))?;
+            let zeros = converted
+                .coefficients
+                .iter()
+                .flatten()
+                .filter(|z| z.re.to_f64() == 0.0 && z.im.to_f64() == 0.0)
+                .count();
+            let (payload, head) = v2::encode(&layout, &converted)?;
+            Ok((payload, head, converted.verified_digits, zeros))
+        };
+        let encoded: Vec<(Vec<u8>, v2::Head, u32, usize)> = match &pool {
+            Some(pool) => pool.install(|| chunk.par_iter().map(encode).collect::<Result<Vec<_>>>())?,
+            None => chunk.iter().map(encode).collect::<Result<Vec<_>>>()?,
+        };
         for (payload, head, verified, zero_count) in encoded {
             writer.add_encoded(&payload, head, &text)?;
             *digits.entry(verified).or_insert(0) += 1;
@@ -641,7 +661,7 @@ pub fn check_lossless(record: &Record, source: &GridRecord, model: &ErrorModel, 
         for (k, value) in row.iter().enumerate() {
             check.coefficients += 1;
             let stored = &record.coefficients[k][i];
-            let error = record.errors[k][i].to_f64();
+            let error = nearest_f64(&record.errors[k][i]);
             let exact_zero = value.re.is_exact()
                 && value.im.is_exact()
                 && value.re.to_rational().is_zero()
@@ -665,7 +685,7 @@ pub fn check_lossless(record: &Record, source: &GridRecord, model: &ErrorModel, 
                     .try_to_rational()
                     .ok_or_else(|| Error::InvalidInput("stored value not finite".into()))?;
                 let difference = (&exact - &source_part.to_rational()).abs();
-                let d = Float::from_rational_round(&difference, bits, symbolica::domains::backend::float::RoundingDirection::Up).to_f64();
+                let d = nearest_f64(&Float::from_rational_round(&difference, bits, symbolica::domains::backend::float::RoundingDirection::Up));
                 deviation_squared += d * d;
                 if step > 0.0 {
                     check.max_part_deviation_over_step = check.max_part_deviation_over_step.max(d / step);
@@ -693,6 +713,33 @@ mod tests {
     use super::*;
     use crate::cache::grid::{Decimal, GridValue};
     use crate::masters::systems::ORDERS;
+
+    /// The embedded node banks stand at the end of the default directories when the build
+    /// has them, and are found like the files of a directory; a real directory before them
+    /// wins.
+    #[test]
+    fn the_embedded_banks_are_the_last_of_the_default_directories() {
+        let directories = default_bank_dirs();
+        let label = PathBuf::from(EMBEDDED_QCD_DIRECTORY);
+        assert_eq!(directories.last() == Some(&label), EMBEDDED_QCD_BANK);
+        assert_eq!(directories.iter().filter(|d| **d == label).count(), usize::from(EMBEDDED_QCD_BANK));
+        for system in System::ALL {
+            for mass in Mass::ALL {
+                let name = format!("{}-{}.pphj", system.name(), mass.name());
+                let found = bank_files(std::slice::from_ref(&label), system, mass);
+                if EMBEDDED_QCD_BANK {
+                    assert_eq!(found, vec![label.join(&name)]);
+                    assert_eq!(v2::BankFile::open(&found[0]).unwrap().len(), 44);
+                } else {
+                    assert!(found.is_empty());
+                }
+                // the shipped files of the source tree come first
+                let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/cache/qcd");
+                let found = bank_files(&[shipped.clone(), label.clone()], system, mass);
+                assert_eq!(found, vec![shipped.join(&name)]);
+            }
+        }
+    }
 
     fn decimal(digits: &str, exponent: i64, mark: f64) -> GridReal {
         GridReal::Inexact(Decimal {

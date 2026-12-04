@@ -313,6 +313,7 @@ def test_lazy_electroweak_engine():
     assert calc.ew_ready and calc.bank_ready
 
 
+@pytest.mark.native("thread pools (the browser build takes threads=4 as 1: tests/wasm)")
 def test_threads_give_identical_numbers(default):
     s, t, u = random_points(2000, seed=7)
     terms = ["heft2", "top2", "top_heft"]
@@ -358,6 +359,7 @@ def child_result(result):
     return json.loads(lines[-1][len("RESULT "):])
 
 
+@pytest.mark.native("a child process without a Symbolica licence")
 def test_threads_without_a_licence_fall_back_to_one_electroweak_thread():
     # A private lock directory: independent of this process's own Symbolica use.
     unlicensed = child_result(run_python(UNLICENSED_CHILD, unlicensed_environment()))
@@ -370,6 +372,7 @@ def test_threads_without_a_licence_fall_back_to_one_electroweak_thread():
     assert relative(unlicensed["ew_heft"], EW_HEFT) < GRID_RATIO_SHIFT
 
 
+@pytest.mark.native("a child process with a Symbolica licence")
 def test_threads_with_a_licence():
     import os
 
@@ -381,6 +384,7 @@ def test_threads_with_a_licence():
     assert relative(licensed["ew2"], EW2) < GRID_RATIO_SHIFT
 
 
+@pytest.mark.native("growing a grid needs file locks")
 def test_bank_management(tmp_path):
     # grow_bank is grow_grid under its earlier name; the grown layer is a scratch directory
     calc = pp_hj.Calculator(grow_bank=True, grown_dir=tmp_path / "grown", precision_target=1e-6)

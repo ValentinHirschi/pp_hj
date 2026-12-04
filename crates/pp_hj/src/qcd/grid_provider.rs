@@ -479,13 +479,13 @@ fn is_global(error: &Error) -> bool {
 
 /// The threads of the batch work for `options` ([`GridProvider::threads`]).
 fn threads_of(options: &GridProviderOptions) -> usize {
-    match options.threads {
+    crate::platform::threads(match options.threads {
         Some(n) => n.max(1),
         None if crate::symbolic_guard::is_licensed() => std::thread::available_parallelism()
             .map_or(1, |n| n.get())
             .min(DEFAULT_MAX_THREADS),
         None => 1,
-    }
+    })
 }
 
 impl GridProvider {

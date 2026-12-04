@@ -33,7 +33,7 @@ spenso = { git = "https://github.com/alphal00p/gammaloop", rev = "cd79757a5285b4
 idenso = { git = "https://github.com/alphal00p/gammaloop", rev = "cd79757a5285b44dbe29feed37040a731ace795e", default-features = false }
 # OneLoopMaster (HEPKit): scalar one-loop integrals A0..D0 in f64, double-double and MPFR, used by the
 # finite-top one-loop form factors. `generated-evaluators` selects the ahead-of-time Rust kernels.
-oneloop = { git = "https://github.com/alphal00p/oneloopmaster", rev = "a4b16f70f113202b491761a7c3da0b8f1e09ac60", default-features = false, features = ["generated-evaluators"] }
+oneloop = { git = "https://github.com/alphal00p/oneloopmaster", rev = "35d7d3cfd70694f06a25da4f1e1aa48d998e6abf", default-features = false, features = ["generated-evaluators"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -66,3 +66,14 @@ opt-level = 2
 
 [profile.release]
 debug = 1
+
+# The Pyodide wheel (`just wasm-wheel`): optimised for speed, without debug information. LTO is
+# cargo's default (among the codegen units of each crate): ThinLTO across crates gave the same
+# speed for a larger module and twice the build time, and `lto = "off"` was 10-40% slower.
+[profile.wasm-release]
+inherits = "release"
+opt-level = 3
+lto = false
+codegen-units = 16
+debug = 0
+strip = "symbols"

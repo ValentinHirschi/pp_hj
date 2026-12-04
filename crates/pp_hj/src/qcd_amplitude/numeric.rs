@@ -435,7 +435,8 @@ impl QcdReal for f64 {
         &program.binary64
     }
     fn from_float(_prototype: &Self, x: &Float) -> Self {
-        x.to_f64()
+        // a master integral taken to binary64: its parts can be short after cancellation
+        crate::binary64::nearest_f64(x)
     }
     fn parse_decimal(_prototype: &Self, text: &str) -> Result<Self> {
         text.trim()

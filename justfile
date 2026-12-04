@@ -70,3 +70,109 @@ _example-requirements:
         echo "installing marimo and altair (example/requirements.txt) into {{ venv }}"
         "{{ python }}" -m pip install --quiet -r example/requirements.txt
     fi
+
+# --- The browser build: a wheel for Pyodide (WebAssembly) ---
+# Its tools live apart from pp_hj's own environment, in .wasm-tools (or $PP_HJ_WASM_TOOLS):
+# pyodide-build needs the Python version of the Pyodide release it targets.
+
+wasm_tools := env_var_or_default("PP_HJ_WASM_TOOLS", justfile_directory() / ".wasm-tools")
+wasm_rust := "1.98.0"
+wasm_xbuildenv := "314.0.7"
+# The Pyodide releases the wheel is tested in: 314.0.0 is the one marimo 0.26 loads.
+wasm_pyodide := env_var_or_default("PP_HJ_WASM_PYODIDE", "314.0.0")
+
+# Build the Pyodide (WebAssembly) wheel into OUTDIR; the first run installs the build tools into .wasm-tools
+wasm-wheel outdir="dist": _wasm-tools
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export PATH="{{ wasm_tools }}/venv/bin:$PATH"
+    export PYODIDE_XBUILDENV_PATH="${PYODIDE_XBUILDENV_PATH:-{{ wasm_tools }}/xbuildenv}"
+    export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-{{ wasm_rust }}}"
+    bash scripts/wasm/build_wheel.sh "{{ outdir }}"
+
+# Test the wheel of `just wasm-wheel` under Node in Pyodide (arguments go to scripts/wasm/test_wheel.mjs, e.g. --quick)
+wasm-test *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for tool in node curl tar sha256sum; do
+        command -v "$tool" >/dev/null || { echo "just wasm-test needs $tool on the PATH" >&2; exit 1; }
+    done
+    started=$(date +%s)
+    for version in {{ wasm_pyodide }}; do
+        distribution="{{ wasm_tools }}/pyodide-dist-$version"
+        bash scripts/wasm/fetch_pyodide.sh "$version" "$distribution"
+        node scripts/wasm/test_wheel.mjs --pyodide "$distribution" "$@"
+    done
+    echo "just wasm-test: passed in Pyodide {{ wasm_pyodide }}, $(( $(date +%s) - started )) s"
+
+# The build tools of the wheel, installed once: pyodide-build and maturin in a Python 3.14 environment, the Rust target, Pyodide's cross-build environment with its Emscripten SDK
+_wasm-tools:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # git: Pyodide's cross-build environment clones the Emscripten SDK with it
+    for tool in uv rustup make cc ar git; do
+        command -v "$tool" >/dev/null || { echo "just wasm-wheel needs $tool on the PATH" >&2; exit 1; }
+    done
+    if [ ! -x "{{ wasm_tools }}/venv/bin/pyodide" ] || [ ! -x "{{ wasm_tools }}/venv/bin/maturin" ]; then
+        echo "creating the build environment {{ wasm_tools }}/venv"
+        uv venv --python 3.14 "{{ wasm_tools }}/venv"
+        uv pip install --python "{{ wasm_tools }}/venv/bin/python" pyodide-build==0.39.0 maturin==1.15.0
+    fi
+    toolchain="${RUSTUP_TOOLCHAIN:-{{ wasm_rust }}}"
+    if ! rustup target list --toolchain "$toolchain" --installed 2>/dev/null | grep -qx wasm32-unknown-emscripten; then
+        rustup toolchain install "$toolchain" --profile minimal --target wasm32-unknown-emscripten
+    fi
+    export PATH="{{ wasm_tools }}/venv/bin:$PATH"
+    export PYODIDE_XBUILDENV_PATH="${PYODIDE_XBUILDENV_PATH:-{{ wasm_tools }}/xbuildenv}"
+    if [ "$(pyodide xbuildenv version 2>/dev/null || true)" != "{{ wasm_xbuildenv }}" ]; then
+        pyodide xbuildenv install "{{ wasm_xbuildenv }}"
+    fi
+
+# --- The browser page: the example notebook as a static marimo page ---
+# marimo is pinned: a release of marimo fixes the Pyodide its pages load, and 0.26.0 loads
+# Pyodide 314.0.0, a release `just wasm-test` tests the wheel in. Playwright drives the browser
+# of the page's test. Both live in .wasm-tools/notebook (or $PP_HJ_WASM_TOOLS/notebook).
+
+wasm_marimo := "0.26.0"
+wasm_playwright := "1.61.0"
+wasm_notebook_python := wasm_tools / "notebook" / "bin" / "python"
+
+# Export example/notebook.py as a static page that runs in the browser on the wheel of `just wasm-wheel` (arguments go to scripts/wasm/export_notebook.py: [OUTDIR, default dist/notebook] [--mode edit] [--offline])
+wasm-notebook *args: _wasm-notebook-tools
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Playwright's browsers (a self-contained page is made with one): the user's, else the tools directory's
+    install=""
+    if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; then
+        export PLAYWRIGHT_BROWSERS_PATH="{{ wasm_tools }}/playwright-browsers"
+        install="--install-browser"
+    fi
+    "{{ wasm_notebook_python }}" scripts/wasm/export_notebook.py $install "$@"
+
+# Serve the page of `just wasm-notebook` on this machine, with the headers of a cross-origin isolated page (arguments go to scripts/wasm/serve_notebook.py: [DIRECTORY, default dist/notebook] [--port 8000])
+wasm-notebook-serve *args:
+    @python3 scripts/wasm/serve_notebook.py "$@"
+
+# Test the page of `just wasm-notebook` in a headless browser, exporting it first if needed (arguments go to scripts/wasm/test_notebook.py: [DIRECTORY, default dist/notebook] [--browser firefox] [--screenshot FILE] [--report FILE])
+wasm-notebook-test *args: _wasm-notebook-tools
+    #!/usr/bin/env bash
+    set -euo pipefail
+    install=""
+    if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; then
+        export PLAYWRIGHT_BROWSERS_PATH="{{ wasm_tools }}/playwright-browsers"
+        install="--install-browser"
+    fi
+    "{{ wasm_notebook_python }}" scripts/wasm/test_notebook.py $install "$@"
+
+# marimo and Playwright in a Python environment of their own, installed once
+_wasm-notebook-tools:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    command -v uv >/dev/null || { echo "the browser page needs uv on the PATH (https://docs.astral.sh/uv)" >&2; exit 1; }
+    python="{{ wasm_notebook_python }}"
+    installed() { "$python" -c 'from importlib.metadata import version; print(version("marimo"), version("playwright"))' 2>/dev/null || true; }
+    if [ ! -x "$python" ] || [ "$(installed)" != "{{ wasm_marimo }} {{ wasm_playwright }}" ]; then
+        echo "installing marimo {{ wasm_marimo }} and Playwright {{ wasm_playwright }} into {{ wasm_tools }}/notebook"
+        uv venv --quiet --allow-existing --python 3.14 "{{ wasm_tools }}/notebook"
+        uv pip install --quiet --python "$python" "marimo=={{ wasm_marimo }}" "playwright=={{ wasm_playwright }}"
+    fi

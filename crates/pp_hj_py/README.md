@@ -14,13 +14,22 @@ maturin build --release        # wheel in ../../target/wheels or $CARGO_TARGET_D
 pip install <the wheel printed by maturin>
 ```
 
-The electroweak engine and the QCD transports use Symbolica: without
-`SYMBOLICA_LICENSE` they run on one thread. The two-loop QCD pieces need the QCD point
-banks of the grid (`pp_hj.grids.fetch()` or `pp_hj grids fetch` installs it). The
-repository's DOCUMENTATION.md documents the licence (the code, the QCD data embedded in the
-module and the QCD point banks are 0BSD; as a courtesy, cite the boundary conditions of the
-QCD data, doi:10.14428/DVN/046TAO, and arXiv:2206.10490), the conventions, the precision
-target, threads, the point banks and the QCD grid.
+The electroweak engine and the QCD transports use Symbolica. In a native wheel they run on
+one thread without `SYMBOLICA_LICENSE`, and the two-loop QCD pieces need the QCD point banks
+of the grid (`pp_hj.grids.fetch()` or `pp_hj grids fetch` installs it). The browser wheel
+(WebAssembly, for Pyodide; `just wasm-wheel` builds it) always runs on one thread and asks
+for no key; it carries 44 nodes of the QCD grid and cannot install the grid.
+
+A wheel of pp_hj holds Symbolica, compiled into its module and unchanged, and Symbolica has
+its own licence (<https://symbolica.io/license/>). The browser wheel carries the text of that
+licence, `licenses/symbolica/License.md` in its `dist-info`, and names both licences in its
+metadata;
+the repository's DOCUMENTATION.md ("Python wheel") says how a native wheel gets it.
+
+The repository's DOCUMENTATION.md documents pp_hj's own licence (the code, the QCD data
+embedded in the module and the QCD point banks are 0BSD; as a courtesy, cite the boundary
+conditions of the QCD data, doi:10.14428/DVN/046TAO, and arXiv:2206.10490), the conventions,
+the precision target, threads, the point banks, the QCD grid and the browser build.
 
 If you use pp_hj, please cite the works it re-implements:
 

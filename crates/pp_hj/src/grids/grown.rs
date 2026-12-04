@@ -172,6 +172,7 @@ pub(crate) fn write_merged(path: &Path, layout: &Layout, base: Vec<Stored>, extr
 /// Write to `path` the records of `base` in its order (one replaced by a more accurate
 /// record of `extra` at the same point), then the other records of `extra` ordered by
 /// point, reading `base` one record at a time. Returns `(written, records of the base)`.
+#[cfg_attr(not(feature = "grid-archives"), allow(dead_code))] // used by the archive code only
 pub(crate) fn write_merged_streaming(path: &Path, base: &BankFile, extra: Vec<Stored>) -> Result<(usize, usize)> {
     let mut best: BTreeMap<(Vec<Rational>, Vec<u8>), Stored> = BTreeMap::new();
     for record in extra {

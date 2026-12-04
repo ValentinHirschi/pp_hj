@@ -4,9 +4,8 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use serde::Serialize;
-
 use super::archive::{Content, WriteOptions, write};
+use super::types::{DEFAULT_LEVEL, PackOptions, PackReport};
 use super::grown::{self, Stored};
 use super::layout::{Slot, classify};
 use super::{
@@ -21,69 +20,6 @@ use crate::masters::System;
 use crate::masters::banks::Mass;
 use crate::progress::Stage;
 use crate::{Error, Result};
-
-/// The default zstd level of [`pack`].
-pub const DEFAULT_LEVEL: i32 = 12;
-
-/// Options of [`pack`].
-#[derive(Clone, Debug)]
-pub struct PackOptions {
-    /// The grid directory (default: [`super::active_dir`], else [`super::default_dir`]).
-    pub directory: Option<PathBuf>,
-    /// The grown layer to pack (default: the grid's, `<grid>/grown`; the `grown_dir` of a
-    /// campaign that grew a grid it could not write to).
-    pub grown: Option<PathBuf>,
-    /// The archive to write, `<name>.tar.zst`; `<name>` is also its top directory.
-    pub output: PathBuf,
-    /// Pack only the grown records (an overlay) instead of the full grid.
-    pub grown_only: bool,
-    /// Free text for the manifest and README.
-    pub description: Option<String>,
-    /// Who packs it, as you want it shown (nothing by default).
-    pub author: Option<String>,
-    /// zstd level ([`DEFAULT_LEVEL`]).
-    pub level: Option<i32>,
-    /// zstd worker threads (default: the available cores, at most 16). The bytes do not
-    /// depend on it.
-    pub threads: Option<u32>,
-}
-
-impl PackOptions {
-    /// Pack the full grid of the default directory into `output`.
-    pub fn new(output: impl Into<PathBuf>) -> PackOptions {
-        PackOptions {
-            directory: None,
-            grown: None,
-            output: output.into(),
-            grown_only: false,
-            description: None,
-            author: None,
-            level: None,
-            threads: None,
-        }
-    }
-}
-
-/// What [`pack`] wrote.
-#[derive(Clone, Debug, Serialize)]
-pub struct PackReport {
-    /// The archive.
-    pub output: PathBuf,
-    /// `full` or `overlay`.
-    pub kind: String,
-    /// Its name (and top directory).
-    pub name: String,
-    /// Size in bytes.
-    pub bytes: u64,
-    /// SHA-256.
-    pub sha256: String,
-    /// Its manifest.
-    pub manifest: PackManifest,
-    /// The command the recipient runs.
-    pub install_command: String,
-    /// Seconds spent.
-    pub seconds: f64,
-}
 
 /// The base identity of the grid in `directory`; an error without one (an overlay needs a
 /// base its recipients can have: the official grid, or a grid installed from an archive).

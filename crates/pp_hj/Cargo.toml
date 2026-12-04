@@ -9,18 +9,43 @@ repository.workspace = true
 description.workspace = true
 
 [features]
-default = ["native", "embedded-bank"]
+default = ["native", "embedded-bank", "grid-archives", "cli"]
 # Embed the shipped point bank (data/cache/*.pphj, about 15 MB) in the library, so that
 # pp_hj::cache::default_banks finds it without the source tree. It is linked only into
 # binaries that use it.
 embedded-bank = []
+# Embed the shipped QCD node banks (data/cache/qcd/*.pphj, 44 nodes, 3.6 MB) as well: the
+# two-loop QCD pieces then work without any directory, at those nodes and, transported from
+# them, elsewhere. The browser build selects it; a native build finds the same files in the
+# source tree or the grid.
+embedded-qcd-bank = []
+# Exactly one of `native` and `wasm` selects the arithmetic of the whole dependency graph.
 # GMP/MPFR arithmetic and the native (threaded) RustFlow engine, including automatic boundary generation.
+# A native library has the grid archives: `native` selects `grid-archives`, so that a dependant
+# that names `native` without the default features keeps `pp_hj::grids::{fetch, install, pack}`.
 native = [
     "symbolica/integer-gmp", "symbolica/float-mpfr",
     "symbolica-amflow/native", "symbolica-amflow/automatic",
     "feynkit-kinematics/native", "feynkit-amplitude/native", "feynkit-tensor/native",
-    "spenso/native", "idenso/native",
+    "spenso/native", "idenso/native", "oneloop/native",
+    "grid-archives",
 ]
+# Symbolica's pure-Rust arithmetic (Malachite integers, Astro floats) and no SymJIT: the
+# configuration of the WebAssembly build for Pyodide (wasm32-unknown-emscripten). It also
+# builds for the host, which is how the portable arithmetic is tested with every thread and
+# tool available. What a platform without threads does differently follows the target
+# (`pp_hj::platform`), not this feature.
+wasm = [
+    "symbolica/wasm", "symbolica-amflow/wasm",
+    "feynkit-kinematics/wasm", "feynkit-amplitude/wasm", "feynkit-tensor/wasm",
+    "spenso/wasm", "idenso/wasm", "oneloop/wasm",
+]
+# The archives of the grid: `pp_hj::grids::{fetch, install, pack}` (tar, zstd, a `curl`
+# subprocess). Without it the three functions return an "unsupported" error: the `wasm`
+# build for the browser, which does not select it.
+grid-archives = ["dep:tar", "dep:zstd"]
+# The command-line tools pp_hj, pp_hj_cache and pp_hj_qcd_systems.
+cli = ["dep:clap", "dep:signal-hook", "grid-archives"]
 
 [dependencies]
 symbolica = { workspace = true, features = ["bincode", "serde"] }
@@ -37,16 +62,58 @@ flate2 = { workspace = true }
 blake3 = { workspace = true }
 sha2 = { workspace = true }
 bincode = { workspace = true }
-clap = { workspace = true }
+clap = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-tar = { workspace = true }
-zstd = { workspace = true }
-signal-hook = { workspace = true }
+tar = { workspace = true, optional = true }
+zstd = { workspace = true, optional = true }
+signal-hook = { workspace = true, optional = true }
 
 [dev-dependencies]
 # Used only by the tests that derive the tensor structures and the squared matrix element
 # from the effective vertices through FeynKIT's diagram generator.
-feynkit-generator = { workspace = true, features = ["native"] }
-feynkit-graph = { workspace = true, features = ["native"] }
+# No backend is named here: RustFlow's `native` or `wasm` feature forwards the choice of the
+# build to both.
+feynkit-generator = { workspace = true }
+feynkit-graph = { workspace = true }
+
+[[bin]]
+name = "pp_hj"
+path = "src/bin/pp_hj.rs"
+required-features = ["cli"]
+
+[[bin]]
+name = "pp_hj_cache"
+path = "src/bin/pp_hj_cache.rs"
+required-features = ["cli"]
+
+[[bin]]
+name = "pp_hj_qcd_systems"
+path = "src/bin/pp_hj_qcd_systems.rs"
+required-features = ["cli"]
+
+# The tests that start the command-line tools or read and write grid archives.
+[[test]]
+name = "api_cli"
+required-features = ["cli"]
+
+[[test]]
+name = "cache_cli"
+required-features = ["cli"]
+
+[[test]]
+name = "cache_edges"
+required-features = ["cli"]
+
+[[test]]
+name = "cache_recovery"
+required-features = ["cli"]
+
+[[test]]
+name = "grids"
+required-features = ["cli"]
+
+[[test]]
+name = "qcd_systems"
+required-features = ["cli"]

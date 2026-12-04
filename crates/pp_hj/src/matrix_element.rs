@@ -1932,7 +1932,8 @@ impl MatrixElement {
     /// The same evaluator with `threads` worker threads: 1 evaluates on the calling thread
     /// (the default); more starts a private rayon pool of that size on first use, shared
     /// by the clones of this evaluator. Batches of fewer than [`MIN_PARALLEL_BATCH`]
-    /// points always run on the calling thread. Zero is an error.
+    /// points always run on the calling thread. Zero is an error. On a platform without
+    /// threads ([`crate::platform::THREADS`]) every number is taken as 1.
     pub fn with_threads(mut self, threads: usize) -> Result<Self> {
         self.set_threads(threads)?;
         Ok(self)
@@ -1940,7 +1941,7 @@ impl MatrixElement {
 
     /// Change the number of threads in place (see [`Self::with_threads`]).
     pub fn set_threads(&mut self, threads: usize) -> Result<()> {
-        self.threads = match threads {
+        self.threads = match crate::platform::threads(threads) {
             0 => {
                 return Err(Error::InvalidInput(
                     "a matrix-element evaluator needs at least one thread".into(),

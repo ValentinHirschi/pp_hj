@@ -79,6 +79,7 @@ use symbolica::domains::rational::Rational;
 use symbolica::evaluate::ExpressionEvaluator;
 
 use super::cell::{SingularPolynomial, polynomial_from_atom};
+use crate::binary64::nearest_f64;
 use crate::kinematics::Mandelstam;
 use crate::tensor::helicity_weights;
 use crate::{Error, Result};
@@ -1340,7 +1341,7 @@ impl Projection {
         let mut class_master = [0.0f64; 4];
         let mut slot_class = [[0.0f64; 4]; SLOTS];
         for master in &self.masters {
-            let error = masters[master.slot].errors[master.epsilon][master.index].to_f64();
+            let error = nearest_f64(&masters[master.slot].errors[master.epsilon][master.index]);
             if error == 0.0 {
                 continue;
             }

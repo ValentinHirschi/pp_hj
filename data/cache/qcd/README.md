@@ -24,17 +24,24 @@ for each system and loop mass:
 
 They are test data (`crates/pp_hj/tests/qcd_systems.rs`, `qcd_provider.rs`) and seeds:
 without the full grid the two-loop provider transports every other point from these
-records (slowly, from far away). The full banks (41,800 records per system and mass,
-3.5 GB in all) are part of the official grid `pp_hj-grids-v1.tar.zst` (release `grids-v1`),
-with their sizes and SHA-256 in its `qcd/QCD_MANIFEST.json`:
+records (slowly, from far away). A build with the cargo feature `embedded-qcd-bank` compiles
+the four files into the library and needs neither this directory nor a grid for them; the
+WebAssembly wheel (`just wasm-wheel`), which cannot install the grid, is built so. A native
+wheel is not: installed elsewhere it finds these records only in the grid. The full banks
+(41,800 records per system and mass, 3.5 GB in all) are part of the official grid
+`pp_hj-grids-v1.tar.zst` (release `grids-v1`), with their sizes and SHA-256 in its `qcd/QCD_MANIFEST.json`:
 
 ```sh
 pp_hj grids fetch            # downloads, checks and installs the grid (its QCD banks in qcd/)
 ```
 
 `pp_hj::masters::banks::default_bank_dirs` searches the grid's `qcd/` first
-(`$PP_HJ_CACHE_DIR/qcd/`, else `~/.local/share/pp_hj/grids/qcd/`), then here. These files are not version-1 banks: the electroweak loaders read only the
-`*.pphj` files of this directory's parent and skip version-2 files with a note.
+(`$PP_HJ_CACHE_DIR/qcd/`, else `~/.local/share/pp_hj/grids/qcd/`), then here (in the source tree
+the crate was built from, if it is still there; never in the WebAssembly build), then the copy
+inside the library of a build with `embedded-qcd-bank`. The reference values of the browser
+tests (`crates/pp_hj_py/tests/wasm/reference.json`) are computed from these files: regenerate
+them when the files change. These files are not version-1 banks: the electroweak loaders read
+only the `*.pphj` files of this directory's parent and skip version-2 files with a note.
 
 Each record stores its cell, the signs of the factors of its system's singular set
 (`data/qcd/systems/*-singular.json`). Provenance and accuracy are those of the full banks
