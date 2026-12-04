@@ -126,3 +126,52 @@ _wasm-tools:
     if [ "$(pyodide xbuildenv version 2>/dev/null || true)" != "{{ wasm_xbuildenv }}" ]; then
         pyodide xbuildenv install "{{ wasm_xbuildenv }}"
     fi
+
+# --- The browser page: the example notebook as a static marimo page ---
+# marimo is pinned: a release of marimo fixes the Pyodide its pages load, and 0.26.0 loads
+# Pyodide 314.0.0, a release `just wasm-test` tests the wheel in. Playwright drives the browser
+# of the page's test. Both live in .wasm-tools/notebook (or $PP_HJ_WASM_TOOLS/notebook).
+
+wasm_marimo := "0.26.0"
+wasm_playwright := "1.61.0"
+wasm_notebook_python := wasm_tools / "notebook" / "bin" / "python"
+
+# Export example/notebook.py as a static page that runs in the browser on the wheel of `just wasm-wheel` (arguments go to scripts/wasm/export_notebook.py: [OUTDIR, default dist/notebook] [--mode edit] [--offline])
+wasm-notebook *args: _wasm-notebook-tools
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # Playwright's browsers (a self-contained page is made with one): the user's, else the tools directory's
+    install=""
+    if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; then
+        export PLAYWRIGHT_BROWSERS_PATH="{{ wasm_tools }}/playwright-browsers"
+        install="--install-browser"
+    fi
+    "{{ wasm_notebook_python }}" scripts/wasm/export_notebook.py $install "$@"
+
+# Serve the page of `just wasm-notebook` on this machine, with the headers of a cross-origin isolated page (arguments go to scripts/wasm/serve_notebook.py: [DIRECTORY, default dist/notebook] [--port 8000])
+wasm-notebook-serve *args:
+    python3 scripts/wasm/serve_notebook.py "$@"
+
+# Test the page of `just wasm-notebook` in a headless browser, exporting it first if needed (arguments go to scripts/wasm/test_notebook.py: [DIRECTORY, default dist/notebook] [--browser firefox] [--screenshot FILE] [--report FILE])
+wasm-notebook-test *args: _wasm-notebook-tools
+    #!/usr/bin/env bash
+    set -euo pipefail
+    install=""
+    if [ -z "${PLAYWRIGHT_BROWSERS_PATH:-}" ]; then
+        export PLAYWRIGHT_BROWSERS_PATH="{{ wasm_tools }}/playwright-browsers"
+        install="--install-browser"
+    fi
+    "{{ wasm_notebook_python }}" scripts/wasm/test_notebook.py $install "$@"
+
+# marimo and Playwright in a Python environment of their own, installed once
+_wasm-notebook-tools:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    command -v uv >/dev/null || { echo "the browser page needs uv on the PATH (https://docs.astral.sh/uv)" >&2; exit 1; }
+    python="{{ wasm_notebook_python }}"
+    installed() { "$python" -c 'from importlib.metadata import version; print(version("marimo"), version("playwright"))' 2>/dev/null || true; }
+    if [ ! -x "$python" ] || [ "$(installed)" != "{{ wasm_marimo }} {{ wasm_playwright }}" ]; then
+        echo "installing marimo {{ wasm_marimo }} and Playwright {{ wasm_playwright }} into {{ wasm_tools }}/notebook"
+        uv venv --quiet --allow-existing --python 3.14 "{{ wasm_tools }}/notebook"
+        uv pip install --quiet --python "$python" "marimo=={{ wasm_marimo }}" "playwright=={{ wasm_playwright }}"
+    fi
