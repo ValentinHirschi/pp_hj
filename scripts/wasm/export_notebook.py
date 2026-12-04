@@ -179,13 +179,27 @@ def main(argv: list[str] | None = None) -> int:
     private = sorted({name for name in (*scratch_names, wheel.parent.as_posix(), str(Path.home())) if name in text})
     if private:
         fail(f"the page names a directory of this machine ({', '.join(private)}): not published")
-    if f"../public/wheels/{wheel.name}" not in text:
+    if args.offline:
+        # a self-contained page installs from its own lock file, which names a second copy of the wheel
+        locks = [json.loads(path.read_text()) for path in sorted((out / "lockfile").glob("*.json"))]
+        entries = [lock.get("packages", {}).get("pp-hj") for lock in locks]
+        if not entries or any(entry is None or entry.get("sha256") != made_from["wheel"]["sha256"] for entry in entries):
+            fail("the lock file of the self-contained page does not name the wheel that was given")
+        if any(not (out / "lockfile" / entry["file_name"]).is_file() for entry in entries):
+            fail("the wheel named by the lock file of the self-contained page is missing")
+        # marimo also leaves the copy a page with its runtime from a CDN installs from; the
+        # self-contained page never asks for it (30 MB less to publish)
+        shipped.unlink()
+    elif f"../public/wheels/{wheel.name}" not in text:
         fail("the page does not install the wheel from public/wheels/")
 
     files = [p for p in out.rglob("*") if p.is_file()]
     size = sum(p.stat().st_size for p in files)
     manifest.write_text(json.dumps({"made_from": made_from, "files": len(files) + 1, "bytes": size}, indent=1) + "\n")
     print(f"wrote {out}: {len(files) + 1} files, {size / 1e6:.1f} MB (the wheel is {wheel.stat().st_size / 1e6:.1f} MB of them)")
+    if not args.offline:
+        print("the page loads the Python runtime and its packages from cdn.jsdelivr.net, files.pythonhosted.org and "
+              "wasm.marimo.app at every visit; --offline puts them into the page")
     print("serve it with `just wasm-notebook-serve` (a page opened from the disk does not run)")
     return 0
 

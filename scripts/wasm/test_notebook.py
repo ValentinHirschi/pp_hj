@@ -38,7 +38,9 @@ What it does, in one browser page:
    terms the reference lists as exact, else within the two error estimates. The numbers the page
    displays (the g g > H table, the table of the nodes) must be these values as the page
    formats them, and the W and Z figure must be drawn.
-5. The page as a reader sees it: no text that advises what a browser cannot do, no console
+5. The controls. It chooses another subprocess (q g > H q) and presses the first button again:
+   the node cells must run for that choice and display its values.
+6. The page as a reader sees it: no text that advises what a browser cannot do, no console
    error, no uncaught exception, no failed request.
 
 How cells are observed. marimo runs the notebook in a Web Worker and sends the page a stream of
@@ -76,6 +78,8 @@ import serve_notebook  # noqa: E402 (the server of `just wasm-notebook-serve`)
 
 NODES_BUTTON = "Evaluate at the two nodes"
 SCAN_BUTTON = "Scan W and Z"
+# Another choice of the node cell's first control, as the page labels it and as pp_hj names it.
+OTHER_LABEL, OTHER_PROCESS = "q g → H q", "q g > h q"
 # Names the notebook's cells define: the cells of each button, and the scan the page leaves out.
 NODE_NAMES = {"node_calc", "nodes_s", "nodes_t"}
 SCAN_NAMES = {"ew"}
@@ -281,7 +285,20 @@ class Session:
         # A library path set for other programs (some shells export one) breaks the libraries a
         # downloaded browser brings along: the browser starts without it.
         env = {k: v for k, v in os.environ.items() if self.keep_ld_library_path or k != "LD_LIBRARY_PATH"}
-        self._browser = getattr(self._playwright, self.browser_name).launch(headless=True, env=env)
+        try:
+            self._browser = getattr(self._playwright, self.browser_name).launch(headless=True, env=env)
+        except Exception as error:  # noqa: BLE001 (Playwright's error: the browser is missing or cannot start)
+            self._playwright.stop()
+            self._server.shutdown()
+            self._server.server_close()
+            self._watchdog.cancel()
+            lines = [line for line in str(error).splitlines() if line.strip()][:6]
+            raise Failed(
+                f"{self.browser_name} could not be started:\n    " + "\n    ".join(line[:300] for line in lines) + "\n"
+                "  Playwright's own browsers need the system libraries Playwright lists (`playwright install-deps`); "
+                "PLAYWRIGHT_BROWSERS_PATH can name browsers that run on this system, and --keep-ld-library-path "
+                "starts the browser with this shell's LD_LIBRARY_PATH."
+            ) from None
         self.browser_version = self._browser.version
         self._context = self._browser.new_context(viewport={"width": self.viewport[0], "height": self.viewport[1]})
         self._context.add_init_script(_TAP)
@@ -582,6 +599,25 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict) -> tuple[Che
             figures = [cid for cid, cell in cells.items() if "ew" in cell["refs"] and seen.get(cid, {}).get("figure")]
             checks.check(bool(figures), "the figure of the W and Z scan is drawn")
 
+            # -- the controls: another subprocess -----------------------------------------------
+            mark = state["events"]
+            began = time.monotonic()
+            choice = session.page.locator("select", has=session.page.locator("option", has_text=OTHER_LABEL))
+            choice.first.select_option(label=OTHER_LABEL, timeout=30000)
+            session.click(NODES_BUTTON)
+            state = session.wait_idle(args.cell_timeout, since=mark)
+            took = time.monotonic() - began
+            report["controls"] = {"idle after [s]": round(took, 1)}
+            print(f"subprocess {OTHER_LABEL}, '{NODES_BUTTON}': idle after {took:.1f} s", flush=True)
+            check_cells(checks, state, cells, groups["left out"], "after another subprocess was chosen")
+            other = json.loads(session.python(_VALUES)).get("nodes") or {}
+            table = "\n".join(state["cells"][cid]["text"] for cid, cell in cells.items() if "node_calc" in cell["defs"] and cid in state["cells"])
+            values = [v for term in other.get("values", {}).values() for v in term]
+            good = other.get("process") == OTHER_PROCESS and values and all(math.isfinite(v) for v in values) and all(f is None for f in other["failures"])
+            checks.check(bool(good) and OTHER_LABEL in table, f"the controls drive the node cells: {OTHER_LABEL} at the two nodes", str(other)[:300])
+            if good:
+                shown(checks, f"{OTHER_LABEL} at the two nodes", table, values, range(3, 10))
+
             # -- the page as a reader sees it ----------------------------------------------------
             text = session.text()
             found = [needle for needle in FORBIDDEN if needle in text]
@@ -590,8 +626,11 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict) -> tuple[Che
             checks.check(not errors, "no error on the browser console", "; ".join(errors[:5]))
             checks.check(not session.page_errors, "no uncaught exception in the page", "; ".join(session.page_errors[:5]))
             lost = [f"{r['url']} ({r['failure']})" for r in session.failed_requests if r["url"] not in session.blocked]
-            lost += [f"{r['url']} (HTTP {r['status']})" for r in session.bad_responses]
-            checks.check(not lost, "every request of the page was answered", "; ".join(lost[:5]))
+            # A self-contained page asks its own package index (packages/index/) for every package and
+            # gets a 404 for those that come from its lock file: marimo's way, not a missing file.
+            lookups = [r for r in session.bad_responses if args.offline and r["status"] == 404 and "/packages/index/" in r["url"]]
+            lost += [f"{r['url']} (HTTP {r['status']})" for r in session.bad_responses if r not in lookups]
+            checks.check(not lost, "every request of the page was answered" + (f" ({len(lookups)} lookup(s) in the page's own package index aside)" if lookups else ""), "; ".join(lost[:5]))
             if args.offline:
                 checks.check(not session.blocked, "the self-contained page asked no other host for anything", "; ".join(session.blocked[:5]))
             report["largest heap [MiB]"] = round(max(session.heap_seen))
@@ -600,6 +639,7 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict) -> tuple[Che
         except Exception as error:  # noqa: BLE001 (Playwright's own errors: report them with the state of the page)
             checks.fail(f"{type(error).__name__}: {str(error)[:800]}")
         report["hosts"] = session.hosts()
+        report["wheels requested"] = sorted({url for url in session.requests if url.split("?")[0].endswith(".whl")})
         report["seconds"] = session.now()
         try:
             report["page_cells"] = session.state()["cells"]
@@ -671,7 +711,11 @@ def main(argv: list[str] | None = None) -> int:
         subprocess.run([sys.executable, "-m", "playwright", "install", args.browser], check=True)
 
     print(f"testing {directory} (wheel {made_from['wheel']['name']}, sha256 {made_from['wheel']['sha256'][:16]}…, marimo {made_from['marimo']})", flush=True)
-    checks, report = run(args, directory, made_from)
+    try:
+        checks, report = run(args, directory, made_from)
+    except Failed as failure:
+        print(f"just wasm-notebook-test: {failure}", file=sys.stderr)
+        return 1
     report["failures"] = checks.failures
     report["checks"] = checks.notes
     if args.report:
