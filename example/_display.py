@@ -96,7 +96,8 @@ def title():
                 mo.md(
                     "**This page computes in your browser.** It runs pp_hj's WebAssembly build: one thread, the "
                     "data inside its wheel, no grid, and nothing is sent to a server. Two cells compute for long "
-                    "and wait for a button that says what a click costs; everything else is there when the page "
+                    "and wait for a button that says what a click costs (as measured in Chromium; another browser "
+                    "or a slower machine can take several times as long); everything else is there when the page "
                     "has loaded. A started cell runs to its end: a page in marimo's run mode has no interrupt "
                     f"button (in edit mode ■ stops an evaluation on a cross-origin isolated page; {here})."
                 ),
@@ -188,8 +189,8 @@ def node_section(controls):
             mo.md(
                 "<small>**What a click costs.** The first evaluation of g g → H g compiles the two-loop "
                 "coefficients of that subprocess: about 45 s, during which the progress bar stands still, and "
-                "1.3 GB of memory for as long as the page is open. After that, and for q q̄ → H g and q g → H q "
-                "from the start, an evaluation takes about 6 s.</small>"
+                "1.3 GB of memory for as long as the page is open. After that an evaluation takes about 6 s; "
+                "q q̄ → H g and q g → H q take about 6 s and 0.3 GB from the first click.</small>"
             ),
         ]
     )
@@ -273,9 +274,9 @@ def electroweak_section(start=None):
             text,
             start,
             mo.md(
-                "<small>**What a click costs.** About half a minute: the first electroweak call of the page "
-                "builds the electroweak engine (12 s, the progress bar stands still), then 26 two-loop "
-                "evaluations follow with a live bar; 0.4 GB of memory.</small>"
+                "<small>**What a click costs.** About 35 s: the first electroweak call of the page builds the "
+                "electroweak engine (13 s, the progress bar stands still), then 26 two-loop evaluations follow "
+                "with a live bar; 0.4 GB of memory.</small>"
             ),
         ]
     )
