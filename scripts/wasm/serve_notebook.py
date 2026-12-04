@@ -41,6 +41,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         ".whl": "application/zip",
         ".zst": "application/octet-stream",
         ".json": "application/json",
+        ".md": "text/plain; charset=utf-8",  # the licence files of the page, readable in the browser
     }
     protocol_version = "HTTP/1.1"
 

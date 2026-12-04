@@ -89,6 +89,18 @@ def _cross_origin_isolated() -> bool:
         return False
 
 
+# What the page says about Symbolica, which it runs: pp_hj's WebAssembly module holds it, compiled
+# and unchanged. Symbolica's licence asks every copy to carry its text (the export puts the file
+# of the wheel next to the page, `licenses/symbolica/License.md`) and to say that the right to
+# run Symbolica does not come with the copy. The page test looks for this sentence.
+SYMBOLICA_NOTICE = (
+    "**This page runs [Symbolica](https://symbolica.io)**, compiled into pp_hj's WebAssembly module, under "
+    "[Symbolica's licence](licenses/symbolica/License.md): runtime rights for Symbolica are not included in or "
+    "transferred with this page, and each user must qualify under Symbolica's free-use terms or hold a Symbolica "
+    "licence (<https://symbolica.io/license/>)."
+)
+
+
 def title():
     if not BROWSER:
         return mo.md(
@@ -107,7 +119,8 @@ def title():
                     "and wait for a button that says what a click costs (as measured in Chromium; another browser "
                     "or a slower machine can take several times as long); everything else is there when the page "
                     "has loaded. A started cell runs to its end: a page in marimo's run mode has no interrupt "
-                    f"button (in edit mode ■ stops an evaluation on a cross-origin isolated page; {here})."
+                    f"button (in edit mode ■ stops an evaluation on a cross-origin isolated page; {here}).\n\n"
+                    + SYMBOLICA_NOTICE
                 ),
                 kind="info",
             ),

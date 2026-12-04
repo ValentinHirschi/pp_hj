@@ -42,6 +42,11 @@ What it does, in one browser page:
    the node cells must run for that choice and display its values.
 6. The page as a reader sees it: no text that advises what a browser cannot do, no console
    error, no uncaught exception, no failed request.
+7. Symbolica's licence. The page runs Symbolica, compiled into the wheel: the export must hold
+   the licence file of the wheel (licenses/symbolica/License.md), the server must deliver it, and
+   the page must say in a visible sentence that it runs Symbolica, that runtime rights are not
+   included, and that each user needs to qualify under Symbolica's free-use terms or hold a
+   licence, with links to the file and to https://symbolica.io/license/.
 
 How cells are observed. marimo runs the notebook in a Web Worker and sends the page a stream of
 events (runs, executions, outputs). An init script wraps `window.Worker` and keeps a summary of
@@ -57,6 +62,7 @@ Exit codes: 0 passed, 1 a check failed, 2 wrong usage, 124 the deadline expired.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import math
@@ -84,6 +90,15 @@ OTHER_LABEL, OTHER_PROCESS = "q g → H q", "q g > h q"
 NODE_NAMES = {"node_calc", "nodes_s", "nodes_t"}
 SCAN_NAMES = {"ew"}
 LEFT_OUT_NAMES = {"scan"}
+# Symbolica's licence in the page (export_notebook.py puts the wheel's file there), and what the
+# visible sentence about it says (example/_display.py, SYMBOLICA_NOTICE).
+SYMBOLICA_LICENCE = "licenses/symbolica/License.md"
+SYMBOLICA_TERMS = "https://symbolica.io/license/"
+SYMBOLICA_SAYS = (
+    "This page runs Symbolica",
+    "runtime rights for Symbolica are not included in or transferred with this page",
+    "each user must qualify under Symbolica's free-use terms or hold a Symbolica licence",
+)
 # What the outputs of the page must not say: advice a browser cannot follow, the problems of a
 # missing grid (none is how the page runs), and marimo's notice under a cell that waits.
 FORBIDDEN = ("grids fetch", "grids.fetch", "install symbolica", "just notebook", "Press ■", "✗ problems", "does not exist", "Ancestor stopped")
@@ -184,6 +199,19 @@ _TEXT = r"""
     visit(area);
   }
   return parts.join('\n');
+}
+"""
+
+# Where the links of the cells' outputs lead, shadow trees included.
+_LINKS = r"""
+() => {
+  const links = [];
+  const visit = (root) => {
+    for (const anchor of root.querySelectorAll('a[href]')) links.push(anchor.href);
+    for (const element of root.querySelectorAll('*')) if (element.shadowRoot) visit(element.shadowRoot);
+  };
+  for (const area of document.querySelectorAll('.output-area')) visit(area);
+  return links;
 }
 """
 
@@ -506,6 +534,28 @@ def shown(checks: Checks, name: str, text: str, values: list[float], digits: ran
                  f"not displayed: {[page_number(v, digits[-1]) for v in missing]} in {text[:300]!r}")
 
 
+def symbolica_licence(checks: Checks, session: Session, directory: Path, made_from: dict, text: str) -> None:
+    """The page carries the licence of the Symbolica it runs, delivers it, and says what it must."""
+    file = directory / SYMBOLICA_LICENCE
+    recorded = made_from.get("licences", {}).get(SYMBOLICA_LICENCE.split("/", 1)[1])
+    content = file.read_bytes() if file.is_file() else b""
+    checks.check(
+        content.startswith(b"# Symbolica Source-Available License") and recorded is not None and hashlib.sha256(content).hexdigest() == recorded,
+        f"the export holds Symbolica's licence, the file of its wheel ({SYMBOLICA_LICENCE}, {len(content)} bytes)",
+        f"the file is {'missing' if not content else 'not the one the export recorded from the wheel'}",
+    )
+    served = session.page.evaluate("async (url) => { const r = await fetch(url); return [r.status, await r.text()]; }", SYMBOLICA_LICENCE)
+    checks.check(served[0] == 200 and served[1].encode() == content and bool(content), "the server delivers that file to the page", f"HTTP {served[0]}")
+    # the sentence, as a reader sees it (one line of text whatever the page's line breaks)
+    seen = " ".join(text.split()).replace("\u2019", "'")
+    missing = [phrase for phrase in SYMBOLICA_SAYS if phrase not in seen]
+    checks.check(not missing, "the page says that it runs Symbolica, that runtime rights are not included, and who may run it", f"not on the page: {missing}")
+    links = session.page.evaluate(_LINKS)
+    wanted = [f"{session.origin}/{SYMBOLICA_LICENCE}", SYMBOLICA_TERMS]
+    checks.check(all(link in links for link in wanted), "that sentence links to the licence file in the page and to Symbolica's licence terms",
+                 f"not linked: {[link for link in wanted if link not in links]}")
+
+
 def close(a: list[float], b: list[float], relative: float = 1e-12) -> bool:
     return len(a) == len(b) and all(abs(x - y) <= relative * max(abs(x), abs(y)) for x, y in zip(a, b))
 
@@ -537,6 +587,7 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict) -> tuple[Che
             text = session.text()
             for needle in ("This page computes in your browser", "runs without a grid", "What a click costs", "named amplitudes"):
                 checks.check(needle in text, f"the page says {needle!r}")
+            symbolica_licence(checks, session, directory, made_from, text)
 
             # -- the two nodes of the QCD grid ---------------------------------------------------
             mark = state["events"]
@@ -678,7 +729,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-isolation", action="store_true")
     parser.add_argument("--interrupt", action="store_true")
     parser.add_argument("--install-browser", action="store_true", help="let Playwright download the browser first if it is missing")
-    parser.add_argument("--keep-ld-library-path", action="store_true", help="start the browser with this process's LD_LIBRARY_PATH")
+    parser.add_argument("--keep-ld-library-path", action="store_true", help="start the browser (and that of a self-contained export) with this process's LD_LIBRARY_PATH")
     parser.add_argument("--screenshot")
     parser.add_argument("--report")
     parser.add_argument("--timeout", type=float, default=1500)
@@ -692,6 +743,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.no_export:
         command = [sys.executable, str(HERE / "export_notebook.py"), str(directory), "--if-needed", "--mode", args.mode]
         command += ["--offline"] * args.offline + (["--wheel", args.wheel] if args.wheel else []) + ["--install-browser"] * args.install_browser
+        command += ["--keep-ld-library-path"] * args.keep_ld_library_path
         if subprocess.run(command, check=False).returncode != 0:
             return 1
     manifest = directory / "pp_hj-page.json"
