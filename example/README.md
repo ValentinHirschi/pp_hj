@@ -5,7 +5,7 @@ Two ways to steer pp_hj from Python, both with a live progress monitor and a cle
 | file | what it is |
 |---|---|
 | [`steer.py`](steer.py) | a standalone script: every two-loop matrix element, the output modes, error estimates, per helicity, a scan |
-| [`notebook.py`](notebook.py) | a [marimo](https://marimo.io) notebook: the same API, results as tables, the named amplitudes with their Feynman graphs, scans, interactive controls |
+| [`notebook.py`](notebook.py) | a [marimo](https://marimo.io) notebook: the same API, results as tables, the named amplitudes with their Feynman graphs, scans, interactive controls; it also exports as a page that runs [in the browser](#the-notebook-in-the-browser) |
 | `_display.py` | the notebook's figures (its hidden cells import it) |
 
 ## Install
@@ -82,6 +82,26 @@ Inputs (folded) · the named amplitudes, one tab per group, with HEPKit's graphs
 with controls (subprocess, pieces, output mode, precision target) · the Laurent series of `ytqcd`
 with its poles against Catani's prediction · a scan between the nodes for both Yukawa couplings
 and the three channels · W and Z against the angle · `g g → H`.
+
+## The notebook in the browser
+
+The same notebook exports as a static page that computes in the visitor's browser, on pp_hj's
+WebAssembly build (its prerequisites are in the [README](../README.md#in-the-browser)):
+
+```sh
+just wasm-wheel              # the Pyodide wheel, once: 7 to 10 minutes on our host
+just wasm-notebook           # the page, in dist/notebook
+just wasm-notebook-serve     # http://127.0.0.1:8000/ (a page opened from the disk does not run)
+```
+
+The page differs from the notebook above where a browser does. That build has one thread and no
+grid: the scan between the nodes is left out, and `pp_hj.grids.status()` says so in one sentence.
+The named amplitudes come without Feynman graphs. The two long cells, the grid nodes and the W
+and Z scan, wait for a button that says what a click costs (about 45 s and 35 s in Chromium), so
+that opening the page starts no long computation. A page in marimo's run mode has no interrupt
+button; `just wasm-notebook --mode edit` gives marimo's editor.
+[The notebook page](../DOCUMENTATION.md#the-notebook-page) has the self-contained export,
+publishing, the browsers that were tested and the limits.
 
 ## Every two-loop matrix element
 

@@ -57,6 +57,8 @@ once per call (see [Performance and validation](#performance-and-validation)).
 - [Precision target and error estimates](#precision-target-and-error-estimates)
 - [Threads](#threads)
 - [Caches: point banks and the compiled projection](#caches-point-banks-and-the-compiled-projection)
+- [The browser build (WebAssembly)](#the-browser-build-webassembly): the Pyodide wheel, the
+  notebook page, what differs from the native build, measurements, tests, known limits
 - [Performance and validation](#performance-and-validation)
 - [Dependencies](#dependencies)
 - [Licence, acknowledgements and citation](#licence-acknowledgements-and-citation)
@@ -117,6 +119,11 @@ error instead of a crash:
 - The command-line tool prints a notice on standard error (instead of Symbolica's notice
   on standard output, which would corrupt JSON and CSV output).
 
+**The browser build** ([The browser build](#the-browser-build-webassembly)) needs no key:
+Symbolica asks for none on WebAssembly and reports itself licensed there, so the rules above
+are not what limits that build. It runs on one thread because the platform has no more, and
+`pp_hj.licence_status()` says so. Symbolica's licence terms are its own there as everywhere.
+
 ## Installation
 
 You need a Rust toolchain (edition 2024, `rust-version = 1.96`), a C compiler, `make` and
@@ -130,7 +137,8 @@ creates `.venv` unless a virtual environment is active, installs maturin and num
 environment, runs `maturin develop --release` there, and links the two tools from cargo's
 target directory (`$CARGO_TARGET_DIR` if set) into the environment's `bin/`. Running it again
 rebuilds what changed. `just --list` shows the other tasks: `just grids` (the grid,
-`pp_hj grids fetch`), `just test`, `just examples` and `just notebook`.
+`pp_hj grids fetch`), `just test`, `just examples` and `just notebook`, and the five `wasm-*`
+recipes of [the browser build](#the-browser-build-webassembly), which has its own toolchain.
 
 ### Rust crate and command-line tool
 
@@ -172,11 +180,15 @@ repository's own does:
 RUSTFLOW_WORKSPACE_MANIFEST = { value = "Cargo.toml", relative = true }
 ```
 
-The default features are `native` (GMP/MPFR and the threaded RustFlow engine) and
+The default features are `native` (GMP/MPFR and the threaded RustFlow engine),
 `embedded-bank` (the shipped electroweak point bank, 14.9 MB, compiled into the library so
-that no data files are needed at run time). The data of the QCD amplitudes and of their
+that no data files are needed at run time), `grid-archives` (`pp_hj grids fetch`, `install`
+and `pack`) and `cli` (the command-line tools). A dependency declared with
+`default-features = false` must name `native` or `wasm` itself:
+[Cargo features](#cargo-features) has the list. The data of the QCD amplitudes and of their
 differential equations (`data/qcd`, 9.0 MB) are always compiled in; the QCD point banks
-are files (see [The grid](#the-grid)).
+are files (see [The grid](#the-grid)), unless the feature `embedded-qcd-bank` compiles the
+44 shipped nodes in as well.
 
 ### Running the tests
 
@@ -235,15 +247,20 @@ pip install dist/pp_hj-*.whl
 ```
 
 The wheel (about 49 MB, of which 14.9 MB are the embedded electroweak point bank and
-9.0 MB the QCD data) depends only on numpy.
+9.0 MB the QCD data) depends only on numpy. It is a native wheel, without the QCD node banks
+(see [The grid](#the-grid)). The wheel for the browser is built by `just wasm-wheel`
+([The browser build](#the-browser-build-webassembly)).
 
 ## The grid
 
 pp_hj ships small banks of master integrals: the electroweak bank, embedded in the library,
 and 44 nodes per system and mass of the QCD grid in `data/cache/qcd` of a checkout. The
 **grid** is the complete set of pre-filled point banks; with it the transports of the master
-integrals are short everywhere. Two-loop QCD points away from the 44 shipped nodes need it,
-and a wheel installed elsewhere needs it for every two-loop QCD piece.
+integrals are short everywhere. Two-loop QCD points away from the 44 shipped nodes need it.
+A native wheel installed elsewhere does not carry those nodes and needs it for every two-loop
+QCD piece. The browser wheel has the 44 nodes inside the library (cargo feature
+`embedded-qcd-bank`) and cannot install the grid: there every two-loop QCD point off the nodes
+is transported from them ([The browser build](#the-browser-build-webassembly)).
 
 ### The official package
 
@@ -568,6 +585,11 @@ form-factor point): the call raises `KeyboardInterrupt`, what finished stays in 
 and the calculator stays usable (the next call returns what an uninterrupted call returns).
 Quick calls without a display (HEFT and the one-loop pieces at up to 64 points, `ggh`) run
 inline, without the monitor's worker thread; Ctrl-C takes effect when they return.
+Without a Symbolica licence, and in [the browser build](#the-browser-build-webassembly), the
+work stays on the calling thread and the checks run from its own checkpoints: between points,
+between the transports of an electroweak point, before every Taylor chart, and when a set-up
+stage starts (an engine or a transport kernel is built, coefficients are compiled), so that a
+display names the stage before the thread is busy with it.
 The results are the dicts above with displays for marimo and Jupyter (`pp_hj.results`:
 values ± errors, targets met or missed, eps-order tables), `pp_hj.amplitudes()` lists the
 named amplitudes with their Feynman graphs, and `pp_hj.laurent(calc, "ytqcd", s=..., t=...)`
@@ -854,10 +876,12 @@ banks:
 
 * **The banks** are those of [the grid](#the-grid) (`pp_hj grids fetch` installs it).
   Without it pp_hj uses the test subset shipped in `data/cache/qcd` of the source tree it
-  was built from (44 points per system and mass; not part of a wheel installed elsewhere,
-  which then needs the grid for the two-loop pieces), from which other points are far away
-  and slow to reach. `--qcd-bank PATH` (Python `qcd_banks=`, Rust
-  `CalculatorBuilder::qcd_bank`) adds banks, searched first. With `grow_grid` the
+  was built from (44 points per system and mass; not part of a native wheel installed
+  elsewhere, which then needs the grid for the two-loop pieces), from which other points are
+  far away and slow to reach. A build with the cargo feature `embedded-qcd-bank` (the browser
+  wheel) has the same subset inside the library, searched after the grid and the source tree.
+  `--qcd-bank PATH` (Python `qcd_banks=`, Rust `CalculatorBuilder::qcd_bank`) adds banks,
+  searched first. With `grow_grid` the
   transported vectors that shorten later transports are added to the grid's grown layer
   ([How the grid fills during runs](#how-the-grid-fills-during-runs)).
 * **At a node of the grid** (exactly, or within `1e-13` relative in `s` and `t` for
@@ -923,8 +947,10 @@ banks:
   and run at most 600 s; the general route's defaults are 20 charts and 3600 s (it needs
   1-13 charts in the bulk of the grid and 60 and more next to the collinear edges). The
   chart count is deterministic (independent of the machine, its load and the threads) and
-  is the limit that binds; the wall-clock cap is a safety net, checked before every chart
-  (on the general route also between the stages of a segment, so it can be overrun by one
+  is the limit that binds; the wall-clock cap is a safety net, checked before every chart and,
+  natively, by a timer that also stops a chart in progress (the browser build has no timer and
+  finishes that chart first; on the general route the cap is also checked between the stages
+  of a segment, so it can be overrun by one
   exact stage, 2-10 minutes; the general route's error-carrying kernel runs within the same
   budget, with at least the kernel's 64 charts of its own). A transport whose repetition at
   more digits (after its own error missed the target) uses up the budget returns the attempt
@@ -1036,7 +1062,13 @@ reproduced to `2e-15`; note that they were produced with `MT = ymt = 173.0547` G
 with the `173.05466381079324` of the `restrict_validation.dat` printed next to them (which
 moves them by `-2.6e-7`..`-5.4e-7`; `pp_hj --MT 173.05466381079324 --ymt
 173.05466381079324 qcd-check` shows them, single inputs apply on top of the validation
-card). A row that cannot be computed, such as a two-loop row with `--qcd-region nodes`,
+card). The one-loop values of `g g > H g` depend on the pinned revision of OneLoopMaster
+([Dependencies](#dependencies)): with the one that brought the WebAssembly build, 474 of 6,528
+native one-loop values changed (408 points, four terms, four subprocesses, without a grid),
+all of them in `g g > H g`: the bottom-loop terms by up to `4.4e-11` relative and the top-loop
+terms by `3.4e-15` at two points next to the threshold, all below `2e-4` of the summed error
+estimates, while the quark channels stayed bit-identical. A row that cannot be computed, such
+as a two-loop row with `--qcd-region nodes`,
 which forbids its transport, shows its error in the table, and `qcd-check` then exits with
 status 1. Helicity-resolved values are available for every
 subprocess (the configuration `(l1, l2, l4)` gives the helicities of `p1`, `p2`, `p4`).
@@ -1315,6 +1347,9 @@ Results do not depend on the number of threads (tested bit for bit). Without a S
 licence the electroweak engine and the QCD transports use one thread, and only the owner
 thread may build calculators and evaluate electroweak amplitudes (see
 [The Symbolica licence](#the-symbolica-licence)).
+The browser build cannot start threads: it takes `threads = n` as one thread, with one warning
+(`Calculator.warnings`, and once per process on standard error), and gives the same results
+([What differs in the browser](#what-differs-in-the-browser)).
 The primary cost measure is core-seconds per phase-space point: threads shorten the wall
 time of a batch, not its cost.
 
@@ -1374,7 +1409,409 @@ The coefficients of the QCD amplitudes are compiled the same way, once per ampli
 and loop order (up to about 20 s for the two-loop `g g > H g`), and stored in the same
 directory as `qcd-*.bin`: a program is stored only if it reproduces Symbolica's own
 evaluator bit for bit at a check point, and loaded only if it reproduces the values
-recorded there.
+recorded there. The keys of these files cover the source that builds the evaluators, so an
+update of pp_hj that touches it compiles them once more (the update that brought the
+WebAssembly build did). In the browser build the directory lies in the page's memory and is
+gone when the page is closed: every visit compiles again
+([Measurements](#measurements)).
+
+## The browser build (WebAssembly)
+
+pp_hj builds for WebAssembly (`wasm32-unknown-emscripten`) as a wheel for
+[Pyodide](https://pyodide.org), CPython in the browser, and its example notebook exports as a
+static [marimo](https://marimo.io) page that computes in the visitor's browser, without a
+server. The wheel comes from the same workspace and lock file as the native build. It holds
+the Python module only, runs on one thread, and is **grid-less**: it computes from the data
+inside it, the electroweak point bank and the 44 shipped nodes of the QCD grid, and a page
+cannot load a grid.
+
+```sh
+just wasm-wheel             # dist/pp_hj-0.1.0-cp310-abi3-pyemscripten_2026_0_wasm32.whl
+just wasm-test              # the wheel under Node in Pyodide, against the native values
+just wasm-notebook          # example/notebook.py as a static page in dist/notebook
+just wasm-notebook-serve    # the page on http://127.0.0.1:8000/
+just wasm-notebook-test     # the page in a headless browser
+```
+
+### Cargo features
+
+| feature of `pp_hj` | default | what it selects |
+|---|---|---|
+| `native` | yes | GMP and MPFR arithmetic and the threaded RustFlow engine, forwarded to every dependency |
+| `wasm` | no | Symbolica's pure-Rust arithmetic (Malachite integers, Astro floats) and no SymJIT, forwarded to every dependency: the configuration of the WebAssembly build |
+| `embedded-bank` | yes | the shipped electroweak point bank (14.9 MB) inside the library |
+| `embedded-qcd-bank` | no | the 44 shipped QCD nodes (`data/cache/qcd`, 3.6 MB) inside the library, searched after the grid and the source tree |
+| `grid-archives` | yes | `pp_hj::grids::{fetch, install, pack}` (tar, zstd, a `curl` subprocess); without it the three return `Error::Unsupported` |
+| `cli` | yes | the tools `pp_hj`, `pp_hj_cache` and `pp_hj_qcd_systems` and the tests that start them (clap, signal-hook); selects `grid-archives` |
+
+Exactly one of `native` and `wasm` selects the arithmetic of the whole dependency graph: none
+or both is a compile error that says so. A dependency declared with `default-features = false`
+therefore names one of the two, and whichever of the other four it wants. The Python module
+does so (`crates/pp_hj_py/Cargo.toml`): it takes `pp_hj` without default features plus
+`embedded-bank`, and has two features of its own, `native` (the default: `pp_hj`'s default
+features) and `wasm` (`pp_hj/wasm` and `pp_hj/embedded-qcd-bank`, so neither the archives nor
+the tools). RustFlow's build script checks the graph that the embedding workspace resolves
+([Installation](#rust-crate-and-command-line-tool)). A build without the default features
+tells it the same selection, as `scripts/wasm/build_wheel.sh` does:
+`RUSTFLOW_WORKSPACE_FEATURES` (comma-separated `package/feature`) and
+`RUSTFLOW_WORKSPACE_NO_DEFAULT_FEATURES=1`.
+
+The `wasm` feature selects the arithmetic only. What a platform without threads does
+differently follows the target (`pp_hj::platform`), so the feature also builds for the host,
+with threads and tools. That is how the pure-Rust arithmetic is told apart from the 32-bit
+target ([Known limits](#known-limits) has the result):
+
+```sh
+export RUSTFLOW_WORKSPACE_FEATURES="pp_hj/wasm,pp_hj/embedded-bank,pp_hj/grid-archives,pp_hj/cli"
+export RUSTFLOW_WORKSPACE_NO_DEFAULT_FEATURES=1
+cargo test --release -p pp_hj --no-default-features --features wasm,embedded-bank,grid-archives,cli
+```
+
+### Toolchain and recipes
+
+The recipes need `uv`, `rustup`, GNU `make`, a C compiler and `ar` for the host (build scripts
+run there), `python3`, `curl`, `tar`, `sha256sum`, Node 24 or later, and network access. They
+install everything else on first use into `.wasm-tools` of the checkout (or
+`$PP_HJ_WASM_TOOLS`), apart from pp_hj's own environment `.venv`. The versions are pinned in
+the `justfile`:
+
+| tool | version | used by |
+|---|---|---|
+| Rust toolchain with the target `wasm32-unknown-emscripten` | 1.98.0 (`RUSTUP_TOOLCHAIN` names another, at least 1.96) | `wasm-wheel` |
+| pyodide-build and maturin, in a Python 3.14 environment | 0.39.0 and 1.15.0 | `wasm-wheel` |
+| Pyodide's cross-build environment, with its Emscripten SDK and Pyodide's headers (0.7 GB) | 314.0.7 | `wasm-wheel` |
+| Pyodide, the npm package; numpy, micropip and pytest from Pyodide's CDN | 314.0.0, the release that marimo 0.26.0 loads | `wasm-test` |
+| marimo and Playwright, in a Python 3.14 environment | 0.26.0 and 1.61.0 | `wasm-notebook`, `wasm-notebook-test` |
+| Playwright's Chromium (or the browser asked for) | Playwright's | `wasm-notebook --offline`, `wasm-notebook-test` |
+
+marimo is pinned because a release of marimo fixes the Pyodide its pages load.
+
+| recipe | what it does | arguments |
+|---|---|---|
+| `just wasm-wheel [OUTDIR]` | builds the wheel into `OUTDIR` (default `dist`): the Zstandard wheel, the one to host, with its `.sha256`, and in `OUTDIR/pypi` the Deflate wheel, the form PyPI accepts | the settings below |
+| `just wasm-test [ARGUMENTS]` | installs the wheel in Pyodide under Node and runs the smoke test and pytest ([Tests](#tests-of-the-browser-build)), once per Pyodide release | `--quick` (without the off-node two-loop QCD transports), `--smoke` (the smoke test only), `--wheel PATH` (a wheel, or a directory with exactly one; default `dist`), `--report FILE` (what was measured, as JSON), `-- PYTEST ARGUMENTS` |
+| `just wasm-notebook [OUTDIR]` | exports `example/notebook.py` with the wheel as a static page into `OUTDIR` (default `dist/notebook`) and writes `pp_hj-page.json`, what was exported from what | `--mode run` (default) or `edit`, `--offline`, `--wheel PATH`, `--if-needed` (nothing when the page is up to date) |
+| `just wasm-notebook-serve [DIRECTORY]` | serves the page with Python's own server and the two isolation headers ([The notebook page](#the-notebook-page)) | `--port PORT` (default 8000; 0: a free port), `--bind ADDRESS` (default 127.0.0.1), `--no-isolation` |
+| `just wasm-notebook-test [DIRECTORY]` | exports the page if it is not up to date, serves it and checks it in a headless browser | `--browser chromium` (default), `firefox` or `webkit`; `--mode`, `--offline` and `--wheel` as for the export; `--no-export`, `--no-isolation`, `--interrupt`, `--screenshot FILE`, `--report FILE`, `--timeout SECONDS` (the whole test, default 1500), `--open-timeout` and `--cell-timeout` (default 600 each), `--keep-ld-library-path` (start the browser with the caller's `LD_LIBRARY_PATH`) |
+
+| variable | meaning |
+|---|---|
+| `PP_HJ_WASM_TOOLS` | the directory of the tools (default `.wasm-tools`): `venv`, `xbuildenv`, `pyodide-dist-<version>`, `notebook`, `playwright-browsers` |
+| `PP_HJ_WASM_PYODIDE` | the Pyodide releases `just wasm-test` tests in, separated by spaces (default `314.0.0`; `"314.0.0 314.0.7"` adds the release of the cross-build environment) |
+| `RUSTUP_TOOLCHAIN`, `PYODIDE_XBUILDENV_PATH` | another toolchain, another place for the cross-build environment (default `$PP_HJ_WASM_TOOLS/xbuildenv`) |
+| `PLAYWRIGHT_BROWSERS_PATH` | browsers that Playwright uses instead of downloading its own, for systems on which its own do not start |
+| `CARGO_BUILD_JOBS`, `CARGO_TARGET_DIR` | honoured by the build; `CARGO_BUILD_JOBS` also bounds Binaryen's threads |
+| `WASM_ROUTE` | `pyodide` (default: pyodide-build drives maturin) or `maturin` (maturin alone, for a toolchain that is already complete; not tested) |
+| `WASM_FEATURES`, `WASM_PROFILE` | the cargo features of `crates/pp_hj_py` (default `wasm`) and the cargo profile (default `wasm-release`) |
+| `WASM_OPT_LEVEL`, `WASM_OPT_DEDUPLICATE` | the level of the Binaryen pass after the link (default `-O0`; `default` for Emscripten's own) and whether it merges identical functions (default 1) |
+| `WASM_ZSTD` | 1 (default): the Zstandard wheel plus the Deflate one; 0: the Deflate wheel only |
+| `WASM_FETCH` | 1 (default): `cargo fetch --locked` first |
+| `WASM_KEEP_PATHS` | 1: do not fail when the wheel names directories of the build machine |
+
+The `WASM_*` settings are those of `scripts/wasm/build_wheel.sh`, whose header describes them.
+The module is built with the profile `wasm-release` of the root `Cargo.toml` (`opt-level = 3`,
+16 codegen units, no debug information, stripped) and only its entry point is exported. The
+directories of the build machine are replaced by neutral names at compile time and in the
+wheel's metadata. A wheel that still names one, holds byte code or holds anything but the one
+WebAssembly module is refused.
+
+**Without `just`.** The steps of `just wasm-wheel`, from the root of a checkout:
+
+```sh
+uv venv --python 3.14 .wasm-tools/venv
+uv pip install --python .wasm-tools/venv/bin/python pyodide-build==0.39.0 maturin==1.15.0
+rustup toolchain install 1.98.0 --profile minimal --target wasm32-unknown-emscripten
+export PATH="$PWD/.wasm-tools/venv/bin:$PATH"
+export PYODIDE_XBUILDENV_PATH="$PWD/.wasm-tools/xbuildenv"
+pyodide xbuildenv install 314.0.7        # the Emscripten SDK and Pyodide's headers
+bash scripts/wasm/build_wheel.sh dist    # dist/pp_hj-*.whl, its .sha256, dist/pypi/pp_hj-*.whl
+```
+
+and of `just wasm-test`:
+
+```sh
+bash scripts/wasm/fetch_pyodide.sh 314.0.0 .wasm-tools/pyodide-dist-314.0.0
+node scripts/wasm/test_wheel.mjs --pyodide .wasm-tools/pyodide-dist-314.0.0
+```
+
+The other three recipes each run one script of `scripts/wasm` (`export_notebook.py`,
+`serve_notebook.py`, `test_notebook.py`) with the Python of `.wasm-tools/notebook`; the header
+of each script has its usage.
+
+**The wheel.** `pp_hj-0.1.0-cp310-abi3-pyemscripten_2026_0_wasm32.whl` is 29.6 MB with
+Zstandard entries and 42.8 MB with Deflate; its 14 files unpack to 114.8 MB, of which the
+module is 114.3 MB. Pyodide 314 (Python 3.14) reads Zstandard wheels: host that one and
+install it in a page with `micropip.install` and its URL, with numpy from the Pyodide
+distribution. Six full builds took 428 to 619 s with `CARGO_BUILD_JOBS=16` on our loaded
+host (the largest compiler process of one of them 4.5 GB); a repack without Rust changes took
+90 s.
+
+### What differs in the browser
+
+`pp_hj.build_info()` tells the builds apart. The browser build returns
+`{"platform": "webassembly", "arithmetic": "portable", "threads": False, "grid_archives": False,
+"embedded_bank": True, "embedded_qcd_bank": True}`, a native build from `just dev-install`
+`"native"`, `"gmp-mpfr"`, `True`, `True`, `True` and `False`.
+
+- **One thread.** A WebAssembly module in Pyodide cannot start a thread. A calculator asked
+  for more takes one and records one warning, `the WebAssembly build of pp_hj runs on one
+  thread: threads=8 is taken as threads=1` (`Calculator.warnings`, and once per process on
+  standard error); `threads` and `ew_threads` then read 1. The electroweak engine, the
+  transport kernels and the grid provider take one thread in the same way, and a batch gives
+  the numbers of `threads=1`.
+- **Calls run on the calling thread.** Natively with a licence a monitored call works on a
+  worker thread while the calling thread polls. Here, as natively without a licence, the work
+  stays on the calling thread, and the progress display and the interrupt are served from the
+  checkpoints of the work: between points, between the transports of an electroweak point,
+  before every Taylor chart, and when a set-up stage starts.
+- **Interrupts.** Pyodide has no signals. A page writes an interrupt into Pyodide's interrupt
+  buffer (marimo's interrupt button does), and the next checkpoint raises `KeyboardInterrupt`;
+  the calculator stays usable and returns what an uninterrupted call returns. Under Node the
+  exception came 0.01 to 0.11 s after the write during an electroweak batch and 1.6 to 3.7 s
+  after it during a two-loop QCD transport (eight runs). The buffer is shared memory, which a
+  browser gives only to a cross-origin isolated page ([The notebook page](#the-notebook-page)).
+- **Time limits.** The wall-clock cap of a QCD transport (`qcd_transport_seconds`) has no
+  timer thread here. It is checked before every Taylor chart (on the general route also
+  between the stages of a segment), so the chart in progress is finished first; the error is
+  the same `BudgetError`. Under a cap of 12 s a transport stopped after 8 to 10 Taylor charts.
+  The cap of an electroweak point (15 minutes) is compared with the clock between the
+  transports of the point. The chart budget and the work budget remain the limits that bind.
+- **Progress displays.** No state arrives while a set-up stage runs (building the electroweak
+  engine or a transport kernel, compiling coefficients: seconds to more than a minute). A
+  display therefore appears with the state that announces such a stage, without its usual
+  delay of 0.4 s, and says that it stands still until the stage is done. During an 8-point
+  electroweak call 38 to 39 states arrived. A display must not call the calculator it reports
+  on: on one thread that call could never be served, and it is an error at once
+  (`set_precision_target` from a display raises `UnsupportedError`).
+- **The QCD nodes are inside the library.** The four banks of `data/cache/qcd` (44 nodes per
+  system and mass) are found with no directory and no environment variable. The two-loop QCD
+  pieces work at those nodes at once and elsewhere after a transport from them, which is long
+  ([Measurements](#measurements)); `Calculator(qcd_region="nodes")` refuses other points
+  instead.
+- **No grid.** `pp_hj.grids.fetch`, `install` and `pack` raise `UnsupportedError`: `pp_hj
+  grids fetch is not part of the WebAssembly build of pp_hj, which runs in the browser on the
+  data it ships (the electroweak bank and the 44 QCD nodes): it has no grid archives, no
+  download and no installation. ...`. `Calculator(grow_grid=True)` (and `grow_bank`) raise it
+  too: `the grid cannot grow in the WebAssembly build of pp_hj (grow_grid): growth writes a
+  grown layer under file locks, which this platform does not have. ...`. `pp_hj.grids.status()`
+  and `verify()` work; the status displays as one sentence, `the browser build runs without a
+  grid: it computes from the data inside the library (the electroweak bank and the 44 shipped
+  QCD nodes)`, and its dict is what it is anywhere (`kind` is `"none"`).
+- **No command line.** The wheel holds the Python module; `pp_hj`, `pp_hj_cache` and
+  `pp_hj_qcd_systems` are not built.
+- **No licence key.** `pp_hj.licence_status()` reports `licensed`, `max_threads` 1 and the
+  summary `WebAssembly build: Symbolica needs no licence key here, and every computation runs
+  on one thread (a request for more threads is taken as one).`
+  ([The Symbolica licence](#the-symbolica-licence)).
+- **Files live in memory.** Pyodide's file system is in the page's memory: banks can be
+  written and read there (without file locks, which `pp_hj.verify_bank` reports), and the
+  cache of compiled evaluators starts empty at every visit.
+- **Arithmetic.** Symbolica's pure-Rust numbers replace GMP and MPFR. Their `Float::to_f64`
+  loses digits on a 32-bit target: a number of at most 32 bits comes back with 10 digits
+  ([symbolica-dev/symbolica#181](https://github.com/symbolica-dev/symbolica/issues/181)).
+  pp_hj carries its own exact conversion for that backend; with MPFR the conversion is
+  MPFR's.
+- **No Feynman graphs.** The `symbolica` Python package that draws them is not installed in
+  the browser build; `pp_hj.amplitudes()` lists the amplitudes without graphs and says why.
+
+### Measurements
+
+All on our shared host (2 x AMD EPYC 9754), which was loaded throughout, so single timings
+are rough. The heap is the WebAssembly memory of the page; it never shrinks.
+
+Under Node 24, in Pyodide 314.0.0 and 314.0.7, over the eight runs of `just wasm-test` (host
+load 170 to 515):
+
+| | time | heap afterwards |
+|---|---|---|
+| `micropip.install` of the wheel, then `import pp_hj` | about 2 s, then 0.57 s | 229 MiB |
+| first electroweak call | 16 to 21 s | 396 MiB |
+| first two-loop QCD call at a node, `g g > H g` | 35 to 48 s | 1302 to 1321 MiB |
+| first two-loop point off the nodes of a calculator | about 125 s, of which 62 to 80 s build its two-loop kernel | |
+
+The first calls are long because they build the electroweak engine and compile the
+coefficients, which a native installation reads from
+[its cache](#the-compiled-projection) from the second process on. With that cache kept from an
+earlier run (33.1 MB of files; measured once, a page does not keep it) the first electroweak
+call took 4.7 s instead of 15.7 s, and the first two-loop QCD call 3.8 s and 476 MiB instead
+of 36.6 s and 1302 MiB. A quark channel evaluated first at a node costs 6 to 7 s and 0.3 GB:
+the long compilation is that of `g g > H g`.
+
+In the page of `just wasm-notebook`, headless, with `just wasm-notebook-test` (host load 100
+to 290):
+
+| | Chromium 149 (eight runs) | Playwright's Firefox 151 (three runs) |
+|---|---|---|
+| idle after opening | 15 to 22 s | 58 to 72 s |
+| "Evaluate at the two nodes", first click | 41 to 48 s | 222 to 259 s |
+| "Scan W and Z" | 33 to 38 s | 228 to 263 s |
+| largest heap | 1236 to 1289 MiB | 1289 MiB |
+
+On opening the heap is 256 MiB. In Chromium a later click on the first button took 6 to 8 s.
+After a click the progress bar appeared within 1.5 s; it stands still while the coefficients
+compile (first button) and for the 12 to 13 s in which the electroweak engine is built (scan).
+The first button therefore takes 1.3 GiB of memory for as long as the page is open; a machine
+with less than 2 GB free was not tried.
+
+### Values against the native build
+
+The reference is the native build without a grid: the electroweak bank inside the library and
+the 44 QCD nodes, the data the browser build has. In Pyodide 314.0.0 and 314.0.7 the browser
+build gives
+
+- **bit for bit**: `|HEFT|^2`, `|top|^2` and `|bottom|^2` of `g g > H g` at 4 points;
+  `2Re(W HEFT*)`, `2Re(Z HEFT*)` and `|EW|^2` at 3 points, and the 13 points of the notebook's
+  W and Z scan; `2Re(ytqcd top*)` at a point between the nodes (41 Taylor charts from the
+  nearest node); the four `g g > H` pieces; the calculator's inputs;
+- **within the sum of the two error estimates**: `2Re(top HEFT*)` of `g g > H g` (1 ulp apart
+  at one of 4 points), the one-loop terms of the quark channels (1 to 62 ulp), and the
+  two-loop QCD terms at the nodes (at most 5 ulp).
+
+The second group differs in the last places because the two builds use different arithmetic
+(GMP and MPFR against Symbolica's pure-Rust numbers), another C library for the elementary
+functions, and RustFlow's double-double kernel with or without a fused multiply-add. The page
+test makes the same comparisons, and passes them in Chromium and in Playwright's Firefox.
+
+### Tests of the browser build
+
+**`just wasm-test`** needs the wheel in `dist` and Node. In one Pyodide instance per release
+it
+
+1. installs the wheel with micropip, with nothing of the host mounted and no variable of pp_hj
+   set, and runs a smoke test against the reference values: the wheel alone;
+2. copies `crates/pp_hj_py/tests` and `data/cache/qcd` to the same places below `/repo` and
+   runs pytest there: the Python suite, and the tests of this build in
+   `crates/pp_hj_py/tests/wasm/test_browser_build.py` (the values above; threads taken as one
+   with one warning; the embedded nodes; the wall-clock cap of a QCD transport; interrupts
+   through the interrupt buffer, written by a second thread of the harness; progress states
+   during a call; the errors of `pp_hj.grids` and of growth; the displays);
+3. aborts on any attempt of the module to start a thread, so a run that ends has started none.
+
+The exit code is 0 only if everything passed. A run took 541 and 548 s per release, and 299 s
+with `--quick`. Natively `test_browser_build.py` is skipped.
+
+**The `native` marker.** A test of the Python suite that needs what the browser build does not
+have (threads, child processes, signals, file locks, grid archives) carries
+`@pytest.mark.native("the reason")` and is skipped in Pyodide with that reason; natively the
+marker does nothing.
+
+**The reference values** are `crates/pp_hj_py/tests/wasm/reference.json`, with the list of
+terms that must agree bit for bit. Regenerate them with the native module (`just dev-install`)
+and a Symbolica licence:
+
+```sh
+python crates/pp_hj_py/tests/wasm/make_reference.py            # rewrite reference.json
+python crates/pp_hj_py/tests/wasm/make_reference.py --check    # compare, write nothing
+```
+
+The script evaluates without a grid whatever is installed, and takes one to two minutes for
+its point between the nodes.
+
+**`just wasm-notebook-test`** opens the page in a headless browser (Playwright) and fails
+unless: opening started no long computation and every other cell succeeded; each button shows
+a progress display while its cells run, and they succeed; the inputs, the `g g > H` pieces,
+the two-loop QCD terms at the two nodes and the W and Z scan equal the reference, bit for bit
+where it says so, and the page displays them; another choice of the controls drives the
+cells; the outputs advise nothing a browser cannot do; and there is no console error, uncaught
+exception or failed request. With `--offline` every request to another host is refused and
+must not have been made; with `--mode edit --interrupt` it presses marimo's interrupt button
+during the scan. The exit code is 0 when it passed, 1 for a failed check, 2 for wrong usage
+and 124 when the deadline expired. It observes the cells through marimo's event stream, which
+is internal to marimo: it was written for marimo 0.26.0 and fails rather than passes when the
+stream is missing.
+
+### The notebook page
+
+`just wasm-notebook` exports a copy of `example/notebook.py` that names its packages (marimo,
+numpy, altair and the wheel); marimo copies the wheel into the page, and the page installs it
+before its first cell. The notebook is one source for both builds and adapts through
+`pp_hj.build_info()`. On the page
+
+- a note under the title says that the page computes in the browser, on one thread and
+  without a grid;
+- the two cells that compute for long wait for a button with its cost next to it ("Evaluate
+  at the two nodes", "Scan W and Z"), so that opening the page starts no long computation;
+- the scan between the nodes, which needs the grid, is left out with one sentence;
+- the amplitudes are listed without Feynman graphs.
+
+Of its 21 cells, 15 have run when the page is idle after opening and 19 after both buttons;
+the two cells of the left-out scan never run.
+
+**Modes.** `--mode run` (the default) shows the results with their code; nothing is editable
+and there is no interrupt button, so a started cell runs to its end. `--mode edit` gives
+marimo's editor in the browser: the reader starts and edits cells, and its interrupt button
+stops an evaluation on a cross-origin isolated page. In headless Chromium the scan stopped and
+the page was idle 1.9 s after the click, 1.5 s of which the test waits itself.
+
+**Self-contained or not.** By default the page is 53 MB (525 files, the wheel 29.6 MB of
+them) and loads the Python runtime and its packages from `cdn.jsdelivr.net`,
+`files.pythonhosted.org` and `wasm.marimo.app` at every visit. `--offline` copies them into
+the page: 78.3 MB in 563 files, and the page asks no other host for anything. The export then
+needs Playwright's Chromium, which the recipe installs. The export itself needs network
+access either way.
+
+**Publishing.** The folder is static: any web server can serve it, over HTTP or HTTPS. A page
+opened from the disk does not run. The page runs without special headers. Only the interrupt
+button of an edit-mode page needs the two headers of a cross-origin isolated page,
+
+```text
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+because the button writes into memory that the page shares with its worker.
+`just wasm-notebook-serve` sends both (`--no-isolation` leaves them out) and the note under the
+page's title says whether the page is isolated. No public host was tested. To our knowledge a
+host on which you can set response headers can send them (your own nginx, Apache or Caddy;
+Netlify and Cloudflare Pages through a `_headers` file; Vercel), and GitHub Pages cannot, so an
+edit-mode page there cannot interrupt a cell.
+
+The wheel and the page contain Symbolica compiled to WebAssembly, which has its own licence
+terms ([The Symbolica licence](#the-symbolica-licence)).
+
+### Known limits
+
+- **WebKit and Safari.** Playwright's WebKit build (26.5, Linux) cannot load the page: the tab
+  crashes about 49 s after opening, before any cell runs. Pyodide and numpy alone run there as
+  fast as in Chromium, while `micropip.install` of the wheel never returns, with the Zstandard
+  and the Deflate wheel alike; the 114 MB module is the likely cause. Safari itself was not
+  tested.
+- **Firefox.** Playwright's Firefox 151 passes the page test five to six times slower than
+  Chromium ([Measurements](#measurements)): every WebAssembly program, CPython and numpy
+  included, runs 5 to 10 times slower in that build, while plain JavaScript is as fast. A
+  release build of Firefox was not tested, so what a Firefox visitor waits is not known. Edit
+  mode, the self-contained page and the interrupt were tested in Chromium only.
+- **Not tested at all:** release builds of Chrome, phones, a machine with less than 2 GB of
+  free memory, a public host, and the browsers Playwright downloads itself (our runs used
+  browsers named by `PLAYWRIGHT_BROWSERS_PATH`).
+- **What cannot be interrupted.** A set-up stage has no checkpoint: the construction of a
+  two-loop transport kernel (62 to 80 s), the compilation of the two-loop coefficients of
+  `g g > H g` (about 37 s in the page) and the construction of the electroweak engine (12 to
+  13 s).
+  An interrupt written meanwhile takes effect when the stage ends; that was not measured. A
+  run-mode page has no interrupt button.
+- **No compiled evaluators are shipped.** Every visit compiles them again
+  ([Measurements](#measurements) has what the cache would save).
+- **One kernel per calculator.** Every calculator that transports two-loop masters builds its
+  own kernel. Use one calculator per page for points off the nodes.
+- **Off the nodes** every transport starts from one of 44 nodes and is long. Batches of
+  hundreds of points, the quark channels off the nodes and the two-loop general route were not
+  run in WebAssembly.
+- **Records written with the pure-Rust arithmetic.** pp_hj's Rust tests built for x86-64 with
+  the `wasm` feature ([Cargo features](#cargo-features)): 488 passed, 5 failed, 53 ignored.
+  Three failures have one cause: Symbolica's pure-Rust floats keep whole limbs, so a number
+  can hold more bits than its stated precision, and a record written by such a build can fail
+  to read back (`mantissa exceeds the declared precision`; two unit tests of the codec and
+  `cache_grid::a_small_grid_directory_is_converted`). The other two are a printed constant one
+  unit in the last place off and a timing assertion. Do not write or convert banks with a
+  host build of the `wasm` feature. The browser build is not exposed as built: it adds no
+  records without growth, and a bank it saves decodes record by record.
+- **Not run:** the Rust tests on the WebAssembly target itself, `WASM_ROUTE=maturin`, and an
+  installation of the Deflate wheel.
+- **Messages.** A budget error names the command-line options next to the Python arguments.
+- **marimo.** The page and its test are tied to marimo 0.26.0: the rule that hides marimo's
+  notice under a waiting cell follows that release's markup, and the test reads its event
+  stream. Another release needs both looked at again.
 
 ## Performance and validation
 
@@ -1497,9 +1934,16 @@ All from public git repositories (versions pinned in `Cargo.lock`):
   transport, the single-pass kernel of the QCD masters' algebraic systems, and the
   general route. RustRed comes in through it (commit `7142e80e`, pinned by revision).
 - [OneLoopMaster](https://github.com/alphal00p/oneloopmaster): scalar one-loop integrals
-  in binary64, double-double and MPFR for the top loop.
-- rayon, serde, serde_json, clap, flate2, blake3, sha2, bincode, thiserror; pyo3 and
-  numpy for the Python module.
+  in binary64, double-double and MPFR for the top loop. Pinned to the revision `35d7d3cf` of
+  [alphal00p/oneloopmaster#41](https://github.com/alphal00p/oneloopmaster/pull/41), which
+  gives it the features `native` and `wasm`.
+- rayon, serde, serde_json, flate2, blake3, sha2, bincode, thiserror; clap and signal-hook
+  for the command-line tools (cargo feature `cli`), tar and zstd for the grid archives
+  (`grid-archives`); pyo3 and numpy for the Python module.
+
+The WebAssembly build takes the same crates from the same lock file with their `wasm`
+features: Symbolica's pure-Rust arithmetic instead of GMP and MPFR, and neither the tools nor
+the archives ([Cargo features](#cargo-features)).
 
 The workspace `Cargo.toml` pins RustFlow to the revision `21073483` of its `main`, with
 [alphal00p/RustFlow#38](https://github.com/alphal00p/RustFlow/pull/38) (the single-pass

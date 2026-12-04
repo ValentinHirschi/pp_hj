@@ -80,9 +80,10 @@ the state.
 
 pp_hj ships small banks of master integrals; the official pre-filled grid gives every point
 a near node, so that transports are short everywhere. From the 44 shipped grid nodes alone,
-two-loop QCD points elsewhere are transported from far away (minutes per point), and a wheel
-installed elsewhere needs the grid for every two-loop QCD piece. Install it once (1.64 GB
-download, 3.9 GB on disk):
+two-loop QCD points elsewhere are transported from far away (minutes per point). A native wheel
+installed elsewhere does not carry those nodes and needs the grid for every two-loop QCD piece;
+the [browser wheel](#in-the-browser) carries them and cannot install the grid. Install it once
+(1.64 GB download, 3.9 GB on disk):
 
 ```sh
 pp_hj grids fetch      # (or just grids) into $PP_HJ_CACHE_DIR, else ~/.local/share/pp_hj/grids
@@ -100,6 +101,44 @@ The same archive downloaded by hand
 ([`pp_hj-grids-v1.tar.zst`](https://github.com/ValentinHirschi/pp_hj/releases/tag/grids-v1)),
 or a grid a colleague shared, installs with `pp_hj grids install FILE`
 ([The grid](DOCUMENTATION.md#the-grid)).
+
+## In the browser
+
+pp_hj also builds for WebAssembly: a wheel for [Pyodide](https://pyodide.org) (Python in the
+browser), and the example notebook as a static [marimo](https://marimo.io) page that computes
+in the visitor's browser, without a server and without an installation. You need `uv`, `rustup`,
+GNU `make`, a C compiler with `ar`, `python3`, `curl`, `tar`, `sha256sum`, Node 24 or later and
+network access. The recipes install the rest into `.wasm-tools`, once (Pyodide's cross-build
+environment alone is 0.7 GB).
+
+```sh
+just wasm-wheel             # the Pyodide wheel in dist/ (29.6 MB); 7 to 10 minutes on our host
+just wasm-test              # the wheel under Node, against the native values; 9 minutes
+just wasm-notebook          # example/notebook.py as a static page in dist/notebook (53 MB)
+just wasm-notebook-serve    # serves the page on http://127.0.0.1:8000/
+just wasm-notebook-test     # opens the page in headless Chromium, checks its cells and its numbers
+```
+
+**What the browser build is.** The same code on one thread, with the data inside the wheel: the
+electroweak bank and the 44 shipped nodes of the QCD grid. It reproduces the native build
+without a grid, bit for bit or within the error estimates. It needs no Symbolica licence key.
+It has no grid (`pp_hj.grids.fetch`, `install` and `pack` and `Calculator(grow_grid=True)` raise
+`UnsupportedError`; two-loop QCD points off the 44 nodes are transported from far away), no
+`pp_hj grids` and no other command line, and its page draws no Feynman graphs.
+
+**What a visitor waits for.** In headless Chromium 149 on our loaded host the page was ready 15
+to 22 s after opening. Its two long cells wait for a button: the two-loop QCD terms at two nodes
+took 41 to 48 s at the first click, which compiles their coefficients and brings the page to
+1.3 GiB of memory, and the W and Z scan 33 to 38 s. Playwright's Firefox build passed the same
+test five to six times slower; its WebKit build could not load the module. Safari and the
+release builds of Firefox and Chrome were not tested.
+
+**Publishing.** `dist/notebook` is a static folder: copy it to any web server (a page opened
+from the disk does not run). `just wasm-notebook --offline` makes it self-contained (78 MB);
+otherwise the page loads its Python runtime from a CDN at every visit. `--mode edit` gives
+marimo's editor, whose interrupt button needs two response headers from the host.
+[The browser build](DOCUMENTATION.md#the-browser-build-webassembly) has the cargo features, the
+toolchain, the steps without `just`, the measurements, the tests and the known limits.
 
 ## Quick start
 
@@ -138,6 +177,9 @@ just notebook                       # the notebook in marimo: tables, Feynman gr
 pip install "symbolica[notebook-display]"   # optional: the notebook draws the Feynman graphs
 ```
 
+`just wasm-notebook` exports the same notebook as a page that runs
+[in the browser](#in-the-browser).
+
 ## Tests
 
 ```sh
@@ -160,6 +202,8 @@ just test          # the Rust and Python suites, with SYMBOLICA_LICENSE set
 - [precision and error estimates](DOCUMENTATION.md#precision-target-and-error-estimates),
   [threads](DOCUMENTATION.md#threads) and
   [caches](DOCUMENTATION.md#caches-point-banks-and-the-compiled-projection);
+- [the browser build](DOCUMENTATION.md#the-browser-build-webassembly): the WebAssembly wheel
+  and the notebook page;
 - [performance and validation](DOCUMENTATION.md#performance-and-validation) against the old
   code, and [dependencies](DOCUMENTATION.md#dependencies).
 
