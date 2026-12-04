@@ -70,3 +70,59 @@ _example-requirements:
         echo "installing marimo and altair (example/requirements.txt) into {{ venv }}"
         "{{ python }}" -m pip install --quiet -r example/requirements.txt
     fi
+
+# --- The browser build: a wheel for Pyodide (WebAssembly) ---
+# Its tools live apart from pp_hj's own environment, in .wasm-tools (or $PP_HJ_WASM_TOOLS):
+# pyodide-build needs the Python version of the Pyodide release it targets.
+
+wasm_tools := env_var_or_default("PP_HJ_WASM_TOOLS", justfile_directory() / ".wasm-tools")
+wasm_rust := "1.98.0"
+wasm_xbuildenv := "314.0.7"
+# The Pyodide releases the wheel is tested in: 314.0.0 is the one marimo 0.26 loads.
+wasm_pyodide := env_var_or_default("PP_HJ_WASM_PYODIDE", "314.0.0")
+
+# Build the Pyodide (WebAssembly) wheel into OUTDIR; the first run installs the build tools into .wasm-tools
+wasm-wheel outdir="dist": _wasm-tools
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export PATH="{{ wasm_tools }}/venv/bin:$PATH"
+    export PYODIDE_XBUILDENV_PATH="${PYODIDE_XBUILDENV_PATH:-{{ wasm_tools }}/xbuildenv}"
+    export RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-{{ wasm_rust }}}"
+    bash scripts/wasm/build_wheel.sh "{{ outdir }}"
+
+# Test the wheel of `just wasm-wheel` under Node in Pyodide (arguments go to scripts/wasm/test_wheel.mjs, e.g. --quick)
+wasm-test *args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for tool in node curl tar sha256sum; do
+        command -v "$tool" >/dev/null || { echo "just wasm-test needs $tool on the PATH" >&2; exit 1; }
+    done
+    started=$(date +%s)
+    for version in {{ wasm_pyodide }}; do
+        distribution="{{ wasm_tools }}/pyodide-dist-$version"
+        bash scripts/wasm/fetch_pyodide.sh "$version" "$distribution"
+        node scripts/wasm/test_wheel.mjs --pyodide "$distribution" "$@"
+    done
+    echo "just wasm-test: passed in Pyodide {{ wasm_pyodide }}, $(( $(date +%s) - started )) s"
+
+# The build tools of the wheel, installed once: pyodide-build and maturin in a Python 3.14 environment, the Rust target, Pyodide's cross-build environment with its Emscripten SDK
+_wasm-tools:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    for tool in uv rustup make cc ar; do
+        command -v "$tool" >/dev/null || { echo "just wasm-wheel needs $tool on the PATH" >&2; exit 1; }
+    done
+    if [ ! -x "{{ wasm_tools }}/venv/bin/pyodide" ] || [ ! -x "{{ wasm_tools }}/venv/bin/maturin" ]; then
+        echo "creating the build environment {{ wasm_tools }}/venv"
+        uv venv --python 3.14 "{{ wasm_tools }}/venv"
+        uv pip install --python "{{ wasm_tools }}/venv/bin/python" pyodide-build==0.39.0 maturin==1.15.0
+    fi
+    toolchain="${RUSTUP_TOOLCHAIN:-{{ wasm_rust }}}"
+    if ! rustup target list --toolchain "$toolchain" --installed 2>/dev/null | grep -qx wasm32-unknown-emscripten; then
+        rustup toolchain install "$toolchain" --profile minimal --target wasm32-unknown-emscripten
+    fi
+    export PATH="{{ wasm_tools }}/venv/bin:$PATH"
+    export PYODIDE_XBUILDENV_PATH="${PYODIDE_XBUILDENV_PATH:-{{ wasm_tools }}/xbuildenv}"
+    if [ "$(pyodide xbuildenv version 2>/dev/null || true)" != "{{ wasm_xbuildenv }}" ]; then
+        pyodide xbuildenv install "{{ wasm_xbuildenv }}"
+    fi
