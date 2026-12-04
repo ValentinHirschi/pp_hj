@@ -16,6 +16,7 @@ else is there (``load_graphs``).
 
 from __future__ import annotations
 
+import asyncio
 import math
 import time
 
@@ -166,6 +167,10 @@ def amplitude_tabs(catalogue, graphs=None):
 # downloads them (symbolica 3.0.3: 42.7 MB, symbolica-fonts: 0.6 MB).
 PAGE_MANIFEST = "pp_hj-page.json"
 HEPKIT_DOWNLOAD = "43 MB"
+# How long the page waits for that download, in seconds. The page's Python does one thing at a
+# time: while it waits, a click on a button waits too, so a download that never ends must not
+# hold the page for ever.
+HEPKIT_PATIENCE = 60.0
 
 # What the last load did, for the page's own sentence and for the page test: the seconds of each
 # step, the WebAssembly memory before and after in MiB, the packages, or the reason of a failure.
@@ -235,11 +240,11 @@ async def load_graphs(catalogue, set_graphs) -> None:
     try:
         import micropip  # type: ignore[import-not-found]
 
-        requirements = await _hepkit_requirements()
+        requirements = await asyncio.wait_for(_hepkit_requirements(), HEPKIT_PATIENCE)
         done("manifest", "its download failed")
         # without their further requirements: widgets for HEPKit's interactive displays, a
         # dozen packages that a still picture does not need
-        await micropip.install(requirements, deps=False)
+        await asyncio.wait_for(micropip.install(requirements, deps=False), HEPKIT_PATIENCE)
         done("download and install", "its WebAssembly module did not load")
         from importlib.metadata import version
 
@@ -254,6 +259,8 @@ async def load_graphs(catalogue, set_graphs) -> None:
         outcome = "drawn"
     except _NotOnThisPage as told:
         outcome = GRAPHS_LOADED["failure"] = str(told)
+    except TimeoutError:
+        outcome = GRAPHS_LOADED["failure"] = f"did not arrive within {HEPKIT_PATIENCE:.0f} s, and the page stopped waiting for it"
     except Exception as error:  # noqa: BLE001 (whatever it is, the page goes on without graphs)
         reason = " ".join(f"{type(error).__name__}: {error}".split()).rstrip(".")
         reason = reason if len(reason) <= 240 else reason[:240] + "…"
@@ -269,7 +276,8 @@ def _graphs_note(state: str):
     if state == "loading":
         return mo.md(
             f"<small>**The Feynman graphs come last.** HEPKit draws them in your browser: {package}, which the page "
-            "loads when everything else is there.</small>"
+            "loads when everything else is there. A click on a button waits until they are drawn, at most "
+            f"{HEPKIT_PATIENCE:.0f} s for a download that does not come.</small>"
         )
     if state == "drawn":
         packages = ", ".join(f"{name} {version}" for name, version in GRAPHS_LOADED.get("packages", {}).items())
