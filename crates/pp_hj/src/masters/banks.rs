@@ -52,6 +52,7 @@ use symbolica::domains::rational::Rational;
 use super::grid::{self, GridRecord};
 use super::singular::SingularSet;
 use super::systems::System;
+use crate::binary64::nearest_f64;
 use crate::cache::grid::{GridReal, Mark};
 use crate::cache::v2::{self, Layout, Record};
 use crate::{Error, Result};
@@ -399,8 +400,8 @@ pub fn convert_record(
                 dyadic_float(&((Integer::one() << model.guard_bits as u64) + Integer::one()), grid_exponent)
             };
             let [re, im] = rounded;
-            let size = re.to_f64().hypot(im.to_f64());
-            let e = stored_error.to_f64();
+            let size = nearest_f64(&re).hypot(nearest_f64(&im));
+            let e = nearest_f64(&stored_error);
             if e > 0.0 {
                 digits = digits.min(-(e / size.max(1.0)).log10());
             }
@@ -641,7 +642,7 @@ pub fn check_lossless(record: &Record, source: &GridRecord, model: &ErrorModel, 
         for (k, value) in row.iter().enumerate() {
             check.coefficients += 1;
             let stored = &record.coefficients[k][i];
-            let error = record.errors[k][i].to_f64();
+            let error = nearest_f64(&record.errors[k][i]);
             let exact_zero = value.re.is_exact()
                 && value.im.is_exact()
                 && value.re.to_rational().is_zero()
@@ -665,7 +666,7 @@ pub fn check_lossless(record: &Record, source: &GridRecord, model: &ErrorModel, 
                     .try_to_rational()
                     .ok_or_else(|| Error::InvalidInput("stored value not finite".into()))?;
                 let difference = (&exact - &source_part.to_rational()).abs();
-                let d = Float::from_rational_round(&difference, bits, symbolica::domains::backend::float::RoundingDirection::Up).to_f64();
+                let d = nearest_f64(&Float::from_rational_round(&difference, bits, symbolica::domains::backend::float::RoundingDirection::Up));
                 deviation_squared += d * d;
                 if step > 0.0 {
                     check.max_part_deviation_over_step = check.max_part_deviation_over_step.max(d / step);

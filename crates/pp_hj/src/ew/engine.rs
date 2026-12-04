@@ -112,6 +112,7 @@ use super::transport::{
     cached_boundary_unchecked, coordinates,
 };
 use super::{BoundarySource, Family};
+use crate::binary64::nearest_f64;
 use crate::cache::{PointBank, RecordInfo};
 use crate::kinematics::Mandelstam;
 use crate::progress::Stage;
@@ -1452,7 +1453,7 @@ fn largest_error(boundary: &CachedBoundary) -> f64 {
         .comparison_errors()
         .iter()
         .flatten()
-        .map(|e| e.to_f64())
+        .map(nearest_f64)
         .fold(0.0, f64::max)
 }
 

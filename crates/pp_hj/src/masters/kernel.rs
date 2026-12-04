@@ -83,6 +83,7 @@ use symbolica_amflow::{FlowOptions, RunContext};
 use super::engine::{Deadline, MasterTransport, RunControl, TransportJob, TransportOutcome, cancelled_transport};
 use super::systems::{ParsedSystem, System};
 use super::transport::{ChartCounts, StageSeconds};
+use crate::binary64::nearest_f64;
 use crate::progress::Stage;
 use crate::qcd_amplitude::masters::ORDERS;
 use crate::{Error, Result};
@@ -159,7 +160,7 @@ fn modulus(z: &Complex<Float>) -> f64 {
 /// A binary64 upper bound of a non-negative error given as a float (the conversion
 /// rounds to nearest).
 fn upper(error: &Float) -> f64 {
-    let x = error.to_f64();
+    let x = nearest_f64(error);
     if x.is_finite() { x * (1.0 + 2.0 * f64::EPSILON) } else { f64::INFINITY }
 }
 

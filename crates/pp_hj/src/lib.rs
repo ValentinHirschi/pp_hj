@@ -7,6 +7,7 @@
 //! (`symbolica-amflow`); model information, tensor algebra and polarisation vectors come
 //! from HEPKit / FeynKIT; exact algebra and multi-precision arithmetic come from Symbolica.
 
+mod binary64;
 pub mod cache;
 pub mod calculator;
 pub mod data;

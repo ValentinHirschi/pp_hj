@@ -78,6 +78,7 @@ use super::banks::{Mass, ceil_log2, dyadic_float};
 use super::engine::TransportOutcome;
 use super::singular::SingularSet;
 use super::systems::System;
+use crate::binary64::nearest_f64;
 use crate::cache::v2::{self, Layout, Record};
 use crate::grids::grown::{self, QcdMerge, Stored};
 use crate::{Error, Result};
@@ -263,7 +264,7 @@ pub fn grown_record(system: System, point: &[Rational; 3], outcome: &TransportOu
                 *slot = if n.is_zero() { zero() } else { dyadic_float(&n, grid_exponent) };
             }
             let stored = dyadic_float(&((Integer::one() << u64::from(GUARD_BITS)) + Integer::one()), grid_exponent);
-            digits = digits.min(-(stored.to_f64() / size.max(1.0)).log10());
+            digits = digits.min(-(nearest_f64(&stored) / size.max(1.0)).log10());
             let [re, im] = rounded;
             coefficients[k].push(Complex::new(re, im));
             errors[k].push(stored);

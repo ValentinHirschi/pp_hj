@@ -163,6 +163,7 @@ use super::kernel::{KernelSettings, KernelTransport};
 use super::singular::{SingularSet, SourcePlan, SourceSearch, select_source};
 use super::systems::System;
 use super::transport::{ChartCounts, GeneralRoute, StageSeconds};
+use crate::binary64::nearest_f64;
 use crate::cache::v2::{BankFile, CODE_QCD_ONE_LOOP, CODE_QCD_TWO_LOOP, Record};
 use crate::qcd_amplitude::masters::{DiffExpVector, ORDERS};
 use crate::{Error, Result};
@@ -1340,7 +1341,7 @@ pub fn vector_of_record(record: &Record, leading: i8) -> Result<DiffExpVector<Fl
         })
         .collect();
     let errors = (0..masters)
-        .map(|i| std::array::from_fn(|k| record.errors[k][i].to_f64()))
+        .map(|i| std::array::from_fn(|k| nearest_f64(&record.errors[k][i])))
         .collect();
     Ok(DiffExpVector {
         point: [record.point[1].clone(), record.point[2].clone(), record.point[0].clone()],
@@ -1369,7 +1370,7 @@ fn record_errors(record: &Record) -> Vec<Vec<f64>> {
         .map(|row| {
             row.iter()
                 .map(|e| {
-                    let x = e.to_f64();
+                    let x = nearest_f64(e);
                     if x.is_finite() { x * (1.0 + 2.0 * f64::EPSILON) } else { f64::INFINITY }
                 })
                 .collect()

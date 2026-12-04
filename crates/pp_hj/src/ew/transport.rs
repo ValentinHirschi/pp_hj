@@ -83,6 +83,7 @@ use super::seeds::{EPSILON_ORDERS, MemoryBoundarySource, load_seeds, transport_d
 pub use super::timing::StageTime;
 use super::timing::Stopwatch;
 use super::{BoundaryRecord, BoundarySource, Family};
+use crate::binary64::nearest_f64;
 use crate::types::{FormFactors, Invariants};
 use crate::{Error, Result};
 
@@ -581,7 +582,7 @@ impl EwResult {
         std::array::from_fn(|i| {
             let value = &self.form_factors.values[i];
             let norm = (value.re.to_f64().powi(2) + value.im.to_f64().powi(2)).sqrt();
-            self.absolute_errors[i].to_f64() / norm
+            nearest_f64(&self.absolute_errors[i]) / norm
         })
     }
 
