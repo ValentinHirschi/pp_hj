@@ -159,7 +159,7 @@ coefficient functions of `g g → H g` are compiled, for as long as the page is 
 tab as a whole took 1.2 GiB after opening and 2.1 to 2.5 GiB at most in Chromium. A visit that
 reads them instead stays at 0.6 to 0.7 GiB of WebAssembly memory, and its tab took 1.7 to
 2.1 GiB at most. `just wasm-notebook --no-graphs` exports the page without HEPKit: 55 MB to
-download, ready after 15 to 21 s, 0.3 and 1.3 GiB of WebAssembly memory (0.4 to 0.5 GiB at a
+download, ready after 14 to 21 s, 0.3 and 1.3 GiB of WebAssembly memory (0.4 to 0.5 GiB at a
 visit that reads), and 0.7 and 1.7 to 1.8 GiB for the tab (1.1 to 1.2 GiB at most at a visit
 that reads). The notes under the page's two buttons quote the memory of the page they stand
 on, for the visit it is.

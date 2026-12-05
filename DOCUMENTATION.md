@@ -1780,7 +1780,7 @@ revision that keeps its compiled evaluators between visits
 
 | stage of the browser build | the displays quote | what the runs gave |
 |---|---|---|
-| compiling the two-loop coefficient functions of `g g > H g` | 30 to 50 s; memory grows by about 0.9 GiB | 29.7 to 38.5 s in every run but two, which took 43.4 s (the page in Chromium) and 49.9 s (a first call for `ytmt` alone, under Node); the WebAssembly memory grew by 865 to 1035 MiB (to 1.2 GiB under Node, 1.3 GiB on a page without HEPKit and 1.4 GiB on one with it) |
+| compiling the two-loop coefficient functions of `g g > H g` | 30 to 50 s; memory grows by about 0.9 GiB | 29.6 to 38.5 s in every run but two, which took 43.4 s (the page in Chromium) and 49.9 s (a first call for `ytmt` alone, under Node); the WebAssembly memory grew by 865 to 1035 MiB (to 1.2 GiB under Node, 1.3 GiB on a page without HEPKit and 1.4 GiB on one with it) |
 | compiling the two-loop coefficient functions of a quark channel | about 1 s | 0.6 to 1.0 s |
 | building the electroweak engine and compiling its projection | 11 to 18 s | 11.1 to 14.8 s, and 17.3 s in one visit of the page |
 | building the engine of a further calculator | about 1 s | 0.9 to 1.0 s |
@@ -1867,33 +1867,34 @@ is exported, and the page without HEPKit (`--no-graphs`), at a first visit in a 
 Chromium columns are the runs of the revision that merged the Feynman graphs with the
 messages of the set-up stages: nine complete tests with the graphs and five without, at the
 two commits whose wheels were tested (they differ in the figures the page quotes), on the
-host at load 120 to 182; and the first visits of eight tests at the revision that keeps the
-compiled evaluators, four of each page (load 50 to 110), which were a second faster in places
-and moved the lower end of four ranges. The memory of the browser's processes also covers the
-runs of the revision that added the graphs. A later visit in the same browser reads what the
-first one compiled: [Keeping the compiled evaluators](#keeping-the-compiled-evaluators) has
-its figures.
-The Firefox column with the graphs is three runs: one at the revision that added the graphs,
-one in its review and one at this revision. The Firefox column without graphs is from earlier
-revisions (host load 100 to 290).
+host at load 120 to 182; and the first visits of ten tests at the revision that keeps the
+compiled evaluators, six with the graphs and four without (load 50 to 110), which were a
+second faster in places and moved the lower end of some ranges by as much. The memory of the
+browser's processes also covers the runs of the revision that added the graphs. A later visit
+in the same browser reads what the first one compiled:
+[Keeping the compiled evaluators](#keeping-the-compiled-evaluators) has its figures.
+The Firefox column with the graphs is five runs: one at the revision that added the graphs,
+one in its review, one at the revision that merged them with the messages, and the first
+visits of two at the revision that keeps the compiled evaluators. The Firefox column without
+graphs is from earlier revisions (host load 100 to 290).
 
 | | Chromium 149 | Chromium 149, without graphs | Playwright's Firefox 151 | Playwright's Firefox 151, without graphs |
 |---|---|---|---|---|
-| idle after opening | 18 to 27 s | 15 to 21 s | 75 to 82 s | 58 to 72 s |
-| of that the Feynman graphs: HEPKit's download and installation, its import, the drawing | 3.9 to 5.3 s: 2.8 to 3.8 s, 0.1 s, 0.9 to 1.3 s | | 15.0 to 15.9 s | |
-| "Evaluate at the two nodes", first click | 40 to 55 s | 40 to 49 s | 226 to 235 s | 222 to 259 s |
+| idle after opening | 18 to 27 s | 14 to 21 s | 75 to 82 s | 58 to 72 s |
+| of that the Feynman graphs: HEPKit's download and installation, its import, the drawing | 3.7 to 5.3 s: 2.7 to 3.8 s, 0.1 s, 0.9 to 1.3 s | | 15.0 to 15.9 s | |
+| "Evaluate at the two nodes", first click | 41 to 55 s | 40 to 49 s | 226 to 235 s | 222 to 259 s |
 | "Scan W and Z", first click | 32 to 37 s | 32 to 40 s | 231 to 252 s | 228 to 263 s |
 | heap after opening | 541 MiB | 308 MiB | 541 MiB | 256 to 308 MiB |
 | largest heap | 1406 to 1424 MiB | 1236 to 1294 MiB | 1410 to 1422 MiB | 1253 to 1294 MiB |
 | the largest browser process: after opening, and at most during the visit | 1.2 GiB, and 2.1 to 2.5 GiB | 0.7 GiB, and 1.7 to 1.8 GiB | 3.7 to 4.0 GiB, and 4.6 to 5.1 GiB | 1.7 to 1.9 GiB, and 2.6 to 2.7 GiB |
-| all browser processes, at most | 2.4 to 2.8 GiB | 2.0 to 2.2 GiB | 5.8 GiB (two of the runs) | 2.9 to 3.2 GiB |
+| all browser processes, at most | 2.4 to 2.8 GiB | 2.0 to 2.2 GiB | 5.2 to 5.8 GiB (four of the runs) | 2.9 to 3.2 GiB |
 | received in a whole test | 98.0 MB | 54.7 MB | 97.8 MB (one run) | |
 
 The first click on each button contains its one-time stage, whose duration is in
 [What each stage took](#what-is-built-and-when): in the fourteen Chromium tests of the first
 of these revisions the coefficient functions of `g g > H g` compiled in 30.8 to 43.4 s and
-the electroweak engine with its projection was built in 11.3 to 13.3 s, and in the eight
-first visits of the second in 29.7 to 32.1 s and 11.1 to 12.0 s. The progress bar appeared
+the electroweak engine with its projection was built in 11.3 to 13.3 s, and in the ten
+first visits of the second in 29.6 to 32.7 s and 11.1 to 12.0 s. The progress bar appeared
 1.4 to 2.0 s after the click on the first button, with the sentence of the stage, and 0.1 to
 0.2 s after the
 click on the scan; it said `one-time set-up done` when the stage was over, and the cells of
@@ -1933,15 +1934,18 @@ when the page has no graphs (the page test counts the bytes of every run).
 
 Playwright's Firefox 151 runs WebAssembly without its optimising compiler
 ([Known limits](#known-limits)), and everything takes about five times as long as in
-Chromium. In the run at this revision the coefficient functions of `g g > H g` compiled in
-174 s and the engine with its projection was built in 69 s; the progress bar appeared 7.4 s
-after the click on the first button; a later click took 34 s and the first one for
-`q g → H q` 37 s. HEPKit costs far more memory there than in Chromium. The largest process
-held 2.1 GiB before HEPKit was loaded and 3.7 to 4.0 GiB after opening in the three runs,
-3.5 to 4.5 GiB at the end of the test and 4.6 to 5.1 GiB at its largest, against 1.7 to
-1.9 GiB after opening and 2.6 to 2.7 GiB at the end without the graphs. "After opening" is
-here what the process held when the test went on, not a settled value. A release build of
-Firefox was not tested.
+Chromium. In the run at the revision that merged the graphs with the messages the
+coefficient functions of `g g > H g` compiled in 174 s and the engine with its projection was
+built in 69 s; the progress bar appeared 7.4 s after the click on the first button; a later
+click took 34 s and the first one for `q g → H q` 37 s (176 and 180 s, 69 and 71 s, 6.7 and
+7.4 s, 33 s and 36 to 37 s in the first visits of the two runs at the revision that keeps
+the compiled evaluators, whose largest process held 3.8 to 3.9 GiB after opening and 4.6 GiB
+at its largest). HEPKit costs far more memory there than in Chromium. The largest process
+held 2.1 GiB before HEPKit was loaded and 3.7 to 4.0 GiB after opening in the three runs
+before those, 3.5 to 4.5 GiB at the end of the test and 4.6 to 5.1 GiB at its largest,
+against 1.7 to 1.9 GiB after opening and 2.6 to 2.7 GiB at the end without the graphs.
+"After opening" is here what the process held when the test went on, not a settled value. A
+release build of Firefox was not tested.
 
 ### Values against the native build
 
@@ -2313,21 +2317,23 @@ nothing, since the cache is a directory on disk.
   compiles; once a write has succeeded, what the browser now holds; and in each case how to
   remove it.
 
-**What it saves.** The page test with `--visits 3` in headless Chromium 149: three browser
-contexts with the page as it is exported and two with the page without HEPKit, three visits
-in each, both buttons pressed at every visit (host load 50 to 110). A browser context is one
-browser profile, and its later visits are reloads; the same was measured with the browser
-closed between the visits (below).
+**What it saves.** The page test with `--visits 3` in headless Chromium 149: six browser
+contexts with the page as it is exported and four with the page without HEPKit, three visits
+in each, both buttons pressed at every visit; half of them at each of the two commits of this
+revision, whose pages differ in the figures they quote (host load 50 to 110, nothing else of
+ours running). A browser context is one browser profile, and its later visits are reloads;
+the same was measured with the browser closed between the visits (below).
 
 | | first visit | later visits |
 |---|---|---|
 | filling the directory when the page opens | less than 0.01 s, nothing found | 0.09 s: 10 files, 32.5 MB |
-| idle after opening | 18.1 to 19.5 s; 15.7 s without HEPKit | 18.2 to 19.5 s; 14.4 to 16.3 s without HEPKit |
-| "Evaluate at the two nodes", first click | 40.7 to 43.3 s, 30.0 to 32.1 s of them the compilation | 10.9 to 12.8 s, 0.5 to 0.6 s of them reading |
-| WebAssembly memory after that click | 1410 to 1412 MiB; 1253 to 1292 MiB without HEPKit | 644 to 646 MiB; 443 MiB without HEPKit |
-| "Scan W and Z" | 32.1 to 34.5 s, 11.2 to 12.0 s of them the engine with its projection | 22.1 to 24.0 s, 1.2 to 1.6 s of them the engine |
+| idle after opening | 18.1 to 19.4 s; 14.5 to 15.7 s without HEPKit | 18.0 to 20.1 s; 14.1 to 16.3 s without HEPKit |
+| "Evaluate at the two nodes", first click | 40.1 to 43.5 s, 29.6 to 32.7 s of them the compilation | 10.8 to 12.8 s, 0.5 to 0.6 s of them reading |
+| WebAssembly memory after that click | 1406 to 1414 MiB; 1253 to 1292 MiB without HEPKit | 644 to 646 MiB; 443 MiB without HEPKit |
+| "Scan W and Z" | 32.0 to 34.5 s, 11.1 to 12.0 s of them the engine with its projection | 22.1 to 24.0 s, 1.2 to 1.6 s of them the engine |
 | the largest browser process during the visit, at most | 2.3 to 2.5 GiB; 1.8 GiB without HEPKit | 1.7 to 2.1 GiB; 1.1 to 1.2 GiB without HEPKit |
-| writing the directory back | 0.10 to 0.14 s after the first button (5 files, 27.9 MB), 0.02 to 0.03 s after the scan (the projection, 4.0 MB) | 0.10 to 0.14 s after the first button (the files it loaded, with their new times), 0.02 to 0.04 s after the scan |
+| the largest browser process after the first button | 2.1 to 2.2 GiB; 1.7 to 1.8 GiB without HEPKit | 1.4 to 1.5 GiB; 1.0 to 1.1 GiB without HEPKit |
+| writing the directory back | 0.10 to 0.14 s after the first button (5 files, 27.9 MB), 0.02 to 0.03 s after the scan (the projection, 4.0 MB) | 0.10 to 0.16 s after the first button (the files it loaded, with their new times), 0.02 to 0.04 s after the scan |
 
 After both buttons the storage holds 6 files, 31.8 MB: the two-loop program of `ytqcd` and
 `ybqcd` for `g g > H g` is 27.7 MB of them and the projection 4.0 MB. A quark channel adds 4
@@ -2338,8 +2344,8 @@ gigabyte of memory that the compilation for `g g → H g` takes. It is not spare
 as far as the browser's own cache does not hold it, the opening, and the evaluations: 7 to
 11 s at the nodes and 20 to 33 s for the scan.
 
-The order of the buttons, one later visit of each page with the scan pressed first: the scan
-took 22.6 and 22.9 s and left the WebAssembly memory at 369 MiB without HEPKit and at 541 MiB
+The order of the buttons, two later visits of each page with the scan pressed first: the scan
+took 22.6 to 26.0 s and left the WebAssembly memory at 369 MiB without HEPKit and at 541 MiB
 with it, which is where that page opens; the first button then brought it to 532 and 744 MiB.
 Hence the figures in the notes of a visit that reads (`COSTS` in `example/_display.py`): 0.4
 to 0.5 GiB after the first button and 0.4 GiB after the scan alone, 0.6 to 0.7 GiB and
@@ -2402,7 +2408,8 @@ remove them, and the next visit compiles again.
 
 **Two tabs.** A write makes the storage the copy of the writing tab's directory, in one
 transaction of the database, so no tab reads half a file. A tab that opens after another has
-written finds its files and reads them (measured: 6 files, and a first click of 10.8 s). Two
+written finds its files and reads them (measured twice: 6 files, and a first click of 10.8
+and 11.0 s). Two
 tabs that both opened before either had written know nothing of each other, and the one that
 writes last removes from the storage what it does not have itself. In our run tab A compiled
 the coefficient functions and wrote 5 files, 27.9 MB; tab B, open since before, then ran the
@@ -2417,14 +2424,15 @@ deleting that database in the browser's developer tools; the next visit is a fir
 storage belongs to the origin of the page (scheme, host and port): every page of pp_hj that
 one host serves shares it, whatever its path, and uses the files whose keys are its own.
 
-**Other browsers.** Measured in Chromium, and once in Playwright's Firefox 151, which runs
-WebAssembly five times
-slower ([Known limits](#known-limits)): a test of two visits of the page with HEPKit passed
-there. The first visit took 235 s for the first click, 180 s of them the compilation, and
-234 s for the scan, 71 s of them the engine; the later visit filled the directory in 0.3 s
-(10 files, 32.5 MB), took 52 s for the first click, 2.0 s of them reading, and 167 s for the
-scan, 6.0 s of them the engine, and its WebAssembly memory was 646 MiB after the first button
-instead of 1417 MiB. A write took 0.3 s. Safari, a release build of Firefox or Chrome and a
+**Other browsers.** Measured in Chromium, and twice in Playwright's Firefox 151, which runs
+WebAssembly five times slower ([Known limits](#known-limits)): two tests of two visits of
+the page with HEPKit passed there. The first visit took 229 and 235 s for the first click,
+176 and 180 s of them the compilation, and 232 and 234 s for the scan, 69 and 71 s of them
+the engine. The later visit filled the directory in 0.3 s (10 files, 32.5 MB), took 52 and
+54 s for the first click, 2.0 and 2.1 s of them reading, and 166 and 167 s for the scan,
+6.0 and 6.1 s of them the engine; its WebAssembly memory was 644 and 646 MiB after the first
+button instead of 1411 and 1417 MiB, and the tab, which HEPKit fills there, held 3.9 GiB
+instead of 4.5 GiB. A write took 0.3 s. Safari, a release build of Firefox or Chrome and a
 phone were not tried.
 
 ### Known limits
