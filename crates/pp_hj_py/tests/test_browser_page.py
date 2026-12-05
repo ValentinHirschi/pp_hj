@@ -50,6 +50,7 @@ import asyncio
 import html
 import importlib.metadata
 import importlib.util
+import json
 import os
 import pathlib
 import re
@@ -154,8 +155,10 @@ async def never():
 
 
 def opened(page, fetch):
-    """Open the page: the state of its graphs as its first cells get it."""
+    """Open the page: the state of its graphs as its first cells get it. (A visit reads the
+    manifest once: this is a new one.)"""
     page.browser.fetch = fetch
+    page._MANIFEST = None
     graphs, set_graphs = asyncio.run(page.graphs_state())
     return graphs, set_graphs
 
@@ -228,8 +231,19 @@ def test_the_page_loads_hepkit_last_and_says_what_it_drew(page):
     assert "which the page loaded last: 43 MB." in note and "HEPKit holds a Symbolica of its own, a second copy on this page" in note
     assert "with a representative Feynman graph" in text_of(page.amplitudes_section(graphs))
     assert with_hepkit["opened"] in text_of(page.node_cost(graphs)) and with_hepkit["scan"] in text_of(page.scan_cost(graphs))
+    # the cell runs again (an edit of a cell it depends on, on an editable page): nothing is
+    # loaded again, and the page still says what the first load took
+    took = page.GRAPHS_LOADED["seconds in all"]
+    asyncio.run(page.load_graphs(catalogue(12), set_graphs))
+    assert graphs() == "drawn" and len(page.browser.installed) == 1 and page.GRAPHS_LOADED["seconds in all"] == took
     # the figures of the two kinds of page differ, or the notes would not need to tell them apart
     assert all(page.COSTS[True][key] != page.COSTS[False][key] for key in ("nodes", "tab", "opened", "scan"))
+    # an editable page quotes its own figures for the tab (the editor's second Python is in it), the same for the rest
+    page._MANIFEST = {"page": json.loads(manifest_of("edit"))}
+    editor = page.EDITOR_COSTS[True]
+    assert set(editor) == {"tab", "read tab"} and editor["tab"] != with_hepkit["tab"] and set(page.EDITOR_COSTS) == {True, False}
+    assert editor["tab"] in text_of(page.node_cost(graphs)) and with_hepkit["tab"] not in text_of(page.node_cost(graphs))
+    assert with_hepkit["nodes"] in text_of(page.node_cost(graphs)) and with_hepkit["scan"] in text_of(page.scan_cost(graphs))
 
 
 def test_hepkit_that_draws_fewer_graphs_than_it_should_is_a_failure(page):
@@ -295,15 +309,28 @@ def test_elsewhere_the_page_functions_do_nothing(page, monkeypatch, tmp_path):
 # --- what a visitor can do, and the two themes -----------------------------------------------
 
 
+def manifest_of(mode: str) -> str:
+    """The manifest of a page that was exported in this mode (run or edit)."""
+    return json.dumps({"made_from": {"mode": mode}, **json.loads(MANIFEST)})
+
+
 def test_the_notice_says_what_a_visitor_can_do_on_the_page_it_stands_on(page, monkeypatch):
-    # a run-mode page (outside marimo's editor `_editable` says no): no interrupt button
+    # a page that has not read its manifest, or could not, does not know its mode and names neither
     monkeypatch.setattr(page, "_cross_origin_isolated", lambda: False)
-    assert page._editable() is False
+    assert page._page_mode() is None
+    said = text_of(page.title(None))
+    assert "unless the page shows marimo's ■" in said and "(this one is not)" in said
+    assert "The notebook can be edited" not in said and "run mode" not in said and "This page runs Symbolica" in said
+
+    # a run-mode page: no interrupt button
+    page._MANIFEST = {"page": json.loads(manifest_of("run"))}
+    assert page._page_mode() == "run"
     said = text_of(page.title(None))
     assert "a page in marimo's run mode has no interrupt button" in said and "this one is not)" in said
     assert "The notebook can be edited" not in said and "This page runs Symbolica" in said
+
     # an editable page that is cross-origin isolated: ■ stops an evaluation
-    monkeypatch.setattr(page, "_editable", lambda: True)
+    page._MANIFEST = {"page": json.loads(manifest_of("edit"))}
     monkeypatch.setattr(page, "_cross_origin_isolated", lambda: True)
     said = text_of(page.title(None))
     assert "This page computes in your browser" in said and "The notebook can be edited: this is marimo's editor" in said
@@ -317,9 +344,26 @@ def test_the_notice_says_what_a_visitor_can_do_on_the_page_it_stands_on(page, mo
     said = text_of(page.title(None))
     assert "■ beside it cannot stop an evaluation on this page, so a started cell runs to its end" in said
     assert "this browser gave the page no service worker" in said and "stops a running evaluation" not in said
-    # the mode is marimo's own word for it
-    monkeypatch.undo()
-    assert page._editable() is False
+
+
+def test_the_page_reads_its_manifest_once_and_its_mode_in_it(page, storage):
+    # the page's first cell reads the manifest on the way, so that the title knows the page's mode
+    page.browser.fetch = answered(manifest_of("edit"))
+    _, kept = asyncio.run(page.restore_evaluators())
+    assert page._page_mode() == "edit" and len(page.browser.asked) == 1 and page.browser.asked[0].endswith("/page/pp_hj-page.json")
+    assert "The notebook can be edited" in text_of(page.title(kept))
+    # the cell of the graphs reads the same answer: nothing is asked for twice
+    graphs, _ = asyncio.run(page.graphs_state())
+    assert graphs() == "loading" and len(page.browser.asked) == 1 and page.PAGE_GRAPHS["install"] == ["symbolica==9.9.9", "symbolica-fonts==9.9.9"]
+    asyncio.run(page.restore_evaluators())
+    assert len(page.browser.asked) == 1
+    # a manifest that names another mode, none, or is not one: the page does not guess
+    for content in ('{"made_from": {"mode": "app"}, "graphs": null}', '{"graphs": null}', "[1, 2]", "not json"):
+        page._MANIFEST = None
+        page.browser.fetch = answered(content)
+        asyncio.run(page._manifest())
+        assert page._page_mode() is None, content
+        assert "unless the page shows marimo's ■" in text_of(page.title(kept))
 
 
 class Evaluated(dict):

@@ -52,8 +52,8 @@ marimo's configuration. marimo copies its default configuration into the page (`
 page's mount configuration) and lays what the page overrides over it (`configOverrides`): a
 visitor changes a default in marimo's settings, and cannot change what is overridden. The
 export changes two defaults (CONFIGURATION): every page follows the theme of the visitor's
-system, light or dark (marimo's export pins the light one), and an edit-mode page runs its
-cells when it opens, as a run-mode page does. And an edit-mode page overrides what needs a
+system, light or dark (marimo's export pins its default, the light one, or the theme of
+whoever exports), and an edit-mode page runs its cells when it opens, as a run-mode page does. And an edit-mode page overrides what needs a
 server it does not have (EDIT_OVERRIDES: marimo's AI features, Copilot, the language servers)
 and offers no pairing with a coding agent.
 
@@ -126,17 +126,20 @@ EXPORTED = (
 )  # fmt: skip
 
 # What a page changes in the configuration marimo copies into it (`config` of the page's mount
-# configuration), as (what marimo's export writes, what the page has instead, what it is): the
-# defaults of the page, which a visitor of an edit-mode page changes in marimo's settings.
+# configuration), as (the setting as marimo's export writes it, a pattern; what the page has
+# instead; what it is): the defaults of the page, which a visitor of an edit-mode page changes
+# in marimo's settings. marimo writes its own defaults there, and the display settings of
+# whoever exports: the theme of the visitor's system, light or dark, whatever theme that was.
 CONFIGURATION = (
-    # the theme of the visitor's system, light or dark
-    ('"theme": "light"', '"theme": "system"', "the theme"),
+    (r'"theme": "\w+"', '"theme": "system"', "the theme"),
 )
 # And in edit mode: the cells run when the page opens, as those of a run-mode page do (the page
 # is read first; marimo's page takes this one from the configuration, not from the overrides).
 EDIT_CONFIGURATION = (
-    ('"auto_instantiate": false', '"auto_instantiate": true', "whether its cells run when it opens"),
+    (r'"auto_instantiate": (?:true|false)', '"auto_instantiate": true', "whether its cells run when it opens"),
 )
+# The pairing of an edit-mode page with a coding agent, which needs marimo's server: off.
+PAIRING = (r'"hostEnabled": (?:true|false)', '"hostEnabled": false', "the pairing with a coding agent")
 # What an edit-mode page overrides (`configOverrides` of its mount configuration, which marimo
 # lays over the configuration and a visitor cannot change): what needs a server that a static
 # page does not have.
@@ -233,17 +236,18 @@ def configure(out: Path, mode: str) -> None:
     page = out / "index.html"
     text = page.read_text()
 
-    def once(old: str, new: str, what: str) -> str:
-        if text.count(old) != 1:
+    def once(pattern: str, ours: str, what: str) -> str:
+        found = re.findall(pattern, text)
+        if len(found) != 1:
             fail(f"the page of marimo {marimo_version()} does not have {what} where this script looks for it "
-                 f"({old!r} is there {text.count(old)} times): it was written for the marimo the justfile pins")
-        return text.replace(old, new)
+                 f"(/{pattern}/ is there {len(found)} times): it was written for the marimo the justfile pins")
+        return re.sub(pattern, lambda match: ours, text)
 
-    for default, ours, what in configuration(mode):
-        text = once(default, ours, f"{what} in its configuration")
-    text = once('"configOverrides": {}', '"configOverrides": ' + json.dumps(overrides(mode), sort_keys=True), "the overrides of its mount configuration")
+    for pattern, ours, what in configuration(mode):
+        text = once(pattern, ours, f"{what} in its configuration")
+    text = once(re.escape('"configOverrides": {}'), '"configOverrides": ' + json.dumps(overrides(mode), sort_keys=True), "the overrides of its mount configuration")
     if mode == "edit":
-        text = once('"hostEnabled": true', '"hostEnabled": false', "the pairing with a coding agent")
+        text = once(*PAIRING)
         first = text.find("<script")
         if first < 0 or text.find("<head>") < 0 or first < text.find("<head>"):
             fail(f"the page of marimo {marimo_version()} has no script in its head, before which the export puts its own")

@@ -139,7 +139,7 @@ wasm_marimo := "0.26.0"
 wasm_playwright := "1.61.0"
 wasm_notebook_python := wasm_tools / "notebook" / "bin" / "python"
 
-# Export example/notebook.py as a static page that runs in the browser on the wheel of `just wasm-wheel` (arguments go to scripts/wasm/export_notebook.py: [OUTDIR, default dist/notebook] [--mode edit] [--offline] [--no-graphs])
+# Export example/notebook.py as a static page, an editable notebook that runs in the browser on the wheel of `just wasm-wheel` (arguments go to scripts/wasm/export_notebook.py: [OUTDIR, default dist/notebook] [--mode run] [--offline] [--no-graphs])
 wasm-notebook *args: _wasm-notebook-tools
     #!/usr/bin/env bash
     set -euo pipefail
@@ -151,11 +151,11 @@ wasm-notebook *args: _wasm-notebook-tools
     fi
     "{{ wasm_notebook_python }}" scripts/wasm/export_notebook.py $install "$@"
 
-# Serve the page of `just wasm-notebook` on this machine, with the headers of a cross-origin isolated page (arguments go to scripts/wasm/serve_notebook.py: [DIRECTORY, default dist/notebook] [--port 8000])
+# Serve the page of `just wasm-notebook` on this machine, with the headers of a cross-origin isolated page (arguments go to scripts/wasm/serve_notebook.py: [DIRECTORY, default dist/notebook] [--port 8000] [--no-isolation])
 wasm-notebook-serve *args:
     @python3 scripts/wasm/serve_notebook.py "$@"
 
-# Test the page of `just wasm-notebook` in a headless browser, exporting it first if needed (arguments go to scripts/wasm/test_notebook.py: [DIRECTORY, default dist/notebook] [--browser firefox] [--offline] [--visits 2] [--block-graphs] [--screenshot FILE] [--report FILE])
+# Test the page of `just wasm-notebook` in a headless browser, exporting it first if needed (arguments go to scripts/wasm/test_notebook.py: [DIRECTORY, default dist/notebook] [--browser firefox] [--mode run] [--offline] [--visits 2] [--color-scheme dark] [--no-isolation] [--interrupt] [--block-graphs] [--screenshot FILE] [--report FILE])
 wasm-notebook-test *args: _wasm-notebook-tools
     #!/usr/bin/env bash
     set -euo pipefail

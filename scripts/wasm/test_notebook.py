@@ -703,12 +703,12 @@ class Session:
                  block_external: bool = False, block_graphs: bool = False, stall_graphs: bool = False,
                  manifest: str | None = None, storage: str | None = None, viewport: tuple[int, int] = (1280, 1600),
                  keep_ld_library_path: bool = False, color_scheme: str | None = None, service_workers: str | None = None,
-                 subpath: str | None = None):
+                 subpath: str | None = None, mode: str = "edit"):
         self.directory, self.browser_name, self.isolation = directory, browser, isolation and not subpath
         self.deadline, self.block_external, self.viewport = deadline, block_external, viewport
         self.block_graphs, self.stall_graphs, self.keep_ld_library_path = block_graphs, stall_graphs, keep_ld_library_path
         self.manifest, self.storage = manifest, storage
-        self.color_scheme, self.service_workers, self.subpath = color_scheme, service_workers, subpath
+        self.color_scheme, self.service_workers, self.subpath, self.mode = color_scheme, service_workers, subpath, mode
         self.worker_served = 0
         # the version of the page's service worker that the host delivers (None: the file as it is)
         self.worker_version: int | None = None
@@ -734,8 +734,12 @@ class Session:
         self.console: list[dict] = []
         self.page_errors: list[str] = []
         self.requests: list[str] = []
-        # the requests for a document of the page itself (not those its service worker makes for them)
+        # the requests for a document of the page itself (not those its service worker makes for them),
+        # and when the browser reported each
         self.navigations: list[str] = []
+        self.navigated_at: list[float] = []
+        # of the last opening: the seconds after which the page loaded itself again (None: it did not)
+        self.reloaded_after: float | None = None
         self.failed_requests: list[dict] = []
         self.bad_responses: list[dict] = []
         self.blocked: list[str] = []
@@ -907,6 +911,7 @@ class Session:
         try:
             if request.is_navigation_request() and request.service_worker is None and request.frame == self.page.main_frame:
                 self.navigations.append(request.url)
+                self.navigated_at.append(time.monotonic())
         except Exception:  # noqa: BLE001 (a request without a frame: a service worker's own)
             pass
 
@@ -944,10 +949,16 @@ class Session:
         route.fulfill(status=404, content_type="text/plain", body="not found")
 
     def _finished(self, request) -> None:
-        """The bytes of a response's body as they came over the wire (or from the browser's cache: 0)."""
+        """The bytes of a response's body as they came over the wire (or from the browser's cache: 0).
+        Where the browser does not count them, as for an answer that the page's service worker
+        passed on, the length its host declared."""
         try:
+            size = max(request.sizes()["responseBodySize"], 0)
+            if size == 0:
+                response = request.response()
+                size = int(response.headers.get("content-length", 0)) if response is not None and response.status == 200 else 0
             counts = self.received_by_worker if self._by_worker(request) else self.received_by_page
-            counts[request.url] = counts.get(request.url, 0) + max(request.sizes()["responseBodySize"], 0)
+            counts[request.url] = counts.get(request.url, 0) + size
         except Exception:  # noqa: BLE001 (a request whose page is gone)
             pass
 
@@ -991,7 +1002,12 @@ class Session:
                 settled = None
             time.sleep(0.1)
         self.isolated_how = now[1] if now else None
+        if self.color_scheme:
+            # asked of the page too: Playwright's Firefox does not pass the context's colour scheme
+            # on to a cross-origin isolated page (one that left its browsing context group)
+            self.page.emulate_media(color_scheme=self.color_scheme)
         self.documents = len(self.navigations) - asked
+        self.reloaded_after = round(self.navigated_at[asked + 1] - self.navigated_at[asked], 2) if self.documents > 1 else None
         if self.documents > 1:
             # what the page asked for before its second document was there
             self.reloads.append((first, self.commits[-1] if self.commits else self.asked))
@@ -1108,15 +1124,21 @@ def manifest_request(url: str) -> bool:
     return urlparse(url).path.rsplit("/", 1)[-1] == "pp_hj-page.json"
 
 
-def page_costs() -> dict[bool, dict[str, str]]:
-    """The memory figures of the notes under the two buttons, with HEPKit loaded (True) and
-    without: `COSTS` of example/_display.py, read from its source."""
+def page_costs(mode: str) -> dict[bool, dict[str, str]]:
+    """The memory figures of the notes under the two buttons of a page of this mode, with
+    HEPKit loaded (True) and without: `COSTS` of example/_display.py, read from its source,
+    with the figures of `EDITOR_COSTS` on an editable page."""
     import ast
 
+    found = {}
     for node in ast.parse((REPOSITORY / "example" / "_display.py").read_text()).body:
-        if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "COSTS" for target in node.targets):
-            return ast.literal_eval(node.value)
-    raise Failed("example/_display.py has no COSTS: the test compares the notes under the buttons with it")
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and target.id in ("COSTS", "EDITOR_COSTS"):
+                    found[target.id] = ast.literal_eval(node.value)
+    if set(found) != {"COSTS", "EDITOR_COSTS"}:
+        raise Failed("example/_display.py has no COSTS or no EDITOR_COSTS: the test compares the notes under the buttons with them")
+    return {hepkit: {**found["COSTS"][hepkit], **(found["EDITOR_COSTS"][hepkit] if mode == "edit" else {})} for hepkit in (True, False)}
 
 
 def gib(text: str) -> float:
@@ -1264,11 +1286,11 @@ def feynman_graphs(checks: Checks, session: Session, graphs: dict | None, blocke
     # what the page says of the graphs outside the catalogue: the figures of a page with HEPKit
     # in its memory or without, a graph promised and a second Symbolica named only where they are
     with_hepkit = not (graphs is None or blocked)
-    cost = page_costs()[with_hepkit]
+    cost = page_costs(session.mode)[with_hepkit]
     notes = [f"brings the WebAssembly memory of the page to {cost['nodes']} for as long as the page is open (the browser tab as a whole took "
              f"{cost['tab']} in Chromium); the quark channels alone leave it at {cost['opened']}", f"Pressed first, the scan brings the WebAssembly memory of the page to {cost['scan']}."]
     missing = [note for note in notes if note not in seen_text]
-    checks.check(not missing, f"the notes under the two buttons quote the memory of a page {'with' if with_hepkit else 'without'} HEPKit "
+    checks.check(not missing, f"the notes under the two buttons quote the memory of {'an editable' if session.mode == 'edit' else 'a run-mode'} page {'with' if with_hepkit else 'without'} HEPKit "
                  f"({cost['nodes']}, {cost['tab']}, {cost['opened']}, {cost['scan']})", f"not on the page: {missing}")
     checks.check(abs(heap / 1024 - gib(cost["opened"])) <= 0.1, f"the page opened with {heap:.0f} MiB of WebAssembly memory, the {cost['opened']} its note quotes, to 0.1 GiB")
     checks.check((GRAPHS_PROMISED in seen_text) == with_hepkit and (SECOND_SYMBOLICA in seen_text) == with_hepkit,
@@ -1647,7 +1669,7 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
     with Session(directory, browser=args.browser, isolation=not args.no_isolation, deadline=args.timeout,
                  block_external=args.offline, block_graphs=args.block_graphs, stall_graphs=args.stall_graphs,
                  manifest=args.manifest, storage=args.storage, keep_ld_library_path=args.keep_ld_library_path,
-                 color_scheme=args.color_scheme, service_workers=args.service_workers, subpath=args.subpath) as session:
+                 color_scheme=args.color_scheme, service_workers=args.service_workers, subpath=args.subpath, mode=args.mode) as session:
 
         def stage(name: str) -> None:
             """The page as a visitor sees it now, as FILE-name.png (--screenshot-stages)."""
@@ -1677,7 +1699,8 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
             for needle in ("This page computes in your browser", "runs without a grid", "What a click costs", "named amplitudes"):
                 checks.check(needle in text, f"the page says {needle!r}")
             isolation(checks, session, args, state, text)
-            report["isolation"] = {"isolated": state["cross_origin_isolated"], "the page's script says": session.isolated_how, "the page was asked for": session.documents}
+            report["isolation"] = {"isolated": state["cross_origin_isolated"], "the page's script says": session.isolated_how, "the page was asked for": session.documents,
+                                   "loaded again after [s]": session.reloaded_after}
             symbolica_licence(checks, session, directory, made_from, text)
             built = setup_stages(session)
             checks.check(not built, "opening the page built nothing: no set-up stage has run (pp_hj.progress.setup_log())", str(built))
@@ -1696,7 +1719,7 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
                 # the page without HEPKit is the page as it was: what it computes is tested without the block
                 reader(checks, session, args, report)
                 raise Finished
-            costs = page_costs()[graphs is not None]
+            costs = page_costs(args.mode)[graphs is not None]
             if args.mode == "edit":
                 visitors_edit(checks, session, args, cells, groups, graphs, report)
                 state = session.state()
@@ -1956,7 +1979,7 @@ def later_visit(checks: Checks, session: Session, args: argparse.Namespace, repo
                      f"the edit is {'not ' if published else ''}in the notebook's cells; copy in the site's storage, in the address: {copy}")
     built = setup_stages(session)
     checks.check(not built, f"{when}opening the page built nothing and read nothing: no set-up stage has run", str(built))
-    costs = page_costs()[graphs is not None]
+    costs = page_costs(args.mode)[graphs is not None]
     kept = evaluators_on_opening(checks, session, args, cells, groups, session.text(), when, left, (stale,) if stale else (), costs)
     visit = {"visit": number, "opened at": round(session.opened_at, 1), "idle after [s]": opened, "heap [MiB]": round(heap),
              "fill": kept["record"].get("fill"), "removed": kept["record"].get("removed")}

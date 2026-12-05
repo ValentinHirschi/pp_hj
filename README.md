@@ -17,7 +17,7 @@ pieces, which neither plugin had. Evaluate W or Z terms and two-loop QCD terms i
 separate calls.
 
 **Try it in your browser:** <https://valentinhirschi.github.io/pp_hj/> runs the example notebook
-there, with nothing to install ([In the browser](#in-the-browser)).
+there, as a notebook you can edit, with nothing to install ([In the browser](#in-the-browser)).
 
 | two-loop amplitudes | speed-up over the old Mathematica code (per point, one core) |
 |---|---|
@@ -113,7 +113,8 @@ are that page and the wheel.
 
 pp_hj also builds for WebAssembly: a wheel for [Pyodide](https://pyodide.org) (Python in the
 browser), and the example notebook as a static [marimo](https://marimo.io) page that computes
-in the visitor's browser, without a server and without an installation. You need `uv`, `rustup`,
+in the visitor's browser, without a server and without an installation. The page is an editable
+notebook, in the light or dark theme of the visitor's system. You need `uv`, `rustup`,
 `git`, GNU `make`, a C compiler with `ar`, `python3`, `curl`, `tar`, `sha256sum`, Node 24 or later
 and network access. The recipes install the rest, once: a Rust toolchain through `rustup` (where
 `rustup` keeps its toolchains), and everything else into `.wasm-tools`. A first build from a
@@ -125,7 +126,7 @@ Playwright downloads; where it does not start for want of system libraries,
 ```sh
 just wasm-wheel             # the Pyodide wheel in dist/ (29.7 MB); 5 to 11 minutes on our host
 just wasm-test              # the wheel under Node, against the native values; 12 to 15 minutes
-just wasm-notebook          # example/notebook.py as a static page in dist/notebook (53 MB)
+just wasm-notebook          # example/notebook.py as a static, editable page in dist/notebook (53 MB)
 just wasm-notebook-serve    # serves the page on http://127.0.0.1:8000/
 just wasm-notebook-test     # opens the page in headless Chromium, checks its cells and its numbers
 ```
@@ -140,11 +141,37 @@ It has no grid (`pp_hj.grids.fetch`, `install` and `pack` and `Calculator(grow_g
 amplitudes with HEPKit, which is not in the wheel: the page loads it last, as a package of its
 own (`symbolica` for Pyodide), and shows its table without graphs if that fails.
 
-**What a visitor waits for.** A first visit downloads about 98 MB, the wheel 29.7 MB and
+**An editable notebook.** The page is marimo's editor with the notebook's cells run, all but
+the two long ones: a visitor changes a cell and runs it (Ctrl-Enter), adds cells, runs
+everything that is out of date (▶ at the bottom right), stops an evaluation (■ beside it), or
+reads the page without code (app view, Ctrl-.). An edit runs the cells that depend on it, as in
+every marimo notebook; a long cell is among them only once its button was pressed, so no edit
+sets off a compilation by itself. Edits are not kept between visits: marimo 0.26 writes a copy
+into the browser at a save (Ctrl-S) but opens the published notebook at every visit and after
+every reload, so an old edit never hides a new version of the page. Export a changed notebook
+to keep it (the menu at the top right). The page follows the theme of the visitor's system,
+light or dark, and marimo's settings change it for a visit; pp_hj's tables, badges, Feynman
+graphs and charts read in both. `just wasm-notebook --mode run` exports the page marimo calls
+an app instead: the results with their code, nothing to edit and no interrupt.
+
+**The interrupt, on any host.** ■ stops an evaluation within seconds (1.9 to 2.2 s after the
+click in headless Chromium, 3.3 s in Playwright's Firefox), on a page that is cross-origin
+isolated: one whose host sends
+`Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. A
+static host such as GitHub Pages cannot send them, so the page carries a service worker of its
+own for that (`pp_hj-isolation.js`, 50 lines): it adds the two headers to what the page's own
+host delivers and does nothing else. It keeps no copy of anything and leaves requests to other
+hosts alone. At the first visit the page registers it and loads itself once more, 1.2 to 1.4 s
+after it began; later visits are isolated at once, and a changed worker takes over by
+itself. Where the host sends the headers (`just wasm-notebook-serve` does) the page registers
+nothing. Where a browser allows no service worker (some private windows, a policy) the page
+works as it is, a started cell runs to its end, and the note under the title says so.
+
+**What a visitor waits for.** A first visit downloads about 99 MB, the wheel 29.7 MB and
 HEPKit 43 MB of them. With the page served from the same machine, in headless Chromium 149 on
-our loaded host, it was ready 18 to 27 s after opening, the last 4 to 5 s of that for HEPKit and
-the graphs. Opening it computes nothing long and compiles nothing: the two long cells wait for a
-button. The first click of each kind builds something once in the visitor's browser, and the
+our loaded host, it was ready 21 to 28 s after opening, the last 4 to 5 s of that for HEPKit and
+the graphs (the second load of a first visit on a static host is within that). Opening it
+computes nothing long and compiles nothing: the two long cells wait for a button. The first click of each kind builds something once in the visitor's browser, and the
 progress bar says what, that it is once, and what it took when we measured it; the page cannot
 update while it is built:
 
@@ -153,6 +180,10 @@ update while it is built:
   A quark channel compiles its own in about a second;
 - "Scan W and Z" builds the electroweak engine and compiles its projection at its first click,
   11 to 18 s, and then evaluates its 26 terms with a live bar, 20 to 33 s.
+
+The editable page took as long for its clicks as the run-mode page of the same build, and up
+to 7 s longer to be ready (that one after 20 s): the editor starts a second Python, which
+saves the notebook, and a first visit on a static host loads the page twice.
 
 **What a later visit repeats.** Not the compilations: the page keeps what it compiled in the
 browser's storage for its site (IndexedDB, 32 MB after both buttons; clearing the site's data
@@ -167,13 +198,15 @@ all, since marimo keeps a database of its own there
 
 Memory: the WebAssembly memory of the page is 0.5 GiB after opening and 1.4 GiB once the
 coefficient functions of `g g → H g` are compiled, for as long as the page is open; the browser
-tab as a whole took 1.2 GiB after opening and 2.1 to 2.5 GiB at most in Chromium. A visit that
-reads them instead stays at 0.6 to 0.7 GiB of WebAssembly memory, and its tab took 1.7 to
-2.1 GiB at most. `just wasm-notebook --no-graphs` exports the page without HEPKit: 55 MB to
-download, ready after 14 to 21 s, 0.3 and 1.3 GiB of WebAssembly memory (0.4 to 0.5 GiB at a
-visit that reads), and 0.7 and 1.7 to 1.8 GiB for the tab (1.1 to 1.2 GiB at most at a visit
-that reads). The notes under the page's two buttons quote the memory of the page they stand
-on, for the visit it is.
+tab as a whole took 1.3 GiB after opening and 2.4 to 2.6 GiB at most in Chromium. A visit that
+reads them instead stays at 0.6 to 0.7 GiB of WebAssembly memory, and its tab took 2.0 to
+2.2 GiB at most. The editor's second Python costs the tab 0.1 to 0.4 GiB of that: a run-mode
+page took 1.2 GiB after opening, 2.1 to 2.5 GiB at most and 1.7 to 2.1 GiB at a visit that
+reads. `just wasm-notebook --no-graphs` exports the page without HEPKit: 55 MB to download,
+ready after 15 to 19 s, 0.3 and 1.3 GiB of WebAssembly memory (0.4 to 0.5 GiB at a visit that
+reads), and 0.9 and 2.1 GiB for the tab (1.4 to 1.5 GiB at most at a visit that reads). The
+notes under the page's two buttons quote the memory of the page they stand on, for the visit
+it is.
 Playwright's Firefox build passed the same test about five times slower and with far more
 memory for the tab: 3.7 to 4.0 GiB after opening in three runs, against 1.7 to 1.9 GiB
 without the graphs;
@@ -194,8 +227,9 @@ file, the wheel, is 29.7 MB: a host that limits a file to 25 MiB refuses it. A v
 keeps about 32 MB of compiled functions for the page's origin (scheme, host and port; over HTTP
 as over HTTPS): serve the page from one origin, since `http://` and `https://` of one host keep
 apart.
-`--mode edit` gives marimo's editor, whose interrupt button needs two response headers from the
-host and a secure address (HTTPS, or localhost). This repository publishes its page with
+The interrupt button needs a secure address (HTTPS, or localhost) and, on a host that does not
+send the two headers, the page's service worker: `pp_hj-isolation.js` beside `index.html`,
+served as JavaScript. This repository publishes its page with
 `.github/workflows/pages.yml`: when a `browser-*` release is published, or by hand, it deploys
 the page archive of that release to GitHub Pages, building nothing.
 
@@ -245,7 +279,7 @@ just notebook                       # the notebook in marimo: tables, Feynman gr
 pip install "symbolica[notebook-display]"   # optional: the notebook draws the Feynman graphs
 ```
 
-`just wasm-notebook` exports the same notebook as a page that runs
+`just wasm-notebook` exports the same notebook as an editable page that runs
 [in the browser](#in-the-browser).
 
 ## Tests

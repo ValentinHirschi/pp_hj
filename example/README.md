@@ -94,11 +94,13 @@ and the three channels · W and Z against the angle · `g g → H`.
 ## The notebook in the browser
 
 The same notebook exports as a static page that computes in the visitor's browser, on pp_hj's
-WebAssembly build (its prerequisites are in the [README](../README.md#in-the-browser)):
+WebAssembly build (its prerequisites are in the [README](../README.md#in-the-browser)). The
+page is an editable notebook, marimo's editor, in the light or dark theme of the visitor's
+system:
 
 ```sh
 just wasm-wheel              # the Pyodide wheel, once: 5 to 11 minutes on our host
-just wasm-notebook           # the page, in dist/notebook
+just wasm-notebook           # the page, in dist/notebook (--mode run: results only, nothing to edit)
 just wasm-notebook-serve     # http://127.0.0.1:8000/ (a page opened from the disk does not run)
 ```
 
@@ -122,10 +124,20 @@ what it compiled in the browser's storage for its site (IndexedDB, 32 MB), and a
 the same browser reads it in about half a second, and builds the engine in 1 to 2 s, instead of
 compiling; the notice under the title and the notes under the buttons say which of the two this
 visit does, and say so too when a browser does not keep it. The notes under the buttons also
-say what memory a click takes on the page they stand on, with HEPKit loaded or without. A page in
-marimo's run mode has no interrupt button; `just wasm-notebook --mode edit` gives marimo's editor.
-[The notebook page](../DOCUMENTATION.md#the-notebook-page) has the self-contained export,
-publishing, the browsers that were tested and the limits.
+say what memory a click takes on the page they stand on, with HEPKit loaded or without.
+
+A visitor edits the page as the notebook is edited here: change a cell and run it, add cells,
+stop an evaluation with ■. An edit runs the cells that depend on it, and a long cell among
+them only once its button was pressed. Edits are not kept between visits (marimo 0.26 opens
+the published notebook every time, also after a save): export a changed notebook from the
+menu at the top right to keep it. ■ needs a cross-origin isolated page, which the page makes
+of itself with a small service worker where its host does not send the headers for it; where
+a browser allows none, a started cell runs to its end and the notice under the title says so.
+What `_display.py` and pp_hj draw follows marimo's theme, here and in `just notebook`: the
+tables and the Feynman graphs through their style rules, and each chart is drawn for a light
+ground and for a dark one, of which the page shows one.
+[The notebook page](../DOCUMENTATION.md#the-notebook-page) has the modes, the service
+worker, the self-contained export, publishing, the browsers that were tested and the limits.
 
 ## Every two-loop matrix element
 

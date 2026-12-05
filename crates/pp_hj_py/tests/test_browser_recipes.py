@@ -483,8 +483,8 @@ def test_a_page_of_marimo_that_is_not_shaped_as_expected_is_refused(export, tmp_
     out = tmp_path / "notebook"
     assert export(out, page="the page that was there").returncode == 0
     before = files(out)
-    # a marimo whose export writes another theme, or whose page has no such setting
-    for config in ('"display": {"theme": "dark"}, "runtime": {"auto_instantiate": false}', '"display": {}, "runtime": {"auto_instantiate": false}'):
+    # a marimo whose page has no setting for the theme, or two
+    for config in ('"display": {}, "runtime": {"auto_instantiate": false}', '"display": {"theme": "light"}, "other": {"theme": "dark"}, "runtime": {"auto_instantiate": false}'):
         done = export(out, page="another", config=config)
         assert done.returncode == 1 and "does not have the theme in its configuration" in done.stderr, done.stdout + done.stderr
         assert "it was written for the marimo the justfile pins" in done.stderr
@@ -495,6 +495,11 @@ def test_a_page_of_marimo_that_is_not_shaped_as_expected_is_refused(export, tmp_
     assert done.returncode == 1 and "whether its cells run when it opens" in done.stderr and files(out) == before
     done = export(out, page="another", config=config, extra=["--mode", "run"])
     assert done.returncode == 0, done.stdout + done.stderr
+    # marimo copies the display settings of whoever exports into the page: whatever theme that
+    # was, the page follows the visitor's system, and its cells run when it opens
+    done = export(out, page="another", config='"display": {"theme": "dark"}, "runtime": {"auto_instantiate": true}')
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert mount_configuration(out)["config"] == {"display": {"theme": "system"}, "runtime": {"auto_instantiate": True}}
 
 
 def test_the_service_worker_adds_two_headers_and_keeps_nothing():

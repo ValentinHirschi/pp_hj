@@ -10,8 +10,10 @@ cross-origin isolated page:
     Cross-Origin-Embedder-Policy: require-corp
 
 The page runs without them. With them the browser gives it shared memory, which marimo's
-interrupt button needs (an edit-mode page has one; a run-mode page has none). A host that
-publishes the page must send the same two headers for that button to work.
+interrupt button needs (an edit-mode page, the default of `just wasm-notebook`, has one; a
+run-mode page has none). On a host that does not send them an edit-mode page isolates itself
+with a service worker of its own (scripts/wasm/pp_hj-isolation.js), by loading itself once
+more at the first visit; --no-isolation serves the page that way.
 
 It listens on 127.0.0.1 only, unless --bind says otherwise, and stops with Ctrl-C.
 """
@@ -93,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"serving {directory}")
     print(f"open http://{host}:{serving.server_address[1]}/ in a browser (Ctrl-C stops the server)")
     if args.no_isolation:
-        print("without cross-origin isolation: the page runs, an edit-mode page cannot interrupt a cell")
+        print("without the two isolation headers, as a static host: an edit-mode page isolates itself with its service worker")
     else:
         print("with Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp")
     sys.stdout.flush()

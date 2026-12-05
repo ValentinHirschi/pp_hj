@@ -27,7 +27,7 @@ the electroweak engine with its projection) is said by pp_hj itself: the progres
 while it is built or read (``pp_hj.progress``) and the result says what part of its seconds it
 was. The notes under the buttons only prepare the visitor for it: they say whether this visit
 compiles or reads, and their memory figures are those of the page they stand on, with HEPKit
-loaded or without (``COSTS``).
+loaded or without, editable or not (``COSTS``, ``EDITOR_COSTS``).
 """
 
 from __future__ import annotations
@@ -155,12 +155,14 @@ SYMBOLICA_NOTICE = (
 SECOND_SYMBOLICA = "HEPKit holds a Symbolica of its own, a second copy on this page, under the same licence."
 
 
-def _editable() -> bool:
-    """Whether the notebook is open in marimo's editor (an edit-mode page), not as an app."""
-    try:
-        return mo.app_meta().mode == "edit"
-    except Exception:
-        return False
+def _page_mode() -> str | None:
+    """The mode the page was exported in, ``"edit"`` (marimo's editor) or ``"run"``, as its
+    manifest says (``_manifest``; `just wasm-notebook` writes it); None where the manifest
+    could not be read. (marimo's own word, ``mo.app_meta().mode``, is "edit" on either page:
+    in the browser its Python always runs as an editor's.)"""
+    made = ((_MANIFEST or {}).get("page") or {}).get("made_from")
+    mode = made.get("mode") if isinstance(made, dict) else None
+    return mode if mode in ("edit", "run") else None
 
 
 def _editing(isolated: bool) -> str:
@@ -190,8 +192,8 @@ def _editing(isolated: bool) -> str:
 def title(kept=None):
     """The title. In the browser with the notice under it: what the page is, what the first click
     of each kind builds and whether this browser keeps it (``kept``: the state of
-    ``restore_evaluators``), and what a visitor can do on it: edit it (an edit-mode page), and
-    stop an evaluation or not."""
+    ``restore_evaluators``, which has also read the page's manifest), and what a visitor can
+    do on it: edit it (an edit-mode page), and stop an evaluation or not."""
     if not BROWSER:
         return mo.md(
             _TITLE
@@ -205,13 +207,18 @@ def title(kept=None):
         "and wait for a button; nothing long runs, and nothing is compiled, before one is pressed. "
         f"{_first_clicks(kept() if kept is not None else None)}"
     )
-    if _editable():
+    mode, here = _page_mode(), "this one is" if isolated else "this one is not"
+    if mode == "edit":
         said = f"{computes}\n\n{_editing(isolated)}"
-    else:
-        here = "this one is" if isolated else "this one is not"
+    elif mode == "run":
         said = (
             f"{computes} A started cell runs to its end: a page in marimo's run mode has no interrupt "
             f"button (in edit mode ■ stops an evaluation on a cross-origin isolated page; {here})."
+        )
+    else:  # a page whose manifest could not be read: it does not know which of the two it is
+        said = (
+            f"{computes} A started cell runs to its end, unless the page shows marimo's ■: that stops an "
+            f"evaluation on a cross-origin isolated page ({here})."
         )
     return mo.vstack([mo.md(_TITLE), mo.callout(mo.md(f"{said}\n\n{SYMBOLICA_NOTICE}"), kind="info"), mo.Html(_PAGE_STYLE)])
 
@@ -251,8 +258,12 @@ def amplitude_tabs(catalogue, graphs=None):
 # both into the page's manifest (scripts/wasm/export_notebook.py, GRAPHS and GRAPHS_BYTES), from
 # PyPI or, in a self-contained page, from the page itself. Nothing here names a release.
 
-# The page's manifest, next to its index.html.
+# The page's manifest, next to its index.html: what `just wasm-notebook` exported from what. The
+# page reads in it which mode it was exported in and which release of HEPKit to load.
 PAGE_MANIFEST = "pp_hj-page.json"
+# What became of the manifest when the page read it, once per visit (`_manifest`): `page`, what
+# it says; or why there is none: `status` (the host's answer), `timeout`, `error`, `unreadable`.
+_MANIFEST: dict | None = None
 # How long the page waits for its manifest, which its own host delivers, and for HEPKit's
 # download, in seconds. The page's Python does one thing at a time: while it waits, a click on a
 # button waits too, so a request that is never answered must not hold the page for ever.
@@ -342,36 +353,61 @@ def _free_module_file(name: str) -> None:
     gc.collect()  # the downloaded wheels are garbage of the installer by now
 
 
+async def _manifest() -> dict:
+    """The page's manifest as it could be read (``_MANIFEST``). It is asked for once per visit,
+    by the first cell that needs it, and never raises: a manifest that is missing, refused, late
+    or not one is told to those who read it."""
+    global _MANIFEST
+    if _MANIFEST is not None:
+        return _MANIFEST
+    import json
+
+    from pyodide.http import pyfetch  # type: ignore[import-not-found]
+
+    try:
+        response = await asyncio.wait_for(pyfetch(str(mo.notebook_location() / PAGE_MANIFEST)), MANIFEST_PATIENCE)
+        text = await asyncio.wait_for(response.string(), MANIFEST_PATIENCE) if response.ok else None
+    except TimeoutError:
+        _MANIFEST = {"timeout": True}
+        return _MANIFEST
+    except Exception as error:  # noqa: BLE001 (a request that failed, whatever the browser calls it)
+        _MANIFEST = {"error": _reason(error)}
+        return _MANIFEST
+    if text is None:
+        _MANIFEST = {"status": response.status}
+        return _MANIFEST
+    try:
+        page = json.loads(text)
+        _MANIFEST = {"page": page} if isinstance(page, dict) else {"unreadable": True}
+    except ValueError:
+        _MANIFEST = {"unreadable": True}
+    return _MANIFEST
+
+
 async def _page_graphs() -> dict:
     """What the page's manifest says of the Feynman graphs (``PAGE_GRAPHS``). A manifest that is
     missing (HTTP 404) and one that could not be fetched or that the host refused are told
     apart: the first is a page that was not made by `just wasm-notebook`, the others may be
     there at the next visit."""
-    import json
-
-    from pyodide.http import pyfetch  # type: ignore[import-not-found]
-
+    read = await _manifest()
     unread = f"could not be loaded: the page's manifest (`{PAGE_MANIFEST}`), which says which release to load, "
-    try:
-        response = await asyncio.wait_for(pyfetch(str(mo.notebook_location() / PAGE_MANIFEST)), MANIFEST_PATIENCE)
-        text = await asyncio.wait_for(response.string(), MANIFEST_PATIENCE) if response.ok else None
-    except TimeoutError:
+    if read.get("timeout"):
         return {"without": unread + f"did not arrive within {MANIFEST_PATIENCE:.0f} s"}
-    except Exception as error:  # noqa: BLE001 (a request that failed, whatever the browser calls it)
-        return {"without": unread + f"could not be fetched ({_reason(error)})"}
-    if text is None and response.status != 404:
-        return {"without": unread + f"was refused by the page's host (HTTP {response.status})"}
-    if text is None:
+    if "error" in read:
+        return {"without": unread + f"could not be fetched ({read['error']})"}
+    if "status" in read and read["status"] != 404:
+        return {"without": unread + f"was refused by the page's host (HTTP {read['status']})"}
+    if "status" in read:
         return {
-            "without": f"is not named by this page: it has no manifest (`{PAGE_MANIFEST}`: HTTP {response.status}), which "
+            "without": f"is not named by this page: it has no manifest (`{PAGE_MANIFEST}`: HTTP {read['status']}), which "
             "`just wasm-notebook` writes and which says which release to load"
         }
     try:
-        graphs = json.loads(text)["graphs"]
+        graphs = read["page"]["graphs"]
         if not graphs:
             return {"without": "was left out when this page was exported (`just wasm-notebook --no-graphs`)"}
         return {"install": [str(requirement) for requirement in graphs["install"]], "from": graphs.get("from"), "bytes": graphs.get("bytes")}
-    except (ValueError, KeyError, TypeError, AttributeError):
+    except (KeyError, TypeError, AttributeError):
         return {
             "without": f"is not named by this page: its manifest (`{PAGE_MANIFEST}`) does not say which release to load, as "
             "one that `just wasm-notebook` writes does"
@@ -384,6 +420,11 @@ async def load_graphs(catalogue, set_graphs) -> None:
     wrong for the page: a failure is told the same way, as what happened to HEPKit. On a page
     that loads no HEPKit, and elsewhere, this does nothing."""
     if set_graphs is None:
+        return
+    if GRAPHS_LOADED.get("outcome") == "drawn" and _all_drawn(catalogue):
+        # this cell ran again (on an editable page, after an edit of a cell it depends on):
+        # HEPKit is loaded and the graphs are drawn, and what that took is what it took
+        set_graphs("drawn")
         return
     GRAPHS_LOADED.clear()
     if "install" not in PAGE_GRAPHS:
@@ -415,12 +456,10 @@ async def load_graphs(catalogue, set_graphs) -> None:
         catalogue.draw_graphs()
         done("draw", "")
         _free_module_file("symbolica.core")
-        # HEPKit's graphs: the others (the effective vertices) are pp_hj's own drawings
-        theirs = [amplitude for amplitude in catalogue if amplitude.dot is not None]
-        drawn = sum(amplitude.graph() is not None for amplitude in theirs)
+        drawn, theirs = _hepkit_drawn(catalogue)
         GRAPHS_LOADED.update(drawn=drawn, packages={name.split("==")[0]: version(name.split("==")[0]) for name in requirements})
-        if drawn < len(theirs):
-            raise _NotOnThisPage(f"{INCOMPLETE}{drawn} of its {len(theirs)} graphs")
+        if drawn < theirs:
+            raise _NotOnThisPage(f"{INCOMPLETE}{drawn} of its {theirs} graphs")
         outcome = "drawn"
     except _NotOnThisPage as told:
         outcome = GRAPHS_LOADED["failure"] = str(told)
@@ -430,7 +469,23 @@ async def load_graphs(catalogue, set_graphs) -> None:
         outcome = GRAPHS_LOADED["failure"] = f"could not be loaded: {doing} ({_reason(error)})"
     GRAPHS_LOADED["seconds in all"] = time.perf_counter() - began
     GRAPHS_LOADED["heap after [MiB]"] = _heap_mib()
+    GRAPHS_LOADED["outcome"] = outcome
     set_graphs(outcome)
+
+
+def _hepkit_drawn(catalogue) -> tuple[int, int]:
+    """How many of HEPKit's graphs of ``catalogue`` are drawn, and how many there are (the
+    others, the effective vertices, are pp_hj's own drawings)."""
+    theirs = [amplitude for amplitude in catalogue if amplitude.dot is not None]
+    return sum(amplitude.graph() is not None for amplitude in theirs), len(theirs)
+
+
+def _all_drawn(catalogue) -> bool:
+    """Whether every graph of ``catalogue`` that HEPKit draws is drawn (it draws them now if
+    it is loaded)."""
+    catalogue.draw_graphs()
+    drawn, theirs = _hepkit_drawn(catalogue)
+    return drawn == theirs
 
 
 def _graphs_note(state: str):
@@ -706,12 +761,16 @@ async def restore_evaluators():
     """``(evaluators, kept)``. In the browser: pp_hj's evaluator cache directory, mounted on the
     browser's storage and filled with what earlier visits compiled (``evaluators``, which the
     cells that compute wait for and ``keep_evaluators`` writes back), and what the page says of
-    it, a marimo state: the cells that read ``kept`` run again when a write changed it. Nothing
+    it, a marimo state: the cells that read ``kept`` run again when a write changed it. The
+    page's manifest is read on the way (``_manifest``). Nothing
     can go wrong for the page: a storage that cannot be used is told the same way, and the page
     then compiles at every visit. Elsewhere ``(None, None)``: the cache is on disk."""
     global _RESTORED
     if not BROWSER:
         return None, None
+    # this is the page's first cell: what the page is (its manifest names the mode it was
+    # exported in) is read here too, for the title, which waits for this cell
+    await _manifest()
     if _RESTORED is None:
         _RESTORED = await _restore()
     kept, _RESTORED.tell = mo.state(_RESTORED.kept)
@@ -796,11 +855,22 @@ COSTS = {
         "read": "0.4 to 0.5 GiB", "read tab": "1.1 to 1.2 GiB", "scan read": "0.4 GiB",
     },
 }  # fmt: skip
+# What the browser tab as a whole took on an editable page instead (`just wasm-notebook`'s default;
+# the figures above are those of a run-mode page): marimo's editor starts a second worker with a
+# Python of its own, which saves the notebook, and the tab holds that besides. The WebAssembly
+# memory of the page's own Python is the same in both modes. Measured as above, on the
+# self-contained page with HEPKit and on the page without it.
+EDITOR_COSTS = {
+    True: {"tab": "2.4 to 2.6 GiB", "read tab": "2.0 to 2.2 GiB"},
+    False: {"tab": "about 2.1 GiB", "read tab": "1.4 to 1.5 GiB"},
+}
 
 
 def _costs(graphs) -> dict:
-    """The figures of ``COSTS`` for this page as it is now."""
-    return COSTS[_hepkit_expected(graphs())]
+    """The figures of ``COSTS`` for this page as it is now, with those of ``EDITOR_COSTS`` on
+    an editable page."""
+    hepkit = _hepkit_expected(graphs())
+    return {**COSTS[hepkit], **(EDITOR_COSTS[hepkit] if _page_mode() == "edit" else {})}
 
 
 def node_cost(graphs=None, kept=None):

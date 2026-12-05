@@ -1585,9 +1585,9 @@ marimo is pinned because a release of marimo fixes the Pyodide its pages load.
 |---|---|---|
 | `just wasm-wheel [OUTDIR]` | builds the wheel into `OUTDIR` (default `dist`): the Zstandard wheel, the one to host, with its `.sha256`, and in `OUTDIR/pypi` the Deflate wheel, the form PyPI accepts | the settings below |
 | `just wasm-test [ARGUMENTS]` | installs the wheel in Pyodide under Node and runs the smoke test and pytest ([Tests](#tests-of-the-browser-build)), once per Pyodide release | `--quick` (without the off-node two-loop QCD transports), `--smoke` (the smoke test only), `--wheel PATH` (a wheel, or a directory with exactly one; default `dist`), `--report FILE` (what was measured, as JSON), `-- PYTEST ARGUMENTS` |
-| `just wasm-notebook [OUTDIR]` | exports `example/notebook.py` with the wheel as a static page into `OUTDIR` (default `dist/notebook`), with the licence files of the wheel in `licenses/`, and writes `pp_hj-page.json`, what was exported from what. The page is built beside `OUTDIR` and takes the place of an earlier one only when it is complete: a failed or interrupted export leaves the earlier page as it was. Files in `OUTDIR` that are not part of a page stay; a directory that holds such files and no page is refused | `--mode run` (default) or `edit`, `--offline`, `--no-graphs` (a page that loads no HEPKit), `--hepkit-wheels DIRECTORY` (with `--offline`: HEPKit's wheels from there, not from PyPI), `--wheel PATH`, `--if-needed` (nothing when the page is up to date), `--keep-ld-library-path` (with `--offline`: start marimo's browser with the caller's `LD_LIBRARY_PATH`; by default without it, as the test does) |
+| `just wasm-notebook [OUTDIR]` | exports `example/notebook.py` with the wheel as a static page into `OUTDIR` (default `dist/notebook`), an editable notebook ([The notebook page](#the-notebook-page)), with the licence files of the wheel in `licenses/`, and writes `pp_hj-page.json`, what was exported from what. The page is built beside `OUTDIR` and takes the place of an earlier one only when it is complete: a failed or interrupted export leaves the earlier page as it was. Files in `OUTDIR` that are not part of a page stay; a directory that holds such files and no page is refused | `--mode edit` (default) or `run`, `--offline`, `--no-graphs` (a page that loads no HEPKit), `--hepkit-wheels DIRECTORY` (with `--offline`: HEPKit's wheels from there, not from PyPI), `--wheel PATH`, `--if-needed` (nothing when the page is up to date), `--keep-ld-library-path` (with `--offline`: start marimo's browser with the caller's `LD_LIBRARY_PATH`; by default without it, as the test does) |
 | `just wasm-notebook-serve [DIRECTORY]` | serves the page with Python's own server and the two isolation headers ([The notebook page](#the-notebook-page)) | `--port PORT` (default 8000; 0: a free port), `--bind ADDRESS` (default 127.0.0.1), `--no-isolation` |
-| `just wasm-notebook-test [DIRECTORY]` | exports the page if it is not up to date, serves it and checks it in a headless browser | `--browser chromium` (default), `firefox` or `webkit`; `--mode`, `--offline`, `--no-graphs`, `--hepkit-wheels` and `--wheel` as for the export; `--block-graphs`, `--stall-graphs`, `--manifest missing` or `refused` (the page that cannot get HEPKit: [Tests](#tests-of-the-browser-build)); `--visits N` (N visits in one browser context: the later ones must read what the first compiled), with it `--stale`, and `--storage unavailable`, `unanswered` or `full` (the storage that keeps the compiled evaluators fails); `--no-export`, `--no-isolation`, `--interrupt`, `--screenshot FILE` (with `--screenshot-stages` also the page on the way), `--report FILE`, `--timeout SECONDS` (the whole test, default 1500, and 400 more for every visit after the first), `--open-timeout` and `--cell-timeout` (default 600 each), `--keep-ld-library-path` (start the browser with the caller's `LD_LIBRARY_PATH`) |
+| `just wasm-notebook-test [DIRECTORY]` | exports the page if it is not up to date, serves it and checks it in a headless browser | `--browser chromium` (default), `firefox` or `webkit`; `--mode`, `--offline`, `--no-graphs`, `--hepkit-wheels` and `--wheel` as for the export; `--color-scheme light` (default) or `dark` (the theme the browser asks for); `--block-graphs`, `--stall-graphs`, `--manifest missing` or `refused` (the page that cannot get HEPKit: [Tests](#tests-of-the-browser-build)); `--visits N` (N visits in one browser context: the later ones must read what the first compiled), with it `--stale` and `--new-worker`, and `--storage unavailable`, `unanswered` or `full` (the storage that keeps the compiled evaluators fails); `--no-isolation` (a host without the two isolation headers), `--service-workers block`, `--subpath PATH` (the page below a path of Python's own server); `--no-export`, `--interrupt`, `--screenshot FILE` (with `--screenshot-stages` also the page on the way), `--report FILE`, `--timeout SECONDS` (the whole test, default 1500, and 400 more for every visit after the first), `--open-timeout` and `--cell-timeout` (default 600 each), `--keep-ld-library-path` (start the browser with the caller's `LD_LIBRARY_PATH`) |
 
 | variable | meaning |
 |---|---|
@@ -1669,6 +1669,7 @@ has spaces (one of the nine was built so, and its wheel passed the smoke test).
   exception came 0.01 to 0.17 s after the write during an electroweak batch and 1.6 to 3.7 s
   after it during a two-loop QCD transport (more than ten runs). The buffer is shared memory, which a
   browser gives only to a cross-origin isolated page ([The notebook page](#the-notebook-page)).
+  The page of `just wasm-notebook` makes itself such a page where its host does not.
 - **Time limits.** The wall-clock cap of a QCD transport (`qcd_transport_seconds`) has no
   timer thread here. It is checked before every Taylor chart, again after the progress display
   of that chart has returned, and before a transport that came back complete is accepted (on
@@ -1928,12 +1929,41 @@ and 747 MiB without (right after HEPKit was loaded it held up to 1651 MiB, right
 opening without HEPKit up to 995 MiB). The self-contained page, which takes HEPKit from
 itself, was idle after 19.8 and 22.0 s in its two tests, 3.9 s of that for HEPKit and the
 graphs, and received 105.6 MB, all from its own host; its other figures are within the first
-column. In edit mode, in the two of its five tests whose memory was sampled, the largest
-process held 2.5 and 2.7 GiB at most and all processes 2.9 and 3.1 GiB.
+column. The editable page has a table of its own below.
 A machine with less than 2 GB free was not tried.
 The page was served from the same machine in all of this, and PyPI over a fast line: a
 visitor first downloads about 98 MB, the wheel 29.7 MB and HEPKit 43.2 MB of them, and 55 MB
 when the page has no graphs (the page test counts the bytes of every run).
+
+**The editable page.** The tables above are those of a run-mode page, which `just
+wasm-notebook` exported by default until this revision. The page it exports now is marimo's
+editor, and the published one is self-contained; at this revision (headless Chromium 149,
+host load 180 to 200), each test with three visits in one browser:
+
+| | editable, self-contained, isolated by its service worker (3 tests) | the same in run mode (2 tests) | editable, without graphs, its runtime from a CDN (2 tests) |
+|---|---|---|---|
+| idle after opening: first visit, later visits | 21.4 to 27.0 s, 20.0 to 25.2 s | 20.0 to 20.4 s, 18.5 to 19.9 s | 18.2 to 18.4 s, 15.0 to 15.4 s |
+| "Evaluate at the two nodes", first click: first visit, later visits | 42.3 to 45.1 s, 11.3 to 12.2 s | 41.8 to 43.1 s, 10.9 to 11.4 s | 42.4 to 43.3 s, 10.8 to 11.2 s |
+| "Scan W and Z", first click: first visit, later visits | 33.9 to 34.6 s, 23.1 to 27.4 s | 34.2 to 35.2 s, 22.8 to 23.5 s | 33.5 s, 22.9 to 23.4 s |
+| heap after opening; at its largest in a first visit, in a later one | 540 MiB; 1411 to 1428 MiB, 645 MiB | 540 MiB; 1410 to 1411 MiB, 645 MiB | 308 MiB; 1253 to 1292 MiB, 443 MiB |
+| the largest browser process, left alone for 70 s after opening (one visit) | 1.3 GiB | 1.2 GiB | 0.9 GiB |
+| the largest browser process at most: first visit, later visits | 2.4 to 2.6 GiB, 2.0 to 2.2 GiB | 2.2 to 2.5 GiB, 1.8 GiB | 2.1 GiB, 1.4 to 1.5 GiB |
+| all browser processes at most: first visit, later visits | 2.9 to 3.0 GiB, 2.6 to 2.8 GiB | 2.5 to 2.8 GiB, 2.1 GiB | 2.6 GiB, 1.9 to 2.0 GiB |
+
+The clicks take what they take in run mode: they are the same Python. The editor costs the
+rest. It starts a second worker with a Pyodide of its own, which saves the notebook: the page
+has two workers with a Python instead of one, its tab holds 0.1 GiB more when it has settled
+after opening and 0.2 to 0.4 GiB more at a later visit, and it is ready up to 7 s later on
+our loaded host. Of that, 1.2 to 1.4 s are the second load of a first visit on a host without
+the isolation headers; the service worker is a process of its own, 0.2 to 0.4 GiB of "all
+browser processes". The same page on a host that sends the headers (one test): idle after
+20.4 s and 20.5 to 20.7 s, the largest process 2.5 GiB at most at the first visit and 2.1 GiB
+at the later ones, all processes 2.8 and 2.4 GiB. A whole test of one visit received 98.6 to
+99.2 MB with the runtime from a CDN (three tests; 98.0 MB in run mode). These are the figures
+of the notes under the two buttons of an editable page (`EDITOR_COSTS` in
+`example/_display.py`): 2.4 to 2.6 GiB for the tab at a visit that compiles and 2.0 to 2.2 GiB
+at one that reads, 2.1 GiB and 1.4 to 1.5 GiB without HEPKit; the WebAssembly memory is that
+of a run-mode page.
 
 Playwright's Firefox 151 runs WebAssembly without its optimising compiler
 ([Known limits](#known-limits)), and everything takes about five times as long as in
@@ -2069,8 +2099,8 @@ WebAssembly memory it sees after opening and after the first button with those f
 0.1 GiB; the section text may promise a graph, and the page name HEPKit's own Symbolica, only
 where HEPKit is loaded. With `--offline` every request
 to another host is refused and
-must not have been made; with `--mode edit --interrupt` it presses marimo's interrupt button
-during the scan. Further variants test the page that has no graphs: `--block-graphs`
+must not have been made; with `--interrupt` it presses marimo's interrupt button
+during the scan, which must stop within seconds. Further variants test the page that has no graphs: `--block-graphs`
 refuses every request for HEPKit and `--stall-graphs` leaves them without an answer (the page
 must open, stop waiting after its minute, show the table without graphs and say why),
 `--manifest missing` answers the page's request for its manifest with a 404 and `--manifest
@@ -2100,6 +2130,44 @@ answered: the page must go on after its 20 s) and `full` (every write is refused
 from then on, and say in its notice and under both buttons that this browser does not keep
 what it compiles, or that a write to the browser's storage failed, with the browser's
 error; with `--visits 2` the second visit must compile again.
+The page it tests is the editable one unless `--mode run` says otherwise, and three things
+are checked in every run:
+
+- *Cross-origin isolation.* A page whose host sends the two headers must be isolated, be
+  loaded once and register no service worker. `--no-isolation` serves it without them, as a
+  static host: an edit-mode page must then be isolated by its own service worker, after
+  loading itself once more at the first visit and at once at every later one, and a
+  run-mode page must stay as it is. `--service-workers block` makes the browser refuse the
+  worker: the page must be loaded once, work, and say that ■ cannot stop an evaluation on
+  it. `--subpath /pp_hj/` serves the page with Python's own server (`python3 -m
+  http.server`, which adds no header) below that path, as GitHub Pages serves a project's
+  page. `--new-worker`, with `--visits 2`, delivers another version of the worker from the
+  second visit on: it must take over while the page stays isolated and is not loaded again
+  (Chromium, whose service workers Playwright shows). The notice under the title must say
+  what holds in each case. The requests that the first load of a page had open when the
+  page loaded itself again are ended by the browser; the test tells them from a request of
+  the page that failed.
+- *The two themes.* `--color-scheme dark` makes the browser ask for the dark theme, as a
+  visitor's system does (the default asks for the light one). marimo must show that theme,
+  and what pp_hj draws must read on its ground, by the computed colours of the elements and
+  not by a picture: every text of pp_hj's tables against the ground behind it; every line,
+  filled shape and label of every Feynman graph, in each tab of the catalogue, against the
+  page's ground; and of the two drawings of a chart the page must show the one for this
+  ground, whose specification names inks that read on it, and on whose canvas nothing but
+  the faint lines of axes and grid may be near the ground in luminance, with most of the
+  canvas left empty (a chart with a ground of its own, or with a text in the ink of the
+  other theme, fails here: the first drafts of this revision did, in dark). The theme must
+  be a default of the page that marimo's settings can change, not an override.
+- *An editable page* (edit mode). Before a button is pressed the test changes the cell that
+  defines the calculator and runs it: the cells that depend on it must run again, nothing
+  may be built and neither long cell may start. It then saves, as a visitor's Ctrl-S:
+  marimo's three copies of the notebook must be in the browser, and with `--visits 2` the
+  second visit, a reload at the address the save left, must show the notebook as it was
+  published. After the scan it makes the call with which marimo's kernel writes every
+  mount of the page back to the browser's storage after an operation of its file panel:
+  the storage of the evaluators must then hold what the directory holds, and marimo's own
+  database its notebook only.
+
 `--screenshot FILE` writes a picture of the whole page at the end, and with
 `--screenshot-stages` also after opening, during each one-time set-up and after both buttons.
 The exit code is 0 when it passed, 1 for a failed check, 2 for wrong usage
@@ -2112,13 +2180,22 @@ native Python suite (`crates/pp_hj_py/tests/test_browser_recipes.py`, with a sta
 marimo): a failed export leaves the earlier page as it was, what an interrupted export left is
 not refused, files that are not part of a page are kept, a wheel without Symbolica's
 licence is not exported, the page's manifest names the packages that draw its graphs, and a
-self-contained page holds their wheels, in its own package index, with their licence files.
+self-contained page holds their wheels, in its own package index, with their licence files;
+the page is an editable one unless `--mode run` asks for the other, with the configuration,
+the overrides, the script and the service worker of its mode, and a page of marimo that is
+not shaped as the export expects is refused.
 `crates/pp_hj_py/tests/test_amplitudes.py` tests the graphs themselves without HEPKit, on a
-drawing of the shape HEPKit writes, and with it where it is installed.
+drawing of the shape HEPKit writes, and with it where it is installed: a graph is a still
+picture, with the ink of a light theme and the rule that gives it the ink of a dark one, and
+without a ground of its own.
 `crates/pp_hj_py/tests/test_browser_page.py` runs the page's own Python
 (`example/_display.py`) with stand-ins for the browser: every way in which the manifest or
 HEPKit can fail must give its own sentence, HEPKit that draws fewer graphs than it should
-must count as a failure, and the texts and the memory figures of the page must follow. The
+must count as a failure, and the texts and the memory figures of the page must follow; the
+notice under the title must say what a visitor can do on a page of each mode, isolated or
+not, by the mode its manifest names, which the page reads once; and each chart must be
+drawn for a light ground and for a dark one, in the ink of that ground and of its series
+only. The
 same file tests how the page keeps its evaluators, against a stand-in with IDBFS's behaviour:
 a first visit, a later one, the files that no visit used for 30 days, a storage that cannot
 be read or does not answer, a write that fails and the next one that succeeds, a cache that
@@ -2135,7 +2212,8 @@ before its first cell. The notebook is one source for both builds and adapts thr
 `pp_hj.build_info()`. On the page
 
 - a note under the title says that the page computes in the browser, on one thread and
-  without a grid, and that it runs Symbolica, under whose terms it may be run (below);
+  without a grid, what a visitor can do on it (edit the notebook, and stop an evaluation or
+  not: below), and that it runs Symbolica, under whose terms it may be run (below);
 - the two cells that compute for long wait for a button with its cost next to it ("Evaluate
   at the two nodes", "Scan W and Z"), so that opening the page starts no long computation and
   compiles nothing;
@@ -2205,25 +2283,159 @@ Symbolica, as the native notebook does.
   for Pyodide. Once the module is loaded the page removes its file from its file system,
   which is memory: the tab then settled at 1.2 GiB after opening instead of 1.36 GiB.
 
-**Modes.** `--mode run` (the default) shows the results with their code; nothing is editable
-and there is no interrupt button, so a started cell runs to its end. `--mode edit` gives
-marimo's editor in the browser: the reader starts and edits cells, and its interrupt button
-stops an evaluation on a cross-origin isolated page. In headless Chromium the scan stopped and
-the page was idle 1.8 to 2.2 s after the click, 1.5 s of which the test waits itself: in 16
-of 17 tests of this page, in 16 further interrupts of one and of eight fresh pages, and in 12
-of 12 tests of the page before the Feynman graphs and the set-up sentences came to it. In one
-test the page was idle only 21.4 s after the click, which is what the scan takes to its end;
-we have not found why, and it did not happen again.
+**Modes.** `--mode edit` (the default) gives marimo's editor in the browser, with the
+notebook's cells run when the page opens. A visitor changes a cell and runs it (Ctrl-Enter),
+adds cells, runs every cell that is out of date (▶ at the bottom right), stops an evaluation
+(■ beside it), and switches to the page without code and back (marimo's app view: Ctrl-., or
+`Present as` in the menu at the top right). `--mode run` gives what marimo calls an app: the
+results with their code; nothing is editable and there is no interrupt button, so a started
+cell runs to its end. The page reads its mode in its manifest (`pp_hj-page.json`,
+`made_from.mode`), which its first cell fetches: marimo's Python in a browser is an editor's
+on either page (`mo.app_meta().mode` says `edit` on both), so the notice under the title
+cannot ask marimo.
 
-**Self-contained or not.** By default the page is 53 MB (527 files, the wheel 29.7 MB of
+**What the export changes in marimo's page.** marimo copies its default configuration into
+every page (`config` of the page's mount configuration) and lays what the page overrides over
+it (`configOverrides`). `configure` in `scripts/wasm/export_notebook.py` changes two of the
+defaults, which a visitor of an edit-mode page can change back in marimo's settings:
+
+- the theme is that of the visitor's system, light or dark (`display.theme`: `system`), in
+  both modes. marimo's export writes its default there, `light`, or the theme of whoever
+  exports, whose display settings it copies into the page;
+- an edit-mode page runs its cells when it opens (`runtime.auto_instantiate`), as a run-mode
+  page does. marimo 0.26.0 reads this one from the configuration itself, not from the
+  overrides; without it an edit-mode page opens with nothing computed and nothing shown,
+  the notice about Symbolica included.
+
+And an edit-mode page overrides what needs a server that a static page does not have, so that
+no setting switches it on: marimo's AI features (`ai.enabled`, with the chat panel and the
+prompts in the cells), Copilot (`completion.copilot`) and the language servers
+(`language_servers`). Its pairing with a coding agent is switched off in the same place
+(`pairConfig.hostEnabled`: the buttons that send an error to an agent). The export fails, and
+leaves the page that was there, when marimo's page does not have one of these settings where
+the script looks for it. What is left in marimo's menus asks another host only at a visitor's
+click: the links to marimo's documentation, `Share` (which publishes the notebook's code on
+marimo's own services, where pp_hj's wheel is not), and the package panel, which installs
+from PyPI (a self-contained page has an index of its own, which holds the page's packages
+only). marimo saves a change of its settings on a server, which the page does not have: the
+change holds for the visit, and the browser's console shows the refused request.
+
+**Editing, and what an edit runs.** An edit runs the cells that depend on the edited cell, as
+in every marimo notebook. The two long cells are behind their buttons: the cell that reads
+the form of the two nodes, and the cell that reads the button of the scan, stop while nothing
+was pressed (`mo.stop`), and marimo 0.26.0 does not run a cell whose ancestor is still
+stopped, whichever cell was edited. The page test changes the cell that defines the
+calculator, on which 15 of the 29 cells depend, the long ones among them, before a button is
+pressed: the others run again, the Feynman graphs are drawn again, nothing is built and
+neither long cell starts. Once a button was pressed its cells are cells like the others: an
+edit of a cell they depend on runs them again, with what was compiled (one run, after both
+buttons: the edit of the calculator's cell ran everything again in 29 s, the two nodes and the
+scan included, with 0.9 s for the electroweak engine of the new calculator and nothing
+compiled).
+`Restart kernel` in the menu starts the page's Python anew: what was compiled is read from the
+browser's storage, as at a later visit.
+
+Edits are not kept between visits. marimo 0.26.0 keeps a copy of the notebook at a save
+(Ctrl-S, or its save button; nothing is saved by itself): in the page's address
+(`#code/...`), in the site's storage (`marimo:file` of `localStorage`) and in its own
+database (`/marimo/notebook.py` in IndexedDB, written by a second worker). But a page that
+carries its notebook, as an exported page does, opens that notebook at every visit and after
+every reload: the copies are only read by a page without a notebook of its own, and the file
+in the database only under another file name, which the page gives no way to choose. So a
+visitor who reloads loses unsaved and saved edits alike, and an old edit never hides a new
+version of the page; the notice under the title says both. To keep a changed notebook:
+`Export...` in the menu at the top right, `Python`. The page test saves an edited notebook,
+finds the three copies, loads the page again at the address the save left and must find the
+notebook as it was published.
+
+**Cross-origin isolation, and the service worker.** marimo's interrupt button writes into
+memory that the page shares with the worker its Python runs in, and a browser gives shared
+memory only to a cross-origin isolated page: one on a secure address (HTTPS, or localhost:
+over plain HTTP on another name Chromium ignores the headers) whose host sends
+
+```text
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+`just wasm-notebook-serve` sends both (`--no-isolation` leaves them out). To our knowledge a
+host on which you can set response headers can send them (your own nginx, Apache or Caddy;
+Netlify and Cloudflare Pages through a `_headers` file; Vercel), and GitHub Pages cannot. An
+edit-mode page therefore isolates itself where its host does not:
+
+- *The worker.* `pp_hj-isolation.js` (`scripts/wasm/pp_hj-isolation.js`, 50 lines of our own,
+  which the export copies into the page) is a service worker that answers the requests for
+  the page's own files, those below its directory, with the host's answer and the two headers
+  added. It does nothing else: it keeps no copy of anything (the browser's cache works as
+  without it), it does not touch requests to other hosts (a page with its runtime from a CDN
+  gets it as before, under the same rules as on a host that sends the headers), and it has no
+  state. A changed file is a new worker, which the browser fetches when the page is opened
+  and which takes over at once.
+- *The registration.* A script in the head of `index.html`, before marimo's own
+  (`scripts/wasm/pp_hj-isolation-register.js`), does nothing on a page that is isolated
+  already: by its host, or by the worker at every visit but the first. Else it registers the
+  worker and loads the page again once the worker controls it; that second load, through the
+  worker, is isolated. It notes the reload in the tab's session storage and never loads the
+  page twice in a row. What became of it is the attribute `data-pp-hj-isolation` of `<html>`
+  (`by the host`, `by the service worker`, or `none: ...` with the reason).
+- *Without service workers.* Where a browser has none or refuses the registration (some
+  private windows, a policy, an address that is not secure), the script leaves the page as it
+  is: the page works, a started cell runs to its end, and the notice under the title says
+  that ■ cannot stop an evaluation on this page, and why.
+
+In headless Chromium, served without the headers by the test's own server and by `python3 -m
+http.server` under a sub-path (as GitHub Pages serves a project's page): the page was asked
+for twice at the first visit and once at every later one, the second load began 1.2 to
+1.4 s after the first, and the requests the first load had open were ended by it
+(several hundred in a self-contained page, which marimo starts to fetch at once; none is
+the page's failure). ■ then stopped the scan and the page was idle 1.9 to 2.2 s after the
+click (1.5 s of which the test waits itself), in every run that pressed it. After a hard
+reload, which goes around a service worker, the page loaded itself once more and was
+isolated again (one run). A new version of the worker,
+delivered from the second visit on, took over while the page stayed isolated and was not
+loaded again. With service workers blocked (Playwright's `service_workers="block"`) the page
+was loaded once, said `none: the service worker was refused`, and passed the rest of its
+test. The interrupt on a page isolated by its host: in 16 of 17 tests of an earlier revision
+the scan stopped 1.8 to 2.2 s after the click; in one the page was idle only 21.4 s after it,
+which is what the scan takes to its end; we have not found why, and it did not happen again.
+
+**Dark mode.** The page follows the theme of the visitor's system and changes with it while
+it is open; marimo's settings (the gear at the top right, `User settings`, `Display`) pin
+light or dark for a visit. marimo marks a dark page with the class `dark`, on the page and on
+the frame of each of its components, and what pp_hj draws follows that class, not the
+system's setting:
+
+- *Tables and badges* (`pp_hj._html`): ink, hairlines, washes and the status colours are
+  variables of the `.pphj` block with a second set under `:is(.dark,[data-theme="dark"])`.
+- *Feynman graphs.* HEPKit's drawing gives its inks through CSS variables, and pp_hj keeps its
+  rules for the light theme and sets the two inks for the dark one (`--feynkit-ink`,
+  `--feynkit-ink-sink`; HEPKit's own dark rules follow the system's setting and its palette,
+  not the notebook's); pp_hj's three drawings of the effective vertex are in `currentColor`.
+  The loop keeps the colour of its quark or boson. A graph has no ground of its own: an
+  earlier revision put a light ground under the graphs of a dark page.
+- *Charts.* marimo draws a chart on a canvas, which cannot follow a class. `currentColor` is
+  no way out: on marimo's dark page Chromium painted it black, although the canvas's own text
+  colour was light. So `example/_display.py` draws every chart twice, with the ink of a light
+  ground and of a dark one and no ground of its own, and the page shows the one of its theme
+  (`_on_both_grounds`).
+- *The series colours* are the same on both grounds. On marimo's dark ground (`#181c1a`)
+  their contrast is 3.2 (top), 3.8 (bottom) and 4.9 (Z); W, at 2.9, is also told by its
+  solid line and filled markers. As pairs (top and bottom, W and Z) they are as far apart
+  for colour-vision deficiencies on a dark ground as on a light one.
+- *Progress.* In marimo the progress bar is marimo's own. The line of a Jupyter output takes
+  the colour of the notebook's text.
+
+The native notebook (`just notebook`) is the same code under marimo's own theme setting.
+
+**Self-contained or not.** By default the page is 53 MB (528 files, the wheel 29.7 MB of
 them) and loads the Python runtime and its packages from `cdn.jsdelivr.net`,
 `files.pythonhosted.org`, `pypi.org` and `wasm.marimo.app` at every visit: 33 requests in our
 runs. Four of them are for packages from PyPI (`marimo-base`, `markdown`, `pymdown-extensions`,
 `narwhals`), which the page takes at the versions and SHA-256 that marimo's lock file for its
 release names (`wasm.marimo.app/pyodide-lock.json`), and four for HEPKit, at the
 release the export names (its two wheels and their two entries in PyPI's index). `--offline`
-copies all of it into the page: 121.8 MB in 577 files, HEPKit's two wheels 43.2 MB of them
-(78.4 MB in 565 files with `--no-graphs`), and the page asks no other host for anything, so
+copies all of it into the page: 121.8 MB in 578 files, HEPKit's two wheels 43.2 MB of them
+(78.4 MB in 566 files with `--no-graphs`), and the page asks no other host for anything, so
 it keeps working as it was exported; prefer it for a page that is meant to last. HEPKit's
 wheels are downloaded from PyPI when such a page is exported and checked against the SHA-256
 PyPI gives (`--hepkit-wheels DIRECTORY` takes them from a directory instead); they go next to
@@ -2247,21 +2459,10 @@ wheel, 29.7 MB (HEPKit's in a self-contained page, 42.7 MB): a host that limits 
 25 MiB refuses them. A visitor's browser keeps about 32 MB of compiled functions for the
 page's origin ([Keeping the compiled evaluators](#keeping-the-compiled-evaluators)), over HTTP
 as over HTTPS; serve the page from one origin (redirect `http://` to `https://`), since each
-origin keeps its own. Only the interrupt button of an edit-mode page needs the two headers of
-a cross-origin isolated page, on a secure address (HTTPS, or localhost: over plain HTTP on
-another name Chromium ignores them),
-
-```text
-Cross-Origin-Opener-Policy: same-origin
-Cross-Origin-Embedder-Policy: require-corp
-```
-
-because the button writes into memory that the page shares with its worker.
-`just wasm-notebook-serve` sends both (`--no-isolation` leaves them out) and the note under the
-page's title says whether the page is isolated. To our knowledge a host on which you can set
-response headers can send them (your own nginx, Apache or Caddy; Netlify and Cloudflare Pages
-through a `_headers` file; Vercel), and GitHub Pages cannot, so an edit-mode page there cannot
-interrupt a cell.
+origin keeps its own. The interrupt button needs a cross-origin isolated page, which an
+edit-mode page makes of itself where its host does not send the two headers (above): for
+that its service worker, `pp_hj-isolation.js`, must lie beside `index.html`, be served as
+JavaScript, and the address be a secure one (HTTPS, or localhost).
 
 **On GitHub Pages.** This repository's page, <https://valentinhirschi.github.io/pp_hj/>, is the
 self-contained page of a `browser-*` release, whose assets are the page's archive (with
@@ -2272,8 +2473,11 @@ published, if its tag points at a commit that has the workflow (the `github-page
 admits tags `browser-*` besides `main`), or by hand with the release's tag
 (`gh workflow run pages.yml -f tag=browser-...`). GitHub Pages sends `.wasm` as
 `application/wasm` and `.mjs` as `text/javascript`, redirects `/pp_hj` to `/pp_hj/`, and answers
-the page's lookups in its own package index with 404, as the page expects. Two visits of the
-live page in headless Chromium 149 from our host: the first was ready after 23.3 s, its first
+the page's lookups in its own package index with 404, as the page expects. It sends no
+isolation headers: an edit-mode page there isolates itself with its service worker, whose
+scope is the page's own path (`/pp_hj/`). That was tested here with `python3 -m http.server`
+under that path, not on GitHub Pages itself. Two visits of the
+live page of the release `browser-f29e6aa`, a run-mode page, in headless Chromium 149 from our host: the first was ready after 23.3 s, its first
 click took 43.1 s (32.2 s of it compiling) and the scan 33.2 s; the second read the 6 files
 that the first had kept (31.8 MB), and its first click took 11.3 s and the scan 22.8 s; the
 values of both visits were the same, and the 610 requests all went to
@@ -2337,8 +2541,16 @@ nothing, since the cache is a directory on disk.
   starts, in run mode and in edit mode alike, and an edit-mode page saves its notebook into
   that database from a second worker with a Pyodide of its own. The page therefore calls the
   exchange of its mount alone (`mount.type.syncfs(mount, populate, callback)`), so that
-  nothing of marimo's is read again or written: the page test finds marimo's database as
-  empty after its visits as marimo left it.
+  nothing of marimo's is read again or written: on a run-mode page the page test finds
+  marimo's database as empty after its visits as marimo left it. On an edit-mode page
+  marimo writes there itself: its second worker at a save, and its kernel after an operation
+  of its file panel (a file made, renamed or deleted there), with `FS.syncfs(false)`, which
+  writes every mount back, the evaluators' too. That does what a write of the page's own
+  does, and the page's next write finds it done; the page test makes that call and then finds
+  the evaluators' storage equal to the directory and marimo's database with its notebook
+  only. The two databases have different names (`/marimo`, and the directory of the
+  evaluator cache), and marimo's kernel fills its mounts only once, before the page's is
+  there.
 - *It tells pp_hj.* `PP_HJ_EVALUATOR_CACHE_KEPT` is set once the directory was filled without
   an error and removed when a write fails; pp_hj's sentence of a compilation reads `once in
   this browser` while it is set and `once per visit of the page` otherwise. pp_hj itself was
@@ -2484,8 +2696,13 @@ phone were not tried.
 - **Firefox.** Playwright's Firefox 151 passes the page test five to six times slower than
   Chromium ([Measurements](#measurements)): every WebAssembly program, CPython and numpy
   included, runs 5 to 10 times slower in that build, while plain JavaScript is as fast. A
-  release build of Firefox was not tested, so what a Firefox visitor waits is not known. Edit
-  mode, the self-contained page and the interrupt were tested in Chromium only. With the
+  release build of Firefox was not tested, so what a Firefox visitor waits is not known.
+  The editable page, self-contained and served without the isolation headers, passed its
+  test there in two visits and in dark: its service worker isolated it after one more load,
+  ■ stopped the scan 3.3 s after the click, and the second visit read what the first had
+  kept (idle after 80 s, first clicks after 262 s and 173 s). Playwright's Firefox does not
+  pass the colour scheme of its context on to a cross-origin isolated page; the test asks
+  the page itself, and marimo then changes its theme at once. With the
   Feynman graphs the page passed its test there three times, at two revisions and in a
   review: HEPKit was loaded and had drawn after 15 to 16 s, and the tab took about 2 GiB more
   than without it after opening. It also kept its compiled evaluators there and read them at
@@ -2512,7 +2729,19 @@ phone were not tried.
   functions of `g g > H g` (30 to 50 s) and the construction of the first electroweak engine
   (11 to 18 s). The page cannot update either while one runs; its display says so.
   An interrupt written meanwhile takes effect when the stage ends; that was not measured. A
-  run-mode page has no interrupt button.
+  run-mode page has no interrupt button, and an edit-mode page cannot interrupt where the
+  browser allows it no service worker and its host sends no isolation headers.
+- **The service worker.** It was tested in Playwright's Chromium and Firefox, served by the
+  test's own server and by `python3 -m http.server` under a sub-path. Not tested: GitHub
+  Pages itself and other hosts, Safari and WebKit, phones, a real private window (the test
+  blocks service workers instead), a browser extension or a policy that interferes, and a
+  page embedded in a frame of another site (which stays without isolation). A page under
+  the two headers cannot load a file from another host that neither allows it (CORS) nor
+  says it may be embedded: an image from elsewhere in a cell a visitor adds, say. That
+  holds on a host that sends the headers as with the worker.
+- **Edits are not kept**, by marimo 0.26.0, as said above; another release of marimo may
+  read its copies again, and then show a visitor an old edit instead of a new version of
+  the page. The page test fails when a saved edit comes back.
 - **A set of coefficient functions is compiled whole.** The first two-loop evaluation of
   `g g > H g` compiles all four programs of that subprocess, the large one of `ytqcd` and
   `ybqcd` included, also when it asks for `ytmt`, `ytmb`, `ybmb` or `ybmt` alone, whose own
@@ -2562,8 +2791,10 @@ phone were not tried.
 - **Not run:** the Rust tests on the WebAssembly target itself, `WASM_ROUTE=maturin`, and an
   installation of the Deflate wheel.
 - **marimo.** The page and its test are tied to marimo 0.26.0: the rule that hides marimo's
-  notice under a waiting cell follows that release's markup, and the test reads its event
-  stream. Another release needs both looked at again, and with them what marimo mounts on
+  notice under a waiting cell follows that release's markup, the export changes settings
+  where that release writes them (and fails when they are not there), the page follows the
+  class by which that release marks a dark page, and the test reads its event
+  stream. Another release needs all of it looked at again, and with them what marimo mounts on
   IDBFS itself: the page keeps its evaluators apart from that
   ([Keeping the compiled evaluators](#keeping-the-compiled-evaluators)), and the page test
   fails if anything is written into marimo's database.
