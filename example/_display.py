@@ -150,8 +150,9 @@ def inputs(values):
 
 def amplitudes_section(graphs=None):
     """The section text. In the browser it promises a Feynman graph only while the page has
-    them or still loads them (``graphs``: the state of ``graphs_state``)."""
-    if graphs is None or _hepkit_expected(graphs()):
+    them or still loads them (``graphs``: the state of ``graphs_state``), not when HEPKit
+    could not be had or drew fewer graphs than the catalogue has."""
+    if graphs is None or graphs() in ("loading", "drawn"):
         return mo.md(
             "## The named amplitudes\n\nEvery piece pp_hj computes, with a representative Feynman graph and one call each."
         )
@@ -270,8 +271,9 @@ def _free_module_file(name: str) -> None:
 
 async def _page_graphs() -> dict:
     """What the page's manifest says of the Feynman graphs (``PAGE_GRAPHS``). A manifest that is
-    missing and one that could not be fetched are told apart: the first is a page that was not
-    made by `just wasm-notebook`, the second may be there at the next visit."""
+    missing (HTTP 404) and one that could not be fetched or that the host refused are told
+    apart: the first is a page that was not made by `just wasm-notebook`, the others may be
+    there at the next visit."""
     import json
 
     from pyodide.http import pyfetch  # type: ignore[import-not-found]
@@ -284,6 +286,8 @@ async def _page_graphs() -> dict:
         return {"without": unread + f"did not arrive within {MANIFEST_PATIENCE:.0f} s"}
     except Exception as error:  # noqa: BLE001 (a request that failed, whatever the browser calls it)
         return {"without": unread + f"could not be fetched ({_reason(error)})"}
+    if text is None and response.status != 404:
+        return {"without": unread + f"was refused by the page's host (HTTP {response.status})"}
     if text is None:
         return {
             "without": f"is not named by this page: it has no manifest (`{PAGE_MANIFEST}`: HTTP {response.status}), which "
@@ -693,6 +697,15 @@ def scan_chart(scan: dict, target: float):
     )
 
 
+def _setup_share(result) -> str:
+    """What of the seconds of a call was one-time set-up, as the tables of the results say it
+    (the stages that took at least ``pp_hj.progress.NOTABLE`` seconds), or ''."""
+    stages = pp_hj.progress.notable(getattr(result, "setup", None))
+    if not stages:
+        return ""
+    return f", of which {sum(stage['seconds'] for stage in stages):.1f} s one-time set-up"
+
+
 def ew_chart(ew, root: float, target: float):
     """2Re(V HEFT*)/|HEFT|^2 for V = W, Z against z, and their relative errors, side by side."""
     heft = ew["values"]["|HEFT|^2"]
@@ -745,7 +758,7 @@ def ew_chart(ew, root: float, target: float):
         title=alt.Title(
             f"W and Z against the angle at √s = {root:.0f} GeV (V = W, Z)",
             subtitle=f"Right: their relative error estimates (W filled, Z hollow), at most {max(errors_seen):.0e} against "
-            f"the target {target:.0e}. {len(ew.z)} points in {ew.seconds:.1f} s.",
+            f"the target {target:.0e}. {len(ew.z)} points in {ew.seconds:.1f} s{_setup_share(ew)}.",
         )
     )
 

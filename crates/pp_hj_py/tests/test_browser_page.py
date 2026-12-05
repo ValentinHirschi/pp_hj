@@ -152,6 +152,7 @@ def test_a_page_that_cannot_read_which_release_to_load_says_which_way(page, monk
 
     cases = {
         "missing": answered("not found", 404),
+        "refused by the host": answered("unavailable", 503),
         "refused": refused,
         "unanswered": never,
         "unreadable": answered("<html>a page of the host</html>"),
@@ -174,11 +175,14 @@ def test_a_page_that_cannot_read_which_release_to_load_says_which_way(page, monk
         assert cost["nodes"] in text_of(page.node_cost(graphs)) and cost["scan"] in text_of(page.scan_cost(graphs))
     assert page.browser.asked == ["/page/pp_hj-page.json"] * len(cases)
     assert "it has no manifest" in said["missing"] and "HTTP 404" in said["missing"]
+    # an answer of the host that is not "not found" is no missing manifest
+    assert "could not be loaded" in said["refused by the host"] and "was refused by the page's host (HTTP 503)" in said["refused by the host"]
+    assert "it has no manifest" not in said["refused by the host"]
     assert "could not be fetched (OSError: Failed to fetch)" in said["refused"]
     assert "did not arrive within" in said["unanswered"]
     assert said["unreadable"] == said["of another tool"] and "does not say which release to load" in said["unreadable"]
     assert said["without graphs"] == "was left out when this page was exported (`just wasm-notebook --no-graphs`)"
-    assert len(set(said.values())) == 5, said
+    assert len(set(said.values())) == 6, said
 
 
 def test_the_page_loads_hepkit_last_and_says_what_it_drew(page):
@@ -214,6 +218,8 @@ def test_hepkit_that_draws_fewer_graphs_than_it_should_is_a_failure(page):
     assert "The Feynman graphs were drawn" not in note
     # HEPKit is in the page's memory all the same: its Symbolica is named, and the notes quote that memory
     assert "Symbolica of its own" in note and page.COSTS[True]["nodes"] in text_of(page.node_cost(graphs))
+    # but the section no longer promises a graph for every amplitude
+    assert "Feynman graph" not in text_of(page.amplitudes_section(graphs))
     graphs, set_graphs = opened(page, answered(MANIFEST))
     asyncio.run(page.load_graphs(catalogue(7), set_graphs))
     assert graphs() == "was loaded and drew 7 of its 12 graphs"

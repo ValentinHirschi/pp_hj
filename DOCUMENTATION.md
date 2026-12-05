@@ -641,7 +641,12 @@ terminal display writes it once, whole, on a line of its own that stays, and red
 its usual line, which reads `one-time set-up · 12.3 s` (the seconds of the call so far) until
 the stage is over. Without a Symbolica licence no state arrives while a stage runs, since the
 work is on the calling thread: every display then shows the sentence at once, followed by
-`this display stands still until it is done`, and the line below it has no seconds.
+`this display stands still until it is done`, and the line below it has no seconds. A stage
+whose sentence states no duration is a brief one (`setup_brief` in the state of the call):
+compiled evaluators read back from the evaluator cache, which every process does at its
+first two-loop call in a fraction of a second, or a one-loop kernel. The displays treat it as
+any other work: a terminal gives it no line of its own, and no display appears for it before
+its usual delay.
 
 When the stage is over, the display says `one-time set-up done in
 25.1 s`, its closing line names the stage (`... of which one-time set-up: compiled the
@@ -1024,8 +1029,8 @@ banks:
   also checked before and after every stage of a segment, so it can be overrun by one
   exact stage, 2-10 minutes; the general route's error-carrying kernel runs within the same
   budget, with at least the kernel's 64 charts of its own, and its construction, like that of
-  every kernel, is not counted; the time a progress display takes while it is set up is
-  counted, so a display slower than the cap ends the general route before it starts). A
+  every kernel, is not counted, nor is the time a progress display takes when that
+  construction is announced and when it ends). A
   transport whose repetition at
   more digits (after its own error missed the target) uses up the budget returns the attempt
   that finished, with its honest, larger errors, flagged in the transport's report
@@ -2120,7 +2125,10 @@ Symbolica, as the native notebook does.
   fetched. If HEPKit is loaded and draws fewer graphs than it should, the table shows the
   graphs there are (pp_hj's own three drawings of the effective vertex at least) and the
   sentence says how many HEPKit drew. Everything else works in each case, and the section text
-  and the notes under the buttons then read as on a page without graphs. While the
+  then reads as on a page without graphs. So do the notes under the buttons, unless HEPKit's
+  module was loaded: it then holds its memory whatever it drew, and the notes keep the
+  figures of a page with HEPKit. A manifest that the page's host refuses (any answer but
+  "not found") is told as one that could not be loaded, not as a missing one. While the
   last cell waits for the download, a click on a button waits too (the page's Python does one
   thing at a time), which is why the wait is bounded.
 - *Without them.* `just wasm-notebook --no-graphs` exports a page that loads no HEPKit and
@@ -2137,10 +2145,11 @@ Symbolica, as the native notebook does.
 and there is no interrupt button, so a started cell runs to its end. `--mode edit` gives
 marimo's editor in the browser: the reader starts and edits cells, and its interrupt button
 stops an evaluation on a cross-origin isolated page. In headless Chromium the scan stopped and
-the page was idle 1.8 to 2.1 s after the click, 1.5 s of which the test waits itself: in four
-of five tests at this revision and in 16 further interrupts of one and of eight fresh pages.
-In the fifth test the page was idle only 21.4 s after the click, which is what the scan takes
-to its end; we have not found why, and it did not happen again.
+the page was idle 1.8 to 2.2 s after the click, 1.5 s of which the test waits itself: in 16
+of 17 tests of this page, in 16 further interrupts of one and of eight fresh pages, and in 12
+of 12 tests of the page before the Feynman graphs and the set-up sentences came to it. In one
+test the page was idle only 21.4 s after the click, which is what the scan takes to its end;
+we have not found why, and it did not happen again.
 
 **Self-contained or not.** By default the page is 53 MB (527 files, the wheel 29.7 MB of
 them) and loads the Python runtime and its packages from `cdn.jsdelivr.net`,
