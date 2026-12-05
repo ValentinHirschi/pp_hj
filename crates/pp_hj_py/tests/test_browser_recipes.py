@@ -453,6 +453,8 @@ def test_the_page_is_an_editable_one_that_follows_the_system_theme_and_isolates_
     assert overrides == script.EDIT_OVERRIDES and overrides["ai"]["enabled"] is False and overrides["completion"] == {"copilot": False}
     assert sorted(overrides["language_servers"]) == ["basedpyright", "pylsp", "pyrefly", "ty"]
     assert all(server == {"enabled": False} for server in overrides["language_servers"].values())
+    # nor marimo's ways to share the notebook, which take it where the page's wheel is not
+    assert overrides["sharing"] == {"html": False, "wasm": False, "molab": False}
     assert "display" not in overrides and "runtime" not in overrides and mount["pairConfig"]["hostEnabled"] is False
     # the script that isolates the page stands before marimo's own, whole, and its worker is in the page
     text = (out / "index.html").read_text()

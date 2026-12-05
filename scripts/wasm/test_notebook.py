@@ -145,7 +145,10 @@ What it does, in one browser page:
    opaque pixel of one may be near the page's ground in luminance, and a chart must have no
    ground of its own. On an edit-mode page the theme must also be a setting a visitor can
    change: the page's configuration names the system's theme and does not override it.
-10. An editable page (edit mode). Before a button is pressed the test changes the cell that
+10. An editable page (edit mode). It must offer nothing that a static page cannot do: its
+   mount configuration overrides marimo's AI features, Copilot, the language servers, the
+   ways to share the notebook and the pairing with an agent, and marimo's menu has no such
+   entry. Before a button is pressed the test changes the cell that
    nearly every other cell depends on (the calculator's) and runs it: the cells that depend on
    it must run again, nothing may be built and neither long cell may start. Then it saves, as
    a visitor would (Ctrl-S): marimo keeps a copy in the browser (the address, the site's
@@ -1457,6 +1460,32 @@ def theme_setting(checks: Checks, session: Session) -> None:
                  "(marimo's settings can change it)", str(mount))
 
 
+def editor_offers(checks: Checks, session: Session) -> None:
+    """An editable page offers nothing that a static page cannot do: what needs marimo's server
+    is overridden in its mount configuration (AI, Copilot, the language servers, the pairing
+    with an agent) and so are marimo's ways to share the notebook (they take its code to
+    marimo's own services, where the page's wheel is not); marimo's menu has no such entry,
+    and no button of the page speaks of an agent. Its cells run when it opens."""
+    page = session.page
+    mount = page.evaluate(
+        "(() => { const m = window.__MARIMO_MOUNT_CONFIG__ ?? {}, o = m.configOverrides ?? {}; return {ai: o.ai?.enabled ?? null, copilot: o.completion?.copilot ?? null, "
+        "servers: Object.values(o.language_servers ?? {}).map((s) => s.enabled), sharing: Object.values(o.sharing ?? {}), pairing: m.pairConfig?.hostEnabled ?? null, "
+        "starts: m.config?.runtime?.auto_instantiate ?? null}; })()")
+    page.locator('[data-testid="notebook-menu-dropdown"]').first.click(timeout=30000)
+    time.sleep(0.8)
+    items = page.evaluate("[...document.querySelectorAll('[role=menuitem]')].map((e) => e.innerText.trim().replace(/\\s+/g, ' '))")
+    page.keyboard.press("Escape")
+    time.sleep(0.3)
+    agents = page.evaluate("[...document.querySelectorAll('button')].filter((b) => /agent|copilot/i.test((b.getAttribute('aria-label') ?? '') + ' ' + b.innerText) && b.getClientRects().length > 0).length")
+    wanted = {"ai": False, "copilot": False, "servers": [False] * 4, "sharing": [False] * 3, "pairing": False, "starts": True}
+    checks.check(mount == wanted, "the editable page overrides what a static page cannot do (marimo's AI features, Copilot, its four language servers, its three ways "
+                 "to share the notebook, the pairing with an agent), and runs its cells when it opens", str(mount))
+    kept = [item for item in items if item.startswith(("Export", "Present as", "Restart kernel"))]
+    checks.check(len(kept) == 3 and not any(item.startswith("Share") for item in items) and agents == 0,
+                 f"marimo's menu offers the export, the app view and a restart of the kernel among its {len(items)} entries, and no sharing; no button speaks of an agent",
+                 f"{items}; {agents} button(s) of an agent")
+
+
 def visitors_edit(checks: Checks, session: Session, args: argparse.Namespace, cells: dict, groups: dict, graphs: dict | None, report: dict) -> None:
     """An edit-mode page, before a button is pressed: change the cell that defines the
     calculator (and `pp_hj` and `np`: nearly every cell depends on it) and run it. The cells
@@ -1721,6 +1750,7 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
                 raise Finished
             costs = page_costs(args.mode)[graphs is not None]
             if args.mode == "edit":
+                editor_offers(checks, session)
                 visitors_edit(checks, session, args, cells, groups, graphs, report)
                 state = session.state()
 

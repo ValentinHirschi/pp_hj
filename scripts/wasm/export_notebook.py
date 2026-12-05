@@ -54,8 +54,9 @@ visitor changes a default in marimo's settings, and cannot change what is overri
 export changes two defaults (CONFIGURATION): every page follows the theme of the visitor's
 system, light or dark (marimo's export pins its default, the light one, or the theme of
 whoever exports), and an edit-mode page runs its cells when it opens, as a run-mode page does. And an edit-mode page overrides what needs a
-server it does not have (EDIT_OVERRIDES: marimo's AI features, Copilot, the language servers)
-and offers no pairing with a coding agent.
+server it does not have (EDIT_OVERRIDES: marimo's AI features, Copilot, the language servers),
+offers no pairing with a coding agent, and none of marimo's ways to share the notebook, which
+take its code to marimo's own services, where the page's wheel is not.
 
 Cross-origin isolation. marimo's interrupt button needs a page that may share memory with the
 worker its Python runs in: one whose host sends `Cross-Origin-Opener-Policy: same-origin` and
@@ -142,11 +143,13 @@ EDIT_CONFIGURATION = (
 PAIRING = (r'"hostEnabled": (?:true|false)', '"hostEnabled": false', "the pairing with a coding agent")
 # What an edit-mode page overrides (`configOverrides` of its mount configuration, which marimo
 # lays over the configuration and a visitor cannot change): what needs a server that a static
-# page does not have.
+# page does not have, and marimo's ways to share a notebook, which take its code to marimo's
+# own services, where the page's wheel is not.
 EDIT_OVERRIDES = {
     "ai": {"enabled": False, "allow_provider_config": False, "inline_tooltip": False},
     "completion": {"copilot": False},
     "language_servers": {name: {"enabled": False} for name in ("pylsp", "ty", "basedpyright", "pyrefly")},
+    "sharing": {"html": False, "wasm": False, "molab": False},
 }
 # The service worker of an edit-mode page, which makes it cross-origin isolated on a host that
 # does not (the file goes into the page under this name), and the script that registers it,

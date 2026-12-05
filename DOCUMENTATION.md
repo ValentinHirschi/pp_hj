@@ -2158,7 +2158,9 @@ are checked in every run:
   canvas left empty (a chart with a ground of its own, or with a text in the ink of the
   other theme, fails here: the first drafts of this revision did, in dark). The theme must
   be a default of the page that marimo's settings can change, not an override.
-- *An editable page* (edit mode). Before a button is pressed the test changes the cell that
+- *An editable page* (edit mode). Its mount configuration must override what a static page
+  cannot do, and marimo's menu must offer the export, the app view and a restart of the
+  kernel, and no sharing. Before a button is pressed the test changes the cell that
   defines the calculator and runs it: the cells that depend on it must run again, nothing
   may be built and neither long cell may start. It then saves, as a visitor's Ctrl-S:
   marimo's three copies of the notebook must be in the browser, and with `--visits 2` the
@@ -2310,14 +2312,14 @@ defaults, which a visitor of an edit-mode page can change back in marimo's setti
 And an edit-mode page overrides what needs a server that a static page does not have, so that
 no setting switches it on: marimo's AI features (`ai.enabled`, with the chat panel and the
 prompts in the cells), Copilot (`completion.copilot`) and the language servers
-(`language_servers`). Its pairing with a coding agent is switched off in the same place
-(`pairConfig.hostEnabled`: the buttons that send an error to an agent). The export fails, and
-leaves the page that was there, when marimo's page does not have one of these settings where
-the script looks for it. What is left in marimo's menus asks another host only at a visitor's
-click: the links to marimo's documentation, `Share` (which publishes the notebook's code on
-marimo's own services, where pp_hj's wheel is not), and the package panel, which installs
-from PyPI (a self-contained page has an index of its own, which holds the page's packages
-only). marimo saves a change of its settings on a server, which the page does not have: the
+(`language_servers`); and marimo's three ways to share a notebook (`sharing`), which take its
+code to marimo's own services, where pp_hj's wheel is not: the menu has no `Share`. Its
+pairing with a coding agent is switched off in the same place (`pairConfig.hostEnabled`: the
+buttons that send an error to an agent). The export fails, and leaves the page that was
+there, when marimo's page does not have one of these settings where the script looks for it.
+What is left in marimo's menus asks another host only at a visitor's click: the links to
+marimo's documentation and repository, and the package panel, which installs from PyPI (a
+self-contained page has an index of its own, which holds the page's packages only). marimo saves a change of its settings on a server, which the page does not have: the
 change holds for the visit, and the browser's console shows the refused request.
 
 **Editing, and what an edit runs.** An edit runs the cells that depend on the edited cell, as
@@ -2470,20 +2472,19 @@ self-contained page of a `browser-*` release, whose assets are the page's archiv
 downloads the archive of the release, checks the SHA-256 of the archive and of every file in it,
 and deploys `pp_hj-page/` as it is: it builds nothing. It runs when a `browser-*` release is
 published, if its tag points at a commit that has the workflow (the `github-pages` environment
-admits tags `browser-*` besides `main`), or by hand with the release's tag
-(`gh workflow run pages.yml -f tag=browser-...`). GitHub Pages sends `.wasm` as
-`application/wasm` and `.mjs` as `text/javascript`, redirects `/pp_hj` to `/pp_hj/`, and answers
-the page's lookups in its own package index with 404, as the page expects. It sends no
-isolation headers: an edit-mode page there isolates itself with its service worker, whose
-scope is the page's own path (`/pp_hj/`). That was tested here with `python3 -m http.server`
-under that path, not on GitHub Pages itself. Two visits of the
-live page of the release `browser-f29e6aa`, a run-mode page, in headless Chromium 149 from our host: the first was ready after 23.3 s, its first
-click took 43.1 s (32.2 s of it compiling) and the scan 33.2 s; the second read the 6 files
-that the first had kept (31.8 MB), and its first click took 11.3 s and the scan 22.8 s; the
-values of both visits were the same, and the 610 requests all went to
-`valentinhirschi.github.io`, without an error. GitHub documents a limit of 1 GB for a site and a
-soft limit of 100 GB of traffic a month, which at 106 MB for a first visit is about 900 first
-visits a month.
+admits tags `browser-*` besides `main`), or by hand with the release's tag (`gh workflow run
+pages.yml -f tag=browser-...`). GitHub Pages sends `.wasm` as `application/wasm` and `.mjs` as
+`text/javascript`, redirects `/pp_hj` to `/pp_hj/`, and answers the page's lookups in its own
+package index with 404, as the page expects. It sends no isolation headers: an edit-mode page
+there isolates itself with its service worker, whose scope is the page's own path (`/pp_hj/`).
+That was tested here with `python3 -m http.server` under that path, not on GitHub Pages itself.
+Two visits of the live page of the release `browser-f29e6aa`, a run-mode page, in headless
+Chromium 149 from our host: the first was ready after 23.3 s, its first click took 43.1 s (32.2
+s of it compiling) and the scan 33.2 s; the second read the 6 files that the first had kept
+(31.8 MB), and its first click took 11.3 s and the scan 22.8 s; the values of both visits were
+the same, and the 610 requests all went to `valentinhirschi.github.io`, without an error. GitHub
+documents a limit of 1 GB for a site and a soft limit of 100 GB of traffic a month, which at 106
+MB for a first visit is about 900 first visits a month.
 
 **Symbolica's licence in the wheel and the page.** The wheel and the page hold Symbolica,
 compiled to WebAssembly and unchanged. pp_hj's own licence does not cover it: Symbolica comes
