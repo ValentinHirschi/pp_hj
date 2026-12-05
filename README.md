@@ -113,8 +113,8 @@ and network access. The recipes install the rest, once: a Rust toolchain through
 environment alone is 0.7 GB).
 
 ```sh
-just wasm-wheel             # the Pyodide wheel in dist/ (29.7 MB); 7 to 11 minutes on our host
-just wasm-test              # the wheel under Node, against the native values; 9 to 15 minutes
+just wasm-wheel             # the Pyodide wheel in dist/ (29.7 MB); 5 to 11 minutes on our host
+just wasm-test              # the wheel under Node, against the native values; 12 to 15 minutes
 just wasm-notebook          # example/notebook.py as a static page in dist/notebook (53 MB)
 just wasm-notebook-serve    # serves the page on http://127.0.0.1:8000/
 just wasm-notebook-test     # opens the page in headless Chromium, checks its cells and its numbers
@@ -130,27 +130,30 @@ It has no grid (`pp_hj.grids.fetch`, `install` and `pack` and `Calculator(grow_g
 amplitudes with HEPKit, which is not in the wheel: the page loads it last, as a package of its
 own (`symbolica` for Pyodide), and shows its table without graphs if that fails.
 
-**What a visitor waits for.** A first visit downloads about 97 MB, the wheel 29.7 MB and
+**What a visitor waits for.** A first visit downloads about 98 MB, the wheel 29.7 MB and
 HEPKit 43 MB of them. With the page served from the same machine, in headless Chromium 149 on
-our loaded host, it was ready 20 to 26 s after opening, the last 4 to 6 s of that for HEPKit and
+our loaded host, it was ready 19 to 27 s after opening, the last 4 to 5 s of that for HEPKit and
 the graphs. Opening it computes nothing long and compiles nothing: the two long cells wait for a
 button. The first click of each kind builds something once per visit, and the progress bar says
 what, that it is once, and what it took when we measured it; the page cannot update while it is
 built:
 
-- "Evaluate at the two nodes" took 42 to 58 s at the first click, 34 to 36 s of which compile
-  the two-loop coefficient functions of `g g → H g`, and 7 to 11 s at a later one; a quark
-  channel compiles its own in about a second;
-- "Scan W and Z" took 33 to 47 s, 12 to 14 s of which build the electroweak engine and compile
-  its projection.
+- "Evaluate at the two nodes" compiles the two-loop coefficient functions of `g g → H g` at
+  its first click, 30 to 50 s, and then evaluates, which is all a later click does: 7 to 11 s.
+  A quark channel compiles its own in about a second;
+- "Scan W and Z" builds the electroweak engine and compiles its projection at its first click,
+  11 to 18 s, and then evaluates its 26 terms with a live bar, 20 to 33 s.
 
 A reload of the page is a new visit and compiles again. Memory: the WebAssembly memory of the
 page is 0.5 GiB after opening and 1.4 GiB once the coefficient functions of `g g → H g` are
 compiled, for as long as the page is open; the browser tab as a whole took 1.2 GiB after
-opening and 2.1 to 2.3 GiB at most in Chromium. `just wasm-notebook --no-graphs` exports the
-page without HEPKit: 54 MB, ready after 16 to 21 s, and 0.4 GiB less memory for the tab.
+opening and 2.1 to 2.5 GiB at most in Chromium. `just wasm-notebook --no-graphs` exports the
+page without HEPKit: 55 MB to download, ready after 15 to 21 s, 0.3 and 1.3 GiB of WebAssembly
+memory, and 0.7 and 1.7 to 1.8 GiB for the tab. The notes under the page's two buttons quote
+the memory of the page they stand on.
 Playwright's Firefox build passed the same test about five times slower and with far more
-memory for the tab, 4.5 GiB at the end of one run (2.6 to 2.7 GiB without the graphs);
+memory for the tab: 3.7 to 4.0 GiB after opening in three runs, against 1.7 to 1.9 GiB
+without the graphs;
 Playwright's WebKit build could not load the module. Safari and the release builds of Firefox
 and Chrome were not tested.
 
@@ -166,9 +169,9 @@ host.
 The wheel and the page hold Symbolica, compiled and unchanged, under Symbolica's own licence,
 not pp_hj's (<https://symbolica.io/license/>). The recipes put its licence file into the wheel
 and into the page (`licenses/symbolica/License.md`), and the page names it under its title.
-HEPKit holds a second copy of Symbolica, under the same licence; a self-contained page
-holds HEPKit's wheels and the licence files they carry (`licenses/hepkit/`). The browser build
-asks for no licence key.
+HEPKit holds a second copy of Symbolica, under the same licence, and a page that loads it says
+so under its table of amplitudes; a self-contained page holds HEPKit's wheels and the licence
+files they carry (`licenses/hepkit/`). The browser build asks for no licence key.
 [The browser build](DOCUMENTATION.md#the-browser-build-webassembly) has the cargo features, the
 toolchain, the steps without `just`, the measurements, the tests and the known limits.
 

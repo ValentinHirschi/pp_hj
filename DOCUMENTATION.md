@@ -607,29 +607,43 @@ them, and that call is longer than every later one by what they take:
 
 | what | built by | kept | took, natively on one core |
 |---|---|---|---|
-| the compiled coefficient functions of a subprocess at one or two loops | the first evaluation of a QCD piece of that subprocess and loop order | in [the evaluator cache](#the-compiled-projection) of the machine | 25 to 32 s for the two loops of `g g > H g`; 0.3 to 0.9 s for the two loops of a quark channel, less at one loop; 0.3 to 0.4 s to read those of `g g > H g` back |
-| the electroweak engine of a calculator, and the compiled projection onto the form factors | the first evaluation of a calculator with the W or Z amplitudes; the projection by the first engine of a process | the engine by its calculator, the projection in the evaluator cache | 7 to 9 s with the compilation of the projection; 0.5 to 0.7 s for the engine alone |
-| a transport kernel of a calculator, one per loop order | the first QCD point of a calculator that is not a stored node | by its calculator | 42 to 54 s at two loops on one thread, 12 to 17 s on 8; nothing to speak of at one loop |
+| the compiled coefficient functions of a subprocess at one or two loops | the first evaluation of a QCD piece of that subprocess and loop order | in [the evaluator cache](#the-compiled-projection) of the machine | 22 to 32 s for the two loops of `g g > H g`; 0.3 to 0.9 s for the two loops of a quark channel, less at one loop; 0.3 to 0.4 s to read those of `g g > H g` back |
+| the electroweak engine of a calculator, and the compiled projection onto the form factors | the first evaluation of a calculator with the W or Z amplitudes; the projection by the first engine of a process | the engine by its calculator, the projection in the evaluator cache | 7 to 9 s with the compilation of the projection; 1.1 s when the projection is read back; 0.5 to 0.7 s for the engine alone |
+| a transport kernel of a calculator, one per loop order | the first QCD point of a calculator that is not a stored node | by its calculator | 42 to 54 s at two loops on one thread, 11 to 17 s on 8; nothing to speak of at one loop |
 
 Importing pp_hj and making a calculator build none of them, and the one-loop closed forms
 (HEFT, the top and bottom loops, the quark channels at one loop) need none. A set of
 coefficient functions is compiled whole: the first two-loop piece of `g g > H g` that is asked
 for pays for all of them, `ytmt` alone included. The numbers are from our loaded host
-(2 x AMD EPYC 9754), over five processes with an empty evaluator cache, three on one thread
-and two on eight, and two with a filled one.
+(2 x AMD EPYC 9754): each is one range over every native process we ran for it, at the
+revision that added these messages (five with an empty evaluator cache, three on one thread
+and two on eight, and two with a filled one), in its review, and at the revision that merged
+them (five more with an empty cache, one of them without a licence, and four with a filled
+one; one kernel on one thread and one on eight). The displays quote the same ranges.
 
 While such a set-up stage runs, the state of the call has `stage = "setup"` and a sentence as
 its `detail`: what is being built, that it is built once and for what, and what it took where
 we measured it, for instance
 
 ```
-compiling the two-loop coefficient functions of g g > H g for their first use, once on this machine (20 to 35 s in our measurements)
+compiling the two-loop coefficient functions of g g > H g for their first use, once on this machine (22 to 32 s in our measurements)
 ```
 
 or, in a later process, `reading the compiled two-loop coefficient functions of g g > H g
 from the evaluator cache for their first use, once per process`. The durations in these
 sentences are our measurements, quoted so that a reader knows whether to expect a second or a
-minute; they are no bounds. When the stage is over, the display says `one-time set-up done in
+minute; they are no bounds. `once on this machine` is said where a file can be stored in the
+evaluator cache; with the cache switched off, or a directory that cannot be made or written,
+the sentence says `once per process`.
+
+A terminal has one line, cut at its width, and the sentence is wider than most terminals: the
+terminal display writes it once, whole, on a line of its own that stays, and redraws below it
+its usual line, which reads `one-time set-up · 12.3 s` (the seconds of the call so far) until
+the stage is over. Without a Symbolica licence no state arrives while a stage runs, since the
+work is on the calling thread: every display then shows the sentence at once, followed by
+`this display stands still until it is done`, and the line below it has no seconds.
+
+When the stage is over, the display says `one-time set-up done in
 25.1 s`, its closing line names the stage (`... of which one-time set-up: compiled the
 two-loop coefficient functions of g g > H g in 25.1 s (once on this machine)`), and the
 result of the call carries it: `result.setup` is a list with one dict per stage (`kind`,
@@ -637,7 +651,9 @@ result of the call carries it: `result.setup` is a list with one dict per stage 
 `25.89 s, of which 25.12 s one-time set-up`, with the sentence below it (the
 numbers of one of our runs). A stage of less than half a
 second (a one-loop kernel, a file read from the evaluator cache) is in these lists and is not
-mentioned by the displays. `pp_hj.progress.setup_log()` returns the stages of the whole
+mentioned by the displays. They say what was done: a file of the cache that fails its checks
+is compiled again, and the stage that was announced as a read is reported as `compiled ...`.
+`pp_hj.progress.setup_log()` returns the stages of the whole
 process, in order: it is empty until a call needs one, and what the process keeps is in it
 once. In Rust the same
 are `pp_hj::progress::{Setup, SetupRecord, setup_log}` and `Snapshot::setups`, and the
@@ -1464,7 +1480,7 @@ matches and it reproduces recorded values bit for bit; otherwise the evaluator i
 rebuilt and stored again, so deleting the directory is always safe. Files of other
 versions that no process has loaded for 30 days are removed when a new one is stored.
 The coefficients of the QCD amplitudes are compiled the same way, once per amplitude set
-and loop order (25 to 32 s for the two-loop `g g > H g` on our loaded host, less than a
+and loop order (22 to 32 s for the two-loop `g g > H g` on our loaded host, less than a
 second for every other set), and stored in the same
 directory as `qcd-*.bin`: a program is stored only if it reproduces Symbolica's own
 evaluator bit for bit at a check point, and loaded only if it reproduces the values
@@ -1559,9 +1575,9 @@ marimo is pinned because a release of marimo fixes the Pyodide its pages load.
 |---|---|---|
 | `just wasm-wheel [OUTDIR]` | builds the wheel into `OUTDIR` (default `dist`): the Zstandard wheel, the one to host, with its `.sha256`, and in `OUTDIR/pypi` the Deflate wheel, the form PyPI accepts | the settings below |
 | `just wasm-test [ARGUMENTS]` | installs the wheel in Pyodide under Node and runs the smoke test and pytest ([Tests](#tests-of-the-browser-build)), once per Pyodide release | `--quick` (without the off-node two-loop QCD transports), `--smoke` (the smoke test only), `--wheel PATH` (a wheel, or a directory with exactly one; default `dist`), `--report FILE` (what was measured, as JSON), `-- PYTEST ARGUMENTS` |
-| `just wasm-notebook [OUTDIR]` | exports `example/notebook.py` with the wheel as a static page into `OUTDIR` (default `dist/notebook`), with the licence files of the wheel in `licenses/`, and writes `pp_hj-page.json`, what was exported from what. The page is built beside `OUTDIR` and takes the place of an earlier one only when it is complete: a failed or interrupted export leaves the earlier page as it was. Files in `OUTDIR` that are not part of a page stay; a directory that holds such files and no page is refused | `--mode run` (default) or `edit`, `--offline`, `--wheel PATH`, `--if-needed` (nothing when the page is up to date), `--keep-ld-library-path` (with `--offline`: start marimo's browser with the caller's `LD_LIBRARY_PATH`; by default without it, as the test does) |
+| `just wasm-notebook [OUTDIR]` | exports `example/notebook.py` with the wheel as a static page into `OUTDIR` (default `dist/notebook`), with the licence files of the wheel in `licenses/`, and writes `pp_hj-page.json`, what was exported from what. The page is built beside `OUTDIR` and takes the place of an earlier one only when it is complete: a failed or interrupted export leaves the earlier page as it was. Files in `OUTDIR` that are not part of a page stay; a directory that holds such files and no page is refused | `--mode run` (default) or `edit`, `--offline`, `--no-graphs` (a page that loads no HEPKit), `--hepkit-wheels DIRECTORY` (with `--offline`: HEPKit's wheels from there, not from PyPI), `--wheel PATH`, `--if-needed` (nothing when the page is up to date), `--keep-ld-library-path` (with `--offline`: start marimo's browser with the caller's `LD_LIBRARY_PATH`; by default without it, as the test does) |
 | `just wasm-notebook-serve [DIRECTORY]` | serves the page with Python's own server and the two isolation headers ([The notebook page](#the-notebook-page)) | `--port PORT` (default 8000; 0: a free port), `--bind ADDRESS` (default 127.0.0.1), `--no-isolation` |
-| `just wasm-notebook-test [DIRECTORY]` | exports the page if it is not up to date, serves it and checks it in a headless browser | `--browser chromium` (default), `firefox` or `webkit`; `--mode`, `--offline` and `--wheel` as for the export; `--no-export`, `--no-isolation`, `--interrupt`, `--screenshot FILE`, `--report FILE`, `--timeout SECONDS` (the whole test, default 1500), `--open-timeout` and `--cell-timeout` (default 600 each), `--keep-ld-library-path` (start the browser with the caller's `LD_LIBRARY_PATH`) |
+| `just wasm-notebook-test [DIRECTORY]` | exports the page if it is not up to date, serves it and checks it in a headless browser | `--browser chromium` (default), `firefox` or `webkit`; `--mode`, `--offline`, `--no-graphs`, `--hepkit-wheels` and `--wheel` as for the export; `--block-graphs`, `--stall-graphs`, `--manifest missing` or `refused` (the page that cannot get HEPKit: [Tests](#tests-of-the-browser-build)); `--no-export`, `--no-isolation`, `--interrupt`, `--screenshot FILE` (with `--screenshot-stages` also the page on the way), `--report FILE`, `--timeout SECONDS` (the whole test, default 1500), `--open-timeout` and `--cell-timeout` (default 600 each), `--keep-ld-library-path` (start the browser with the caller's `LD_LIBRARY_PATH`) |
 
 | variable | meaning |
 |---|---|
@@ -1614,9 +1630,9 @@ module is 114.5 MB. Next to pp_hj's own `LICENSE` its `dist-info/licenses` holds
 ([Symbolica's licence in the wheel and the page](#the-notebook-page)). Pyodide 314
 (Python 3.14) reads Zstandard wheels: host that one and
 install it in a page with `micropip.install` and its URL, with numpy from the Pyodide
-distribution. Nine full builds took 396 to 635 s with `CARGO_BUILD_JOBS=16` on our loaded
-host (the largest compiler process 4.5 to 4.8 GB); a build that compiled only pp_hj again took
-383 s, and a repack without Rust changes 90 s. The checkout may lie in a directory whose name
+distribution. Ten full builds took 396 to 635 s with `CARGO_BUILD_JOBS=16` on our loaded
+host (the largest compiler process 4.5 to 4.8 GB); four builds that compiled only pp_hj again
+took 326 to 389 s, and a repack without Rust changes 90 s. The checkout may lie in a directory whose name
 has spaces (one of the nine was built so, and its wheel passed the smoke test).
 
 ### What differs in the browser
@@ -1717,29 +1733,50 @@ has spaces (one of the nine was built so, and its wheel passed the smoke test).
 
 Nothing long happens before a call asks for it. Under Node 24 in Pyodide 314.0.0, each step in
 the order of the page, with the WebAssembly memory after it and what pp_hj's log of set-up
-stages gained (`pp_hj.progress.setup_log()`; ranges over eight Pyodide instances, three of
-them in the page's order, on our host under a load of 216 to 265):
+stages gained (`pp_hj.progress.setup_log()`). The ranges are over two sets of eight Pyodide
+instances, three of each in the page's order: at the revision that added the messages (host
+load 216 to 265) and at the one that merged them with the Feynman graphs (load 127 to 138).
 
 | step | time | heap after | what it builds |
 |---|---|---|---|
 | `micropip.install` of the wheel | 1.5 to 2.4 s | 275 MiB | nothing: the module and the data inside it are loaded |
 | `import pp_hj` | 0.5 to 1.0 s | 275 MiB | nothing |
-| `Calculator(qcd=QcdOptions(nf=4), progress=True)`, the first of a page | 0.1 to 0.3 s | 275 MiB | nothing (it derives its parameters) |
+| `Calculator(qcd=QcdOptions(nf=4), progress=True)`, the first of a page | 0.2 to 0.3 s | 275 MiB | nothing (it derives its parameters) |
 | the other cells that run when the page opens: the inputs, the grid status, the catalogue, a second calculator and its four `g g > H` pieces | less than 0.1 s | 275 MiB | nothing |
 | HEFT, the top and bottom loops and their interferences at a point; the same for a quark channel | less than 0.1 s | 275 MiB | nothing: closed forms |
-| a one-loop piece with its orders in ε (`output="orders:1,0"`, the Laurent series, the remainder) at a node | 1.4 s | 275 MiB | the one-loop coefficient functions of the subprocess (0.3 to 0.5 s) |
-| the first electroweak evaluation, one point | 14.6 s | 396 MiB | the electroweak engine, and with it the compiled projection (12 to 13 s) |
-| the first electroweak evaluation of a further calculator | 1.7 to 1.8 s | 396 MiB | the engine of that calculator (0.9 to 1.0 s) |
-| the first two-loop QCD evaluation of `q g > H q` or `q q~ > H g`, three terms at two nodes | 5 to 8 s | 275 MiB | the two-loop coefficient functions of that subprocess (0.6 to 0.8 s) |
-| the first two-loop QCD evaluation of `g g > H g`, three terms at two nodes | 41 to 47 s | 1192 to 1211 MiB | the two-loop coefficient functions of `g g > H g` (33 to 50 s) |
+| a one-loop piece with its orders in ε (`output="orders:1,0"`, the Laurent series, the remainder) at a node | 0.9 to 1.4 s | 275 MiB | the one-loop coefficient functions of the subprocess |
+| the first electroweak evaluation, one point | 13 to 15 s | 396 MiB | the electroweak engine, and with it the compiled projection |
+| the first electroweak evaluation of a further calculator | 1.6 to 1.8 s | 396 MiB | the engine of that calculator |
+| the first two-loop QCD evaluation of `q g > H q` or `q q~ > H g`, three terms at two nodes | 5 to 8 s | 275 MiB | the two-loop coefficient functions of that subprocess |
+| the first two-loop QCD evaluation of `g g > H g`: three terms at two nodes, or `ytmt` alone at one | 39 to 47 s, or 31 to 51 s | 1188 to 1211 MiB | the two-loop coefficient functions of `g g > H g` |
 | the same call again by a new calculator, also with another `nf`, scale, output or precision target | 5 to 12 s | unchanged | nothing |
 | the same call again by the same calculator | 0.01 s | unchanged | nothing: its results are kept |
-| the first two-loop point of a page that is not a node, `g g > H g` | 188 to 198 s | 1240 to 1260 MiB | the two-loop transport kernel of its calculator (80 to 82 s; its one-loop kernel takes 0.2 s or less) and the coefficient functions as above; the rest is the transport |
-| another such point of the same calculator | 77 to 79 s | unchanged | nothing: it is transported |
+| the first two-loop point of a page that is not a node, `g g > H g` | 156 to 198 s | 1226 to 1260 MiB | the two-loop transport kernel of its calculator (its one-loop kernel takes 0.2 s or less) and the coefficient functions as above; the rest is the transport |
+| another such point of the same calculator | 75 to 78 s | unchanged | nothing: it is transported |
 
 The heap of each row is that of a page that has done only this step and the cheap ones above
 it; it never shrinks, so a page that has compiled the coefficient functions of `g g > H g`
-stays at 1192 to 1211 MiB whatever it does next.
+stays at 1188 to 1211 MiB whatever it does next.
+
+**What each stage took.** A display quotes one range for each stage, and this document, the
+README and the notes of the page quote the same one wherever they speak of that stage. The
+range covers every run we made of it that no other job of ours disturbed: the instances
+above, the page in headless Chromium at both revisions and in their reviews
+([Measurements](#measurements)), with and without the Feynman graphs.
+
+| stage of the browser build | the displays quote | what the runs gave |
+|---|---|---|
+| compiling the two-loop coefficient functions of `g g > H g` | 30 to 50 s; memory grows by about 0.9 GiB | 30.7 to 38.5 s in every run but two, which took 43.4 s (the page in Chromium) and 49.9 s (a first call for `ytmt` alone, under Node); the WebAssembly memory grew by 865 to 1035 MiB (to 1.2 GiB under Node, 1.3 GiB on a page without HEPKit and 1.4 GiB on one with it) |
+| compiling the two-loop coefficient functions of a quark channel | about 1 s | 0.6 to 1.0 s |
+| building the electroweak engine and compiling its projection | 11 to 18 s | 11.3 to 14.8 s, and 17.3 s in one visit of the page |
+| building the engine of a further calculator | about 1 s | 0.9 to 1.0 s |
+| building the engine with the projection read from a kept cache | 1 to 2 s | 1.5 to 1.6 s |
+| building the two-loop transport kernel of a calculator | 60 to 90 s | 61 to 87 s |
+| the one-loop coefficient functions, a one-loop kernel, a set read back from a kept cache | no duration | 0.6 s or less |
+
+Visits of the page that were made while a compilation started on the same host took longer:
+44.1 and 51.2 s for the coefficient functions, 15.2, 16.7, 18.4 and 18.7 s for the engine with
+its projection. Of these, 51.2 s, 18.4 s and 18.7 s are outside the range the displays quote.
 
 - **Is any two-loop set-up done before a two-loop evaluation is asked for?** No. Installing,
   importing, making calculators, the cells of the page that run on opening and every one-loop
@@ -1749,8 +1786,8 @@ stays at 1192 to 1211 MiB whatever it does next.
 - **What does the first two-loop QCD evaluation pay?** The compilation of the coefficient
   functions of its subprocess, and of no other: a quark channel evaluated first costs about a
   second of compilation and stays at 275 MiB. The set of a subprocess is compiled whole, so
-  the first evaluation of `g g > H g` pays the 33 to 50 s whatever piece it asks for (`ytmt`
-  alone: 34 to 51 s), although only `ytqcd` and `ybqcd` need the large program (27.7 MB
+  the first evaluation of `g g > H g` pays the 30 to 50 s whatever piece it asks for, `ytmt`
+  alone included, although only `ytqcd` and `ybqcd` need the large program (27.7 MB
   in the evaluator cache, against 2 kB for each of the other three). The first two-loop
   call of a page takes about a second more than a later one beyond that, which no stage
   announces (the rules that express the masters of the amplitudes through the stored ones are
@@ -1761,10 +1798,10 @@ stays at 1192 to 1211 MiB whatever it does next.
   belong to the page). A later evaluation of two-loop terms costs their evaluation, 5 to 12 s
   for three terms at two nodes with a new calculator, as the page's cell makes one per
   click; the same calculator returns the same points in 0.01 s. Each calculator builds its
-  own electroweak engine (0.9 to 1.0 s without the projection) and, off the nodes, its own
-  transport kernels (80 to 82 s at two loops): the reason to use one calculator for such
+  own electroweak engine (about 1 s without the projection) and, off the nodes, its own
+  transport kernels (60 to 90 s at two loops): the reason to use one calculator for such
   points ([Known limits](#known-limits)). A second run of the W and Z scan on the same
-  calculator took 19 to 20 s after 31 to 38 s: it evaluates its 26 terms again.
+  calculator took 18 to 20 s after 30 to 38 s: it evaluates its 26 terms again.
 - **What is repeated at the next visit?** Everything in the table. A reload is a new visit:
   the evaluator cache lies in the memory of the page
   ([Keeping the compiled evaluators](#keeping-the-compiled-evaluators) has what would change
@@ -1798,8 +1835,8 @@ from PyPI.
 
 HEPKit's module is a file of 160 MiB with 5 MiB of static data, and loading it alone raised
 the heap by 194 MiB. The heap never shrinks, but most of that is free again afterwards and
-pp_hj's computations use it: loaded first, HEPKit raises the largest heap of a visit by 0.15
-GiB (the table of the page below), and loaded after the first two-loop call it did not raise
+pp_hj's computations use it: loaded first, HEPKit raises the largest heap of a visit by 0.1 to
+0.2 GiB (the table of the page below), and loaded after the first two-loop call it did not raise
 it at all (1306 MiB before and after, one run). The wheel's metadata asks for more on this
 platform, `anywidget` and what it brings: 19 packages, 5.6 MB, for HEPKit's interactive
 displays. A still picture needs none of them and the page leaves them out; with them the
@@ -1807,54 +1844,78 @@ installation took 10.4 s (one run). symbolica-fonts is needed: without it HEPKit
 draw.
 
 In the page of `just wasm-notebook`, headless, with `just wasm-notebook-test`: the page as it
-is exported, and the page without HEPKit (`--no-graphs`, and the page of the revision before
-it drew graphs). The columns with the graphs and the Chromium column without were measured at
-the revision that added the graphs (host load 200 to 260); the Firefox column without graphs
-is from earlier runs (host load 100 to 290) and one at that revision.
+is exported, and the page without HEPKit (`--no-graphs`). The Chromium columns are the runs of
+this revision, which merged the Feynman graphs with the messages of the set-up stages: nine
+complete tests with the graphs and five without, at the two commits whose wheels were tested
+(they differ in the figures the page quotes), on the host at load 120 to 182. The memory of
+the browser's processes also covers the runs of the revision that added the graphs.
+The Firefox column with the graphs is three runs: one at the revision that added the graphs,
+one in its review and one at this revision. The Firefox column without graphs is from earlier
+revisions (host load 100 to 290).
 
-| | Chromium 149 | Chromium 149, without graphs | Playwright's Firefox 151 (one run) | Playwright's Firefox 151, without graphs |
+| | Chromium 149 | Chromium 149, without graphs | Playwright's Firefox 151 | Playwright's Firefox 151, without graphs |
 |---|---|---|---|---|
-| idle after opening | 20 to 26 s | 16 to 21 s | 75 s | 58 to 72 s |
-| of that the Feynman graphs: HEPKit's download and installation, its import, the drawing | 4.1 to 5.8 s: 2.9 to 4.3 s, 0.1 s, 1.0 to 1.5 s | | 15.0 s: 11.6 s, 0.1 s, 3.1 s | |
-| "Evaluate at the two nodes", first click | 42 to 58 s | 47 to 64 s | 226 s | 222 to 259 s |
-| "Scan W and Z" | 33 to 38 s | 38 to 44 s | 231 s | 228 to 263 s |
-| heap after opening | 540 to 541 MiB | 256 MiB | 541 MiB | 256 to 308 MiB |
-| largest heap | 1409 to 1421 MiB | 1253 to 1291 MiB | 1410 MiB | 1253 to 1294 MiB |
-| the largest browser process: after opening, and at most during the visit | 1.2 GiB, and 2.1 to 2.3 GiB | 0.8 GiB, and 1.7 to 1.8 GiB | 3.8 GiB, and 5.1 GiB | 1.7 to 1.9 GiB, and 2.6 to 2.7 GiB |
-| all browser processes, at most | 2.4 to 2.7 GiB | 2.0 to 2.1 GiB | 5.8 GiB | 2.9 to 3.2 GiB |
+| idle after opening | 19 to 27 s | 15 to 21 s | 75 to 82 s | 58 to 72 s |
+| of that the Feynman graphs: HEPKit's download and installation, its import, the drawing | 3.9 to 5.3 s: 2.8 to 3.8 s, 0.1 s, 0.9 to 1.3 s | | 15.0 to 15.9 s | |
+| "Evaluate at the two nodes", first click | 41 to 55 s | 42 to 49 s | 226 to 234 s | 222 to 259 s |
+| "Scan W and Z", first click | 33 to 37 s | 33 to 40 s | 231 to 252 s | 228 to 263 s |
+| heap after opening | 541 MiB | 308 MiB | 541 MiB | 256 to 308 MiB |
+| largest heap | 1406 to 1424 MiB | 1236 to 1292 MiB | 1410 to 1422 MiB | 1253 to 1294 MiB |
+| the largest browser process: after opening, and at most during the visit | 1.2 GiB, and 2.1 to 2.5 GiB | 0.7 GiB, and 1.7 to 1.8 GiB | 3.7 to 4.0 GiB, and 4.6 to 5.1 GiB | 1.7 to 1.9 GiB, and 2.6 to 2.7 GiB |
+| all browser processes, at most | 2.4 to 2.8 GiB | 2.0 to 2.1 GiB | 5.8 GiB (two of the runs) | 2.9 to 3.2 GiB |
+| received in a whole test | 98.0 MB | 54.7 MB | 97.8 MB (one run) | |
 
-The Chromium figures: the opening is from 12 visits of each page, taken in turns, the rest
-from six complete tests with the graphs (one of them in edit mode) and four without. The
-page with the graphs was idle 2.0 to 7.9 s later than the page without in the 12 pairs, 5.3 s
-on average. The self-contained page, which takes HEPKit from itself, was idle after 22 and 31 s
-in its two tests, 3.8 and 5.9 s of that for HEPKit and the graphs; its other figures are
-within the first column. The memory of the browser's processes is resident memory,
-sampled every second in each complete test. In Chromium "after opening" is one visit of each
-page left alone for a minute, by which time the browser has collected its garbage (right
-after HEPKit is loaded the largest process holds up to 1.8 GiB). In Firefox it is what the
-process held when the test went on. There HEPKit costs far more memory than in Chromium:
-2 GiB, after opening and at the end of the visit (4.5 GiB against 2.6 GiB). That is one run,
-in a build of Firefox that runs WebAssembly without its optimising compiler
-([Known limits](#known-limits)); a release build was not tested.
+The first click on each button contains its one-time stage, whose duration is in
+[What each stage took](#what-is-built-and-when): in these fourteen Chromium tests the
+coefficient functions of `g g > H g` compiled in 30.8 to 43.4 s and the electroweak engine
+with its projection was built in 11.3 to 13.3 s. The progress bar appeared 1.4 to 2.0 s after
+the click on the first button, with the sentence of the stage, and 0.1 to 0.2 s after the
+click on the scan; it said `one-time set-up done` when the stage was over, and the cells of
+the first button were done 9 to 12 s after that. A later click on the first button, with
+another precision target, took 7 to 11 s and built nothing; the first click for `q g → H q`
+took 8 to 11 s, 0.6 to 1.0 s of which compile its coefficient functions. A click on a button
+whose controls are unchanged runs nothing: marimo sees no new value. The page had built
+nothing when it was idle after opening.
 
-What the clicks build, in Chromium, in three runs of the page test at the revision that added
-the messages (host load 216 to 265, a page without graphs): the page had built nothing when it
-was idle; after the click on the first button the progress bar appeared within 1.4 to 2.0 s
-(7 s in Firefox, measured earlier) with the sentence of the stage, and said `one-time set-up
-done` 35 to 37 s after the click, the compilation itself taking 34 to 36 s; the cells of that
-button were done after 45 to 47 s. A later click on it, with another precision target, took 7
-to 11 s, and the first one for `q g → H q` 8 to 12 s, 0.6 to 1.1 s of which compile. The scan
-took 34 to 47 s, 12 to 14 s of which build the electroweak engine and compile its projection. A
-click on a button whose controls are unchanged runs nothing: marimo sees no new value.
-A fourth run, made while the host also compiled pp_hj's test suite on 16 cores, is not in
-these ranges, nor in those the displays quote: 56.8 s for the first click, 44.1 s of them the
-compilation, and 42.9 s for the scan, 16.7 s of them the engine.
-With the graphs the first button therefore takes 1.4 GiB of WebAssembly memory for as long as
-the page is open, and the tab 2.1 to 2.3 GiB in Chromium (2.6 GiB in edit mode, one run);
-without them 1.3 GiB and 1.7 to 1.8 GiB. A machine with less than 2 GB free was not tried.
+The buttons in another order, one visit of each page: with the scan pressed first it took 33
+and 40 s (the engine 11.7 and 17.3 s of that) and left the heap at 638 MiB with the graphs
+and 443 MiB without; with `q g → H q` evaluated first the heap stayed where it was after
+opening, 541 and 308 MiB, and the click took 9 s. These are the figures of the notes under
+the two buttons, which quote the memory of the page they stand on: 1.4 GiB after the first
+button, 0.5 GiB after opening and 0.6 GiB after the scan alone with HEPKit loaded; 1.3, 0.3
+and 0.4 GiB without it.
+
+A fifteenth test, of the page without graphs, ran while a compilation of another project
+started on the same host: 67.0 s for the first click, 51.2 s of them the compilation, 52.9 s
+for the scan, 18.4 s of them the engine, and 11.1 s for the later click. It is in none of the
+ranges of this section.
+
+The other figures. "Idle after opening" also covers six visits that pressed one button or
+none. The memory of the browser's processes is resident memory, sampled every second in each
+complete test. "After opening" is one visit of each page left alone for 70 s, by which time
+the browser has collected its garbage: the largest process then held 1190 MiB with the graphs
+and 747 MiB without (right after HEPKit was loaded it held up to 1651 MiB, right after
+opening without HEPKit up to 995 MiB). The self-contained page, which takes HEPKit from
+itself, was idle after 19.8 and 22.0 s in its two tests, 3.9 s of that for HEPKit and the
+graphs, and received 105.6 MB, all from its own host; its other figures are within the first
+column. In edit mode, in the two of its five tests whose memory was sampled, the largest
+process held 2.5 and 2.7 GiB at most and all processes 2.9 and 3.1 GiB.
+A machine with less than 2 GB free was not tried.
 The page was served from the same machine in all of this, and PyPI over a fast line: a
-visitor first downloads about 97 MB, the wheel 29.7 MB and HEPKit 43.3 MB of them, and 54 MB
+visitor first downloads about 98 MB, the wheel 29.7 MB and HEPKit 43.2 MB of them, and 55 MB
 when the page has no graphs (the page test counts the bytes of every run).
+
+Playwright's Firefox 151 runs WebAssembly without its optimising compiler
+([Known limits](#known-limits)), and everything takes about five times as long as in
+Chromium. In the run at this revision the coefficient functions of `g g > H g` compiled in
+174 s and the engine with its projection was built in 69 s; the progress bar appeared 7.4 s
+after the click on the first button; a later click took 34 s and the first one for
+`q g → H q` 37 s. HEPKit costs far more memory there than in Chromium. The largest process
+held 2.1 GiB before HEPKit was loaded and 3.7 to 4.0 GiB after opening in the three runs,
+3.5 to 4.5 GiB at the end of the test and 4.6 to 5.1 GiB at its largest, against 1.7 to
+1.9 GiB after opening and 2.6 to 2.7 GiB at the end without the graphs. "After opening" is
+here what the process held when the test went on, not a settled value. A release build of
+Firefox was not tested.
 
 ### Values against the native build
 
@@ -1917,15 +1978,20 @@ subprocess, or its display does not name the subprocess, say `once per visit of 
 call, a new calculator or another `nf`, scale or output builds anything again; and if a second
 calculator compiles a second projection. Natively the same script must find `once on this
 machine` and, in a second process with the same cache, `reading the compiled ... from the
-evaluator cache` and `once per process`. A further test compiles the two-loop coefficient
+evaluator cache` and `once per process`; a third process, which finds two files of that cache
+damaged, must report that it compiled them. In each of these processes a terminal display of
+80 columns is fed along: where the call works on the calling thread (this build, and the
+native child process without a licence) it must have written the whole sentence of a stage,
+and what holds until the stage is done, before the stage ended. A further test compiles the two-loop coefficient
 functions of `g g > H g` from inside a display and checks the sentence of that stage, that
 the log holds it once, and that a third calculator with other options compiles nothing.
 
-The exit code is 0 only if everything passed. A run took 541 to 674 s per release, and 299 s
-with `--quick` (before the tests in a Pyodide of their own were added, which take 72 to 81 s
-together). The two tests with HEPKit take 25 to 30 s each, its download included; with them
-two runs took 861 and 882 s, on the host at load 225 to 260. Natively
-`test_browser_build.py` is skipped.
+The exit code is 0 only if everything passed. A full run in one release took 759 s at this
+revision (host load 150 to 175), and 697 to 909 s at the two revisions it merges (load 195 to
+290, one of the five runs beside a build); 172 s of the 759 are its six tests in a Pyodide of
+their own, the two with HEPKit 26 s each, its download included. Before those six tests were
+added a run took 541 to 674 s, and 299 s with `--quick`. The smoke test alone (`--smoke`) took
+80 s. Natively `test_browser_build.py` is skipped.
 
 **The `native` marker.** A test of the Python suite that needs what the browser build does not
 have (threads, child processes, signals, file locks, grid archives) carries
@@ -1963,13 +2029,22 @@ opening, every row of the catalogue, in each of its four tabs, must show a graph
 picture with the loop in the colour of its quark or boson, and the page must name the release
 of HEPKit that drew them, the one its export names; the test reports what loading HEPKit cost
 (the seconds of each step as the page measured them, the WebAssembly memory before and after,
-the bytes of the wheels as received). With `--offline` every request
+the bytes of the wheels as received, which must be those its manifest names). What the page
+says of the graphs elsewhere must fit the page it is: the notes under the two buttons must
+quote the memory of a page with HEPKit or of one without, and the test compares the
+WebAssembly memory it sees after opening and after the first button with those figures, to
+0.1 GiB; the section text may promise a graph, and the page name HEPKit's own Symbolica, only
+where HEPKit is loaded. With `--offline` every request
 to another host is refused and
 must not have been made; with `--mode edit --interrupt` it presses marimo's interrupt button
-during the scan. Three more variants test the page that has no graphs: `--block-graphs`
+during the scan. Further variants test the page that has no graphs: `--block-graphs`
 refuses every request for HEPKit and `--stall-graphs` leaves them without an answer (the page
-must open, stop waiting after its minute, show the table without graphs and say why; these two
-end there), and `--no-graphs` tests a page that was exported without them.
+must open, stop waiting after its minute, show the table without graphs and say why),
+`--manifest missing` answers the page's request for its manifest with a 404 and `--manifest
+refused` refuses it (the page must say which of the two happened, and ask for no HEPKit);
+these four end there. `--no-graphs` tests a page that was exported without them, to its end.
+`--screenshot FILE` writes a picture of the whole page at the end, and with
+`--screenshot-stages` also after opening, during each one-time set-up and after both buttons.
 The exit code is 0 when it passed, 1 for a failed check, 2 for wrong usage
 and 124 when the deadline expired. It observes the cells through marimo's event stream, which
 is internal to marimo: it was written for marimo 0.26.0 and fails rather than passes when the
@@ -1983,6 +2058,10 @@ licence is not exported, the page's manifest names the packages that draw its gr
 self-contained page holds their wheels, in its own package index, with their licence files.
 `crates/pp_hj_py/tests/test_amplitudes.py` tests the graphs themselves without HEPKit, on a
 drawing of the shape HEPKit writes, and with it where it is installed.
+`crates/pp_hj_py/tests/test_browser_page.py` runs the page's own Python
+(`example/_display.py`) with stand-ins for the browser: every way in which the manifest or
+HEPKit can fail must give its own sentence, HEPKit that draws fewer graphs than it should
+must count as a failure, and the texts and the memory figures of the page must follow.
 
 ### The notebook page
 
@@ -2004,12 +2083,14 @@ before its first cell. The notebook is one source for both builds and adapts thr
   34.1 s` while the terms are evaluated, and the table of the result reads
   `42.55 s, of which 34.08 s one-time set-up`, with the sentence below it (the
   numbers of one run under Node). The notes under the buttons give the cost of a click and of
-  that one-time part;
+  that one-time part, with the memory of the page they stand on: a page that has loaded
+  HEPKit quotes other figures than one that has not (`COSTS` in `example/_display.py`), and
+  the notes are shown again when the graphs have arrived or failed;
 - the scan between the nodes, which needs the grid, is left out with one sentence;
 - the Feynman graphs of the named amplitudes come last: the table is there at once, and the
   page's last cell loads HEPKit and draws them (below).
 
-Of its 23 cells, 17 have run when the page is idle after opening and 21 after both buttons;
+Of its 25 cells, 19 have run when the page is idle after opening and 23 after both buttons;
 the two cells of the left-out scan never run.
 
 **The Feynman graphs.** HEPKit is not in pp_hj's wheel; it is the `symbolica` package, whose
@@ -2017,38 +2098,49 @@ Pyodide wheel (42.7 MB, a module of 160 MiB) holds a Symbolica of its own. The p
 it with micropip while it runs, in the notebook's last cell, so that everything else is
 there and usable first: the table of the named amplitudes appears without graphs, with a
 line that says they are on their way, and is shown again with them when they are drawn. In
-Chromium that was 4 to 6 s after the rest of the page ([Measurements](#measurements)), for
-43 MB more to download and, for the tab, 0.4 GiB more memory after opening and at the end
-of a visit. The page then also prints the ε expansion under the Laurent series with
+Chromium that was 4 to 5 s after the rest of the page ([Measurements](#measurements)), for
+43 MB more to download and, for the tab, 0.4 GiB more memory after opening and 0.4 to 0.7 GiB
+more at its largest. The page then also prints the ε expansion under the Laurent series with
 Symbolica, as the native notebook does.
 
 - *Which release.* One place names it, `GRAPHS` in `scripts/wasm/export_notebook.py`:
-  `symbolica==3.0.3` and the fonts package that release requires, `symbolica-fonts==3.0.3`.
+  `symbolica==3.0.3` and the fonts package that release requires, `symbolica-fonts==3.0.3`,
+  with what a browser downloads for the two next to it (`GRAPHS_BYTES`, 43.2 MB).
   The export writes them into the page's manifest (`pp_hj-page.json`, `graphs`), which the
-  page reads, and the page installs exactly these two, without their further requirements
-  (widgets for HEPKit's interactive displays). To move to another release, change both
-  versions there, run `just wasm-notebook-test`, `just wasm-notebook-test --offline` and
-  `just wasm-test`, and put the size of the new wheels into `example/_display.py`
-  (`HEPKIT_DOWNLOAD`) and into this document. The release must have a wheel for the platform
+  page reads when it opens, and the page installs exactly these two, without their further
+  requirements (widgets for HEPKit's interactive displays). To move to another release, change
+  both versions and `GRAPHS_BYTES` there, run `just wasm-notebook-test`, `just
+  wasm-notebook-test --offline` and `just wasm-test`, and put the size of the new wheels into
+  this document. The release must have a wheel for the platform
   of pp_hj's wheel (`pyemscripten_2026_0_wasm32`), which symbolica has from 3.0.0 on.
 - *If it fails.* The page never depends on the graphs. If HEPKit cannot be fetched, does not
-  arrive within a minute, cannot be loaded or draws nothing, the table stays as it is without
-  graphs and one sentence under it says what happened; everything else works. While the
+  arrive within a minute or cannot be loaded, the table stays as it is without graphs and one
+  sentence under it says what happened; so it does when the page cannot read its manifest,
+  with one sentence for a manifest that is missing and another for one that could not be
+  fetched. If HEPKit is loaded and draws fewer graphs than it should, the table shows the
+  graphs there are (pp_hj's own three drawings of the effective vertex at least) and the
+  sentence says how many HEPKit drew. Everything else works in each case, and the section text
+  and the notes under the buttons then read as on a page without graphs. While the
   last cell waits for the download, a click on a button waits too (the page's Python does one
   thing at a time), which is why the wait is bounded.
 - *Without them.* `just wasm-notebook --no-graphs` exports a page that loads no HEPKit and
-  says so: 43 MB less to download and 0.4 GiB less memory for the tab.
+  says so, from its first cell on: 43 MB less to download, 0.2 GiB less WebAssembly memory
+  after opening and 0.1 to 0.2 GiB less at its largest, and 0.4 to 0.7 GiB less memory for
+  the tab.
 - *What is drawn.* Each graph is a still picture of 10 to 25 kB, HEPKit's drawing without its
   interactive viewer and without the font it embeds (0.7 MB per graph). The labels are MathML
   in a font of the reader's system, since typst, which outlines them natively, has no build
   for Pyodide. Once the module is loaded the page removes its file from its file system,
-  which is memory: the tab then settled at 1.20 GiB after opening instead of 1.36 GiB.
+  which is memory: the tab then settled at 1.2 GiB after opening instead of 1.36 GiB.
 
 **Modes.** `--mode run` (the default) shows the results with their code; nothing is editable
 and there is no interrupt button, so a started cell runs to its end. `--mode edit` gives
 marimo's editor in the browser: the reader starts and edits cells, and its interrupt button
 stops an evaluation on a cross-origin isolated page. In headless Chromium the scan stopped and
-the page was idle 1.9 s after the click, 1.5 s of which the test waits itself.
+the page was idle 1.8 to 2.1 s after the click, 1.5 s of which the test waits itself: in four
+of five tests at this revision and in 16 further interrupts of one and of eight fresh pages.
+In the fifth test the page was idle only 21.4 s after the click, which is what the scan takes
+to its end; we have not found why, and it did not happen again.
 
 **Self-contained or not.** By default the page is 53 MB (527 files, the wheel 29.7 MB of
 them) and loads the Python runtime and its packages from `cdn.jsdelivr.net`,
@@ -2056,8 +2148,8 @@ them) and loads the Python runtime and its packages from `cdn.jsdelivr.net`,
 runs. Four of them are for packages from PyPI (`marimo-base`, `markdown`, `pymdown-extensions`,
 `narwhals`), which the page takes at the version PyPI then offers, and four for HEPKit, at the
 release the export names (its two wheels and their two entries in PyPI's index). `--offline`
-copies all of it into the page: 121.7 MB in 577 files, HEPKit's two wheels 43.2 MB of them
-(78.3 MB in 565 files with `--no-graphs`), and the page asks no other host for anything, so
+copies all of it into the page: 121.8 MB in 577 files, HEPKit's two wheels 43.2 MB of them
+(78.4 MB in 565 files with `--no-graphs`), and the page asks no other host for anything, so
 it keeps working as it was exported; prefer it for a page that is meant to last. HEPKit's
 wheels are downloaded from PyPI when such a page is exported and checked against the SHA-256
 PyPI gives (`--hepkit-wheels DIRECTORY` takes them from a directory instead); they go next to
@@ -2096,7 +2188,8 @@ under the "Symbolica Source-Available License 1.0" of the pinned revision
 - `just wasm-notebook` copies both files from the wheel into `licenses/` of the page, and
   refuses a wheel without them;
 - the note under the page's title says that the page runs Symbolica, with links to the file
-  and to Symbolica's licence terms, and that HEPKit holds a second copy;
+  and to Symbolica's licence terms; where the page loads HEPKit, the note under the catalogue
+  says that HEPKit holds a Symbolica of its own, under the same licence;
 - the description inside the wheel (its `METADATA`) names Symbolica's licence as well.
 
 HEPKit's wheel holds its own Symbolica, another revision of the same repository whose licence
@@ -2113,7 +2206,8 @@ The browser build asks for no licence key.
 
 A page compiles its evaluators at every visit because the evaluator cache lies in its memory.
 The cache can lie in the storage of the browser instead. We measured that with the page of
-`just wasm-notebook` in headless Chromium: before the first click the cache directory
+`just wasm-notebook` in headless Chromium, at the revision that added the messages of the
+set-up stages (a page without Feynman graphs): before the first click the cache directory
 (`~/.cache/pp_hj` of Pyodide, or `$PP_HJ_EVALUATOR_CACHE`) was mounted on IndexedDB through
 Emscripten's IDBFS (`pyodide.FS.filesystems.IDBFS`) and filled from it (`FS.syncfs(true, ...)`),
 and after the clicks it was written back (`FS.syncfs(false, ...)`). Three visits in one
@@ -2174,13 +2268,15 @@ displays say `once per visit of the page`.
   included, runs 5 to 10 times slower in that build, while plain JavaScript is as fast. A
   release build of Firefox was not tested, so what a Firefox visitor waits is not known. Edit
   mode, the self-contained page and the interrupt were tested in Chromium only. With the
-  Feynman graphs the page passed its test there once: HEPKit was loaded and had drawn after
-  15 s, and the tab took 2 GiB more than without it.
+  Feynman graphs the page passed its test there three times, at two revisions and in a
+  review: HEPKit was loaded and had drawn after 15 to 16 s, and the tab took about 2 GiB more
+  than without it after opening.
 - **The Feynman graphs cost a second module.** HEPKit adds 43 MB to the download of a visit,
-  0.3 GiB to the WebAssembly memory after opening (0.15 GiB to its largest size) and 0.4 GiB
-  to the memory of the tab ([Measurements](#measurements)); `just wasm-notebook --no-graphs`
-  exports the page without it. Those are the figures of Chromium; in Playwright's Firefox the
-  tab took 2 GiB more with HEPKit, 4.5 GiB at the end of a visit (one run). On a slow line the
+  0.2 GiB to the WebAssembly memory after opening (0.1 to 0.2 GiB to its largest size) and 0.4 to
+  0.7 GiB to the memory of the tab ([Measurements](#measurements)); `just wasm-notebook
+  --no-graphs` exports the page without it. Those are the figures of Chromium; in Playwright's
+  Firefox the tab took about 2 GiB more with HEPKit after opening (3.7 to 4.0 GiB in three
+  runs). On a slow line the
   43 MB take longer than the 3 to 4 s measured here, and a click made meanwhile waits until
   the graphs are drawn or the page has given up (60 s). A browser that fails to load the
   second module was not at hand: the page's answer to a failure was tested with requests
@@ -2191,9 +2287,9 @@ displays say `once per visit of the page`.
   free memory, a public host, and the browsers Playwright downloads itself (our runs used
   browsers named by `PLAYWRIGHT_BROWSERS_PATH`).
 - **What cannot be interrupted.** A set-up stage has no checkpoint: the construction of a
-  two-loop transport kernel (80 to 82 s), the compilation of the two-loop coefficient
-  functions of `g g > H g` (33 to 50 s) and the construction of the first electroweak engine
-  (12 to 13 s). The page cannot update either while one runs; its display says so.
+  two-loop transport kernel (60 to 90 s), the compilation of the two-loop coefficient
+  functions of `g g > H g` (30 to 50 s) and the construction of the first electroweak engine
+  (11 to 18 s). The page cannot update either while one runs; its display says so.
   An interrupt written meanwhile takes effect when the stage ends; that was not measured. A
   run-mode page has no interrupt button.
 - **A set of coefficient functions is compiled whole.** The first two-loop evaluation of
@@ -2201,14 +2297,14 @@ displays say `once per visit of the page`.
   `ybqcd` included, also when it asks for `ytmt`, `ytmb`, `ybmb` or `ybmt` alone, whose own
   programs are a few kilobytes
   (`CompiledAmplitude::new` in `crates/pp_hj/src/qcd_amplitude/coefficients.rs`). Compiling
-  each program at its first use would spare such a call the 33 to 50 s and the 0.9 GiB; it was
+  each program at its first use would spare such a call the 30 to 50 s and the 0.9 GiB; it was
   not done, because that file is part of the evaluator cache keys and of the numerics.
 - **No compiled evaluators are shipped.** Every visit compiles them again
   ([Keeping the compiled evaluators](#keeping-the-compiled-evaluators) has what a cache
   between visits saves).
 - **One kernel per calculator.** Every calculator that transports two-loop masters builds its
   own kernel (`KernelTransport` in `crates/pp_hj/src/masters/kernel.rs` keeps its kernels, and
-  a calculator has its own transport), 80 to 82 s each. Use one calculator per page for
+  a calculator has its own transport), 60 to 90 s each. Use one calculator per page for
   points off the nodes. The page of `just wasm-notebook` transports nothing.
 - **Off the nodes** every transport starts from one of 44 nodes and is long. Batches of
   hundreds of points and the quark channels off the nodes on the kernel were not run in
