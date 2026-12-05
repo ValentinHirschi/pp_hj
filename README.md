@@ -16,6 +16,9 @@ one exception is the interference of the W and Z amplitudes with the two-loop QC
 pieces, which neither plugin had. Evaluate W or Z terms and two-loop QCD terms in
 separate calls.
 
+**Try it in your browser:** <https://valentinhirschi.github.io/pp_hj/> runs the example notebook
+there, with nothing to install ([In the browser](#in-the-browser)).
+
 | two-loop amplitudes | speed-up over the old Mathematica code (per point, one core) |
 |---|---|
 | `ytqcd + ytmt` (QCD, top loop) | ×540 between the grid nodes; ×43–830 over the point classes |
@@ -104,6 +107,10 @@ or a grid a colleague shared, installs with `pp_hj grids install FILE`
 
 ## In the browser
 
+**The page is online** at <https://valentinhirschi.github.io/pp_hj/>: the self-contained page of
+the latest `browser-*` [release](https://github.com/ValentinHirschi/pp_hj/releases), whose assets
+are that page and the wheel.
+
 pp_hj also builds for WebAssembly: a wheel for [Pyodide](https://pyodide.org) (Python in the
 browser), and the example notebook as a static [marimo](https://marimo.io) page that computes
 in the visitor's browser, without a server and without an installation. You need `uv`, `rustup`,
@@ -188,7 +195,9 @@ keeps about 32 MB of compiled functions for the page's origin (scheme, host and 
 as over HTTPS): serve the page from one origin, since `http://` and `https://` of one host keep
 apart.
 `--mode edit` gives marimo's editor, whose interrupt button needs two response headers from the
-host and a secure address (HTTPS, or localhost).
+host and a secure address (HTTPS, or localhost). This repository publishes its page with
+`.github/workflows/pages.yml`: when a `browser-*` release is published, or by hand, it deploys
+the page archive of that release to GitHub Pages, building nothing.
 
 The wheel and the page hold Symbolica, compiled and unchanged, under Symbolica's own licence,
 not pp_hj's (<https://symbolica.io/license/>). The recipes put its licence file into the wheel

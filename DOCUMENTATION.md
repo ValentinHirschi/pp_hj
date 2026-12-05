@@ -2258,10 +2258,28 @@ Cross-Origin-Embedder-Policy: require-corp
 
 because the button writes into memory that the page shares with its worker.
 `just wasm-notebook-serve` sends both (`--no-isolation` leaves them out) and the note under the
-page's title says whether the page is isolated. No public host was tested. To our knowledge a
-host on which you can set response headers can send them (your own nginx, Apache or Caddy;
-Netlify and Cloudflare Pages through a `_headers` file; Vercel), and GitHub Pages cannot, so an
-edit-mode page there cannot interrupt a cell.
+page's title says whether the page is isolated. To our knowledge a host on which you can set
+response headers can send them (your own nginx, Apache or Caddy; Netlify and Cloudflare Pages
+through a `_headers` file; Vercel), and GitHub Pages cannot, so an edit-mode page there cannot
+interrupt a cell.
+
+**On GitHub Pages.** This repository's page, <https://valentinhirschi.github.io/pp_hj/>, is the
+self-contained page of a `browser-*` release, whose assets are the page's archive (with
+`HOSTING.md`, a note for anyone who hosts the page) and the wheel. `.github/workflows/pages.yml`
+downloads the archive of the release, checks the SHA-256 of the archive and of every file in it,
+and deploys `pp_hj-page/` as it is: it builds nothing. It runs when a `browser-*` release is
+published, if its tag points at a commit that has the workflow (the `github-pages` environment
+admits tags `browser-*` besides `main`), or by hand with the release's tag
+(`gh workflow run pages.yml -f tag=browser-...`). GitHub Pages sends `.wasm` as
+`application/wasm` and `.mjs` as `text/javascript`, redirects `/pp_hj` to `/pp_hj/`, and answers
+the page's lookups in its own package index with 404, as the page expects. Two visits of the
+live page in headless Chromium 149 from our host: the first was ready after 23.3 s, its first
+click took 43.1 s (32.2 s of it compiling) and the scan 33.2 s; the second read the 6 files
+that the first had kept (31.8 MB), and its first click took 11.3 s and the scan 22.8 s; the
+values of both visits were the same, and the 610 requests all went to
+`valentinhirschi.github.io`, without an error. GitHub documents a limit of 1 GB for a site and a
+soft limit of 100 GB of traffic a month, which at 106 MB for a first visit is about 900 first
+visits a month.
 
 **Symbolica's licence in the wheel and the page.** The wheel and the page hold Symbolica,
 compiled to WebAssembly and unchanged. pp_hj's own licence does not cover it: Symbolica comes
