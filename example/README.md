@@ -65,9 +65,16 @@ python -m marimo run example/notebook.py    # the notebook as an app (code hidde
 the same way, as `python -m marimo`: a `marimo` installed elsewhere (pipx, uv, Homebrew) runs the
 notebook in its own environment, where `pp_hj` and `altair` are missing.
 
-The first two-loop call of a process loads (or, the first time on a machine, compiles) the
-coefficients of the amplitudes, and the first transport of a calculator builds its kernel: up to a
-minute or two on one thread, less with `threads=8` as in the examples.
+Some things are built once, by the first call that needs them. The first two-loop evaluation
+of a subprocess compiles its coefficient functions (25 to 32 s for `g g > H g`, once on a
+machine: later processes read them from the evaluator cache in less than a second), the first
+electroweak evaluation builds the engine and compiles its projection (7 to 9 s, once on a
+machine), and the first point of a calculator that is not a grid node builds its transport kernel
+(42 to 54 s at two loops on one thread, 12 to 17 s with `threads=8` as in
+the examples). The progress display says what is being built, that it is built once, and what it
+took; the result of such a call says what part of its seconds was this one-time set-up, and
+`pp_hj.progress.setup_log()` lists what the process has built
+([What the first calls build](../DOCUMENTATION.md#python)).
 
 **Progress and interruption.** `Calculator(progress=True)` shows every call live: one line on a
 terminal (stage, transports, Taylor charts, points, time left), a progress bar in marimo, an
@@ -98,9 +105,16 @@ The page is the notebook above without what the browser build cannot do. That bu
 thread and no grid: the scan between the nodes is left out, and `pp_hj.grids.status()` says so in
 one sentence.
 The named amplitudes come without Feynman graphs. The two long cells, the grid nodes and the W
-and Z scan, wait for a button that says what a click costs (about 45 s and 35 s in Chromium), so
-that opening the page starts no long computation. A page in marimo's run mode has no interrupt
-button; `just wasm-notebook --mode edit` gives marimo's editor.
+and Z scan, wait for a button with its cost next to it, so that opening the page computes nothing
+long and compiles nothing. The first click on each builds something once per visit of the page:
+the two-loop coefficient functions of the chosen subprocess (34 to 36 s for `g g → H g`, about a
+second for a quark channel), the electroweak engine with its projection (12 to 14 s). While it is
+built the progress bar says what it is, that it is built once per visit, what it took when we
+measured it in Chromium, and that the page cannot update until it is done; then it says that the
+one-time set-up is done, and the table of the result says what part of its seconds it was. A
+later click takes 7 to 11 s for the nodes (the button runs its cells when a control has changed)
+and 20 to 32 s for the scan. A page in marimo's run mode has no interrupt button;
+`just wasm-notebook --mode edit` gives marimo's editor.
 [The notebook page](../DOCUMENTATION.md#the-notebook-page) has the self-contained export,
 publishing, the browsers that were tested and the limits.
 
