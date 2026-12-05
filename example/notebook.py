@@ -6,7 +6,7 @@ app = marimo.App(width="medium", app_title="pp_hj · two-loop matrix elements")
 
 @app.cell(hide_code=True)
 def _():
-    # The title and the display helpers (example/_display.py): figures, not API.
+    # The display helpers (example/_display.py): figures, not API.
     import sys
 
     import marimo as mo
@@ -23,9 +23,23 @@ def _():
             "start the notebook with `just notebook`, or install pp_hj and "
             "example/requirements.txt in that environment."
         ) from None
-
-    show.title()
     return mo, show
+
+
+@app.cell(hide_code=True)
+async def _(show):
+    # In the browser the page keeps pp_hj's compiled evaluators in the browser's storage between visits. This cell
+    # gets them back: the cells that compute wait for `evaluators`, and `kept` is what the page says of it.
+    # (Natively they are on disk, and both are None.)
+    evaluators, kept = await show.restore_evaluators()
+    return evaluators, kept
+
+
+@app.cell(hide_code=True)
+def _(kept, show):
+    # The title (in the browser with what the page is, and what this visit compiles or reads).
+    show.title(kept)
+    return
 
 
 @app.cell
@@ -94,16 +108,16 @@ def _(show):
 
 
 @app.cell(hide_code=True)
-def _(graphs, show):
+def _(graphs, kept, show):
     # In the browser: what a click on that button costs.
-    show.node_cost(graphs)
+    show.node_cost(graphs, kept)
     return
 
 
 @app.cell(hide_code=True)
-def _(node_controls, show):
-    # What the controls say (in the browser: once their button is pressed).
-    channel, pieces, output, target = show.node_choices(node_controls)
+def _(evaluators, node_controls, show):
+    # What the controls say (in the browser: once their button is pressed, and after the evaluators are back).
+    channel, pieces, output, target = show.node_choices(node_controls, evaluators)
     return channel, output, pieces, target
 
 
@@ -122,7 +136,15 @@ def _(MH2, channel, np, output, pieces, pp_hj, target, threads):
 @app.cell
 def _(calc, channel, nodes_s, nodes_t, pp_hj):
     # The ε expansion of ytqcd's form factors at the first node, its poles against Catani's prediction.
-    pp_hj.laurent(calc, "ytqcd", s=nodes_s[:1], t=nodes_t[:1], process=channel)
+    series = pp_hj.laurent(calc, "ytqcd", s=nodes_s[:1], t=nodes_t[:1], process=channel)
+    series
+    return (series,)
+
+
+@app.cell(hide_code=True)
+async def _(evaluators, series, show):
+    # In the browser: what the two cells above compiled goes into the browser's storage, for the next visit.
+    await show.keep_evaluators(evaluators, after=series)
     return
 
 
@@ -162,16 +184,16 @@ def _(show):
 
 
 @app.cell(hide_code=True)
-def _(graphs, show):
+def _(graphs, kept, show):
     # In the browser: what a click on that button costs.
-    show.scan_cost(graphs)
+    show.scan_cost(graphs, kept)
     return
 
 
 @app.cell(hide_code=True)
-def _(ew_start, show):
-    # √s of the scan in GeV (in the browser: once its button is pressed).
-    ew_root = show.once_started(ew_start, 500.0)
+def _(evaluators, ew_start, show):
+    # √s of the scan in GeV (in the browser: once its button is pressed, and after the evaluators are back).
+    ew_root = show.once_started(ew_start, 500.0, evaluators)
     return (ew_root,)
 
 
@@ -190,6 +212,13 @@ def _(MH2, calc, ew_root, np):
 def _(calc, ew, ew_root, show):
     # The figure of the W and Z scan.
     show.ew_chart(ew, ew_root, calc.precision_target)
+    return
+
+
+@app.cell(hide_code=True)
+async def _(evaluators, ew, show):
+    # In the browser: what the scan compiled goes into the browser's storage, for the next visit.
+    await show.keep_evaluators(evaluators, after=ew)
     return
 
 

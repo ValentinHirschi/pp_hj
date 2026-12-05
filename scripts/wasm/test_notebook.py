@@ -4,6 +4,7 @@
     python scripts/wasm/test_notebook.py [DIRECTORY] [--browser chromium|firefox|webkit] [--mode run|edit]
                                          [--offline] [--no-graphs] [--block-graphs] [--stall-graphs]
                                          [--manifest missing|refused]
+                                         [--visits N [--stale]] [--storage unavailable|unanswered|full]
                                          [--no-export] [--no-isolation] [--interrupt]
                                          [--screenshot FILE [--screenshot-stages]] [--report FILE]
                                          [--timeout SECONDS]
@@ -24,6 +25,21 @@
     --manifest       the page cannot read its manifest, which names the release of HEPKit: the
                      request is answered with 404 (missing) or refused. The page must open, show
                      its table without graphs and say which of the two happened; the test ends there
+    --visits         visit the page this many times in one browser context, which is one browser
+                     profile: its storage lasts from visit to visit (default 1). The first visit
+                     is the test below. Every later visit must find in the browser's storage what
+                     the visits before it compiled, read it at its first clicks and compile
+                     nothing, say so in its notes, and give the values of the first visit
+    --stale          with --visits 2 or more: before the second visit the storage is given a file
+                     that no visit used for 31 days, and a file of the first visit is aged to 29
+                     days. The second visit must remove the first from the storage and keep the
+                     second, whose time in the storage is that of this visit once it was loaded
+    --storage        the browser's storage fails for the page's own database. unavailable: the
+                     database cannot be opened; unanswered: opening it is never answered, and the
+                     page must stop waiting. Either way the page must pass as otherwise, compile
+                     at every visit and say that this browser does not keep what it compiles.
+                     full: every write is refused (QuotaExceededError); the page must pass and
+                     say that what the visit compiled could not be kept
     --no-isolation   serve without the two cross-origin isolation headers
     --interrupt      also press marimo's interrupt button during the W and Z scan (an edit-mode
                      page served with the isolation headers) and check that the scan stops
@@ -33,8 +49,8 @@
                      click, while its coefficient functions compile), FILE-engine.png (the scan,
                      while its engine is built) and FILE-both.png (after both buttons)
     --report         what was measured and seen, as JSON
-    --timeout        deadline of the whole test in seconds (default 1500); the process ends
-                     with exit code 124 when it expires
+    --timeout        deadline of the whole test in seconds (default 1500, and 400 more for every
+                     visit after the first); the process ends with exit code 124 when it expires
 
 It needs Playwright in this Python and a browser Playwright can start (`just wasm-notebook-test`
 installs both; with PLAYWRIGHT_BROWSERS_PATH set, the browsers found there are used).
@@ -63,11 +79,12 @@ What it does, in one browser page:
    which must be what the test sees, to 0.1 GiB.
 3. It presses "Evaluate at the two nodes", then "Scan W and Z". After each click a progress
    display must appear while the cell runs, and the cells of that button must succeed. The
-   first click of each kind builds something once per visit, and the page must say so: while
-   it is built the display names it (the coefficient functions with their subprocess, the
-   electroweak engine), says that it is built once per visit and that the page cannot update
-   meanwhile; then that the one-time set-up is done; and the table of the nodes says what part
-   of its seconds was set-up. The log must hold exactly what the clicks needed.
+   first click of each kind builds something once, and the page must say so: while it is built
+   the display names it (the coefficient functions with their subprocess, the electroweak
+   engine), says that it is built once in this browser (once per visit of the page where the
+   browser's storage does not keep it) and that the page cannot update meanwhile; then that the
+   one-time set-up is done; and the table of the nodes says what part of its seconds was
+   set-up. The log must hold exactly what the clicks needed.
 4. The numbers. The calculator's inputs, the four g g > H pieces, the two-loop QCD terms at the
    two nodes and the W and Z scan are read from the notebook's Python and compared with the
    values of the native build (crates/pp_hj_py/tests/wasm/reference.json): bit for bit for the
@@ -79,9 +96,18 @@ What it does, in one browser page:
    the log is as it was, and the click is much shorter than the first). Then it chooses another
    subprocess (q g > H q) and presses again: the node cells must run for that choice and
    display its values, and the log gains the coefficient functions of that subprocess, once.
-6. The page as a reader sees it: no text that advises what a browser cannot do, no console
+6. The compiled evaluators between visits. The page keeps pp_hj's evaluator cache directory in
+   the browser's storage (IndexedDB; example/_display.py, `restore_evaluators` and
+   `keep_evaluators`). When the page opens, the directory must be mounted on the storage and
+   filled without an error; the cells that compute must depend on the cell that does it, in
+   marimo's dataflow; pp_hj must be told that the cache is kept; and the notice under the
+   title and the notes under the buttons must say that the page keeps what it compiles. After
+   each button the storage must hold the files of the directory, with their times. marimo has
+   a database of its own in the same storage (its working directory, /marimo): nothing may be
+   written there. With --visits, --stale and --storage: as said above.
+7. The page as a reader sees it: no text that advises what a browser cannot do, no console
    error, no uncaught exception, no failed request.
-7. Symbolica's licence. The page runs Symbolica, compiled into the wheel: the export must hold
+8. Symbolica's licence. The page runs Symbolica, compiled into the wheel: the export must hold
    the licence file of the wheel (licenses/symbolica/License.md), the server must deliver it, and
    the page must say in a visible sentence that it runs Symbolica and that Symbolica has its own
    licence, with links to the file and to https://symbolica.io/license/.
@@ -102,6 +128,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
+import io
 import json
 import math
 import os
@@ -127,9 +154,12 @@ OTHER_LABEL, OTHER_PROCESS = "q g → H q", "q g > h q"
 # Another choice of its precision target, as the control labels it, and its value.
 OTHER_TARGET, OTHER_TARGET_VALUE = "10⁻⁸", 1e-8
 # Names the notebook's cells define: the cells of each button, and the scan the page leaves out.
-NODE_NAMES = {"node_calc", "nodes_s", "nodes_t"}
+NODE_NAMES = {"node_calc", "nodes_s", "nodes_t", "series"}
 SCAN_NAMES = {"ew"}
 LEFT_OUT_NAMES = {"scan"}
+# The name the cell defines that mounts pp_hj's evaluator cache directory on the browser's storage
+# and fills it: the cells that compute must depend on it.
+EVALUATORS_NAME = "evaluators"
 # Symbolica's licence in the page (export_notebook.py puts the wheel's file there), and what the
 # visible sentence about it says (example/_display.py, SYMBOLICA_NOTICE).
 SYMBOLICA_LICENCE = "licenses/symbolica/License.md"
@@ -302,7 +332,7 @@ from marimo._runtime.context import get_context
 json.dumps({cid: {"defs": sorted(cell.defs), "refs": sorted(cell.refs), "code": cell.code} for cid, cell in get_context().graph.cells.items()})
 """
 
-# pp_hj's log of set-up stages in the page: what has been built so far, in order.
+# pp_hj's log of set-up stages in the page: what has been built or read so far, in order.
 _SETUP_LOG = """
 import json
 import pp_hj
@@ -312,7 +342,110 @@ json.dumps(pp_hj.progress.setup_log())
 # What a display says while a set-up stage runs in the page, and when it is over (pp_hj.progress).
 STANDS_STILL = "the page cannot update until it is done"
 ONCE_PER_VISIT = "once per visit of the page"
+ONCE_IN_BROWSER = "once in this browser"
 SETUP_DONE = "one-time set-up done in"
+
+# What the page says of its compiled evaluators and the browser's storage (example/_display.py:
+# `_first_clicks` under the title, `node_cost` and `scan_cost` under the buttons).
+KEEPS = "The page keeps what it compiled in this browser"
+HAS_KEPT = "This browser has kept what this visit compiled"
+FOUND = "This browser has kept what an earlier visit compiled"
+NOT_KEPT = "This browser does not keep what the page compiles"
+UNKEPT = "What this visit compiled could not be kept"
+NODES_KEEP = "The page keeps them in this browser, and a later visit reads them in about half a second"
+NODES_READ = "This browser kept the compiled two-loop coefficient functions of g g → H g from an earlier visit"
+NODES_NOT_KEPT = "This browser does not keep them: every visit compiles"
+SCAN_KEEP = "The page keeps the projection in this browser, and a later visit builds the engine in 1 to 2 s"
+SCAN_READ = "this browser kept its compiled projection onto the form factors from an earlier visit"
+SCAN_NOT_KEPT = "This browser does not keep the projection: every visit compiles it"
+
+# The ways of --storage in which the page cannot read the storage at all.
+UNREAD = ("unavailable", "unanswered")
+# marimo's own database in the browser's storage: the IDBFS mount of its working directory.
+MARIMO_DATABASE = "/marimo"
+# marimo's worker script, in which the page's Python runs and its storage is opened, and what
+# --storage puts in front of it (the test's own server does: a request for this script that goes
+# through Playwright's routes, even unchanged, leaves Chromium's worker without an answer).
+#   unavailable  opening a database fails, with the error of a browser that denies a site its
+#                storage;
+#   unanswered   opening a database is never answered;
+#   full         every write is refused, as with a quota that is used up.
+# The first two spare marimo's own database: marimo 0.26.0 opens it before it runs a cell, and
+# a page whose browser refuses that one, or does not answer, never starts (it shows "Something
+# went wrong" with the browser's error, or stays at "Loading marimo..."), with pp_hj's cache
+# or without. What can be tested is a storage that fails for the page's own database.
+WORKER_SCRIPT = re.compile(r"/assets/worker-[^/]+\.js$")
+_OPEN = (
+    "(() => { const open = IDBFactory.prototype.open; IDBFactory.prototype.open = function (name, ...more) { "
+    f"if (name === '{MARIMO_DATABASE}') return open.call(this, name, ...more); %s }}; }})();"
+)
+BROKEN_STORAGE = {
+    "unavailable": _OPEN % "throw new DOMException('The operation is insecure.', 'SecurityError');",
+    "unanswered": _OPEN % "return {};",
+    "full": "IDBObjectStore.prototype.put = function () { throw new DOMException('The quota has been exceeded.', 'QuotaExceededError'); };",
+}
+# How old --stale makes a file that no visit used (beyond the 30 days of example/_display.py,
+# KEPT_FOR) and a file that a visit used (within them), in days.
+STALE_DAYS, AGED_DAYS = 31, 29
+
+# The files a database of Emscripten's IDBFS holds, read in the page: bytes, time and mode of
+# each, by path; null when the browser has no such database.
+_STORAGE = r"""
+async (name) => {
+  if (!(await indexedDB.databases()).some((database) => database.name === name)) return null;
+  const db = await new Promise((resolve, reject) => { const r = indexedDB.open(name); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+  try {
+    if (!db.objectStoreNames.contains('FILE_DATA')) return {};
+    const store = db.transaction(['FILE_DATA'], 'readonly').objectStore('FILE_DATA');
+    return await new Promise((resolve, reject) => {
+      const files = {};
+      const cursor = store.openCursor();
+      cursor.onerror = () => reject(cursor.error);
+      cursor.onsuccess = () => {
+        const at = cursor.result;
+        if (!at) return resolve(files);
+        files[at.key] = [at.value.contents ? at.value.contents.length : null, at.value.timestamp.getTime() / 1000, at.value.mode];
+        at.continue();
+      };
+    });
+  } finally { db.close(); }
+}
+"""
+
+# --stale, in the page: give the database a file that no visit used for `staleDays`, and set the
+# time of the file `aged` to `agedDays` ago.
+_AGE = r"""
+async ([name, stale, aged, staleDays, agedDays]) => {
+  const db = await new Promise((resolve, reject) => { const r = indexedDB.open(name); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+  try {
+    const transaction = db.transaction(['FILE_DATA'], 'readwrite');
+    const store = transaction.objectStore('FILE_DATA');
+    const done = new Promise((resolve, reject) => { transaction.oncomplete = () => resolve(); transaction.onerror = transaction.onabort = () => reject(transaction.error); });
+    const entry = await new Promise((resolve, reject) => { const r = store.get(aged); r.onsuccess = () => resolve(r.result); r.onerror = () => reject(r.error); });
+    store.put({timestamp: new Date(Date.now() - staleDays * 86400e3), mode: entry.mode, contents: new Uint8Array(1000)}, stale);
+    entry.timestamp = new Date(Date.now() - agedDays * 86400e3);
+    store.put(entry, aged);
+    await done;
+  } finally { db.close(); }
+}
+"""
+
+# What the page did with the browser's storage (example/_display.py, EVALUATORS), the files of
+# pp_hj's evaluator cache directory as the page's Python sees them, and whether pp_hj is told
+# that the directory is kept.
+_EVALUATORS = """
+import json, os, time
+from marimo._runtime.context import get_context
+
+def _evaluators():
+    record = dict(get_context().globals["show"].EVALUATORS)
+    directory, files = record.get("directory"), {}
+    if directory and os.path.isdir(directory):
+        files = {name: [os.path.getsize(os.path.join(directory, name)), os.path.getmtime(os.path.join(directory, name))] for name in sorted(os.listdir(directory))}
+    return json.dumps({"record": record, "files": files, "told": os.environ.get("PP_HJ_EVALUATOR_CACHE_KEPT"), "now": time.time()})
+
+_evaluators()
+"""
 
 # What the page's loader of the Feynman graphs noted (example/_display.py, GRAPHS_LOADED), and the
 # catalogue as pp_hj has it: the colour of each amplitude and whether HEPKit draws its graph (the
@@ -392,11 +525,13 @@ class Session:
 
     def __init__(self, directory: Path, *, browser: str = "chromium", isolation: bool = True, deadline: float = 1500,
                  block_external: bool = False, block_graphs: bool = False, stall_graphs: bool = False,
-                 manifest: str | None = None, viewport: tuple[int, int] = (1280, 1600), keep_ld_library_path: bool = False):
+                 manifest: str | None = None, storage: str | None = None, viewport: tuple[int, int] = (1280, 1600),
+                 keep_ld_library_path: bool = False):
         self.directory, self.browser_name, self.isolation = directory, browser, isolation
         self.deadline, self.block_external, self.viewport = deadline, block_external, viewport
         self.block_graphs, self.stall_graphs, self.keep_ld_library_path = block_graphs, stall_graphs, keep_ld_library_path
-        self.manifest = manifest
+        self.manifest, self.storage = manifest, storage
+        self.worker_served = 0
         self.received: dict[str, int] = {}
         self.stalled: list = []
         self.console: list[dict] = []
@@ -406,14 +541,15 @@ class Session:
         self.bad_responses: list[dict] = []
         self.blocked: list[str] = []
         self.heap_seen: list[float] = []
-        self.started = time.monotonic()
+        self.began = self.started = time.monotonic()
 
     def __enter__(self) -> "Session":
         # the whole session has a deadline: a stuck browser cannot keep the server and this process alive
         self._watchdog = threading.Timer(self.deadline, self._expired)
         self._watchdog.daemon = True
         self._watchdog.start()
-        self._server = serve_notebook.server(self.directory, isolation=self.isolation, log=[])
+        handler = self._with_line(BROKEN_STORAGE[self.storage]) if self.storage else serve_notebook.Handler
+        self._server = serve_notebook.server(self.directory, isolation=self.isolation, log=[], handler=handler)
         threading.Thread(target=self._server.serve_forever, daemon=True).start()
         self.origin = f"http://127.0.0.1:{self._server.server_address[1]}"
 
@@ -480,6 +616,27 @@ class Session:
         sys.stderr.flush()
         os._exit(124)
 
+    def _with_line(self, line: str):
+        """The server's answers, with `line` in front of marimo's worker script: the script in
+        which the page's Python runs, so the line is there before anything of the page."""
+        session = self
+
+        class Handler(serve_notebook.Handler):
+            def send_head(self):
+                path = self.path.split("?", 1)[0]
+                file = Path(self.translate_path(path))
+                if not WORKER_SCRIPT.search(path) or not file.is_file():
+                    return super().send_head()
+                body = line.encode() + b"\n" + file.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", "text/javascript")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                session.worker_served += 1
+                return io.BytesIO(body)
+
+        return Handler
+
     def _block(self, route) -> None:
         self.blocked.append(route.request.url)
         route.abort()
@@ -502,7 +659,12 @@ class Session:
             pass
 
     def now(self) -> float:
+        """Seconds since the page was opened (the last time)."""
         return round(time.monotonic() - self.started, 2)
+
+    def elapsed(self) -> float:
+        """Seconds since the session began."""
+        return round(time.monotonic() - self.began, 2)
 
     # -- the page ---------------------------------------------------------------------------------
 
@@ -577,6 +739,14 @@ class Session:
         mib = self.kernel().evaluate("self.pyodide._module.HEAP8.length") / 2**20
         self.heap_seen.append(mib)
         return mib
+
+    def stored(self, database: str) -> dict[str, list] | None:
+        """The files the browser's storage holds of an IDBFS mount of the page: bytes, time and
+        mode of each, by its name below the mount. None: the browser has no such database."""
+        files = self.page.evaluate(_STORAGE, database)
+        if files is None:
+            return None
+        return {path[len(database) + 1 :] if path.startswith(database + "/") else path: entry for path, entry in files.items()}
 
     def screenshot(self, path: Path, *, restore: bool = False) -> None:
         """A PNG of the whole notebook (the page scrolls inside marimo's frame, so the window is
@@ -838,6 +1008,122 @@ def feynman_graphs(checks: Checks, session: Session, graphs: dict | None, blocke
           f"{received / 1e6:.1f} MB of wheels from {where}", flush=True)
 
 
+def setup_log(session: "Session") -> list[dict]:
+    """pp_hj's log of set-up stages in the page, as it is: what each stage was, took and says."""
+    return json.loads(session.python(_SETUP_LOG))
+
+
+def depends_on(cells: dict, name: str) -> set[str]:
+    """The cells that run after the cell that defines `name` in marimo's dataflow: those that
+    use a name it defines, those that use a name of these, and so on."""
+    found: set[str] = set()
+    frontier = {cid for cid, cell in cells.items() if name in cell["defs"]}
+    first = set(frontier)
+    while frontier:
+        names = set().union(*(cells[cid]["defs"] for cid in frontier))
+        frontier = {cid for cid, cell in cells.items() if cid not in found and cid not in first and names & set(cell["refs"])}
+        found |= frontier
+    return found
+
+
+def megabytes(files: dict) -> str:
+    """The size of some files (bytes first in each entry) as the page writes it."""
+    return f"{sum(entry[0] for entry in files.values()) / 1e6:.0f} MB"
+
+
+def evaluators_on_opening(checks: Checks, session: Session, args: argparse.Namespace, cells: dict, groups: dict, text: str,
+                          when: str = "", left: dict | None = None, stale: tuple[str, ...] = ()) -> dict:
+    """What the page did with the browser's storage when it opened, and what it says of it.
+    `left`: the files an earlier visit left in the storage, with their bytes (None: this is the
+    first visit); `stale`: those of them that this visit has to remove. Returns what the page
+    noted, the files of the directory and what pp_hj is told (`_EVALUATORS`)."""
+    seen = json.loads(session.python(_EVALUATORS))
+    record, files = seen["record"], seen["files"]
+    fill, said = record.get("fill") or {}, one_line(text)
+    computing, waits = groups["nodes"] | groups["scan"], depends_on(cells, EVALUATORS_NAME)
+    checks.check(bool(waits) and computing <= waits, f"{when}the {len(computing)} cells of the two buttons depend on the cell that fills pp_hj's evaluator cache "
+                 "from the browser's storage, in marimo's dataflow", f"not among the cells that run after it: {sorted(computing - waits)}")
+    if args.storage in UNREAD:
+        waited = fill.get("seconds", 0.0)
+        checks.check(bool(fill.get("error")) and seen["told"] is None and not record.get("writes") and (waited < 5 or args.storage == "unanswered") and waited < 40,
+                     f"{when}the browser's storage cannot be read ({fill.get('error')}, after {waited:.1f} s): the page goes on without it, and pp_hj is not told that its cache is kept",
+                     str(record))
+        missing = [phrase for phrase in (NOT_KEPT, str(fill.get("error")), NODES_NOT_KEPT, SCAN_NOT_KEPT) if phrase not in said]
+        wrong = [phrase for phrase in (KEEPS, FOUND, HAS_KEPT, NODES_KEEP, NODES_READ, SCAN_KEEP, SCAN_READ) if phrase in said]
+        checks.check(not missing and not wrong, f"{when}the notice under the title says that this browser does not keep what the page compiles, and why; "
+                     "the notes under the two buttons say that every visit compiles", f"not on the page: {missing}; on the page: {wrong}")
+        return seen
+    checks.check(fill.get("error") is None and "files" in fill and seen["told"] == "1",
+                 f"{when}pp_hj's evaluator cache directory ({record.get('directory')}) was mounted on the browser's storage and filled from it in "
+                 f"{fill.get('seconds', 0.0):.2f} s ({fill.get('files')} files, {fill.get('bytes', 0) / 1e6:.1f} MB), and pp_hj is told that it is kept", str(record))
+    kept = {name: size for name, size in (left or {}).items() if name not in stale}
+    if stale:
+        stored = session.stored(record["directory"]) or {}
+        checks.check(sorted(record.get("removed", [])) == sorted(stale) and not any(name in files or name in stored for name in stale),
+                     f"{when}the file that no visit used for {STALE_DAYS} days was removed from the directory and from the browser's storage ({', '.join(stale)})",
+                     f"removed {record.get('removed')}, in the directory {sorted(files)}, in the storage {sorted(stored)}")
+    if not kept:
+        checks.check(not files and not record.get("removed") and (bool(left) or (fill.get("files") == 0 and not record.get("writes"))),
+                     f"{when}the page found nothing in the browser's storage" + ("" if left else ", and wrote nothing when it opened"), str(record))
+        missing = [phrase for phrase in (KEEPS, NODES_KEEP, SCAN_KEEP, f"The first click of each kind builds something {ONCE_IN_BROWSER}") if phrase not in said]
+        wrong = [phrase for phrase in (FOUND, HAS_KEPT, NOT_KEPT, UNKEPT, NODES_READ, SCAN_READ, NODES_NOT_KEPT, SCAN_NOT_KEPT) if phrase in said]
+        checks.check(not missing and not wrong, f"{when}the notice under the title and the notes under the two buttons say that the first clicks compile once in this "
+                     "browser and that the page keeps what it compiled", f"not on the page: {missing}; on the page: {wrong}")
+        return seen
+    checks.check({name: entry[0] for name, entry in files.items()} == kept,
+                 f"{when}the directory holds the {len(kept)} files that the visit before left in the browser's storage ({megabytes({name: [size] for name, size in kept.items()})})",
+                 f"the directory holds {sorted(files)}, the storage held {sorted(kept)}")
+    nodes_read, scan_read = any(name.startswith("qcd-gghg-2l-") for name in kept), any(name.startswith("projection-") for name in kept)
+    counted = f"({len(kept)} file{'' if len(kept) == 1 else 's'}, {megabytes({name: [size] for name, size in kept.items()})})"
+    wanted = [FOUND, counted, NODES_READ if nodes_read else NODES_KEEP, SCAN_READ if scan_read else SCAN_KEEP]
+    missing = [phrase for phrase in wanted if phrase not in said]
+    wrong = [phrase for phrase in (KEEPS, HAS_KEPT, NOT_KEPT, UNKEPT, NODES_NOT_KEPT, SCAN_NOT_KEPT) if phrase in said]
+    checks.check(not missing and not wrong, f"{when}the notice under the title says that this browser has kept what an earlier visit compiled {counted}, and the notes "
+                 f"under the buttons say what a click reads: {'the coefficient functions of g g → H g' if nodes_read else 'nothing for the nodes'}, "
+                 f"{'the projection' if scan_read else 'nothing for the scan'}", f"not on the page: {missing}; on the page: {wrong}")
+    return seen
+
+
+def kept_after(checks: Checks, session: Session, args: argparse.Namespace, when: str) -> dict:
+    """After the cells of a button: the browser's storage holds what pp_hj's evaluator cache
+    directory holds, with the times of the files; or, with --storage, what the failure leaves,
+    and the page says so. Returns what the page noted (`_EVALUATORS`), with the storage's files."""
+    seen = json.loads(session.python(_EVALUATORS))
+    record, files = seen["record"], seen["files"]
+    writes = record.get("writes", [])
+    stored = session.stored(record["directory"]) if record.get("directory") else None
+    seen["stored"] = stored
+    if args.storage in UNREAD:
+        checks.check(not writes and not stored and seen["told"] is None and bool(files),
+                     f"{when}: the page wrote nothing to a storage that it cannot open; the {len(files)} files of the evaluator cache are in its memory only",
+                     f"writes {writes}, storage {stored}, told {seen['told']!r}")
+    elif args.storage == "full":
+        last = writes[-1] if writes else {}
+        said = one_line(session.text())
+        checks.check("QuotaExceededError" in str(last.get("error")) and not stored and seen["told"] is None and bool(files),
+                     f"{when}: the browser's storage refused the write ({last.get('error')}); nothing is kept, and pp_hj is no longer told that its cache is",
+                     f"writes {writes}, storage {stored}, told {seen['told']!r}")
+        checks.check(said.count(UNKEPT) >= 3 and "QuotaExceededError" in said and KEEPS not in said and NODES_KEEP not in said and SCAN_KEEP not in said,
+                     f"{when}: the notice under the title and the notes under both buttons say that what this visit compiled could not be kept, and why",
+                     f"said {said.count(UNKEPT)} time(s); {said[:400]}")
+    else:
+        last = writes[-1] if writes else {}
+        same = stored is not None and set(stored) == set(files) and all(stored[name][0] == files[name][0] and abs(stored[name][1] - files[name][1]) < 0.002 for name in files)
+        checks.check(bool(files) and same and last.get("error", "") is None and seen["told"] == "1",
+                     f"{when}: the browser's storage holds the {len(files)} files of the evaluator cache directory, with their times ({megabytes(files)}; "
+                     f"the last of {len(writes)} write(s) took {last.get('seconds', 0.0):.2f} s)", f"directory {files}, storage {stored}, writes {writes}, told {seen['told']!r}")
+    return seen
+
+
+def differing(first: dict, later: dict) -> list[str]:
+    """Where the numbers of two visits differ (`_VALUES`); nowhere: they are the same, bit for bit."""
+    differ = [key for key in ("build", "threads", "inputs", "ggh") if first.get(key) != later.get(key)]
+    for key in ("ew", "nodes"):
+        one, other = first.get(key) or {}, later.get(key) or {}
+        differ += [f"{key}: {part}" for part in ("s", "t", "values", "errors", "failures") if part not in one or one.get(part) != other.get(part)]
+    return differ
+
+
 def close(a: list[float], b: list[float], relative: float = 1e-12) -> bool:
     return len(a) == len(b) and all(abs(x - y) <= relative * max(abs(x), abs(y)) for x, y in zip(a, b))
 
@@ -847,9 +1133,12 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
     reference = json.loads(REFERENCE.read_text())
     cases = {case["name"]: case for case in reference["cases"]}
     report: dict = {"page": str(directory), "made_from": made_from}
+    # how pp_hj words a compilation: kept by this browser, while the page's storage works
+    once_first = ONCE_PER_VISIT if args.storage in UNREAD else ONCE_IN_BROWSER
+    once_later = ONCE_PER_VISIT if args.storage else ONCE_IN_BROWSER
     with Session(directory, browser=args.browser, isolation=not args.no_isolation, deadline=args.timeout,
                  block_external=args.offline, block_graphs=args.block_graphs, stall_graphs=args.stall_graphs,
-                 manifest=args.manifest, keep_ld_library_path=args.keep_ld_library_path) as session:
+                 manifest=args.manifest, storage=args.storage, keep_ld_library_path=args.keep_ld_library_path) as session:
 
         def stage(name: str) -> None:
             """The page as a visitor sees it now, as FILE-name.png (--screenshot-stages)."""
@@ -880,6 +1169,12 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
             symbolica_licence(checks, session, directory, made_from, text)
             built = setup_stages(session)
             checks.check(not built, "opening the page built nothing: no set-up stage has run (pp_hj.progress.setup_log())", str(built))
+            if args.storage:
+                checks.check(session.worker_served >= 1, f"the page's worker runs with the line that makes the browser's storage fail (--storage {args.storage})")
+            kept = evaluators_on_opening(checks, session, args, cells, groups, text)
+            visit = {"visit": 1, "opened at": round(time.time() - opened, 1), "idle after [s]": opened, "heap [MiB]": round(heap),
+                     "fill": kept["record"].get("fill"), "removed": kept["record"].get("removed")}
+            report["visits"] = [visit]
             without = args.block_graphs or args.stall_graphs or bool(args.manifest)
             feynman_graphs(checks, session, graphs, without, text, report, heap)
             stage("opened")
@@ -899,9 +1194,9 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
             first = session.wait_text(STANDS_STILL, 60)
             checks.ok(f"'{NODES_BUTTON}': a progress display after {first:.1f} s, while the cell computes")
             said = one_line(session.text())
-            wanted = ["compiling the two-loop coefficient functions of g g > H g", ONCE_PER_VISIT, "in our measurements", "memory grows by about", STANDS_STILL]
+            wanted = ["compiling the two-loop coefficient functions of g g > H g", once_first, "in our measurements", "memory grows by about", STANDS_STILL]
             missing = [phrase for phrase in wanted if phrase not in said]
-            checks.check(not missing, "while the coefficient functions of g g > H g compile, the display names them, says once per visit, what it took and that the page cannot update",
+            checks.check(not missing, f"while the coefficient functions of g g > H g compile, the display names them, says {once_first}, what it took and that the page cannot update",
                          f"not on the page: {missing}")
             checks.check("Ancestor stopped" not in said, "no notice of marimo under the cell that is queued behind the computing one")
             stage("compiling")
@@ -918,12 +1213,14 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
                          f"the first button brought the WebAssembly memory to {heap:.0f} MiB, the {costs['nodes']} its note quotes, to 0.1 GiB")
             table = one_line(node_table(state))
             checks.check("one-time set-up" in table and "One-time set-up of this call: compiled the two-loop coefficient functions of g g > H g in" in table
-                         and f"({ONCE_PER_VISIT})" in table,
+                         and f"({once_first})" in table,
                          "the table of the nodes says what part of its seconds was one-time set-up, and names it", table[-400:])
             built = setup_stages(session)
             report["nodes"]["set-up stages"] = built
             two_loop = [stage for stage in built if stage[1] == 2]
             checks.check(two_loop == [("coefficients", 2, "g g > H g")], "the first button built the two-loop coefficient functions of g g > H g and nothing else of two loops", str(built))
+            kept = kept_after(checks, session, args, "after the first button")
+            visit["nodes"] = {"idle after [s]": round(took, 1), "heap [MiB]": round(heap), "done at": round(time.time(), 1), "writes": kept["record"].get("writes")}
 
             first_click = took
 
@@ -934,9 +1231,9 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
             first = session.wait_text("building the electroweak engine", 60)
             checks.ok(f"'{SCAN_BUTTON}': a progress display after {first:.1f} s, while the cell computes")
             said = one_line(session.text())
-            wanted = ["building the electroweak engine, whose projection onto the form factors is compiled first", ONCE_PER_VISIT, "in our measurements", STANDS_STILL]
+            wanted = ["building the electroweak engine, whose projection onto the form factors is compiled first", once_later, "in our measurements", STANDS_STILL]
             missing = [phrase for phrase in wanted if phrase not in said]
-            checks.check(not missing, "while the electroweak engine is built, the display names it, says once per visit, what it took and that the page cannot update",
+            checks.check(not missing, f"while the electroweak engine is built, the display names it, says {once_later}, what it took and that the page cannot update",
                          f"not on the page: {missing}")
             stage("engine")
             session.wait_text(SETUP_DONE, 120)
@@ -960,6 +1257,9 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
             report["scan"]["set-up stages"] = built
             checks.check([stage for stage in built if stage[1] == 2] == [("coefficients", 2, "g g > H g"), ("electroweak engine", 2, "")],
                          "the scan built the electroweak engine, once, and nothing else of two loops", str(built))
+            kept = kept_after(checks, session, args, "after the scan")
+            visit["scan"] = {"idle after [s]": round(took, 1), "heap [MiB]": round(heap), "done at": round(time.time(), 1), "writes": kept["record"].get("writes")}
+            visit["set-up stages"] = [(stage["kind"], stage["loops"], stage["subject"], round(stage["seconds"], 2), stage["text"]) for stage in setup_log(session)]
 
             # -- the numbers ----------------------------------------------------------------------
             numbers = json.loads(session.python(_VALUES))
@@ -1029,8 +1329,8 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
             log = json.loads(session.python(_SETUP_LOG))
             own = [stage for stage in log if (stage["kind"], stage["loops"], stage["subject"]) == ("coefficients", 2, "q g > H q")]
             named = "One-time set-up of this call: compiled the two-loop coefficient functions of q g > H q in" in one_line(table)
-            checks.check(len(own) == 1 and named == (own[0]["seconds"] >= 0.5),
-                         f"the first evaluation of {OTHER_LABEL} compiled its own coefficient functions, once"
+            checks.check(len(own) == 1 and named == (own[0]["seconds"] >= 0.5) and own[0]["once"] == once_later,
+                         f"the first evaluation of {OTHER_LABEL} compiled its own coefficient functions, {once_later}"
                          + (f" ({own[0]['seconds']:.1f} s{', which its table names' if named else ''})" if len(own) == 1 else ""),
                          f"{own}; the table says {one_line(table)[-400:]!r}")
             report["controls"]["set-up stages"] = [(stage["kind"], stage["loops"], stage["subject"], round(stage["seconds"], 2)) for stage in log]
@@ -1039,6 +1339,27 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
             checks.check(bool(good) and OTHER_LABEL in table, f"the controls drive the node cells: {OTHER_LABEL} at the two nodes", str(other)[:300])
             if good:
                 shown(checks, f"{OTHER_LABEL} at the two nodes", table, values, range(3, 10))
+
+            # -- what the browser keeps of this visit, and the visits after it ---------------------
+            kept = kept_after(checks, session, args, "at the end of the visit")
+            visit["writes"], visit["kept"] = kept["record"].get("writes"), {name: entry[0] for name, entry in (kept["stored"] or {}).items()}
+            visit["left at"] = round(time.time(), 1)
+            if not args.storage:
+                counted = f"({len(kept['files'])} files, {megabytes(kept['files'])})"
+                checks.check(HAS_KEPT in one_line(session.text()) and counted in one_line(session.text()),
+                             f"the notice under the title says that this browser has kept what this visit compiled {counted}")
+            first_visit = {"numbers": numbers, "first click [s]": first_click}
+            for number in range(2, args.visits + 1):
+                left = {name: entry[0] for name, entry in (session.stored(kept["record"]["directory"]) or {}).items()} if kept["record"].get("directory") else {}
+                stale = aged = None
+                if args.stale and number == 2:
+                    stale, aged = age_storage(session, kept["record"]["directory"], left)
+                    left[stale] = 1000
+                    print(f"--stale: the storage holds {stale}, unused for {STALE_DAYS} days; {aged} is {AGED_DAYS} days old", flush=True)
+                kept = later_visit(checks, session, args, report, number, graphs, cases, first_visit, left, stale, aged)
+            own = session.stored(MARIMO_DATABASE)
+            checks.check(not own, "nothing is in marimo's own database of the browser's storage (/marimo): the page exchanged only the mount of the evaluator cache",
+                         f"it holds {sorted(own or {})}")
 
             reader(checks, session, args, report)
         except Finished:
@@ -1054,7 +1375,7 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
             host = urlparse(url).netloc or urlparse(url).scheme
             by_host[host] = by_host.get(host, 0) + size
         report["received per host [bytes]"] = dict(sorted(by_host.items(), key=lambda item: -item[1]))
-        report["seconds"] = session.now()
+        report["seconds"] = session.elapsed()
         try:
             report["page_cells"] = session.state()["cells"]
             if args.screenshot:
@@ -1066,6 +1387,103 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
 
 class Finished(Exception):
     """The run ends here, as planned (a run that tests one thing only)."""
+
+
+def age_storage(session: Session, directory: str, left: dict[str, int]) -> tuple[str, str]:
+    """--stale: give the browser's storage a file that no visit used for STALE_DAYS, under a
+    name pp_hj could have given it, and age the smallest file of the two-loop coefficient
+    functions of g g > H g, which the next visit loads, to AGED_DAYS. Returns their names."""
+    used = [name for name in left if name.startswith("qcd-gghg-2l-")]
+    if not used:
+        raise Failed(f"--stale: the storage holds no file of the two-loop coefficient functions of g g > H g ({sorted(left)})")
+    aged = min(used, key=lambda name: left[name])
+    stale = "qcd-gghg-2l-ytqcd-" + "0" * 32 + ".bin"
+    session.page.evaluate(_AGE, [directory, f"{directory}/{stale}", f"{directory}/{aged}", STALE_DAYS, AGED_DAYS])
+    return stale, aged
+
+
+def later_visit(checks: Checks, session: Session, args: argparse.Namespace, report: dict, number: int, graphs: dict | None, cases: dict,
+                first: dict, left: dict[str, int], stale: str | None, aged: str | None) -> dict:
+    """A visit after the first, in the same browser context: the page is opened again and both
+    buttons are pressed. `left`: the files the browser's storage holds, with their bytes;
+    `stale`, `aged`: the files --stale put there or aged. With what the visits before compiled
+    in the storage, the first clicks must read it and compile nothing; where the storage holds
+    nothing (it failed), the visit compiles again. The values must be those of the first visit."""
+    when = f"visit {number}: "
+    session.open()
+    state = session.wait_idle(args.open_timeout)
+    opened, heap = session.now(), session.heap()
+    cells = json.loads(session.python(_CELLS))
+    groups = cell_groups(cells)
+    print(f"visit {number}: idle after {opened:.1f} s, heap {heap:.0f} MiB", flush=True)
+    check_cells(checks, state, cells, groups["nodes"] | groups["scan"] | groups["left out"], f"visit {number}, on opening")
+    built = setup_stages(session)
+    checks.check(not built, f"{when}opening the page built nothing and read nothing: no set-up stage has run", str(built))
+    kept = evaluators_on_opening(checks, session, args, cells, groups, session.text(), when, left, (stale,) if stale else ())
+    visit = {"visit": number, "opened at": round(time.time() - opened, 1), "idle after [s]": opened, "heap [MiB]": round(heap),
+             "fill": kept["record"].get("fill"), "removed": kept["record"].get("removed")}
+    report["visits"].append(visit)
+    costs = page_costs()[graphs is not None]
+    checks.check(abs(heap / 1024 - gib(costs["opened"])) <= 0.1, f"{when}the page opened with {heap:.0f} MiB of WebAssembly memory, the {costs['opened']} its note quotes, to 0.1 GiB")
+    if graphs is not None:
+        drawn = json.loads(session.python(_GRAPHS))["state"]
+        checks.check(drawn == "drawn", f"{when}the Feynman graphs are drawn", f"state {drawn!r}")
+    held = {name for name in left if name != stale}
+    reads = {"nodes": any(name.startswith("qcd-gghg-2l-") for name in held), "scan": any(name.startswith("projection-") for name in held)}
+
+    def press(button: str, key: str, wanted: tuple[str, int, str], read: str, compiled: str) -> None:
+        mark, began, before = state["events"], time.monotonic(), len(setup_log(session))
+        session.click(button)
+        after = session.wait_idle(args.cell_timeout, since=mark)
+        took, heap = time.monotonic() - began, session.heap()
+        print(f"visit {number}, '{button}': idle after {took:.1f} s, heap {heap:.0f} MiB", flush=True)
+        check_cells(checks, after, cells, (groups["scan"] if key == "nodes" else set()) | groups["left out"], f"visit {number}, after '{button}'")
+        stages = setup_log(session)[before:]
+        own = [stage for stage in stages if (stage["kind"], stage["loops"], stage["subject"]) == wanted]
+        texts = [stage["text"] for stage in stages]
+        if reads[key]:
+            checks.check(len(own) == 1 and own[0]["text"].startswith(read) and not any(text.startswith(("compiled", compiled)) for text in texts),
+                         f"{when}'{button}' read what the browser kept and compiled nothing" + (f" ({own[0]['text']})" if len(own) == 1 else ""), str(texts))
+        else:
+            checks.check(len(own) == 1 and own[0]["text"].startswith(compiled), f"{when}'{button}' compiled again what no visit left in the browser's storage"
+                         + (f" ({own[0]['text']})" if len(own) == 1 else ""), str(texts))
+        visit[key] = {"idle after [s]": round(took, 1), "heap [MiB]": round(heap), "done at": round(time.time(), 1)}
+        state.update(events=after["events"], cells=after["cells"])
+
+    press(NODES_BUTTON, "nodes", ("coefficients", 2, "g g > H g"), "read the compiled two-loop coefficient functions of g g > H g from the evaluator cache",
+          "compiled the two-loop coefficient functions of g g > H g")
+    figure = costs["read"] if reads["nodes"] else costs["nodes"]
+    heap = visit["nodes"]["heap [MiB]"]
+    checks.check(abs(heap / 1024 - gib(figure)) <= 0.1, f"{when}the first button brought the WebAssembly memory to {heap} MiB, the {figure} its note quotes, to 0.1 GiB")
+    if reads["nodes"]:
+        took = visit["nodes"]["idle after [s]"]
+        checks.check(took < 0.6 * first["first click [s]"], f"{when}that click took {took:.1f} s, after {first['first click [s]']:.1f} s at the first visit, which compiled")
+    after = kept_after(checks, session, args, f"visit {number}, after the first button")
+    visit["nodes"]["writes"] = after["record"].get("writes")
+    if aged:
+        moved = (after["stored"] or {}).get(aged, [0, 0.0])[1]
+        checks.check(aged in after["files"] and abs(after["now"] - moved) < 900,
+                     f"{when}the file that was {AGED_DAYS} days old was kept and loaded, and its time in the browser's storage is that of this visit ({aged})",
+                     f"its time in the storage is {after['now'] - moved:.0f} s old")
+    press(SCAN_BUTTON, "scan", ("electroweak engine", 2, ""), "built the electroweak engine and read its compiled projection onto the form factors from the evaluator cache",
+          "built the electroweak engine and compiled its projection onto the form factors")
+    after = kept_after(checks, session, args, f"visit {number}, after the scan")
+    visit["scan"]["writes"] = after["record"].get("writes")
+    visit["set-up stages"] = [(stage["kind"], stage["loops"], stage["subject"], round(stage["seconds"], 2), stage["text"]) for stage in setup_log(session)]
+    visit["writes"], visit["kept"] = after["record"].get("writes"), {name: entry[0] for name, entry in (after["stored"] or {}).items()}
+    visit["left at"] = round(time.time(), 1)
+
+    numbers = json.loads(session.python(_VALUES))
+    differ = differing(first["numbers"], numbers)
+    checks.check(not differ, f"{when}the calculator's inputs, g g > H, the two nodes and the W and Z scan are the values of the first visit, bit for bit, with their error estimates",
+                 f"they differ in {differ}")
+    nodes, case = numbers.get("nodes"), cases["two-loop QCD at shipped nodes, g g > H g"]
+    if nodes is not None:
+        compare(checks, f"visit {number}, two-loop QCD at the two nodes", nodes, case, case["exact"])
+    scan, case = numbers.get("ew"), cases.get("the notebook's W and Z scan, g g > H g")
+    if scan is not None and case is not None:
+        compare(checks, f"visit {number}, the W and Z scan", scan, case, case["exact"])
+    return after
 
 
 def reader(checks: Checks, session: Session, args: argparse.Namespace, report: dict) -> None:
@@ -1119,6 +1537,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--block-graphs", action="store_true")
     parser.add_argument("--stall-graphs", action="store_true")
     parser.add_argument("--manifest", choices=["missing", "refused"])
+    parser.add_argument("--visits", type=int, default=1, help="visits of the page in one browser context")
+    parser.add_argument("--stale", action="store_true", help="with --visits 2 or more: the storage holds a stale file before the second visit")
+    parser.add_argument("--storage", choices=sorted(BROKEN_STORAGE), help="the browser's storage fails in this way")
     parser.add_argument("--hepkit-wheels", help="with --offline: the directory the export takes HEPKit's wheels from, instead of PyPI")
     parser.add_argument("--wheel", help="the wheel to export with (default: the one in dist)")
     parser.add_argument("--no-export", action="store_true")
@@ -1129,7 +1550,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--screenshot")
     parser.add_argument("--screenshot-stages", action="store_true")
     parser.add_argument("--report")
-    parser.add_argument("--timeout", type=float, default=1500)
+    parser.add_argument("--timeout", type=float, help="seconds for the whole test (default 1500, and 400 more for every visit after the first)")
     parser.add_argument("--open-timeout", type=float, default=600, help="seconds for the page to load and run its first cells")
     parser.add_argument("--cell-timeout", type=float, default=600, help="seconds for the cells of one button")
     args = parser.parse_args(argv)
@@ -1142,6 +1563,12 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--block-graphs, --stall-graphs and --manifest each test the page that cannot get HEPKit, and nothing else")
     if args.screenshot_stages and not args.screenshot:
         parser.error("--screenshot-stages needs --screenshot FILE")
+    if args.visits < 1 or (any(without) and (args.visits > 1 or args.storage)):
+        parser.error("--visits counts from 1; --visits and --storage test the page that has HEPKit or was exported without it")
+    if args.stale and (args.visits < 2 or args.storage):
+        parser.error("--stale needs --visits 2 or more, and a storage that works")
+    if args.timeout is None:
+        args.timeout = 1500 + 400 * (args.visits - 1)
     if not args.no_export:
         command = [sys.executable, str(HERE / "export_notebook.py"), str(directory), "--if-needed", "--mode", args.mode]
         command += ["--offline"] * args.offline + (["--wheel", args.wheel] if args.wheel else []) + ["--install-browser"] * args.install_browser

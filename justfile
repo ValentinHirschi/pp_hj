@@ -155,7 +155,7 @@ wasm-notebook *args: _wasm-notebook-tools
 wasm-notebook-serve *args:
     @python3 scripts/wasm/serve_notebook.py "$@"
 
-# Test the page of `just wasm-notebook` in a headless browser, exporting it first if needed (arguments go to scripts/wasm/test_notebook.py: [DIRECTORY, default dist/notebook] [--browser firefox] [--offline] [--block-graphs] [--screenshot FILE] [--report FILE])
+# Test the page of `just wasm-notebook` in a headless browser, exporting it first if needed (arguments go to scripts/wasm/test_notebook.py: [DIRECTORY, default dist/notebook] [--browser firefox] [--offline] [--visits 2] [--block-graphs] [--screenshot FILE] [--report FILE])
 wasm-notebook-test *args: _wasm-notebook-tools
     #!/usr/bin/env bash
     set -euo pipefail

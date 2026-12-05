@@ -7,25 +7,30 @@ violet, Z teal (validated as pairs for colour-vision deficiencies; a chart shows
 
 In the browser (`just wasm-notebook` exports the notebook as a static page that runs pp_hj's
 WebAssembly build: one thread, the data inside the wheel, no grid) the same notebook differs
-in four ways, all of them here (``BROWSER``): the texts say what holds in a browser, the scan
+in five ways, all of them here (``BROWSER``): the texts say what holds in a browser, the scan
 between the nodes is left out, the two cells that compute for long wait for a button that
-says what a click costs, instead of running when the page opens, and the Feynman graphs come
+says what a click costs, instead of running when the page opens, the Feynman graphs come
 last: HEPKit, which draws them, is a package of its own that the page loads when everything
-else is there (``load_graphs``).
+else is there (``load_graphs``), and the page keeps what pp_hj compiled in the browser's
+storage, so that a later visit reads it instead of compiling (``restore_evaluators``,
+``keep_evaluators``).
 
-What the first click of each kind builds once per visit (the compiled coefficient functions of
-a subprocess, the electroweak engine with its projection) is said by pp_hj itself: the progress
-bar names it while it is built (``pp_hj.progress``) and the result says what part of its
-seconds it was. The notes under the buttons only prepare the visitor for it; their memory
-figures are those of the page they stand on, with HEPKit loaded or without (``COSTS``).
+What the first click of each kind builds (the compiled coefficient functions of a subprocess,
+the electroweak engine with its projection) is said by pp_hj itself: the progress bar names it
+while it is built or read (``pp_hj.progress``) and the result says what part of its seconds it
+was. The notes under the buttons only prepare the visitor for it: they say whether this visit
+compiles or reads, and their memory figures are those of the page they stand on, with HEPKit
+loaded or without (``COSTS``).
 """
 
 from __future__ import annotations
 
 import asyncio
 import math
+import os
 import re
 import time
+from typing import NamedTuple
 
 import altair as alt
 import marimo as mo
@@ -113,7 +118,10 @@ SYMBOLICA_NOTICE = (
 SECOND_SYMBOLICA = "HEPKit holds a Symbolica of its own, a second copy on this page, under the same licence."
 
 
-def title():
+def title(kept=None):
+    """The title. In the browser with the notice under it: what the page is, what the first click
+    of each kind builds and whether this browser keeps it (``kept``: the state of
+    ``restore_evaluators``)."""
     if not BROWSER:
         return mo.md(
             _TITLE
@@ -129,9 +137,7 @@ def title():
                     "**This page computes in your browser.** It runs pp_hj's WebAssembly build: one thread, the "
                     "data inside its wheel, no grid, and nothing is sent to a server. Two cells compute for long "
                     "and wait for a button; nothing long runs, and nothing is compiled, before one is pressed. "
-                    "The first click of each kind builds something once per visit of this page: the progress bar "
-                    "names it and says what it took when we measured it in Chromium (another browser or a slower "
-                    "machine can take several times as long), and the page cannot update until it is built. A "
+                    f"{_first_clicks(kept() if kept is not None else None)} A "
                     "started cell runs to its end: a page in marimo's run mode has no interrupt "
                     f"button (in edit mode ■ stops an evaluation on a cross-origin isolated page; {here}).\n\n"
                     + SYMBOLICA_NOTICE
@@ -394,16 +400,322 @@ def _graphs_note(state: str):
     )
 
 
+# --- the compiled evaluators between visits ----------------------------------------------
+#
+# pp_hj keeps what it compiles in its evaluator cache, a directory: the coefficient functions of
+# a subprocess and the projection of the electroweak engine. Natively the directory is on disk.
+# In the browser it lies in the page's memory, so the page keeps it in the browser's storage
+# (IndexedDB, through Emscripten's IDBFS): `restore_evaluators` mounts the directory there and
+# fills it from the storage before any cell computes, and `keep_evaluators` writes it back after
+# the cells of a button. pp_hj knows nothing of this. It finds its files, uses one only if its
+# digest matches and it reproduces the values recorded with it, and words its sentences by
+# PP_HJ_EVALUATOR_CACHE_KEPT, which the page sets while the storage works.
+#
+# Only this mount. `FS.syncfs` exchanges every IDBFS mount of the page's Python with the storage,
+# and marimo has one of its own: its working directory, /marimo, which it fills when the page
+# starts and where an edit-mode page saves its notebook from a second worker. The page calls the
+# exchange of its own mount, so that nothing of marimo's is read again or written.
+#
+# Stale files. A page built from another revision of pp_hj compiles its own files (the cache
+# keys cover what a file depends on) and leaves the others. pp_hj sets a file's modification
+# time when it loads it, IDBFS keeps the times, and the page writes the directory back after
+# every click that compiled or loaded something: a file's time in the storage is that of the
+# last visit that used it. When the page fills the directory it removes the files that no visit
+# used for `KEPT_FOR`, and writes that back at once.
+#
+# Failures. None stops the page: the directory is then what it was before, a part of the page's
+# memory. A storage that cannot be read (no IndexedDB, access refused, no answer in time) leaves
+# the page compiling at every visit, and a write that fails leaves what the visit compiled
+# unkept. The page says either in one sentence where it speaks of costs (`_first_clicks`,
+# `node_cost`, `scan_cost`), and pp_hj's sentences say "once per visit of the page" meanwhile.
+
+# pp_hj's variables: the directory of its evaluator cache, and the one by which a page says that
+# it keeps that directory between visits (pp_hj then words a compilation "once in this browser").
+EVALUATOR_CACHE_VARIABLE = "PP_HJ_EVALUATOR_CACHE"
+KEPT_VARIABLE = "PP_HJ_EVALUATOR_CACHE_KEPT"
+# How long a file stays in the storage after the last visit that used it, in seconds: 30 days,
+# the age at which pp_hj itself removes the files of its projection that it no longer loads
+# (STALE_EVALUATOR_AGE in crates/pp_hj/src/ew/projection.rs).
+KEPT_FOR = 30 * 24 * 3600.0
+# How long the page waits for the browser's storage each time it fills the directory or writes
+# it back, in seconds (either took 0.1 s for 32 MB when we measured it). The page's Python does
+# one thing at a time: a storage that never answers must not hold the page for ever.
+STORAGE_PATIENCE = 20.0
+# How pp_hj's file names begin for the two things the notes under the buttons speak of: the
+# two-loop coefficient functions of g g → H g, and the projection of the electroweak engine.
+GG_TWO_LOOP, PROJECTION = "qcd-gghg-2l-", "projection-"
+# What the page did with the storage at this visit, for the page test: the directory, how it was
+# filled (seconds, files, bytes, or the error), the stale files that were removed, and every
+# write (seconds, files, bytes, or the error).
+EVALUATORS: dict = {}
+
+
+class Kept(NamedTuple):
+    """What the page says of its compiled evaluators and the browser's storage."""
+
+    # why this browser keeps nothing, the end of a sentence ('' while the storage works)
+    refused: str = ""
+    # what the storage held when the page opened, the stale files apart: files, bytes, and
+    # whether the two things the notes under the buttons speak of were among them
+    files: int = 0
+    size: int = 0
+    coefficients: bool = False
+    projection: bool = False
+    # the files and bytes the storage holds since the last write of this visit (None: no write yet)
+    written: tuple[int, int] | None = None
+    # why the last write failed ('' when it did not)
+    failed: str = ""
+
+    @property
+    def works(self) -> bool:
+        """Whether what the page compiles now is kept for a later visit, as far as the page knows."""
+        return not self.refused and not self.failed
+
+
+class Evaluators:
+    """pp_hj's evaluator cache directory on the page and its copy in the browser's storage: what
+    ``restore_evaluators`` returns, and what the cells that compute wait for."""
+
+    def __init__(self, directory: str | None):
+        self.directory = directory
+        self.mount = None  # the directory's mount on the storage (None: the storage is not used)
+        self.holds: dict = {}  # the files the storage holds, as of the last exchange with it
+        self.kept = Kept()  # what the page says of it now
+        self.tell = None  # tells the cells that say it (the setter of the marimo state)
+
+
+class _StorageError(Exception):
+    """The browser's storage answered with an error; the text is the browser's."""
+
+
+# The evaluators of this visit: the directory is mounted and filled once (a second fill would
+# remove from the page what was compiled since and is not written back yet).
+_RESTORED: Evaluators | None = None
+
+
+def _cache_directory() -> str | None:
+    """The directory the page keeps: pp_hj's evaluator cache. The page names it to pp_hj
+    (`PP_HJ_EVALUATOR_CACHE`), so that both mean the same directory: the one pp_hj takes by
+    itself in Pyodide, ~/.cache/pp_hj. A value that is already set is taken as it is; one that
+    switches the cache off (`off`, `0`, nothing) leaves nothing to keep (None)."""
+    value = os.environ.setdefault(EVALUATOR_CACHE_VARIABLE, os.path.join(os.path.expanduser("~"), ".cache", "pp_hj"))
+    return None if value in ("", "off", "0") else value
+
+
+def _files(directory: str) -> dict[str, tuple[int, float]]:
+    """The files of a directory: their bytes and the time of their last modification, by name."""
+    found = {}
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            if entry.is_file(follow_symlinks=False):
+                status = entry.stat(follow_symlinks=False)
+                found[entry.name] = (status.st_size, status.st_mtime)
+    return found
+
+
+def _stale(files: dict[str, tuple[int, float]], now: float) -> list[str]:
+    """The files that no visit has used for ``KEPT_FOR``: pp_hj sets a file's time when it
+    loads it, and the storage has the time of the last visit that did."""
+    return sorted(name for name, (_, modified) in files.items() if now - modified > KEPT_FOR)
+
+
+def _mount(directory: str):
+    """Mount a directory of the page's Python on the browser's storage (Emscripten's IDBFS; the
+    database of IndexedDB is named after the directory) and return the mount. The directory is
+    empty then, until it is filled."""
+    import js  # type: ignore[import-not-found]
+    import pyodide_js  # type: ignore[import-not-found]
+
+    os.makedirs(directory, exist_ok=True)
+    return pyodide_js.FS.mount(pyodide_js.FS.filesystems.IDBFS, js.Object.new(), directory).mount
+
+
+async def _exchange(mount, fill: bool) -> None:
+    """Make the mounted directory the copy of what the browser's storage holds of it (``fill``),
+    or the storage the copy of the directory. This is the exchange of this one mount:
+    ``FS.syncfs`` would do the same for every IDBFS mount of the page, marimo's own among them.
+    Raises ``_StorageError`` with the browser's words, or ``TimeoutError``."""
+    import js  # type: ignore[import-not-found]
+    from pyodide import ffi  # type: ignore[import-not-found]
+
+    def start(resolve, _reject) -> None:
+        try:
+            mount.type.syncfs(mount, fill, resolve)  # IDBFS answers with nothing, or with its error
+        except Exception as error:  # noqa: BLE001 (a mount that is gone: an answer like any other)
+            resolve(str(error))
+
+    answer = await asyncio.wait_for(js.Promise.new(ffi.create_once_callable(start)), STORAGE_PATIENCE)
+    if answer is not None and answer is not getattr(ffi, "jsnull", None):
+        raise _StorageError(str(answer))
+
+
+def _storage_reason(error: BaseException) -> str:
+    """Why the browser's storage did not do what the page asked, on one line of bounded length:
+    the browser's own words where it gave some (the name of its error and its message, such as
+    `QuotaExceededError: The quota has been exceeded`)."""
+    if isinstance(error, TimeoutError):
+        return f"no answer within {STORAGE_PATIENCE:.0f} s"
+    own = isinstance(error, _StorageError) or type(error).__name__ == "JsException"
+    text = " ".join((str(error).splitlines() or [""])[0].split()).rstrip(".")
+    reason = text if own and text else _reason(error)
+    return reason if len(reason) <= 160 else reason[:160] + "…"
+
+
+def _say(evaluators: Evaluators, kept: Kept) -> None:
+    """Make ``kept`` what the page says: pp_hj words a compilation "once in this browser" while
+    the storage works, and the cells that speak of it are told when something changed."""
+    if kept.works:
+        os.environ[KEPT_VARIABLE] = "1"
+    else:
+        os.environ.pop(KEPT_VARIABLE, None)
+    if kept != evaluators.kept:
+        evaluators.kept = kept
+        if evaluators.tell is not None:
+            evaluators.tell(kept)
+
+
+async def _write(evaluators: Evaluators, files: dict[str, tuple[int, float]]) -> None:
+    """Write the directory, which holds ``files``, back to the storage, and say what became of it."""
+    began = time.perf_counter()
+    size = sum(size for size, _ in files.values())
+    try:
+        await _exchange(evaluators.mount, False)
+        evaluators.holds, failed = dict(files), ""
+    except Exception as error:  # noqa: BLE001 (whatever it is, the page goes on with what it has in memory)
+        failed = _storage_reason(error)
+    EVALUATORS["writes"].append({"seconds": time.perf_counter() - began, "files": len(files), "bytes": size, "error": failed or None})
+    kept = evaluators.kept
+    _say(evaluators, kept._replace(written=kept.written if failed else (len(files), size), failed=failed))
+
+
+async def _restore() -> Evaluators:
+    """Mount pp_hj's evaluator cache directory on the browser's storage, fill it from there and
+    remove the stale files. Whatever fails, the directory is usable afterwards."""
+    EVALUATORS.clear()
+    directory = _cache_directory()
+    evaluators = Evaluators(directory)
+    EVALUATORS.update(directory=directory, removed=[], writes=[])
+    if directory is None:
+        _say(evaluators, Kept(refused=f"pp_hj's evaluator cache is switched off on this page (`{EVALUATOR_CACHE_VARIABLE}`)"))
+        return evaluators
+    began = time.perf_counter()
+    try:
+        mount = _mount(directory)
+        await _exchange(mount, True)
+        files = _files(directory)
+    except Exception as error:  # noqa: BLE001 (whatever it is, the page goes on without the storage)
+        reason = _storage_reason(error)
+        EVALUATORS["fill"] = {"seconds": time.perf_counter() - began, "error": reason}
+        _say(evaluators, Kept(refused=f"its storage for this site (IndexedDB) could not be read ({reason})"))
+        return evaluators
+    size = sum(size for size, _ in files.values())
+    EVALUATORS["fill"] = {"seconds": time.perf_counter() - began, "files": len(files), "bytes": size, "error": None}
+    evaluators.mount, evaluators.holds = mount, dict(files)
+    stale = _stale(files, time.time())
+    try:
+        for name in stale:
+            os.remove(os.path.join(directory, name))
+            del files[name]
+            EVALUATORS["removed"].append(name)
+    except OSError:
+        pass  # it stays, and is looked at again at the next visit
+    _say(
+        evaluators,
+        Kept(
+            files=len(files),
+            size=sum(size for size, _ in files.values()),
+            coefficients=any(name.startswith(GG_TWO_LOOP) for name in files),
+            projection=any(name.startswith(PROJECTION) for name in files),
+        ),
+    )
+    if files != evaluators.holds:
+        await _write(evaluators, files)  # the stale files leave the storage at this visit
+    return evaluators
+
+
+async def restore_evaluators():
+    """``(evaluators, kept)``. In the browser: pp_hj's evaluator cache directory, mounted on the
+    browser's storage and filled with what earlier visits compiled (``evaluators``, which the
+    cells that compute wait for and ``keep_evaluators`` writes back), and what the page says of
+    it, a marimo state: the cells that read ``kept`` run again when a write changed it. Nothing
+    can go wrong for the page: a storage that cannot be used is told the same way, and the page
+    then compiles at every visit. Elsewhere ``(None, None)``: the cache is on disk."""
+    global _RESTORED
+    if not BROWSER:
+        return None, None
+    if _RESTORED is None:
+        _RESTORED = await _restore()
+    kept, _RESTORED.tell = mo.state(_RESTORED.kept)
+    return _RESTORED, kept
+
+
+async def keep_evaluators(evaluators, after=None) -> None:
+    """In the browser: write the evaluator cache directory back to the browser's storage, if a
+    file of it changed since the last exchange (pp_hj compiled one, or loaded one and so set
+    its time), and tell the cells that speak of it what became of the write. ``after``: a
+    result of the cells whose compilations are meant; naming it makes this cell run after
+    them. Without a storage that works, and elsewhere, this does nothing."""
+    if evaluators is None or evaluators.mount is None:
+        return
+    try:
+        files = _files(evaluators.directory)
+    except OSError:
+        return
+    if files != evaluators.holds:
+        await _write(evaluators, files)
+
+
+_MEASURED = (
+    "the progress bar names it and says what it took when we measured it in Chromium (another browser or a slower "
+    "machine can take several times as long), and the page cannot update until it is built"
+)
+
+
+def _unkept(kept: Kept) -> str:
+    """The sentence of a write that failed."""
+    return (
+        f"**What this visit compiled could not be kept**: the browser's storage refused it ({kept.failed}), and a "
+        "later visit compiles it again."
+    )
+
+
+def _first_clicks(kept: Kept | None) -> str:
+    """What the notice under the title says of the first click of each kind: what it builds,
+    and whether this browser keeps it for a later visit (None: a page that keeps nothing)."""
+    per_visit = f"The first click of each kind builds something once per visit of this page: {_MEASURED}."
+    if kept is None:
+        return per_visit
+    if kept.refused:
+        return f"{per_visit} **This browser does not keep what the page compiles**, so every visit compiles again: {kept.refused}."
+    files, size = kept.written or (kept.files, kept.size)
+    stored = f"{files} file{'' if files == 1 else 's'}, {_megabytes(size) if size >= 500_000 else 'less than 1 MB'}"
+    where = "in its storage for this site (IndexedDB; clearing the site's data in the browser removes it)"
+    if kept.files:
+        found = (
+            f"**This browser has kept what an earlier visit compiled** ({stored}), {where}. The first click of each kind "
+            "reads it, in a second or two, instead of compiling it; what is not among it, or was compiled by another "
+            f"version of pp_hj, is built once: {_MEASURED}."
+        )
+        return f"{found} {_unkept(kept)}" if kept.failed else found
+    if kept.failed:
+        return f"{per_visit} {_unkept(kept)}"
+    first = f"The first click of each kind builds something once in this browser: {_MEASURED}."
+    if kept.written and kept.written[0]:
+        return f"{first} **This browser has kept what this visit compiled** ({stored}), {where}: a later visit reads it instead of compiling."
+    return f"{first} The page keeps what it compiled in this browser, {where}: a later visit reads it instead of compiling."
+
+
 # What the two long cells cost in memory, as the notes under their buttons say it: on a page that
 # has HEPKit in its memory (True) and on one that has not (False: exported with --no-graphs, or
 # HEPKit could not be had). Measured in Chromium with `just wasm-notebook-test` (DOCUMENTATION.md,
 # "Measurements"): the WebAssembly memory of the page after the first click for g g → H g, the
 # browser tab as a whole then, the WebAssembly memory with which the page opens and a quark
-# channel leaves it, and after the scan when that is pressed first. The page test compares the
-# first and the third with what it sees.
+# channel leaves it, and after the scan when that is pressed first; then the same first click
+# and the browser tab at a visit that reads the coefficient functions an earlier visit kept
+# (`read`, `read tab`). The page test compares `nodes`, `opened` and `read` with what it sees.
 COSTS = {
-    True: {"nodes": "1.4 GiB", "tab": "2.1 to 2.5 GiB", "opened": "0.5 GiB", "scan": "0.6 GiB"},
-    False: {"nodes": "1.3 GiB", "tab": "1.7 to 1.8 GiB", "opened": "0.3 GiB", "scan": "0.4 GiB"},
+    True: {"nodes": "1.4 GiB", "tab": "2.1 to 2.5 GiB", "opened": "0.5 GiB", "scan": "0.6 GiB", "read": "0.6 GiB", "read tab": "1.3 GiB"},
+    False: {"nodes": "1.3 GiB", "tab": "1.7 to 1.8 GiB", "opened": "0.3 GiB", "scan": "0.4 GiB", "read": "0.4 GiB", "read tab": "0.9 GiB"},
 }
 
 
@@ -412,34 +724,74 @@ def _costs(graphs) -> dict:
     return COSTS[_hepkit_expected(graphs())]
 
 
-def node_cost(graphs=None):
+def node_cost(graphs=None, kept=None):
     """In the browser: what a click on the button of the two nodes costs, under the button
     (``graphs``: the state of ``graphs_state``; the memory depends on whether HEPKit is
-    loaded). Elsewhere None."""
+    loaded. ``kept``: the state of ``restore_evaluators``; a visit that finds the coefficient
+    functions of g g → H g in the browser's storage reads them). Elsewhere None."""
     if not BROWSER:
         return None
     cost = _costs(graphs)
-    return mo.md(
-        "<small>**What a click costs.** 7 to 11 s, and once per visit and subprocess the compilation of "
-        "its two-loop coefficient functions before that: 30 to 50 s for g g → H g, about a second for "
-        "q q̄ → H g and q g → H q. The compilation for g g → H g brings the WebAssembly memory of the "
-        f"page to {cost['nodes']} for as long as the page is open (the browser tab as a whole took {cost['tab']} "
-        f"in Chromium); the quark channels alone leave it at {cost['opened']}. The button runs its cells when a "
-        "control has changed.</small>"
+    state = kept() if kept is not None else None
+    once = "once in this browser" if state is not None and state.works else "once per visit"
+    compiled = (
+        f"The compilation for g g → H g brings the WebAssembly memory of the page to {cost['nodes']} for as long as the "
+        f"page is open (the browser tab as a whole took {cost['tab']} in Chromium); the quark channels alone leave it "
+        f"at {cost['opened']}."
     )
+    if state is not None and not state.refused and state.coefficients:
+        said = (
+            "7 to 11 s. This browser kept the compiled two-loop coefficient functions of g g → H g from an earlier "
+            "visit: the page reads them before that, in about half a second, instead of compiling them for 30 to 50 s, "
+            f"and its WebAssembly memory is then {cost['read']} (the browser tab as a whole took {cost['read tab']} in "
+            f"Chromium) instead of {cost['nodes']}. A quark channel that no earlier visit evaluated compiles its own in "
+            f"about a second, {once}."
+        )
+    else:
+        said = (
+            f"7 to 11 s, and {once} and subprocess the compilation of its two-loop coefficient functions before that: "
+            "30 to 50 s for g g → H g, about a second for q q̄ → H g and q g → H q. "
+        )
+        if state is None or state.failed:
+            said += compiled
+        elif state.refused:
+            said += f"This browser does not keep them: every visit compiles. {compiled}"
+        else:
+            said += f"The page keeps them in this browser, and a later visit reads them in about half a second. {compiled}"
+    if state is not None and state.failed:
+        said += f" {_unkept(state)}"
+    return mo.md(f"<small>**What a click costs.** {said} The button runs its cells when a control has changed.</small>")
 
 
-def scan_cost(graphs=None):
+def scan_cost(graphs=None, kept=None):
     """In the browser: what a click on the button of the W and Z scan costs, under the button
     (the memory is that of a page on which nothing else was pressed: it never shrinks, so
-    after the first button the page is beyond it). Elsewhere None."""
+    after the first button the page is beyond it; ``kept``: the state of
+    ``restore_evaluators``). Elsewhere None."""
     if not BROWSER:
         return None
+    state = kept() if kept is not None else None
+    once = "once in this browser" if state is not None and state.works else "once per visit"
+    if state is not None and not state.refused and state.projection:
+        said = (
+            "20 to 33 s for the 26 two-loop evaluations, with a live bar, and 1 to 2 s before that, in which the "
+            "electroweak engine is built: this browser kept its compiled projection onto the form factors from an "
+            "earlier visit, and the page reads it instead of compiling it for 11 to 18 s."
+        )
+    else:
+        said = (
+            f"20 to 33 s for the 26 two-loop evaluations, with a live bar, and {once} 11 to 18 s before that, in which "
+            "the electroweak engine is built and its projection onto the form factors compiled."
+        )
+        if state is not None and state.refused:
+            said += " This browser does not keep the projection: every visit compiles it."
+        elif state is not None and not state.failed:
+            said += " The page keeps the projection in this browser, and a later visit builds the engine in 1 to 2 s."
+    if state is not None and state.failed:
+        said += f" {_unkept(state)}"
     return mo.md(
-        "<small>**What a click costs.** 20 to 33 s for the 26 two-loop evaluations, with a live bar, "
-        "and once per visit 11 to 18 s before that, in which the electroweak engine is built and its "
-        "projection onto the form factors compiled. Pressed first, the scan brings the WebAssembly memory of the "
-        f"page to {_costs(graphs)['scan']}.</small>"
+        f"<small>**What a click costs.** {said} Pressed first, the scan brings the WebAssembly memory of the page to "
+        f"{_costs(graphs)['scan']}.</small>"
     )
 
 
@@ -474,10 +826,12 @@ def node_controls():
     return controls
 
 
-def node_choices(controls):
+def node_choices(controls, evaluators=None):
     """What the node controls say: ``(subprocess, terms, output, target)``. In the browser the
     cell that asks stops here until the form's button is pressed (``mo.stop``), and with it
-    the cells that use these values."""
+    the cells that use these values. ``evaluators`` (of ``restore_evaluators``) is only named:
+    the cell, and so the cells that compute with its values, then run after pp_hj's evaluator
+    cache is back from the browser's storage."""
     values = controls.value
     mo.stop(values is None)
     return values["channel"], values["pieces"], values["output"], values["target"]
@@ -519,9 +873,10 @@ def start_button(label: str):
     return mo.ui.run_button(label=label) if BROWSER else None
 
 
-def once_started(button, value):
+def once_started(button, value, evaluators=None):
     """``value``. In the browser the cell that asks stops here (``mo.stop``) unless ``button``
-    was just pressed, and with it the cells that use the value."""
+    was just pressed, and with it the cells that use the value. ``evaluators``: as for
+    ``node_choices``."""
     mo.stop(button is not None and not button.value)
     return value
 

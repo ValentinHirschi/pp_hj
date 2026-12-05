@@ -62,10 +62,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             self._log.append(format % args)
 
 
-def server(directory: str | Path, *, port: int = 0, bind: str = "127.0.0.1", isolation: bool = True, log: list | None = None):
+def server(directory: str | Path, *, port: int = 0, bind: str = "127.0.0.1", isolation: bool = True, log: list | None = None, handler=Handler):
     """A server of `directory` (not yet serving): `serve_forever()` runs it, `shutdown()` ends it.
-    `port=0` takes a free port (`server_address[1]`); `log` receives the request lines."""
-    handler = functools.partial(Handler, directory=str(directory), extra_headers=ISOLATION if isolation else (), log=log)
+    `port=0` takes a free port (`server_address[1]`); `log` receives the request lines; `handler`
+    is the class that answers (the page test serves one file changed with a class of its own)."""
+    handler = functools.partial(handler, directory=str(directory), extra_headers=ISOLATION if isolation else (), log=log)
     made = http.server.ThreadingHTTPServer((bind, port), handler)
     made.daemon_threads = True
     return made
