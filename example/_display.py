@@ -10,6 +10,11 @@ WebAssembly build: one thread, the data inside the wheel, no grid) the same note
 in three ways, all of them here (``BROWSER``): the texts say what holds in a browser, the scan
 between the nodes is left out, and the two cells that compute for long wait for a button that
 says what a click costs, instead of running when the page opens.
+
+What the first click of each kind builds once per visit (the compiled coefficient functions of
+a subprocess, the electroweak engine with its projection) is said by pp_hj itself: the progress
+bar names it while it is built (``pp_hj.progress``) and the result says what part of its
+seconds it was. The notes under the buttons only prepare the visitor for it.
 """
 
 from __future__ import annotations
@@ -113,9 +118,11 @@ def title():
                 mo.md(
                     "**This page computes in your browser.** It runs pp_hj's WebAssembly build: one thread, the "
                     "data inside its wheel, no grid, and nothing is sent to a server. Two cells compute for long "
-                    "and wait for a button that says what a click costs (as measured in Chromium; another browser "
-                    "or a slower machine can take several times as long); everything else is there when the page "
-                    "has loaded. A started cell runs to its end: a page in marimo's run mode has no interrupt "
+                    "and wait for a button; nothing long runs, and nothing is compiled, before one is pressed. "
+                    "The first click of each kind builds something once per visit of this page: the progress bar "
+                    "names it and says what it took when we measured it in Chromium (another browser or a slower "
+                    "machine can take several times as long), and the page cannot update until it is built. A "
+                    "started cell runs to its end: a page in marimo's run mode has no interrupt "
                     f"button (in edit mode ■ stops an evaluation on a cross-origin isolated page; {here}).\n\n"
                     + SYMBOLICA_NOTICE
                 ),
@@ -205,11 +212,12 @@ def node_section(controls):
             ),
             controls,
             mo.md(
-                "<small>**What a click costs.** The first evaluation of g g → H g compiles the two-loop "
-                "coefficients of that subprocess: about 45 s, during which the progress bar stands still. It "
-                "brings the WebAssembly memory of the page to 1.3 GiB for as long as the page is open (the "
-                "browser tab as a whole took about 1.8 GiB in Chromium). After that an evaluation takes about "
-                "6 s; q q̄ → H g and q g → H q take about 6 s and 0.3 GiB from the first click.</small>"
+                "<small>**What a click costs.** 6 to 10 s, and once per visit and subprocess the compilation of "
+                "its two-loop coefficient functions before that: 30 to 50 s for g g → H g, about a second for "
+                "q q̄ → H g and q g → H q. The compilation for g g → H g brings the WebAssembly memory of the "
+                "page to 1.3 GiB for as long as the page is open (the browser tab as a whole took about 1.8 GiB "
+                "in Chromium); the quark channels alone stay at 0.3 GiB. The button runs its cells when a "
+                "control has changed.</small>"
             ),
         ]
     )
@@ -293,9 +301,9 @@ def electroweak_section(start=None):
             text,
             start,
             mo.md(
-                "<small>**What a click costs.** About 35 s: the first electroweak call of the page builds the "
-                "electroweak engine (13 s, the progress bar stands still), then 26 two-loop evaluations follow "
-                "with a live bar; 0.4 GiB of WebAssembly memory.</small>"
+                "<small>**What a click costs.** 20 to 32 s for the 26 two-loop evaluations, with a live bar, "
+                "and once per visit 11 to 15 s before that, in which the electroweak engine is built and its "
+                "projection onto the form factors compiled; 0.4 GiB of WebAssembly memory.</small>"
             ),
         ]
     )

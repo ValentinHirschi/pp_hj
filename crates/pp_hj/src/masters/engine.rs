@@ -1055,6 +1055,11 @@ impl GeneralRouteTransport {
     }
 
     /// The route of a system, built on first use; returns it and the seconds spent building.
+    ///
+    /// The construction (half a minute to a minute for the two-loop system) is a set-up
+    /// stage, announced to the monitor of this thread before the slot of the route is
+    /// locked for it: the announcement calls a progress display, which must not run under
+    /// that lock ([`super::kernel::KernelTransport`] does the same for its kernels).
     fn route(&self, system: System, fixed: Option<Rational>) -> Result<(Arc<GeneralRoute>, f64)> {
         let slot = {
             let mut routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
@@ -1063,17 +1068,29 @@ impl GeneralRouteTransport {
                 .or_insert_with(|| Arc::new(Mutex::new(None)))
                 .clone()
         };
-        let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(route) = guard.as_ref() {
+        if let Some(route) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             return Ok((route.clone(), 0.0));
         }
-        let clock = Instant::now();
-        let route = Arc::new(match &fixed {
-            Some(pp4) => GeneralRoute::at_mass_ratio(system, pp4)?,
-            None => GeneralRoute::new(system)?,
-        });
-        *guard = Some(route.clone());
-        Ok((route, clock.elapsed().as_secs_f64()))
+        let loops = if system == System::TwoLoop { 2 } else { 1 };
+        let stage = crate::progress::begin_setup(crate::setup::general_route(loops));
+        let built = (|| {
+            // a cancellation that came with the announcement stops the call before the
+            // construction, which cannot be interrupted
+            stage.check()?;
+            let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(route) = guard.as_ref() {
+                return Ok((route.clone(), 0.0, false));
+            }
+            let clock = Instant::now();
+            let route = Arc::new(match &fixed {
+                Some(pp4) => GeneralRoute::at_mass_ratio(system, pp4)?,
+                None => GeneralRoute::new(system)?,
+            });
+            *guard = Some(route.clone());
+            Ok((route, clock.elapsed().as_secs_f64(), true))
+        })();
+        stage.end(matches!(built, Ok((_, _, true))));
+        built.map(|(route, seconds, _)| (route, seconds))
     }
 }
 

@@ -19,6 +19,12 @@ wheel with micropip and runs pytest inside it. Natively these tests are skipped.
 * the displays say what holds in a browser: the grid status is one sentence (no grid is how
   this build runs), the catalogue does not advise installing a package, and a progress display
   shows a set-up stage at once (on one thread no later state arrives while the stage runs);
+* the set-up stages: in a fresh Pyodide nothing is built before the first call that needs it
+  (making calculators and the one-loop closed forms build nothing), the display of a stage
+  names what is built and its subprocess, says that it is built once per visit of the page
+  and that the page cannot update meanwhile, then that the set-up is done, and nothing is
+  built twice (``first_call_probe.py``); the two-loop coefficient functions of g g > H g, the
+  long stage, are compiled once for all calculators;
 * a progress display that evaluates with another calculator gets its values at every stage of
   the call it reports on (a call that waits for itself would never return on one thread);
 * the wheel carries Symbolica's licence next to pp_hj's own.
@@ -261,14 +267,20 @@ def test_a_display_shows_a_set_up_stage_at_once():
     display(state)
     assert stream.getvalue() == ""
     display({**state, "stage": "setup", "detail": "building the engine"})
-    assert "building the engine" in stream.getvalue() and "stands still" in stream.getvalue()
+    assert "building the engine" in stream.getvalue() and "the page cannot update until it is done" in stream.getvalue()
     assert pp_hj.progress.describe({**state, "stage": "setup", "detail": "building"}).startswith("building")
-    # and a real call: the first electroweak evaluation of a calculator announces its engine
+    # and a real call: the first electroweak evaluation of a calculator announces its engine,
+    # says how often that is built, and reports what it took when it is over
     seen = []
     calc = pp_hj.Calculator()
     calc.evaluate(s=[250000.0], t=[-90000.0], terms="2Re(W HEFT*)", progress=lambda state: seen.append(dict(state)))
     announced = [state for state in seen if state["stage"] == "setup"]
     assert announced and announced[0]["elapsed"] < 5.0 and "electroweak engine" in announced[0]["detail"]
+    assert ", once per " in announced[0]["detail"], announced[0]["detail"]
+    after = [state for state in seen if state["setup_done"]]
+    assert after and not after[0]["finished"] and after[0]["stage"] != "setup", [(s["stage"], s["detail"]) for s in seen]
+    assert [stage["kind"] for stage in seen[-1]["setup_done"]] == ["electroweak engine"]
+    assert pp_hj.progress.describe(after[0]).startswith("one-time set-up done in ")
 
 
 def test_progress_states_arrive_during_an_electroweak_batch():
@@ -333,7 +345,7 @@ entered = []
 def display(state):
     # the two-loop coefficients are one set for the process: the other calculator needs the
     # very set whose compilation this state announces
-    if state["stage"] == "setup" and "coefficients" in state["detail"] and not entered:
+    if state["stage"] == "setup" and "coefficient functions" in state["detail"] and not entered:
         entered.append(state["detail"])
         began = time.perf_counter()
         value = other.evaluate(s=NODE[0], t=NODE[1], terms="2Re(ytqcd top*)")["2Re(ytqcd top*)"][0]
@@ -343,8 +355,22 @@ def display(state):
 began = time.perf_counter()
 value = float(calc.evaluate(s=NODE[0], t=NODE[1], terms="2Re(ytqcd top*)", progress=display)["2Re(ytqcd top*)"][0])
 print(f"the calculator that reported: {value!r} in {time.perf_counter() - began:.1f} s", flush=True)
-assert len(entered) == 2 and "2-loop gghg coefficients" in entered[0], entered
+assert len(entered) == 2 and entered[0].startswith("compiling the two-loop coefficient functions of g g > H g for their first use, once per visit of the page ("), entered
+assert "in our measurements" in entered[0] and "memory grows to about" in entered[0], entered
 assert value == entered[1], (value, entered)
+# compiled once, by the calculator whose call got there first (the display's): the log of the
+# page has the stage once, and a third calculator, other options included, compiles nothing
+stages = [stage for stage in pp_hj.progress.setup_log() if stage["kind"] == "coefficients" and stage["loops"] == 2]
+assert [stage["subject"] for stage in stages] == ["g g > H g"], stages
+print(f"the log of set-up stages: {stages[0]['text']}", flush=True)
+assert stages[0]["once"] == "once per visit of the page" and stages[0]["seconds"] > 1.0, stages
+seen = pp_hj.progress.Recorder()
+began = time.perf_counter()
+third = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=5, mu_r=250.0))
+again = third.evaluate(s=NODE[0], t=NODE[1], terms=["2Re(ytqcd top*)", "2Re(ybqcd bottom*)"], detailed=True, progress=seen)
+print(f"a third calculator with other options: {time.perf_counter() - began:.1f} s", flush=True)
+assert again.setup == [] and not [state for state in seen.states if state["stage"] == "setup"], again.setup
+assert len([stage for stage in pp_hj.progress.setup_log() if stage["loops"] == 2]) == 1
 """
 
 _EVERY_STAGE = """
@@ -402,6 +428,40 @@ def run_isolated(code: str, seconds: float) -> None:
 def test_a_display_that_evaluates_with_another_calculator_gets_its_value():
     # the first two-loop evaluation of the process compiles the coefficients (about 40 s)
     run_isolated(_TWO_CALCULATORS, 600.0)
+
+
+@needs_harness
+def test_set_up_starts_at_the_first_call_that_needs_it_and_once_per_visit():
+    # a Pyodide of its own is a page that has just been opened: nothing is built yet
+    probe = pathlib.Path(__file__).resolve().parent.parent / "first_call_probe.py"
+    run_isolated(probe.read_text(), 600.0)
+
+
+# A page that keeps the evaluator cache directory in the storage of the browser says so, and
+# the sentence of a compilation then says for how long its result lasts there. (pp_hj words the
+# sentence only: keeping the directory is the page's work.)
+_A_PAGE_THAT_KEEPS_ITS_EVALUATORS = """
+import os
+import pp_hj
+
+NODE = (998001.0, -282783.94857142857)
+calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4))
+seen = pp_hj.progress.Recorder()
+calc.evaluate(s=NODE[0], t=NODE[1], terms="2Re(ytqcd top*)", process="q g > h q", progress=seen)
+os.environ["PP_HJ_EVALUATOR_CACHE_KEPT"] = "1"
+calc.evaluate(s=NODE[0], t=NODE[1], terms="2Re(ytqcd top*)", process="q q~ > h g", progress=seen)
+sentences = [state["detail"] for state in seen.states if state["stage"] == "setup"]
+print(sentences, flush=True)
+assert any(s.startswith("compiling the two-loop coefficient functions of q g > H q for their first use, once per visit of the page") for s in sentences), sentences
+assert any(s.startswith("compiling the two-loop coefficient functions of q q~ > H g for their first use, once in this browser") for s in sentences), sentences
+log = [(stage["subject"], stage["kept"], stage["once"]) for stage in pp_hj.progress.setup_log()]
+assert log == [("q g > H q", "process", "once per visit of the page"), ("q q~ > H g", "machine", "once in this browser")], log
+"""
+
+
+@needs_harness
+def test_a_page_that_keeps_its_evaluators_says_once_in_this_browser():
+    run_isolated(_A_PAGE_THAT_KEEPS_ITS_EVALUATORS, 300.0)
 
 
 @needs_harness
@@ -541,12 +601,16 @@ def test_the_wall_clock_cap_of_a_qcd_transport_is_honoured():
     # here). The cap is checked before every chart: from its first chart on the transport
     # runs no longer than the cap and a few charts, and not for a small part of it only.
     states = log.states
-    building = [i for i, state in enumerate(states) if state["stage"] == "setup" and "qcd-2l transport kernel" in state["detail"]]
+    building = [i for i, state in enumerate(states) if state["stage"] == "setup" and "two-loop transport kernel" in state["detail"]]
     assert building, [(state["stage"], state["detail"]) for state in states][:20]
-    first = states[building[-1] + 1]
-    assert first["stage"] != "setup" and first["charts"] >= 1, first
+    assert "once per calculator" in states[building[-1]]["detail"], states[building[-1]]["detail"]
+    # the display is called again when the kernel is built (the stage is over), then with the first chart
+    built = states[building[-1] + 1]
+    assert built["stage"] != "setup" and [stage["kind"] for stage in built["setup_done"]][-1:] == ["transport kernel"], built
+    first = next(state for state in states[building[-1] + 1 :] if state["charts"] >= 1)
+    assert first["stage"] != "setup", first
     transported = states[-1]["elapsed"] - first["elapsed"]
-    construction = first["elapsed"] - states[building[-1]]["elapsed"]
+    construction = built["setup_done"][-1]["seconds"]
     print(f"  the two-loop kernel was built in {construction:.1f} s; the transport ran {transported:.1f} s under a cap of {cap} s")
     if harness is not None:
         harness.record("two-loop transport kernel built in [s]", construction)

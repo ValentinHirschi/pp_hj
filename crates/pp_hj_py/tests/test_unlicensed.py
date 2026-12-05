@@ -135,7 +135,7 @@ other = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4))
 entered = []
 
 def display(state):
-    if state["stage"] == "setup" and "coefficients" in state["detail"] and not entered:
+    if state["stage"] == "setup" and "coefficient functions" in state["detail"] and not entered:
         entered.append(state["detail"])
         entered.append(float(other.evaluate(s=NODE[0], t=NODE[1], terms="2Re(ytqcd top*)")["2Re(ytqcd top*)"][0]))
 
@@ -218,5 +218,5 @@ def test_a_display_that_evaluates_with_another_calculator_gets_its_value():
     assert result.returncode == 0 and lines, f"child failed with {result.returncode}:\n{result.stdout}\n{result.stderr}"
     r = json.loads(lines[-1][len("RESULT "):])
     print(json.dumps(r, indent=1))
-    assert len(r["entered"]) == 2 and "2-loop gghg coefficients" in r["entered"][0], r
+    assert len(r["entered"]) == 2 and "two-loop coefficient functions of g g > H g" in r["entered"][0], r
     assert r["value"] == r["entered"][1]

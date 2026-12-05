@@ -2,7 +2,8 @@
 
 Every result is a ``dict`` with the keys the calls always returned, plus the context of
 the call in ``.meta`` (the points ``s``, ``t``, ``u``, the process, the seconds the call
-took) and an HTML display that marimo and Jupyter pick up (``_repr_html_``, ``_mime_``):
+took, the one-time set-up stages it finished on the way: ``.setup``) and an HTML display that
+marimo and Jupyter pick up (``_repr_html_``, ``_mime_``):
 
 * ``Values``: ``evaluate(...)``, ``{term: values}``;
 * ``Evaluation``: ``evaluate(..., detailed=True)``: values ± error estimates and the
@@ -26,6 +27,7 @@ import math
 import numpy as np
 
 from . import _html as H
+from .progress import notable
 
 __all__ = [
     "Evaluation",
@@ -73,6 +75,14 @@ class _Result(dict):
         return self.meta.get("seconds")
 
     @property
+    def setup(self) -> list[dict]:
+        """The set-up stages the call finished on its way, each a dict as in
+        ``pp_hj.progress.setup_log()``: one-time constructions (compiled coefficient
+        functions, an electroweak engine, a transport kernel) that the first call that needs
+        them makes. Their seconds are part of ``seconds``; a later call does not pay them."""
+        return list(self.meta.get("setup") or [])
+
+    @property
     def sqrt_s(self):
         """``sqrt(s)`` of the points in GeV."""
         return None if self.s is None else np.sqrt(self.s)
@@ -114,8 +124,27 @@ def _subtitle(result: _Result, *extra: str) -> str:
         parts.append(f"{n} point{'s' if n != 1 else ''}")
     parts.extend(e for e in extra if e)
     if result.seconds is not None:
-        parts.append(H.seconds_text(result.seconds))
+        parts.append(H.seconds_text(result.seconds) + _setup_share(result))
     return " · ".join(parts)
+
+
+def _setup_share(result: _Result) -> str:
+    """What of the seconds of a call was one-time set-up, for the line that shows them
+    (the stages that took long enough to matter, ``pp_hj.progress.NOTABLE``)."""
+    setup = notable(result.setup)
+    if not setup:
+        return ""
+    return f", of which {H.seconds_text(sum(stage['seconds'] for stage in setup))} one-time set-up"
+
+
+def _setup_note(result: _Result) -> str:
+    """The set-up stages of a call in a sentence each: what was built, in how long, and for
+    how long it is kept, so that the seconds of the call are not read as its usual cost."""
+    setup = notable(result.setup)
+    if not setup:
+        return ""
+    stages = "; ".join(H.esc(stage["text"]) for stage in setup)
+    return f'<div class="note">One-time set-up of this call: {stages}. A later call does not repeat it.</div>'
 
 
 _QCD_PIECES = ("top", "bottom", "ytqcd", "ytmt", "ytmb", "ybqcd", "ybmb", "ybmt", "qcd1l", "qcd2l", "qcd")
@@ -135,7 +164,7 @@ def _legend(result: _Result, errors: str = "") -> str:
     """What the numbers of a squared-amplitude table are (and its errors)."""
     helicity = result.meta.get("helicity")
     which = f"helicity configuration {helicity}" if helicity and helicity != "summed" else "summed over helicities and colours"
-    return f'<div class="note">Dimensionless, {which}, averaged over the initial state (no flux).{errors}</div>'
+    return f'<div class="note">Dimensionless, {which}, averaged over the initial state (no flux).{errors}</div>' + _setup_note(result)
 
 
 def _point_cells(result: _Result, i: int) -> str:
@@ -172,7 +201,7 @@ class Values(_Result):
     def to_text(self) -> str:
         terms = list(self.keys())
         n = _points(self) or (len(self[terms[0]]) if terms else 0)
-        lines = [f"{self.process} · {n} points · {H.seconds_text(self.seconds)}"]
+        lines = [f"{self.process} · {n} points · {H.seconds_text(self.seconds)}{_setup_share(self)}"]
         width = max([12, *map(len, terms)])
         lines.append(f"{'#':>3} {'sqrt(s)':>10} {'z':>8}  " + "  ".join(f"{t:>{width}}" for t in terms))
         z = self.z
@@ -262,7 +291,7 @@ class Evaluation(_Result):
         target = self.get("precision_target", float("nan"))
         lines = [
             f"{self.process} · {n} point{'s' if n != 1 else ''} · target {target:.0e} · "
-            f"{H.seconds_text(self.seconds)} · {int(np.sum(self['point_met']))}/{n} met · value (relative error)"
+            f"{H.seconds_text(self.seconds)}{_setup_share(self)} · {int(np.sum(self['point_met']))}/{n} met · value (relative error)"
         ]
         z = self.z
         roots = np.sqrt(self.s) if self.s is not None else np.full(n, np.nan)
@@ -510,7 +539,7 @@ class LaurentSeries(_Result):
             '<div class="note">F<sub>1</sub>…F<sub>4</sub>: the colour-stripped form factors in pp_hj\'s '
             "normalisation; d = 4 − 2ε.</div>"
         )
-        return H.header(title, _subtitle(self)) + "".join(sections) + legend
+        return H.header(title, _subtitle(self)) + "".join(sections) + legend + _setup_note(self)
 
 
 def _two_lines(z: complex) -> str:
@@ -614,4 +643,5 @@ def laurent(
         u=first.u,
         mh=first.meta.get("mh"),
         seconds=sum(o.seconds or 0.0 for o in orders.values()) + (poles.seconds or 0.0),
+        setup=[stage for call in (*orders.values(), poles) for stage in call.setup],
     )

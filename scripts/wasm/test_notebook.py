@@ -28,18 +28,27 @@ What it does, in one browser page:
    scripts/wasm/serve_notebook.py with its headers) and opens the page.
 2. Opening. It waits until no cell is queued or running. Every cell must have succeeded,
    except the cells that wait for a button and the scan between the nodes, which the browser
-   page leaves out: these must not have run. So opening the page starts no long computation;
-   the time until the page is idle and the WebAssembly heap are reported.
+   page leaves out: these must not have run. So opening the page starts no long computation,
+   and it builds nothing: pp_hj's log of set-up stages (`pp_hj.progress.setup_log()`) must be
+   empty. The time until the page is idle and the WebAssembly heap are reported.
 3. It presses "Evaluate at the two nodes", then "Scan W and Z". After each click a progress
-   display must appear while the cell runs, and the cells of that button must succeed.
+   display must appear while the cell runs, and the cells of that button must succeed. The
+   first click of each kind builds something once per visit, and the page must say so: while
+   it is built the display names it (the coefficient functions with their subprocess, the
+   electroweak engine), says that it is built once per visit and that the page cannot update
+   meanwhile; then that the one-time set-up is done; and the table of the nodes says what part
+   of its seconds was set-up. The log must hold exactly what the clicks needed.
 4. The numbers. The calculator's inputs, the four g g > H pieces, the two-loop QCD terms at the
    two nodes and the W and Z scan are read from the notebook's Python and compared with the
    values of the native build (crates/pp_hj_py/tests/wasm/reference.json): bit for bit for the
    terms the reference lists as exact, else within the two error estimates. The numbers the page
    displays (the g g > H table, the table of the nodes) must be these values as the page
    formats them, and the W and Z figure must be drawn.
-5. The controls. It chooses another subprocess (q g > H q) and presses the first button again:
-   the node cells must run for that choice and display its values.
+5. The controls. It chooses another precision target and presses the first button again: a
+   new calculator evaluates g g > H g, and must build nothing again (its table names no set-up,
+   the log is as it was, and the click is much shorter than the first). Then it chooses another
+   subprocess (q g > H q) and presses again: the node cells must run for that choice and
+   display its values, and the log gains the coefficient functions of that subprocess, once.
 6. The page as a reader sees it: no text that advises what a browser cannot do, no console
    error, no uncaught exception, no failed request.
 7. Symbolica's licence. The page runs Symbolica, compiled into the wheel: the export must hold
@@ -85,6 +94,8 @@ NODES_BUTTON = "Evaluate at the two nodes"
 SCAN_BUTTON = "Scan W and Z"
 # Another choice of the node cell's first control, as the page labels it and as pp_hj names it.
 OTHER_LABEL, OTHER_PROCESS = "q g → H q", "q g > h q"
+# Another choice of its precision target, as the control labels it, and its value.
+OTHER_TARGET, OTHER_TARGET_VALUE = "10⁻⁸", 1e-8
 # Names the notebook's cells define: the cells of each button, and the scan the page leaves out.
 NODE_NAMES = {"node_calc", "nodes_s", "nodes_t"}
 SCAN_NAMES = {"ew"}
@@ -220,6 +231,18 @@ import json
 from marimo._runtime.context import get_context
 json.dumps({cid: {"defs": sorted(cell.defs), "refs": sorted(cell.refs), "code": cell.code} for cid, cell in get_context().graph.cells.items()})
 """
+
+# pp_hj's log of set-up stages in the page: what has been built so far, in order.
+_SETUP_LOG = """
+import json
+import pp_hj
+json.dumps(pp_hj.progress.setup_log())
+"""
+
+# What a display says while a set-up stage runs in the page, and when it is over (pp_hj.progress).
+STANDS_STILL = "the page cannot update until it is done"
+ONCE_PER_VISIT = "once per visit of the page"
+SETUP_DONE = "one-time set-up done in"
 
 _VALUES = """
 import json
@@ -554,6 +577,16 @@ def symbolica_licence(checks: Checks, session: Session, directory: Path, made_fr
                  f"not linked: {[link for link in wanted if link not in links]}")
 
 
+def setup_stages(session: "Session") -> list[tuple[str, int, str]]:
+    """What the page has built so far: (kind, loops, subject) of every finished set-up stage."""
+    return [(stage["kind"], stage["loops"], stage["subject"]) for stage in json.loads(session.python(_SETUP_LOG))]
+
+
+def one_line(text: str) -> str:
+    """Text as one line, whatever the page's line breaks."""
+    return " ".join(text.split())
+
+
 def close(a: list[float], b: list[float], relative: float = 1e-12) -> bool:
     return len(a) == len(b) and all(abs(x - y) <= relative * max(abs(x), abs(y)) for x, y in zip(a, b))
 
@@ -586,19 +619,43 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict) -> tuple[Che
             for needle in ("This page computes in your browser", "runs without a grid", "What a click costs", "named amplitudes"):
                 checks.check(needle in text, f"the page says {needle!r}")
             symbolica_licence(checks, session, directory, made_from, text)
+            built = setup_stages(session)
+            checks.check(not built, "opening the page built nothing: no set-up stage has run (pp_hj.progress.setup_log())", str(built))
 
             # -- the two nodes of the QCD grid ---------------------------------------------------
+            node_table = lambda state: "\n".join(  # noqa: E731 (what the cell of the node evaluation shows)
+                state["cells"][cid]["text"] for cid, cell in cells.items() if "node_calc" in cell["defs"] and cid in state["cells"]
+            )
             mark = state["events"]
             began = time.monotonic()
             session.click(NODES_BUTTON)
-            first = session.wait_text("stands still until it is done", 60)
+            first = session.wait_text(STANDS_STILL, 60)
             checks.ok(f"'{NODES_BUTTON}': a progress display after {first:.1f} s, while the cell computes")
-            checks.check("Ancestor stopped" not in session.text(), "no notice of marimo under the cell that is queued behind the computing one")
+            said = one_line(session.text())
+            wanted = ["compiling the two-loop coefficient functions of g g > H g", ONCE_PER_VISIT, "in our measurements", "memory grows to about", STANDS_STILL]
+            missing = [phrase for phrase in wanted if phrase not in said]
+            checks.check(not missing, "while the coefficient functions of g g > H g compile, the display names them, says once per visit, what it took and that the page cannot update",
+                         f"not on the page: {missing}")
+            checks.check("Ancestor stopped" not in said, "no notice of marimo under the cell that is queued behind the computing one")
+            over = session.wait_text(SETUP_DONE, args.cell_timeout)
+            compiled = time.monotonic() - began
+            checks.ok(f"'{NODES_BUTTON}': the display says that the one-time set-up is done, {compiled:.1f} s after the click")
             state = session.wait_idle(args.cell_timeout, since=mark)
             took, heap = time.monotonic() - began, session.heap()
-            report["nodes"] = {"idle after [s]": round(took, 1), "progress display after [s]": round(first, 1), "heap [MiB]": round(heap)}
+            report["nodes"] = {"idle after [s]": round(took, 1), "progress display after [s]": round(first, 1),
+                               "set-up done after [s]": round(compiled, 1), "heap [MiB]": round(heap)}
             print(f"'{NODES_BUTTON}': idle after {took:.1f} s, heap {heap:.0f} MiB", flush=True)
             check_cells(checks, state, cells, groups["scan"] | groups["left out"], "after the first button")
+            table = one_line(node_table(state))
+            checks.check("one-time set-up" in table and "One-time set-up of this call: compiled the two-loop coefficient functions of g g > H g in" in table
+                         and f"({ONCE_PER_VISIT})" in table,
+                         "the table of the nodes says what part of its seconds was one-time set-up, and names it", table[-400:])
+            built = setup_stages(session)
+            report["nodes"]["set-up stages"] = built
+            two_loop = [stage for stage in built if stage[1] == 2]
+            checks.check(two_loop == [("coefficients", 2, "g g > H g")], "the first button built the two-loop coefficient functions of g g > H g and nothing else of two loops", str(built))
+
+            first_click = took
 
             # -- the W and Z scan -----------------------------------------------------------------
             mark = state["events"]
@@ -606,7 +663,16 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict) -> tuple[Che
             session.click(SCAN_BUTTON)
             first = session.wait_text("building the electroweak engine", 60)
             checks.ok(f"'{SCAN_BUTTON}': a progress display after {first:.1f} s, while the cell computes")
-            live = session.wait_text("W bosons, two loops", 120)
+            said = one_line(session.text())
+            wanted = ["building the electroweak engine, whose projection onto the form factors is compiled first", ONCE_PER_VISIT, "in our measurements", STANDS_STILL]
+            missing = [phrase for phrase in wanted if phrase not in said]
+            checks.check(not missing, "while the electroweak engine is built, the display names it, says once per visit, what it took and that the page cannot update",
+                         f"not on the page: {missing}")
+            session.wait_text(SETUP_DONE, 120)
+            engine = time.monotonic() - began
+            checks.ok(f"'{SCAN_BUTTON}': the display says that the one-time set-up is done, {engine:.1f} s after the click")
+            session.wait_text("W bosons, two loops", 120)
+            live = time.monotonic() - began
             if args.interrupt:
                 interrupt(checks, session, mark, report)
                 mark = session.state()["events"]
@@ -615,9 +681,13 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict) -> tuple[Che
             state = session.wait_idle(args.cell_timeout, since=mark)
             took, heap = time.monotonic() - began, session.heap()
             report["scan"] = {"idle after [s]": round(took, 1), "progress display after [s]": round(first, 1),
-                              "live progress after [s]": round(live, 1), "heap [MiB]": round(heap)}
+                              "set-up done after [s]": round(engine, 1), "live progress after [s]": round(live, 1), "heap [MiB]": round(heap)}
             print(f"'{SCAN_BUTTON}': idle after {took:.1f} s, heap {heap:.0f} MiB", flush=True)
             check_cells(checks, state, cells, groups["left out"], "after both buttons")
+            built = setup_stages(session)
+            report["scan"]["set-up stages"] = built
+            checks.check([stage for stage in built if stage[1] == 2] == [("coefficients", 2, "g g > H g"), ("electroweak engine", 2, "")],
+                         "the scan built the electroweak engine, once, and nothing else of two loops", str(built))
 
             # -- the numbers ----------------------------------------------------------------------
             numbers = json.loads(session.python(_VALUES))
@@ -649,6 +719,26 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict) -> tuple[Che
             figures = [cid for cid, cell in cells.items() if "ew" in cell["refs"] and seen.get(cid, {}).get("figure")]
             checks.check(bool(figures), "the figure of the W and Z scan is drawn")
 
+            # -- the same subprocess again: nothing is built twice -------------------------------
+            # (the button runs its cells when a control has changed: another precision target is
+            # another calculator, which finds the coefficient functions compiled)
+            built = setup_stages(session)
+            mark = state["events"]
+            began = time.monotonic()
+            choice = session.page.locator("select", has=session.page.locator("option", has_text=OTHER_TARGET))
+            choice.first.select_option(label=OTHER_TARGET, timeout=30000)
+            session.click(NODES_BUTTON)
+            state = session.wait_idle(args.cell_timeout, since=mark)
+            again = time.monotonic() - began
+            report["nodes again"] = {"idle after [s]": round(again, 1)}
+            print(f"precision target {OTHER_TARGET}, '{NODES_BUTTON}': idle after {again:.1f} s", flush=True)
+            check_cells(checks, state, cells, groups["left out"], "after the first button was pressed for another precision target")
+            target_shown = f"target {page_number(OTHER_TARGET_VALUE, 1)}"
+            checks.check(setup_stages(session) == built and "set-up" not in node_table(state) and target_shown in one_line(node_table(state)),
+                         f"a later click on '{NODES_BUTTON}' (g g → H g with another calculator) builds nothing again",
+                         f"set-up stages {setup_stages(session)}, the table says {one_line(node_table(state))[-300:]!r}")
+            checks.check(again < 0.6 * first_click, "that click is much shorter than the first", f"{again:.1f} s after {first_click:.1f} s")
+
             # -- the controls: another subprocess -----------------------------------------------
             mark = state["events"]
             began = time.monotonic()
@@ -661,7 +751,17 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict) -> tuple[Che
             print(f"subprocess {OTHER_LABEL}, '{NODES_BUTTON}': idle after {took:.1f} s", flush=True)
             check_cells(checks, state, cells, groups["left out"], "after another subprocess was chosen")
             other = json.loads(session.python(_VALUES)).get("nodes") or {}
-            table = "\n".join(state["cells"][cid]["text"] for cid, cell in cells.items() if "node_calc" in cell["defs"] and cid in state["cells"])
+            table = node_table(state)
+            # its own coefficient functions, compiled by this click: a small set, which the table
+            # names when the compilation took long enough to matter (half a second)
+            log = json.loads(session.python(_SETUP_LOG))
+            own = [stage for stage in log if (stage["kind"], stage["loops"], stage["subject"]) == ("coefficients", 2, "q g > H q")]
+            named = "One-time set-up of this call: compiled the two-loop coefficient functions of q g > H q in" in one_line(table)
+            checks.check(len(own) == 1 and named == (own[0]["seconds"] >= 0.5),
+                         f"the first evaluation of {OTHER_LABEL} compiled its own coefficient functions, once"
+                         + (f" ({own[0]['seconds']:.1f} s{', which its table names' if named else ''})" if len(own) == 1 else ""),
+                         f"{own}; the table says {one_line(table)[-400:]!r}")
+            report["controls"]["set-up stages"] = [(stage["kind"], stage["loops"], stage["subject"], round(stage["seconds"], 2)) for stage in log]
             values = [v for term in other.get("values", {}).values() for v in term]
             good = other.get("process") == OTHER_PROCESS and values and all(math.isfinite(v) for v in values) and all(f is None for f in other["failures"])
             checks.check(bool(good) and OTHER_LABEL in table, f"the controls drive the node cells: {OTHER_LABEL} at the two nodes", str(other)[:300])

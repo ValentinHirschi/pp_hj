@@ -614,6 +614,11 @@ def build_info() -> dict[str, Any]:
     (whether ``pp_hj.grids.fetch``, ``install`` and ``pack`` exist; else they raise
     ``UnsupportedError``), ``embedded_bank`` and ``embedded_qcd_bank`` (whether the shipped
     electroweak bank and the 44 shipped QCD nodes are inside the library)."""
+
+def setup_log() -> list[dict[str, Any]]:
+    """The set-up stages this process has finished, in order (``pp_hj.progress.setup_log``):
+    one dict per one-time construction, with ``kind``, ``loops``, ``subject``, ``what``,
+    ``kept``, ``once``, ``seconds`` and ``text``."""
 def terms() -> list[dict[str, str | None]]:
     """The named quantities: name, identifier and old coupling orders."""
 def term_name(text: str) -> str:

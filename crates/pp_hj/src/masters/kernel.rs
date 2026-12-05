@@ -84,7 +84,6 @@ use super::engine::{MasterTransport, RunControl, TransportJob, TransportOutcome,
 use super::systems::{ParsedSystem, System};
 use super::transport::{ChartCounts, StageSeconds};
 use crate::binary64::nearest_f64;
-use crate::progress::Stage;
 use crate::qcd_amplitude::masters::ORDERS;
 use crate::{Error, Result};
 
@@ -360,33 +359,24 @@ impl KernelTransport {
         crate::symbolic_guard::enter("building a QCD transport kernel")?;
         crate::progress::check()?;
         let workers = KernelRoute::workers(self.settings.workers);
-        let monitor = crate::progress::current();
-        let stage = monitor.as_ref().map(|m| (m.stage(), m.snapshot().detail));
-        if let Some(monitor) = &monitor {
-            monitor.set_stage(
-                Stage::Setup,
-                format!("building the {system} transport kernel on {workers} thread{} (once per calculator)", if workers == 1 { "" } else { "s" }),
-            );
-        }
+        let loops = if system == System::TwoLoop { 2 } else { 1 };
+        let stage = crate::progress::begin_setup(crate::setup::transport_kernel(loops, workers));
         let built = (|| {
             // a cancellation that came with the announcement stops the call before the
             // construction, which checks only between its conversions
-            if let Some(monitor) = &monitor {
-                monitor.check()?;
-            }
+            stage.check()?;
             let mut guard = crate::progress::lock(&slot)?;
             if let Some(route) = guard.as_ref() {
-                return Ok((route.clone(), 0.0));
+                return Ok((route.clone(), 0.0, false));
             }
             let clock = Instant::now();
-            let route = Arc::new(KernelRoute::new(system, workers, monitor.as_ref())?);
+            let route = Arc::new(KernelRoute::new(system, workers, stage.monitor())?);
             *guard = Some(route.clone());
-            Ok((route, clock.elapsed().as_secs_f64()))
+            Ok((route, clock.elapsed().as_secs_f64(), true))
         })();
-        if let (Some(monitor), Some((stage, detail))) = (&monitor, stage) {
-            monitor.set_stage(stage, detail);
-        }
-        built
+        // the slot is free again: the end of the stage may call a display
+        stage.end(matches!(built, Ok((_, _, true))));
+        built.map(|(route, seconds, _)| (route, seconds))
     }
 
     /// The digits of a job's first attempt (module documentation, "Precision").

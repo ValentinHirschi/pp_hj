@@ -130,12 +130,22 @@ It has no grid (`pp_hj.grids.fetch`, `install` and `pack` and `Calculator(grow_g
 
 **What a visitor waits for.** A first visit downloads about 54 MB, the wheel 29.7 MB of them.
 With the page served from the same machine, in headless Chromium 149 on our loaded host, it was
-ready 15 to 22 s after opening. Its two long cells wait for a button: the two-loop QCD terms at
-two nodes took 41 to 48 s at the first click, which compiles their coefficients, and the W and Z
-scan 33 to 38 s. Memory: the WebAssembly memory of the page is 0.3 GiB after opening and 1.3 GiB
-after the first click, for as long as the page is open; the browser tab as a whole took about
+ready 17 to 18 s after opening. Opening it computes nothing long and compiles nothing: the two
+long cells wait for a button. The first click of each kind builds something once per visit, and
+the progress bar says what, that it is once, and what it took when we measured it; the page
+cannot update while it is built:
+
+- "Evaluate at the two nodes" took 45 to 47 s at the first click, 34 to 36 s of which compile
+  the two-loop coefficient functions of `g g → H g`, and 7 to 11 s at a later one; a quark
+  channel compiles its own in about a second;
+- "Scan W and Z" took 34 to 47 s, 12 to 14 s of which build the electroweak engine and compile
+  its projection.
+
+A reload of the page is a new visit and compiles again. Memory: the WebAssembly memory of the
+page is 0.3 GiB after opening and 1.3 GiB once the coefficient functions of `g g → H g` are
+compiled, for as long as the page is open; the browser tab as a whole took about
 1 GiB after opening and 1.7 to 1.8 GiB at the end in Chromium, and 2.6 to 2.7 GiB in
-Playwright's Firefox build. That build passed the same test five to six times slower;
+Playwright's Firefox build. That build passed the test of the page five to six times slower;
 Playwright's WebKit build could not load the module. Safari and the release builds of Firefox
 and Chrome were not tested.
 

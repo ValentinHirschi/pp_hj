@@ -599,8 +599,51 @@ inline, without the monitor's worker thread; Ctrl-C takes effect when they retur
 Without a Symbolica licence, and in [the browser build](#the-browser-build-webassembly), the
 work stays on the calling thread and the checks run from its own checkpoints: between points,
 between the transports of an electroweak point, before every Taylor chart, and when a set-up
-stage starts (an engine or a transport kernel is built, coefficients are compiled), so that a
-display names the stage before the thread is busy with it.
+stage starts or ends (an engine or a transport kernel is built, coefficients are compiled), so
+that a display names the stage before the thread is busy with it.
+
+**What the first calls build.** Three things are built once, by the first call that needs
+them, and that call is longer than every later one by what they take:
+
+| what | built by | kept | took, natively on one core |
+|---|---|---|---|
+| the compiled coefficient functions of a subprocess at one or two loops | the first evaluation of a QCD piece of that subprocess and loop order | in [the evaluator cache](#the-compiled-projection) of the machine | 25 to 32 s for the two loops of `g g > H g`; 0.3 to 0.9 s for the two loops of a quark channel, less at one loop; 0.3 to 0.4 s to read those of `g g > H g` back |
+| the electroweak engine of a calculator, and the compiled projection onto the form factors | the first evaluation of a calculator with the W or Z amplitudes; the projection by the first engine of a process | the engine by its calculator, the projection in the evaluator cache | 7 to 9 s with the compilation of the projection; 0.5 to 0.7 s for the engine alone |
+| a transport kernel of a calculator, one per loop order | the first QCD point of a calculator that is not a stored node | by its calculator | 42 to 54 s at two loops on one thread, 12 to 17 s on 8; nothing to speak of at one loop |
+
+Importing pp_hj and making a calculator build none of them, and the one-loop closed forms
+(HEFT, the top and bottom loops, the quark channels at one loop) need none. A set of
+coefficient functions is compiled whole: the first two-loop piece of `g g > H g` that is asked
+for pays for all of them, `ytmt` alone included. The numbers are from our loaded host
+(2 x AMD EPYC 9754), over five processes with an empty evaluator cache, three on one thread
+and two on eight, and two with a filled one.
+
+While such a set-up stage runs, the state of the call has `stage = "setup"` and a sentence as
+its `detail`: what is being built, that it is built once and for what, and what it took where
+we measured it, for instance
+
+```
+compiling the two-loop coefficient functions of g g > H g for their first use, once on this machine (20 to 35 s in our measurements)
+```
+
+or, in a later process, `reading the compiled two-loop coefficient functions of g g > H g
+from the evaluator cache for their first use, once per process`. The durations in these
+sentences are our measurements, quoted so that a reader knows whether to expect a second or a
+minute; they are no bounds. When the stage is over, the display says `one-time set-up done in
+25.1 s`, its closing line names the stage (`... of which one-time set-up: compiled the
+two-loop coefficient functions of g g > H g in 25.1 s (once on this machine)`), and the
+result of the call carries it: `result.setup` is a list with one dict per stage (`kind`,
+`loops`, `subject`, `what`, `kept`, `once`, `seconds`, `text`), and its table reads
+`25.89 s, of which 25.12 s one-time set-up`, with the sentence below it (the
+numbers of one of our runs). A stage of less than half a
+second (a one-loop kernel, a file read from the evaluator cache) is in these lists and is not
+mentioned by the displays. `pp_hj.progress.setup_log()` returns the stages of the whole
+process, in order: it is empty until a call needs one, and what the process keeps is in it
+once. In Rust the same
+are `pp_hj::progress::{Setup, SetupRecord, setup_log}` and `Snapshot::setups`, and the
+sentences are made in `pp_hj::setup`. [The browser build](#what-is-built-and-when) has the
+same stages with other durations, kept for one visit of a page.
+
 The results are the dicts above with displays for marimo and Jupyter (`pp_hj.results`:
 values ± errors, targets met or missed, eps-order tables), `pp_hj.amplitudes()` lists the
 named amplitudes with their Feynman graphs, and `pp_hj.laurent(calc, "ytqcd", s=..., t=...)`
@@ -1421,14 +1464,20 @@ matches and it reproduces recorded values bit for bit; otherwise the evaluator i
 rebuilt and stored again, so deleting the directory is always safe. Files of other
 versions that no process has loaded for 30 days are removed when a new one is stored.
 The coefficients of the QCD amplitudes are compiled the same way, once per amplitude set
-and loop order (up to about 20 s for the two-loop `g g > H g`), and stored in the same
+and loop order (25 to 32 s for the two-loop `g g > H g` on our loaded host, less than a
+second for every other set), and stored in the same
 directory as `qcd-*.bin`: a program is stored only if it reproduces Symbolica's own
 evaluator bit for bit at a check point, and loaded only if it reproduces the values
 recorded there. The keys of these files cover the source that builds the evaluators, so an
 update of pp_hj that touches it compiles them once more (the update that brought the
-WebAssembly build did). In the browser build the directory lies in the page's memory and is
-gone when the page is closed: every visit compiles again
-([Measurements](#measurements)).
+WebAssembly build did, and so did the one that made the set-up stages say what they build;
+the sentences themselves are in `pp_hj::setup`, outside that source). The `qcd-*.bin` files of
+an earlier key are not removed: after such an update they can be deleted by hand (29 MB).
+Which of the two happens, a compilation or a read, is said by the progress display of the
+call that needs the evaluators, and recorded
+([What the first calls build](#python)). In the browser build the directory lies in the
+page's memory and is gone when the page is closed: every visit compiles again
+([What is built, and when](#what-is-built-and-when)).
 
 ## The browser build (WebAssembly)
 
@@ -1604,10 +1653,15 @@ has spaces (one of the nine was built so, and its wheel passed the smoke test).
   The cap of an electroweak point (15 minutes) is compared with the clock between the
   transports of the point. The chart budget and the work budget remain the limits that bind.
 - **Progress displays.** No state arrives while a set-up stage runs (building the electroweak
-  engine or a transport kernel, compiling coefficients: seconds to more than a minute). A
-  display therefore appears with the state that announces such a stage, without its usual
-  delay of 0.4 s, and says that it stands still until the stage is done. During an 8-point
-  electroweak call 38 to 40 states arrived. A display may compute: it is called while pp_hj
+  engine or a transport kernel, compiling coefficient functions: a second to more than a
+  minute), and nothing on a page can update meanwhile. A display therefore appears with the
+  state that announces such a stage, without its usual delay of 0.4 s, and shows the sentence
+  of the stage ([What the first calls build](#python)) followed by `the page cannot update
+  until it is done`. The sentence says what is built, that it is built once per visit of the
+  page, what it took when we measured it and, for the one stage that needs it, the memory it
+  takes ([What is built, and when](#what-is-built-and-when)). The display is called again as
+  soon as the stage is over, and then reads `one-time set-up done in 34.1 s`. During an
+  8-point electroweak call 38 to 40 states arrived. A display may compute: it is called while pp_hj
   holds nothing but what belongs to the request in flight, so an evaluation with another
   calculator from inside a display returns its values at any stage, also when it needs the
   very coefficients whose compilation the display was just told of. A display must not call
@@ -1637,7 +1691,8 @@ has spaces (one of the nine was built so, and its wheel passed the smoke test).
   ([The Symbolica licence](#the-symbolica-licence)).
 - **Files live in memory.** Pyodide's file system is in the page's memory: banks can be
   written and read there (without file locks, which `pp_hj.verify_bank` reports), and the
-  cache of compiled evaluators starts empty at every visit.
+  cache of compiled evaluators starts empty at every visit. What a native installation
+  compiles once on a machine, a page compiles once per visit, and its displays say so.
 - **Arithmetic.** Symbolica's pure-Rust numbers replace GMP and MPFR. Their `Float::to_f64`
   loses digits on a 32-bit target: a number of at most 32 bits comes back with 10 digits
   ([symbolica-dev/symbolica#181](https://github.com/symbolica-dev/symbolica/issues/181)).
@@ -1646,6 +1701,63 @@ has spaces (one of the nine was built so, and its wheel passed the smoke test).
 - **No Feynman graphs.** The `symbolica` Python package that draws them is not installed in
   the browser build; `pp_hj.amplitudes()` lists the amplitudes without graphs and says why.
 
+### What is built, and when
+
+Nothing long happens before a call asks for it. Under Node 24 in Pyodide 314.0.0, each step in
+the order of the page, with the WebAssembly memory after it and what pp_hj's log of set-up
+stages gained (`pp_hj.progress.setup_log()`; ranges over eight Pyodide instances, three of
+them in the page's order, on our host under a load of 216 to 265):
+
+| step | time | heap after | what it builds |
+|---|---|---|---|
+| `micropip.install` of the wheel | 1.5 to 2.4 s | 275 MiB | nothing: the module and the data inside it are loaded |
+| `import pp_hj` | 0.5 to 1.0 s | 275 MiB | nothing |
+| `Calculator(qcd=QcdOptions(nf=4), progress=True)`, the first of a page | 0.1 to 0.3 s | 275 MiB | nothing (it derives its parameters) |
+| the other cells that run when the page opens: the inputs, the grid status, the catalogue, a second calculator and its four `g g > H` pieces | less than 0.1 s | 275 MiB | nothing |
+| HEFT, the top and bottom loops and their interferences at a point; the same for a quark channel | less than 0.1 s | 275 MiB | nothing: closed forms |
+| a one-loop piece with its orders in ε (`output="orders:1,0"`, the Laurent series, the remainder) at a node | 1.4 s | 275 MiB | the one-loop coefficient functions of the subprocess (0.3 to 0.5 s) |
+| the first electroweak evaluation, one point | 14.6 s | 396 MiB | the electroweak engine, and with it the compiled projection (12 to 13 s) |
+| the first electroweak evaluation of a further calculator | 1.7 to 1.8 s | 396 MiB | the engine of that calculator (0.9 to 1.0 s) |
+| the first two-loop QCD evaluation of `q g > H q` or `q q~ > H g`, three terms at two nodes | 5 to 8 s | 275 MiB | the two-loop coefficient functions of that subprocess (0.6 to 0.8 s) |
+| the first two-loop QCD evaluation of `g g > H g`, three terms at two nodes | 41 to 47 s | 1192 to 1211 MiB | the two-loop coefficient functions of `g g > H g` (33 to 50 s) |
+| the same call again by a new calculator, also with another `nf`, scale, output or precision target | 5 to 12 s | unchanged | nothing |
+| the same call again by the same calculator | 0.01 s | unchanged | nothing: its results are kept |
+| the first two-loop point of a page that is not a node, `g g > H g` | 188 to 198 s | 1240 to 1260 MiB | the two-loop transport kernel of its calculator (80 to 82 s; its one-loop kernel takes 0.2 s or less) and the coefficient functions as above; the rest is the transport |
+| another such point of the same calculator | 77 to 79 s | unchanged | nothing: it is transported |
+
+The heap of each row is that of a page that has done only this step and the cheap ones above
+it; it never shrinks, so a page that has compiled the coefficient functions of `g g > H g`
+stays at 1192 to 1211 MiB whatever it does next.
+
+- **Is any two-loop set-up done before a two-loop evaluation is asked for?** No. Installing,
+  importing, making calculators, the cells of the page that run on opening and every one-loop
+  closed form leave the log empty and the heap at 275 MiB. The test `first_call_probe.py`
+  fails if any of them builds anything
+  ([Tests of the browser build](#tests-of-the-browser-build)).
+- **What does the first two-loop QCD evaluation pay?** The compilation of the coefficient
+  functions of its subprocess, and of no other: a quark channel evaluated first costs about a
+  second of compilation and stays at 275 MiB. The set of a subprocess is compiled whole, so
+  the first evaluation of `g g > H g` pays the 33 to 50 s whatever piece it asks for (`ytmt`
+  alone: 34 to 51 s), although only `ytqcd` and `ybqcd` need the large program (27.7 MB
+  in the evaluator cache, against 2 kB for each of the other three). The first two-loop
+  call of a page takes about a second more than a later one beyond that, which no stage
+  announces (the rules that express the masters of the amplitudes through the stored ones are
+  parsed then).
+- **What is repeated within a visit?** No compilation: not by a second click, another
+  subprocess that was evaluated before, another `nf`, scale, output or precision
+  target, nor by a second or third calculator (the coefficient functions and the projection
+  belong to the page). A later evaluation of two-loop terms costs their evaluation, 5 to 12 s
+  for three terms at two nodes with a new calculator, as the page's cell makes one per
+  click; the same calculator returns the same points in 0.01 s. Each calculator builds its
+  own electroweak engine (0.9 to 1.0 s without the projection) and, off the nodes, its own
+  transport kernels (80 to 82 s at two loops): the reason to use one calculator for such
+  points ([Known limits](#known-limits)). A second run of the W and Z scan on the same
+  calculator took 19 to 20 s after 31 to 38 s: it evaluates its 26 terms again.
+- **What is repeated at the next visit?** Everything in the table. A reload is a new visit:
+  the evaluator cache lies in the memory of the page
+  ([Keeping the compiled evaluators](#keeping-the-compiled-evaluators) has what would change
+  that).
+
 ### Measurements
 
 All on our shared host (2 x AMD EPYC 9754), which was loaded throughout, so single timings
@@ -1653,23 +1765,12 @@ are rough. The heap is the WebAssembly memory of the page, the memory of pp_hj a
 inside the browser; it never shrinks. The browser needs more than that for the page as a
 whole, which the second table below gives for the processes of the browser.
 
-Under Node 24, in Pyodide 314.0.0 and 314.0.7, over our runs of `just wasm-test` (more than
-ten, host load 150 to 515):
-
-| | time | heap afterwards |
-|---|---|---|
-| `micropip.install` of the wheel, then `import pp_hj` | about 2 s, then 0.5 to 0.6 s | 275 to 276 MiB |
-| first electroweak call | 16 to 21 s | 396 to 397 MiB |
-| first two-loop QCD call at a node, `g g > H g` | 35 to 48 s | 1302 to 1329 MiB |
-| first two-loop point off the nodes of a calculator | 123 to 138 s, of which 62 to 80 s build its two-loop kernel | |
-
-The first calls are long because they build the electroweak engine and compile the
-coefficients, which a native installation reads from
-[its cache](#the-compiled-projection) from the second process on. With that cache kept from an
-earlier run (33.1 MB of files; measured once, a page does not keep it) the first electroweak
-call took 4.7 s instead of 15.7 s, and the first two-loop QCD call 3.8 s and 476 MiB instead
-of 36.6 s and 1302 MiB. A quark channel evaluated first at a node costs 6 to 7 s and 0.3 GB:
-the long compilation is that of `g g > H g`.
+Under Node 24 in Pyodide 314.0.0 the steps of a page, with what each builds, are in
+[What is built, and when](#what-is-built-and-when). The first calls are long because they
+compile the coefficient functions and the projection, which a native installation reads from
+[its cache](#the-compiled-projection) from the second process on;
+[Keeping the compiled evaluators](#keeping-the-compiled-evaluators) has what a page saves
+with such a cache.
 
 In the page of `just wasm-notebook`, headless, with `just wasm-notebook-test` (host load 100
 to 290):
@@ -1688,9 +1789,18 @@ The times and heaps are ranges over all our runs, more than ten in Chromium and 
 Firefox; the memory of the browser processes (resident memory, sampled every few seconds) was
 taken in several of the Chromium runs and in two Firefox runs.
 
-In Chromium a later click on the first button took 6 to 9 s. After a click the progress bar
-appeared within 1.4 to 2.4 s (7 s in Firefox); it stands still while the coefficients
-compile (first button) and for the 12 to 14 s in which the electroweak engine is built (scan).
+In Chromium, in three runs of the page test at this revision (host load 216 to 265):
+the page was idle 17 to 18 s after opening and had built nothing; after the click on the
+first button the progress bar appeared within 1.4 to 2.0 s (7 s in Firefox, measured earlier)
+with the sentence of the stage, and said `one-time set-up done` 35 to 37 s after the
+click, the compilation itself taking 34 to 36 s; the cells of that button were done after
+45 to 47 s. A later click on it, with another precision target, took 7 to 11 s, and the
+first one for `q g → H q` 8 to 12 s, 0.6 to 1.1 s of which compile. The scan took
+34 to 47 s, 12 to 14 s of which build the electroweak engine and compile its projection. A
+click on a button whose controls are unchanged runs nothing: marimo sees no new value.
+A fourth run, made while the host also compiled pp_hj's test suite on 16 cores, is not in
+these ranges, nor in those the displays quote: idle 20.0 s after opening, 56.8 s for the first
+click, 44.1 s of them the compilation, and 42.9 s for the scan, 16.7 s of them the engine.
 The first button therefore takes 1.3 GiB of WebAssembly memory for as long as the page is
 open, and the tab about 1.8 GiB in Chromium (2.1 GiB in edit mode); a machine with
 less than 2 GB free was not tried. The page was served from the same machine in all of this:
@@ -1730,7 +1840,8 @@ it
    display of a chart takes longer than the cap; interrupts through the interrupt buffer,
    written by a second thread of the harness; progress states during a call; displays that
    evaluate with another calculator at every stage of a call; the errors of `pp_hj.grids` and
-   of growth; the displays; the two licence files in the wheel);
+   of growth; the displays; the two licence files in the wheel; and the set-up stages: what
+   is built and when, below);
 3. aborts on any attempt of the module to start a thread, so a run that ends has started none.
    One test also calls the Rust entry points that Python does not reach and that go to a
    thread pool natively (a batch of the one-loop top form factors, the bank conversion
@@ -1740,6 +1851,23 @@ A call that waited for itself could not be ended from inside Pyodide, which has 
 The tests of displays that compute therefore run in a Pyodide of their own, a second Node
 process that the harness ends after a time limit (10 and 15 minutes), so that such a call
 fails its test instead of stopping the run.
+
+**What is built and when** is tested where nothing has been built yet: a Pyodide of its own
+is a page that has just been opened. `crates/pp_hj_py/tests/first_call_probe.py` runs there
+(and natively in child processes, with an evaluator cache of its own, with and without a
+Symbolica licence: `test_progress.py`) and fails if importing pp_hj, making calculators, the
+displays a notebook shows on opening or any one-loop closed form builds anything
+(`pp_hj.progress.setup_log()` must stay empty and no progress state may be a set-up stage); if
+the one-loop pieces with their orders in ε build anything of two loops; if the first two-loop
+evaluation of a subprocess builds more or less than the coefficient functions of that
+subprocess, or its display does not name the subprocess, say `once per visit of the page` and
+`the page cannot update until it is done`, and then that the set-up is done; if the same
+call, a new calculator or another `nf`, scale or output builds anything again; and if a second
+calculator compiles a second projection. Natively the same script must find `once on this
+machine` and, in a second process with the same cache, `reading the compiled ... from the
+evaluator cache` and `once per process`. A further test compiles the two-loop coefficient
+functions of `g g > H g` from inside a display and checks the sentence of that stage, that
+the log holds it once, and that a third calculator with other options compiles nothing.
 
 The exit code is 0 only if everything passed. A run took 541 to 674 s per release, and 299 s
 with `--quick` (before the tests in a Pyodide of their own were added, which take 72 to 81 s
@@ -1763,8 +1891,15 @@ The script evaluates without a grid whatever is installed, and takes one to two 
 its point between the nodes.
 
 **`just wasm-notebook-test`** opens the page in a headless browser (Playwright) and fails
-unless: opening started no long computation and every other cell succeeded; each button shows
-a progress display while its cells run, and they succeed; the inputs, the `g g > H` pieces,
+unless: opening started no long computation, built nothing (the log of set-up stages is
+empty) and every other cell succeeded; each button shows
+a progress display while its cells run, and they succeed; while the first click on each
+button builds what it builds once, the display names it (the coefficient functions with their
+subprocess, the electroweak engine), says `once per visit of the page`, what it took and that
+the page cannot update, and then that the one-time set-up is done; the table of the nodes says
+what part of its seconds was set-up; the log holds exactly what the clicks needed; a later
+click for the same subprocess, with another precision target, builds nothing again and is
+much shorter; the inputs, the `g g > H` pieces,
 the two-loop QCD terms at the two nodes and the W and Z scan equal the reference, bit for bit
 where it says so, and the page displays them; another choice of the controls drives the
 cells; the outputs advise nothing a browser cannot do; there is no console error, uncaught
@@ -1793,7 +1928,17 @@ before its first cell. The notebook is one source for both builds and adapts thr
 - a note under the title says that the page computes in the browser, on one thread and
   without a grid, and that it runs Symbolica, under whose terms it may be run (below);
 - the two cells that compute for long wait for a button with its cost next to it ("Evaluate
-  at the two nodes", "Scan W and Z"), so that opening the page starts no long computation;
+  at the two nodes", "Scan W and Z"), so that opening the page starts no long computation and
+  compiles nothing;
+- the first click on each button builds something once per visit, and pp_hj's own display
+  says so while it is built and after ([What is built, and when](#what-is-built-and-when)):
+  the progress bar shows `compiling the two-loop coefficient functions of g g > H g for their
+  first use, once per visit of the page (30 to 50 s in our measurements; memory grows to about
+  1.3 GiB) · the page cannot update until it is done`, then `one-time set-up done in
+  34.1 s` while the terms are evaluated, and the table of the result reads
+  `42.55 s, of which 34.08 s one-time set-up`, with the sentence below it (the
+  numbers of one run under Node). The notes under the buttons give the cost of a click and of
+  that one-time part;
 - the scan between the nodes, which needs the grid, is left out with one sentence;
 - the amplitudes are listed without Feynman graphs.
 
@@ -1851,6 +1996,59 @@ under the "Symbolica Source-Available License 1.0" of the pinned revision
 
 The browser build asks for no licence key.
 
+### Keeping the compiled evaluators
+
+A page compiles its evaluators at every visit because the evaluator cache lies in its memory.
+The cache can lie in the storage of the browser instead. We measured that with the page of
+`just wasm-notebook` in headless Chromium: before the first click the cache directory
+(`~/.cache/pp_hj` of Pyodide, or `$PP_HJ_EVALUATOR_CACHE`) was mounted on IndexedDB through
+Emscripten's IDBFS (`pyodide.FS.filesystems.IDBFS`) and filled from it (`FS.syncfs(true, ...)`),
+and after the clicks it was written back (`FS.syncfs(false, ...)`). Three visits in one
+browser profile, both buttons pressed at each:
+
+| | first visit | later visits |
+|---|---|---|
+| mounting the directory and filling it from the storage | less than 0.01 s, nothing found | 0.10 and 0.13 s, 6 files, 31.8 MB |
+| "Evaluate at the two nodes", first click | 49.8 s, 37.7 s of which compile | 11.6 and 11.9 s, 0.5 s of which read the coefficient functions |
+| WebAssembly memory after that click | 1253 MiB | 443 MiB |
+| "Scan W and Z" | 35.6 s, 12.7 s of which build the engine and compile the projection | 24.7 and 24.6 s, 1.5 to 1.6 s of which build the engine and read the projection |
+| writing the directory back | 0.14 s | 0.17 and 0.15 s |
+
+So a later visit is spared the compilations and, more important on a small machine, the
+gigabyte of memory that the compilation for `g g > H g` takes. pp_hj's part is done: its
+sentences tell a read from a compilation (`reading the compiled two-loop coefficient functions
+of g g > H g from the evaluator cache for their first use, once per visit of the page`), the
+cache keys cover what the files depend on, so a page built from another revision of pp_hj
+compiles its own, and a file is used only if its digest matches and it reproduces its recorded
+values. A page that keeps the directory sets `PP_HJ_EVALUATOR_CACHE_KEPT` to any value, and the
+sentence of a compilation then reads `once in this browser` instead of `once per visit of the
+page`.
+
+What the page must do, and where it can fail (the failures are what IndexedDB and IDBFS are
+documented to do; none of them was tried):
+
+- **Order.** The directory must be filled before the first call that looks into it, and
+  written back after a call that compiled. Both steps wait for the browser (they are
+  asynchronous): in a marimo notebook they are cells that `await`.
+- **Stale files.** The files of another revision stay in the storage until something removes
+  them. pp_hj touches a file when it loads it and removes stale files of the projection
+  itself; a page should remove the files it has not loaded for some weeks when it fills the
+  directory.
+- **Storage that is refused, full or gone.** IndexedDB can be unavailable (some private
+  windows), refuse a write (a full quota) or be emptied by the browser between visits. Each
+  shows as an error of `FS.syncfs` or as an empty directory, and the page then runs as it does
+  without the cache. `PP_HJ_EVALUATOR_CACHE_KEPT` should be set only once the directory has
+  been filled without an error; a write that fails later leaves a sentence that said `once in
+  this browser` and was not kept, which the page should then say.
+- **Two tabs.** Each fills its directory when it opens and writes back what it has, in one
+  transaction of the database, so a tab does not read half a file. A tab that opened before
+  another wrote can remove from the storage what it does not have itself; the next visit then
+  compiles that again.
+- **Other browsers.** Measured in Chromium only.
+
+The page of `just wasm-notebook` does not do this: it compiles at every visit, and its
+displays say `once per visit of the page`.
+
 ### Known limits
 
 - **WebKit and Safari.** Playwright's WebKit build (26.5, Linux) cannot load the page: the tab
@@ -1867,15 +2065,25 @@ The browser build asks for no licence key.
   free memory, a public host, and the browsers Playwright downloads itself (our runs used
   browsers named by `PLAYWRIGHT_BROWSERS_PATH`).
 - **What cannot be interrupted.** A set-up stage has no checkpoint: the construction of a
-  two-loop transport kernel (62 to 80 s), the compilation of the two-loop coefficients of
-  `g g > H g` (about 37 s in the page) and the construction of the electroweak engine (12 to
-  14 s).
+  two-loop transport kernel (80 to 82 s), the compilation of the two-loop coefficient
+  functions of `g g > H g` (33 to 50 s) and the construction of the first electroweak engine
+  (12 to 13 s). The page cannot update either while one runs; its display says so.
   An interrupt written meanwhile takes effect when the stage ends; that was not measured. A
   run-mode page has no interrupt button.
+- **A set of coefficient functions is compiled whole.** The first two-loop evaluation of
+  `g g > H g` compiles all four programs of that subprocess, the large one of `ytqcd` and
+  `ybqcd` included, also when it asks for `ytmt`, `ytmb`, `ybmb` or `ybmt` alone, whose own
+  programs are a few kilobytes
+  (`CompiledAmplitude::new` in `crates/pp_hj/src/qcd_amplitude/coefficients.rs`). Compiling
+  each program at its first use would spare such a call the 33 to 50 s and the 0.9 GiB; it was
+  not done, because that file is part of the evaluator cache keys and of the numerics.
 - **No compiled evaluators are shipped.** Every visit compiles them again
-  ([Measurements](#measurements) has what the cache would save).
+  ([Keeping the compiled evaluators](#keeping-the-compiled-evaluators) has what a cache
+  between visits saves).
 - **One kernel per calculator.** Every calculator that transports two-loop masters builds its
-  own kernel. Use one calculator per page for points off the nodes.
+  own kernel (`KernelTransport` in `crates/pp_hj/src/masters/kernel.rs` keeps its kernels, and
+  a calculator has its own transport), 80 to 82 s each. Use one calculator per page for
+  points off the nodes. The page of `just wasm-notebook` transports nothing.
 - **Off the nodes** every transport starts from one of 44 nodes and is long. Batches of
   hundreds of points and the quark channels off the nodes on the kernel were not run in
   WebAssembly.

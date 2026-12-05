@@ -40,6 +40,7 @@ pub mod platform;
 pub mod progress;
 pub mod qcd;
 pub mod qcd_amplitude;
+pub mod setup;
 pub mod symbolic_guard;
 pub mod tensor;
 pub mod top_loop;

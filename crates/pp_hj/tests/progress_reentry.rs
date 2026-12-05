@@ -22,7 +22,7 @@ use pp_hj::masters::banks::Mass;
 use pp_hj::masters::engine::{EngineOptions, MasterEngine, VectorOrigin, VectorRequest};
 use pp_hj::masters::kernel::KernelTransport;
 use pp_hj::masters::release::grid_point;
-use pp_hj::progress::{Monitor, Stage};
+use pp_hj::progress::{Monitor, SetupKind, Stage};
 use pp_hj::qcd_amplitude::coefficients::{AmplitudeSet, CompiledAmplitude};
 
 /// What a body may take: each does seconds of work (a one-loop coefficient set, a one-loop
@@ -59,7 +59,7 @@ fn a_display_that_needs_the_coefficients_being_announced_gets_them() {
         let seen = entered.clone();
         // an interval that does not pass during the test: only the announcement polls
         monitor.poll_on_this_thread(Duration::from_secs(3600), move |snapshot| {
-            if snapshot.stage == Stage::Setup && snapshot.detail.contains("coefficients") {
+            if snapshot.stage == Stage::Setup && snapshot.detail.contains("coefficient functions of g g > H g") {
                 seen.fetch_add(1, Ordering::SeqCst);
                 // what a display that evaluates a point with any calculator of the process
                 // does: the slot is process-wide
@@ -71,6 +71,14 @@ fn a_display_that_needs_the_coefficients_being_announced_gets_them() {
         // one set for the process: the call uses what its display built
         let again = CompiledAmplitude::shared(AmplitudeSet::Gghg, 1).expect("the coefficients, again");
         assert!(Arc::ptr_eq(&outer, &again));
+        // the stage is recorded once, by the call that built the set (the display's, which
+        // ran without a monitor), not by the call that found it built
+        assert!(monitor.snapshot().setups.is_empty(), "{:?}", monitor.snapshot().setups);
+        let logged = pp_hj::progress::setup_log()
+            .into_iter()
+            .filter(|record| record.setup.kind == SetupKind::Coefficients && record.setup.loops == 1 && record.setup.subject == "g g > H g")
+            .count();
+        assert_eq!(logged, 1, "{:?}", pp_hj::progress::setup_log());
         entered.load(Ordering::SeqCst)
     });
     assert_eq!(entered, 1, "the display saw the set-up stage once");
@@ -129,4 +137,10 @@ fn a_display_that_asks_the_same_transport_while_its_kernel_is_announced_gets_its
     assert_eq!(entered, 1, "the display saw the construction of the kernel once");
     assert!(matches!(outer, VectorOrigin::Transported { .. }), "{outer:?}");
     assert!(matches!(inner, Some(VectorOrigin::Transported { .. })), "{inner:?}");
+    // one kernel was built, and the log says so once
+    let kernels = pp_hj::progress::setup_log()
+        .into_iter()
+        .filter(|record| record.setup.kind == SetupKind::TransportKernel && record.setup.loops == 1)
+        .count();
+    assert_eq!(kernels, 1, "{:?}", pp_hj::progress::setup_log());
 }

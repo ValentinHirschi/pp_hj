@@ -12,10 +12,12 @@ computation, a dict:
     ``"running"``, ``"cancelling"`` (after an interrupt, while the work stops), then once
     ``"done"``, ``"failed"`` or ``"cancelled"``; ``finished`` is True for these three;
 ``stage`` and ``detail``
-    ``"setup"`` (building engines and kernels, once per process), ``"transports"`` (master
-    integrals of the QCD pieces), ``"form factors"`` (their coefficients at the points),
+    ``"setup"`` (a one-time construction, see below), ``"transports"`` (master integrals of
+    the QCD pieces), ``"form factors"`` (their coefficients at the points),
     ``"electroweak"`` (the electroweak amplitudes), ``"grid"`` (``pp_hj.grids``: download,
     checks, extraction, packing), ``"finished"``;
+``setup_done``
+    the set-up stages the call has finished so far, a list of dicts (see below);
 ``transports_done``, ``transports_planned``, ``charts``
     transports of master integrals and the Taylor charts they built;
 ``points_done``, ``points_total``
@@ -30,9 +32,46 @@ computation, a dict:
 An exception raised by the callable stops the call like Ctrl-C: the work is cancelled and
 the exception raised once it has stopped.
 
-The browser build has one thread: a set-up stage (building an engine, compiling coefficients:
-seconds to a minute) runs without a state in between. Its displays therefore appear with the
-state that announces such a stage, without their usual delay, and say that they stand still.
+**Set-up stages.** Some things are built once, by the first call that needs them, and that
+call then takes seconds to more than a minute longer than every later one:
+
+* the compiled coefficient functions of a subprocess at one or two loops, by the first
+  evaluation of a QCD piece of that subprocess (long only at two loops for ``g g > H g``);
+* the electroweak engine of a calculator, by its first evaluation with the W or Z
+  amplitudes; the first engine of a process also compiles the projection onto the form
+  factors, which is the long part and is shared by all calculators;
+* a transport kernel of a calculator, by its first QCD point that is not a stored node
+  (and the differential equations of the general route, with ``qcd_transport="general"``).
+
+Nothing of this is built when pp_hj is imported or a calculator is made, and the one-loop
+closed forms (HEFT, the top and bottom loops) need none of it. The compiled evaluators are
+kept: natively in the evaluator cache on disk (``$PP_HJ_EVALUATOR_CACHE``, else
+``~/.cache/pp_hj``), so they are compiled once on a machine and read by later processes; in
+the browser build that cache lies in the memory of the page, so they are compiled once per
+visit (unless the page keeps the directory in the storage of the browser and says so with
+``PP_HJ_EVALUATOR_CACHE_KEPT``: then once in that browser). Engines and kernels belong to
+their calculator.
+
+While such a stage runs, ``stage`` is ``"setup"`` and ``detail`` is a sentence that says
+what is being built, that it is built once and for what, and what it took where we measured
+it, for example ``compiling the two-loop coefficient functions of g g > H g for their first
+use, once per visit of the page (30 to 50 s in our measurements; memory grows to about
+1.3 GiB)``. The durations are measurements on our host, not bounds. When the stage is over, ``setup_done`` gains a
+dict: ``kind`` (``"coefficients"``, ``"electroweak engine"``, ``"transport kernel"``,
+``"general route"``), ``loops`` (1 or 2), ``subject`` (the subprocess of coefficient
+functions), ``what`` (what was built), ``kept`` (``"process"``, ``"machine"`` or
+``"calculator"``), ``once`` (the same in words), ``seconds`` and ``text`` (``compiled the
+two-loop coefficient functions of g g > H g in 41.3 s (once per visit of the page)``). The
+displays show the sentence while the stage runs, then that the set-up is done and what it
+took, and name it in their closing line; the result of the call carries the same dicts
+(``result.setup``) and its table says what part of its seconds was set-up. A stage that
+took less than ``NOTABLE`` seconds (half a second: a one-loop kernel, a file read from the
+evaluator cache) is in these lists and is not mentioned by the displays. ``setup_log()``
+returns the stages of the whole process.
+
+The browser build has one thread: a set-up stage runs without a state in between, and
+nothing on the page can update until it is over. Its displays therefore appear with the
+state that announces such a stage, without their usual delay, and say so.
 
 >>> import pp_hj
 >>> calc = pp_hj.Calculator(progress=True)        # every call shows its progress
@@ -56,6 +95,8 @@ __all__ = [
     "default_display",
     "describe",
     "eta",
+    "notable",
+    "setup_log",
 ]
 
 # A display appears only for calls that run longer than this (no flicker for fast calls).
@@ -63,6 +104,33 @@ DELAY = 0.4
 
 # The browser build: one thread, so no state arrives while a set-up stage runs.
 _ONE_THREAD = not _pp_hj.build_info()["threads"]
+
+# What a display adds to the sentence of a set-up stage on that build.
+STANDS_STILL = "the page cannot update until it is done"
+
+# A finished set-up stage shorter than this many seconds is not worth a sentence to a reader
+# (a one-loop kernel, a file read from the evaluator cache): the displays and the tables of
+# the results name the stages that took at least this long. ``setup_done``, ``result.setup``
+# and ``setup_log()`` hold them all.
+NOTABLE = 0.5
+
+
+def notable(stages) -> list[dict]:
+    """Of finished set-up stages (dicts as in ``setup_done``), those a display mentions:
+    the ones that took at least ``NOTABLE`` seconds."""
+    return [stage for stage in stages or () if stage.get("seconds", 0.0) >= NOTABLE]
+
+
+def setup_log() -> list[dict]:
+    """The set-up stages this process has finished, in order: one dict per one-time
+    construction, as in ``setup_done`` of the progress states (module documentation). It is
+    empty until a call needs one: importing pp_hj, making a calculator and the one-loop
+    closed forms build nothing.
+
+    >>> [stage["text"] for stage in pp_hj.progress.setup_log()]  # doctest: +SKIP
+    ['compiled the two-loop coefficient functions of g g > H g in 18.2 s (once on this machine)']
+    """
+    return _pp_hj.setup_log()
 
 
 def _blocks(state: dict) -> bool:
@@ -91,7 +159,10 @@ def _duration(seconds: float) -> str:
 
 
 def describe(state: dict) -> str:
-    """One line of text: stage, counts, rate and estimated time left."""
+    """One line of text: stage, counts, rate and estimated time left. In a set-up stage the
+    sentence of the stage (what is built, that it is built once, what it took where we
+    measured it); after one that took long enough to matter (``NOTABLE``), that the one-time
+    set-up is done and what it took."""
     parts = []
     stage = state.get("stage", "")
     detail = state.get("detail") or ""
@@ -101,7 +172,9 @@ def describe(state: dict) -> str:
         parts.append(detail or "setting up")
         if _blocks(state):
             # the elapsed time would stay at what it was when the stage began
-            return " · ".join([*parts, "this display stands still until it is done"])
+            return " · ".join([*parts, STANDS_STILL])
+    elif done := notable(state.get("setup_done")):
+        parts.append(f"one-time set-up done in {_duration(sum(stage['seconds'] for stage in done))}")
     if stage == "grid" and detail:
         parts.append(detail)
     if state.get("bytes_total"):
@@ -134,6 +207,10 @@ def _summary(state: dict) -> str:
     if state.get("points_total"):
         counts.append(f"{state.get('points_done', 0)} point evaluations")
     tail = (" · " + ", ".join(counts)) if counts else ""
+    done = notable(state.get("setup_done"))
+    if done:
+        # what of the time was built once: a later call does not pay it
+        tail += " · of which one-time set-up: " + "; ".join(stage.get("text", "") for stage in done)
     if status == "done":
         return f"✓ {state.get('title', 'pp_hj')} · {elapsed}{tail}"
     if status == "cancelled":
