@@ -54,7 +54,7 @@ use pp_hj::calculator::{
 use pp_hj::ggh::{EpsOrder, EwBosons, EwLoops, GgHHelicity};
 use pp_hj::matrix_element::{AlphaS, HelicitySelection};
 use pp_hj::params::{Parameters, SmInputs, decimal, decimal_from_f64};
-use pp_hj::progress::{Monitor, Snapshot};
+use pp_hj::progress::{Monitor, SetupRecord, Snapshot};
 use pp_hj::qcd::{QcdOptions, QcdOutput, RenormalisationScale, Scheme, Subprocess};
 use pp_hj::symbolic_guard;
 use pp_hj::tensor::HelicityConfiguration;
@@ -248,9 +248,44 @@ impl<'py> Report<'py> {
     }
 }
 
+/// A finished set-up stage as Python sees it: ``kind`` (``"coefficients"``, ``"electroweak
+/// engine"``, ``"transport kernel"``, ``"general route"``), ``loops`` (1 or 2), ``subject``
+/// (the subprocess of coefficient functions, else empty), ``what`` (what was built, in the
+/// past tense), ``kept`` (``"process"``, ``"machine"`` or ``"calculator"``), ``once`` (the
+/// same in words: ``"once per visit of the page"``), ``seconds``, and ``text``, the sentence
+/// made of them.
+fn setup_dict<'py>(py: Python<'py>, record: &SetupRecord) -> PyResult<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    dict.set_item("kind", record.setup.kind.name())?;
+    dict.set_item("loops", record.setup.loops)?;
+    dict.set_item("subject", &record.setup.subject)?;
+    dict.set_item("what", &record.setup.done)?;
+    dict.set_item("kept", record.setup.kept.name())?;
+    dict.set_item("once", record.setup.kept.once())?;
+    dict.set_item("seconds", record.seconds)?;
+    dict.set_item("text", record.to_string())?;
+    Ok(dict)
+}
+
+fn setup_list<'py>(py: Python<'py>, records: &[SetupRecord]) -> PyResult<Bound<'py, PyList>> {
+    let list = PyList::empty(py);
+    for record in records {
+        list.append(setup_dict(py, record)?)?;
+    }
+    Ok(list)
+}
+
+thread_local! {
+    /// The set-up stages that the last call made from this thread finished, for the `meta`
+    /// of its result: empty for a call that ran inline, without a monitor (such a call
+    /// builds nothing).
+    static LAST_SETUPS: std::cell::RefCell<Vec<SetupRecord>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// The progress state handed to displays: the counters of [`Snapshot`], ``title``,
 /// ``fraction`` (None before any work is announced), ``status`` (``"running"``,
-/// ``"cancelling"``, then ``"done"``, ``"failed"`` or ``"cancelled"``) and ``finished``.
+/// ``"cancelling"``, then ``"done"``, ``"failed"`` or ``"cancelled"``), ``finished`` and
+/// ``setup_done``, the set-up stages the call has finished ([`setup_dict`]).
 fn state<'py>(py: Python<'py>, snapshot: &Snapshot, title: &str, status: &str) -> PyResult<Bound<'py, PyDict>> {
     let dict = PyDict::new(py);
     dict.set_item("title", title)?;
@@ -268,6 +303,7 @@ fn state<'py>(py: Python<'py>, snapshot: &Snapshot, title: &str, status: &str) -
     dict.set_item("cancelled", snapshot.cancelled)?;
     dict.set_item("elapsed", snapshot.elapsed)?;
     dict.set_item("fraction", snapshot.fraction())?;
+    dict.set_item("setup_done", setup_list(py, &snapshot.setups)?)?;
     Ok(dict)
 }
 
@@ -281,6 +317,7 @@ fn monitored<T: Send>(
     report: &Report<'_>,
     work: impl FnOnce() -> pp_hj::Result<T> + Send,
 ) -> PyResult<T> {
+    LAST_SETUPS.with(|last| last.borrow_mut().clear());
     let monitor = Monitor::new();
     // a worker thread needs a licensed Symbolica (an unlicensed one belongs to one thread)
     // and a platform that has threads
@@ -294,7 +331,9 @@ fn monitored<T: Send>(
         (None, Ok(_)) => "done",
         (None, Err(_)) => "failed",
     };
-    let closing = report.feed(py, &monitor.snapshot(), status);
+    let snapshot = monitor.snapshot();
+    LAST_SETUPS.with(|last| last.borrow_mut().clone_from(&snapshot.setups));
+    let closing = report.feed(py, &snapshot, status);
     if let Some(error) = pending {
         return Err(error);
     }
@@ -320,6 +359,7 @@ fn run_call<T: Send>(
     work: impl FnOnce() -> pp_hj::Result<T> + Send,
 ) -> PyResult<T> {
     if quick && report.display.is_none() {
+        LAST_SETUPS.with(|last| last.borrow_mut().clear());
         return py.detach(work).py_err();
     }
     monitored(py, report, work)
@@ -437,7 +477,8 @@ fn result_object<'py>(
 }
 
 /// What a result object shows besides its data: the points (``s``, ``t``, ``u`` where they
-/// can be computed), the process and the seconds the call took.
+/// can be computed), the process, the seconds the call took and, in ``setup``, the set-up
+/// stages it finished on the way ([`setup_dict`]; their seconds are part of ``seconds``).
 fn meta<'py>(
     py: Python<'py>,
     calculator: &Calculator,
@@ -454,6 +495,8 @@ fn meta<'py>(
     dict.set_item("mh", calculator.parameters().mh())?;
     dict.set_item("process", process)?;
     dict.set_item("seconds", seconds)?;
+    let setups = LAST_SETUPS.with(|last| last.borrow().clone());
+    dict.set_item("setup", setup_list(py, &setups)?)?;
     Ok(dict)
 }
 
@@ -2120,6 +2163,17 @@ fn build_info(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     Ok(dict)
 }
 
+/// The set-up stages this process has finished, in order: the one-time constructions that
+/// the first call that needs each of them makes (the compiled coefficient functions of a
+/// subprocess, the electroweak engine with its compiled projection, a transport kernel).
+/// A list of dicts with ``kind``, ``loops``, ``subject``, ``what``, ``kept``, ``once``,
+/// ``seconds`` and ``text``. It is empty until a call needs one of them: building a
+/// calculator and the one-loop closed forms start none.
+#[pyfunction]
+fn setup_log(py: Python<'_>) -> PyResult<Bound<'_, PyList>> {
+    setup_list(py, &pp_hj::progress::setup_log())
+}
+
 /// Pyodide has no threads: the `pthread_create` of its C library fails. This definition
 /// takes its place inside this module, so that every attempt of the Rust code (the standard
 /// library, rayon, any dependency) to start a thread is seen: it is counted
@@ -2393,6 +2447,7 @@ fn _pp_hj(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(licence_status_dict, m)?)?;
     m.add_function(wrap_pyfunction!(build_info, m)?)?;
+    m.add_function(wrap_pyfunction!(setup_log, m)?)?;
     m.add_function(wrap_pyfunction!(_thread_start_attempts, m)?)?;
     m.add_function(wrap_pyfunction!(_thread_free_entry_points, m)?)?;
     m.add_function(wrap_pyfunction!(_try_thread, m)?)?;

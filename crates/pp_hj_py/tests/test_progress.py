@@ -5,6 +5,9 @@
   calculator returns, and no thread is left behind.
 * An exception from the progress callable stops the call the same way.
 * The progress states only grow and reach their totals.
+* The set-up stages: the displays word them (what is built, that it is built once, what it
+  took), and in a fresh process nothing is built before the first call that needs it, and
+  nothing twice (``first_call_probe.py``, run in child processes).
 * The result objects are the dicts the calls always returned, with an HTML display.
 
 The QCD cases use the shipped subset of the QCD banks of the source tree (or
@@ -14,7 +17,10 @@ The QCD cases use the shipped subset of the QCD banks of the source tree (or
 import html
 import io
 import json
+import os
+import pathlib
 import pickle
+import time
 
 import numpy as np
 import pytest
@@ -235,6 +241,124 @@ def test_terminal_display(monkeypatch):
     assert "transports 1/2 (3 charts)" in text and "Ctrl-C" in text
     assert text.endswith("\n") and "✓ test" in text
     assert pp_hj.progress.describe({**base, "stage": "setup", "detail": "building"}).startswith("building")
+
+
+SETUP_STAGE = dict(
+    kind="coefficients", loops=2, subject="g g > H g", what="compiled the two-loop coefficient functions of g g > H g",
+    kept="machine", once="once on this machine", seconds=18.25,
+    text="compiled the two-loop coefficient functions of g g > H g in 18.2 s (once on this machine)",
+)
+
+
+def test_the_displays_word_a_set_up_stage(monkeypatch):
+    monkeypatch.setenv("COLUMNS", "400")  # a wide terminal: the line is not cut
+    sentence = "compiling the two-loop coefficient functions of g g > H g for their first use, once on this machine (20 to 35 s in our measurements)"
+    base = dict(title="test", stage="setup", detail=sentence, points_done=0, points_total=2, transports_done=0,
+                transports_planned=0, charts=0, cancelled=False, elapsed=0.5, fraction=0.0, finished=False,
+                status="running", setup_done=[])
+    # while the stage runs: its sentence, as pp_hj announced it
+    running = pp_hj.progress.describe(base)
+    assert running.startswith(sentence), running
+    one_thread = not pp_hj.build_info()["threads"]
+    assert running.endswith(pp_hj.progress.STANDS_STILL) == one_thread, running
+    # when it is over: that it is, and what it took
+    later = {**base, "stage": "form factors", "detail": "ytqcd, g g > H g", "points_done": 1, "elapsed": 19.0,
+             "fraction": 0.5, "setup_done": [SETUP_STAGE]}
+    assert pp_hj.progress.describe(later).startswith("one-time set-up done in 18.2 s · points 1/2 · ytqcd, g g > H g")
+    # a call without a set-up stage says nothing of one
+    plain = {**later, "setup_done": []}
+    assert "set-up" not in pp_hj.progress.describe(plain)
+    stream = io.StringIO()
+    display = pp_hj.progress.TerminalDisplay("test", stream=stream, delay=0.0)
+    display(base)
+    time.sleep(0.12)  # a terminal line is redrawn at most ten times a second
+    display(later)
+    display({**later, "status": "done", "finished": True, "stage": "finished", "points_done": 2, "fraction": 1.0, "elapsed": 20.0})
+    lines = stream.getvalue().replace("\x1b[2K", "").split("\r")
+    assert sentence in lines[1] and "one-time set-up done in 18.2 s" in lines[2], lines
+    closing = lines[-1]
+    assert closing.startswith("✓ test · 20.0 s · 2 point evaluations · of which one-time set-up: ") and closing.endswith(
+        "compiled the two-loop coefficient functions of g g > H g in 18.2 s (once on this machine)\n"
+    ), closing
+    # the result of such a call says what part of its seconds was set-up, and names the stage
+    values = pp_hj.Values({"|top|^2": np.array([1.0])}, s=np.array([1.0e6]), t=np.array([-3.0e5]), u=np.array([-6.8e5]),
+                          mh=125.0, process="g g > H g", seconds=20.0, setup=[SETUP_STAGE])
+    assert values.setup == [SETUP_STAGE]
+    assert "20.00 s, of which 18.25 s one-time set-up" in values.to_text().splitlines()[0]
+    shown = values._repr_html_()
+    assert "of which 18.25 s one-time set-up" in shown and "One-time set-up of this call" in shown
+    assert html.escape(SETUP_STAGE["text"]) in shown and "A later call does not repeat it" in shown
+    assert pickle.loads(pickle.dumps(values)).setup == [SETUP_STAGE]
+    quiet = pp_hj.Values({"|top|^2": np.array([1.0])}, s=np.array([1.0e6]), t=np.array([-3.0e5]), u=np.array([-6.8e5]),
+                         mh=125.0, process="g g > H g", seconds=2.0)
+    assert quiet.setup == [] and "set-up" not in quiet._repr_html_() + quiet.to_text()
+
+
+def test_the_log_of_set_up_stages_is_a_list_of_dicts():
+    log = pp_hj.progress.setup_log()
+    assert isinstance(log, list)
+    for stage in log:
+        assert set(stage) == set(SETUP_STAGE), stage
+        assert stage["kind"] in ("coefficients", "electroweak engine", "transport kernel", "general route")
+        assert stage["loops"] in (1, 2) and stage["seconds"] >= 0.0 and stage["text"].startswith(stage["what"])
+    # each stage of the process is there once: nothing is built twice
+    keys = [(stage["kind"], stage["loops"], stage["subject"]) for stage in log if stage["kept"] != "calculator"]
+    assert len(keys) == len(set(keys)), log
+
+
+def test_the_general_route_announces_what_it_prepares():
+    # the general route (for validation) has two constructions of its own per calculator: the
+    # kernel that carries the errors of the source, and its differential equations; one loop
+    # next to a shipped node takes a second
+    calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(output="orders:1,0"), qcd_transport="general")
+    before = len(pp_hj.progress.setup_log())
+    out = calc.evaluate(s=[998003.0], t=[-282785.0], terms="|top|^2", detailed=True)
+    assert out["failures"] == [None], out["failures"]
+    stages = pp_hj.progress.setup_log()[before:]
+    own = {stage["kind"]: stage for stage in stages if stage["kept"] == "calculator"}
+    assert set(own) == {"transport kernel", "general route"}, stages
+    assert own["general route"]["what"] == "prepared the one-loop differential equations of this calculator for the general route"
+    assert own["general route"]["once"] == "once per calculator" and own["general route"]["loops"] == 1
+    assert out.setup == stages, (out.setup, stages)
+    # the same calculator prepares nothing again for another point
+    again = calc.evaluate(s=[998005.0], t=[-282787.0], terms="|top|^2", detailed=True)
+    assert again["failures"] == [None] and again.setup == [], again.setup
+
+
+PROBE = pathlib.Path(__file__).with_name("first_call_probe.py").read_text()
+
+
+def probe(environment: dict, expect: str) -> list[dict]:
+    done = run_python(PROBE, dict(environment, PP_HJ_PROBE_EXPECT=expect))
+    assert done.returncode == 0, (done.stdout[-1500:], done.stderr[-3000:])
+    line = [l for l in done.stdout.splitlines() if l.startswith("SETUP ")][-1]
+    print("  " + done.stdout.splitlines()[-1][:600])
+    return json.loads(line[len("SETUP ") :])
+
+
+@pytest.mark.native("child processes and an evaluator cache on disk (the browser build: tests/wasm)")
+def test_set_up_starts_at_the_first_call_that_needs_it_and_once_on_a_machine(tmp_path):
+    # the shipped data only, and an evaluator cache of this test's own: empty at first
+    environment = dict(os.environ, PP_HJ_CACHE_DIR="", XDG_DATA_HOME=str(tmp_path / "data"), PP_HJ_EVALUATOR_CACHE=str(tmp_path / "evaluators"))
+    first = probe(environment, "compiled")
+    assert [stage["kept"] for stage in first] == ["machine", "machine", "machine", "calculator"], first
+    files = sorted(file.name for file in (tmp_path / "evaluators").iterdir())
+    assert any(name.startswith("projection-") for name in files) and any(name.startswith("qcd-qqhg2-2l-ytqcd-") for name in files), files
+    # a second process on the same machine reads what the first one compiled, and says so
+    second = probe(environment, "read")
+    assert [stage["kept"] for stage in second] == ["process", "process", "process", "calculator"], second
+    assert all(stage["what"].startswith(("read the compiled", "built the electroweak engine")) for stage in second), second
+    assert sorted(file.name for file in (tmp_path / "evaluators").iterdir()) == files
+
+
+@pytest.mark.native("a child process without a Symbolica licence")
+def test_set_up_stages_reach_the_display_of_a_call_on_the_calling_thread(tmp_path):
+    # without a licence a call works on the calling thread, as in the browser build: the
+    # display is called when a stage starts and when it ends, whatever the stage takes
+    environment = dict(unlicensed_environment(), PP_HJ_CACHE_DIR="", XDG_DATA_HOME=str(tmp_path / "data"),
+                       PP_HJ_EVALUATOR_CACHE=str(tmp_path / "evaluators"))
+    stages = probe(environment, "compiled")
+    assert len(stages) == 4, stages
 
 
 def test_results_are_dicts_with_displays(default):
