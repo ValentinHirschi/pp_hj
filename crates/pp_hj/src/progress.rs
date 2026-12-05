@@ -289,6 +289,8 @@ pub fn begin_setup(setup: Setup) -> SetupStage {
     let monitor = current();
     let before = monitor.as_ref().map(|m| (m.stage(), m.snapshot().detail));
     if let Some(monitor) = &monitor {
+        // before the announcement, which runs the monitor's poll
+        monitor.shared.setup_brief.store(setup.measured.is_none(), Ordering::SeqCst);
         monitor.set_stage(Stage::Setup, setup.announcement());
     }
     SetupStage {
@@ -354,6 +356,7 @@ impl SetupStage {
     /// Put the monitor's stage back, without a poll.
     fn restore(&mut self) {
         if let (Some(monitor), Some((stage, detail))) = (&self.monitor, self.before.take()) {
+            monitor.shared.setup_brief.store(false, Ordering::SeqCst);
             monitor.shared.stage.store(stage.code(), Ordering::SeqCst);
             *monitor.shared.detail.lock().unwrap_or_else(PoisonError::into_inner) = detail;
         }
@@ -399,6 +402,12 @@ pub struct Snapshot {
     /// documentation, "Set-up stages"): one-time constructions, and what each took. Their
     /// seconds are part of `elapsed`.
     pub setups: Vec<SetupRecord>,
+    /// Whether the set-up stage in progress is a brief one: one that states no duration
+    /// ([`Setup::measured`]), such as compiled evaluators read back from the evaluator cache
+    /// in a fraction of a second. A display has no reason to announce such a stage on a line
+    /// of its own, or to appear for it before its usual delay. `false` outside a set-up
+    /// stage.
+    pub setup_brief: bool,
 }
 
 impl Snapshot {
@@ -468,6 +477,8 @@ struct Shared {
     start: Mutex<Instant>,
     /// The set-up stages finished under this monitor ([`SetupStage::end`]).
     setups: Mutex<Vec<SetupRecord>>,
+    /// Whether the set-up stage in progress is a brief one ([`Snapshot::setup_brief`]).
+    setup_brief: AtomicBool,
     /// Flags of running RustFlow transports and electroweak points that
     /// [`Monitor::cancel`] sets (weak: a finished transport drops its flag).
     links: Mutex<Vec<Weak<AtomicBool>>>,
@@ -506,6 +517,7 @@ impl Default for Shared {
             bytes_total: AtomicU64::new(0),
             start: Mutex::new(Instant::now()),
             setups: Mutex::new(Vec::new()),
+            setup_brief: AtomicBool::new(false),
             links: Mutex::new(Vec::new()),
             polled: AtomicBool::new(false),
             poll: Mutex::new(None),
@@ -596,6 +608,7 @@ impl Monitor {
             cancelled: self.is_cancelled(),
             elapsed: s.start.lock().unwrap_or_else(|e| e.into_inner()).elapsed().as_secs_f64(),
             setups: s.setups.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+            setup_brief: s.setup_brief.load(Ordering::SeqCst),
         }
     }
 

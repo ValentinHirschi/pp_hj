@@ -66,12 +66,16 @@ class Watched(pp_hj.progress.Recorder):
         self.terminal(state)
         super().__call__(state)
 
-    def check(self, sentence, seconds):
-        """The terminal wrote ``sentence`` on a line of its own, uncut. Where the call works
-        on the calling thread: before the stage ended, and with what holds until then. With a
-        licence the terminal is fed ten times a second and appears after its delay, so a stage
-        of ``seconds`` shorter than that may pass it by."""
-        if SYNCHRONOUS:
+    def check(self, state, seconds):
+        """The terminal wrote the sentence of the stage that ``state`` announces on a line of
+        its own, uncut. Where the call works on the calling thread: before the stage ended,
+        and with what holds until then. With a licence the terminal is fed ten times a second
+        and appears after its delay, so a stage of ``seconds`` shorter than that may pass it
+        by. A brief stage, which states no duration, has no line of its own on any build."""
+        sentence = state["detail"]
+        if state["setup_brief"]:
+            assert f"{sentence}\n" not in self.stream.getvalue(), (sentence, self.stream.getvalue())
+        elif SYNCHRONOUS:
             before = self.written_before_the_end
             assert before is not None and f"{sentence} · {STANDS_STILL}\n" in before, (sentence, before)
         elif seconds >= 2.0:
@@ -122,7 +126,10 @@ for state in announced:
     assert state["setup_done"] == [], state
     blocked = pp_hj.progress.describe(state)
     assert blocked.startswith(sentence), blocked
-    assert blocked.endswith(STANDS_STILL) == SYNCHRONOUS, blocked
+    # a stage that states what it took is one a display must announce at once where no state
+    # arrives while it runs; one that states nothing is over in a fraction of a second
+    assert state["setup_brief"] == ("in our measurements" not in sentence), state
+    assert blocked.endswith(STANDS_STILL) == (SYNCHRONOUS and not state["setup_brief"]), blocked
 done = first.last["setup_done"]
 assert [key(stage) for stage in done] == [("coefficients", 2, "q g > H q")], done
 stage = done[0]
@@ -132,7 +139,7 @@ assert stage["once"] == once and stage["kept"] == ("process" if BROWSER or EXPEC
 assert 0.0 < stage["seconds"] <= first.last["elapsed"], (stage, first.last["elapsed"])
 assert stage["text"] == f"{stage['what']} in {stage['seconds']:.1f} s ({once})", stage
 if announced:
-    first.check(announced[0]["detail"], stage["seconds"])
+    first.check(announced[0], stage["seconds"])
 # The states after the stage say that it is over, and the displays word it, if it took long
 # enough to matter to a reader (this small set compiles in about half a second natively and
 # a second in the browser build: either side of that line).
@@ -184,7 +191,7 @@ assert [key(stage) for stage in engine] == [("electroweak engine", 2, "")], engi
 assert ("compiled its projection" in engine[0]["what"]) == (EXPECT == "compiled"), engine
 assert engine[0]["once"] == once, engine
 if announced:
-    electroweak.check(announced[0]["detail"], engine[0]["seconds"])
+    electroweak.check(announced[0], engine[0]["seconds"])
 # seconds of work that every display mentions: while the call still runs, in the closing line
 # of a terminal, and in the table of the result
 assert engine[0]["seconds"] >= pp_hj.progress.NOTABLE, engine

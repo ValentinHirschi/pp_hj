@@ -18,6 +18,9 @@ computation, a dict:
     checks, extraction, packing), ``"finished"``;
 ``setup_done``
     the set-up stages the call has finished so far, a list of dicts (see below);
+``setup_brief``
+    whether the set-up stage in progress is a brief one, which states no duration (see
+    below);
 ``transports_done``, ``transports_planned``, ``charts``
     transports of master integrals and the Taylor charts they built;
 ``points_done``, ``points_total``
@@ -72,6 +75,11 @@ returns the stages of the whole process.
 A terminal has one line, and the sentence is longer than most terminals are wide:
 ``TerminalDisplay`` writes it once on a line of its own, whole, and below it its usual line
 with ``one-time set-up`` and the seconds of the call so far.
+
+A stage that states no duration is a brief one (``setup_brief``): compiled evaluators read
+back from the evaluator cache, which every process does at its first two-loop call, a
+one-loop kernel. It takes a fraction of a second. The displays treat it like any other work:
+no line of its own on a terminal, and no display that appears for it before its usual delay.
 
 Where a call works on the calling thread, a set-up stage runs without a state in between,
 and no display can update until it is over: in the browser build, which has one thread,
@@ -156,8 +164,14 @@ def _on_calling_thread() -> bool:
 def _blocks(state: dict) -> bool:
     """Whether this state announces work during which no further state will arrive: a set-up
     stage of a call that works on the calling thread. A display shows it at once, or it would
-    show nothing until the stage is over."""
-    return state.get("stage") == "setup" and not state.get("finished") and _on_calling_thread()
+    show nothing until the stage is over. Not a brief stage (``setup_brief``), which is over
+    in a fraction of a second."""
+    return (
+        state.get("stage") == "setup"
+        and not state.get("finished")
+        and not state.get("setup_brief")
+        and _on_calling_thread()
+    )
 
 
 def eta(state: dict) -> float | None:
@@ -257,7 +271,8 @@ class TerminalDisplay:
     estimated time left; a closing line when the call returns. The line is cut at the width
     of the terminal. The sentence of a set-up stage is not: it is written once, whole, on a
     line of its own that stays (a terminal wraps it), and the redrawn line below it reads
-    ``one-time set-up`` with the seconds of the call so far."""
+    ``one-time set-up`` with the seconds of the call so far. A brief stage (``setup_brief``
+    of the state) has no such line: its sentence is in the redrawn line while it lasts."""
 
     def __init__(self, title: str = "pp_hj", stream=None, delay: float = DELAY, width: int = 18):
         self.title = title
@@ -290,8 +305,10 @@ class TerminalDisplay:
         blocks = _blocks(state)
         if not self.shown and state.get("elapsed", 0.0) < self.delay and not blocks:
             return
-        # a set-up stage, and whether its sentence is still to be written
-        sentence = (state.get("detail") or None) if state.get("stage") == "setup" else None
+        # a set-up stage, and whether its sentence is still to be written; a brief stage
+        # (compiled evaluators read back in a fraction of a second) gets no line of its own
+        announced = state.get("stage") == "setup" and not state.get("setup_brief")
+        sentence = (state.get("detail") or None) if announced else None
         new = sentence is not None and sentence != self._sentence
         now = time.monotonic()
         if self.shown and now - self._last < 0.1 and not blocks and not new:

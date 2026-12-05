@@ -113,6 +113,11 @@ use crate::qcd::provider::QcdFormFactorProvider;
 use crate::qcd::{QcdEvaluator, QcdOptions, RenormalisationScale, Subprocess};
 use crate::{Contribution, Error, FormFactors, Result};
 
+/// Whether the construction of an electroweak engine has been recorded as the one that
+/// read or compiled the projection of the process (`Calculator::ew_state`): one record
+/// says so, also when two calculators built their first engines at the same time.
+static PROJECTION_RECORDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub mod madgraph;
 pub mod terms;
 
@@ -1481,33 +1486,44 @@ impl Calculator {
         };
         let mut stage = crate::progress::begin_setup(crate::setup::electroweak_engine(projection));
         let built = stage.check().and_then(|()| self.build_ew_state());
-        // The record says what was done with the projection: a file of the cache that failed
-        // its checks was compiled again (and one that another process stored meanwhile was
-        // read).
+        // The record says what was done with the projection, and only the construction that
+        // made the projection of the process says that it read or compiled it: a file of
+        // the cache that failed its checks was compiled again (and one that another process
+        // stored meanwhile was read); and between the announcement and the construction
+        // another calculator may have made the projection, in a display that the
+        // announcement called or on another thread. This engine then only used it.
         if projection != crate::setup::ProjectionAt::Built
-            && matches!(built, Ok((_, true)))
-            && crate::ew::projection::Projection::shared_is_built()
-            && let Ok(shared) = crate::ew::projection::Projection::shared()
+            && let Ok((_, true, had_projection)) = built
         {
-            let was = match shared.origin() {
-                crate::ew::projection::EvaluatorOrigin::Loaded(_) => crate::setup::ProjectionAt::Cached,
-                crate::ew::projection::EvaluatorOrigin::Built { .. } => crate::setup::ProjectionAt::Missing,
+            let made_here = !had_projection
+                && crate::ew::projection::Projection::shared_is_built()
+                && PROJECTION_RECORDED
+                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_ok();
+            let was = match crate::ew::projection::Projection::shared() {
+                Ok(shared) if made_here => match shared.origin() {
+                    crate::ew::projection::EvaluatorOrigin::Loaded(_) => crate::setup::ProjectionAt::Cached,
+                    crate::ew::projection::EvaluatorOrigin::Built { .. } => crate::setup::ProjectionAt::Missing,
+                },
+                _ if crate::ew::projection::Projection::shared_is_built() => crate::setup::ProjectionAt::Built,
+                _ => projection,
             };
             if was != projection {
                 stage.turned_out(crate::setup::electroweak_engine(was));
             }
         }
-        stage.end(matches!(built, Ok((_, true))));
-        built.map(|(state, _)| state)
+        stage.end(matches!(built, Ok((_, true, _))));
+        built.map(|(state, _, _)| state)
     }
 
     /// The electroweak state, built unless another call built it meanwhile (`true`: built
-    /// here).
-    fn build_ew_state(&self) -> Result<(Arc<EwState>, bool)> {
+    /// here), and whether the process had its projection when this construction began.
+    fn build_ew_state(&self) -> Result<(Arc<EwState>, bool, bool)> {
         let mut slot = self.ew.lock().expect("electroweak state");
         if let Some(state) = slot.as_ref() {
-            return Ok((state.clone(), false));
+            return Ok((state.clone(), false, true));
         }
+        let had_projection = crate::ew::projection::Projection::shared_is_built();
         let bank = self.bank_state()?;
         let provider = Arc::new(EwProvider::from_bank(
             &self.parameters,
@@ -1530,7 +1546,7 @@ impl Calculator {
             matrix_element,
         });
         *slot = Some(state.clone());
-        Ok((state, true))
+        Ok((state, true, had_projection))
     }
 
     fn matrix_element_for(&self, needs_ew: bool) -> Result<MatrixElement> {

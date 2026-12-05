@@ -275,17 +275,11 @@ fn setup_list<'py>(py: Python<'py>, records: &[SetupRecord]) -> PyResult<Bound<'
     Ok(list)
 }
 
-thread_local! {
-    /// The set-up stages that the last call made from this thread finished, for the `meta`
-    /// of its result: empty for a call that ran inline, without a monitor (such a call
-    /// builds nothing).
-    static LAST_SETUPS: std::cell::RefCell<Vec<SetupRecord>> = const { std::cell::RefCell::new(Vec::new()) };
-}
-
 /// The progress state handed to displays: the counters of [`Snapshot`], ``title``,
 /// ``fraction`` (None before any work is announced), ``status`` (``"running"``,
-/// ``"cancelling"``, then ``"done"``, ``"failed"`` or ``"cancelled"``), ``finished`` and
-/// ``setup_done``, the set-up stages the call has finished ([`setup_dict`]).
+/// ``"cancelling"``, then ``"done"``, ``"failed"`` or ``"cancelled"``), ``finished``,
+/// ``setup_done``, the set-up stages the call has finished ([`setup_dict`]), and
+/// ``setup_brief``, whether the set-up stage in progress states no duration.
 fn state<'py>(py: Python<'py>, snapshot: &Snapshot, title: &str, status: &str) -> PyResult<Bound<'py, PyDict>> {
     let dict = PyDict::new(py);
     dict.set_item("title", title)?;
@@ -304,6 +298,7 @@ fn state<'py>(py: Python<'py>, snapshot: &Snapshot, title: &str, status: &str) -
     dict.set_item("elapsed", snapshot.elapsed)?;
     dict.set_item("fraction", snapshot.fraction())?;
     dict.set_item("setup_done", setup_list(py, &snapshot.setups)?)?;
+    dict.set_item("setup_brief", snapshot.setup_brief)?;
     Ok(dict)
 }
 
@@ -317,7 +312,17 @@ fn monitored<T: Send>(
     report: &Report<'_>,
     work: impl FnOnce() -> pp_hj::Result<T> + Send,
 ) -> PyResult<T> {
-    LAST_SETUPS.with(|last| last.borrow_mut().clear());
+    monitored_with_setups(py, report, work).map(|(value, _)| value)
+}
+
+/// [`monitored`], and the set-up stages that the call finished, for the `meta` of its
+/// result. They are the call's own: a display that makes another call (in its closing call
+/// too) does not change them.
+fn monitored_with_setups<T: Send>(
+    py: Python<'_>,
+    report: &Report<'_>,
+    work: impl FnOnce() -> pp_hj::Result<T> + Send,
+) -> PyResult<(T, Vec<SetupRecord>)> {
     let monitor = Monitor::new();
     // a worker thread needs a licensed Symbolica (an unlicensed one belongs to one thread)
     // and a platform that has threads
@@ -332,7 +337,6 @@ fn monitored<T: Send>(
         (None, Err(_)) => "failed",
     };
     let snapshot = monitor.snapshot();
-    LAST_SETUPS.with(|last| last.borrow_mut().clone_from(&snapshot.setups));
     let closing = report.feed(py, &snapshot, status);
     if let Some(error) = pending {
         return Err(error);
@@ -346,23 +350,23 @@ fn monitored<T: Send>(
         }
         error.write_unraisable(py, report.display.as_ref());
     }
-    Ok(value)
+    Ok((value, snapshot.setups))
 }
 
 /// Run the work of a call: inline, the GIL released and without a monitor, when it is
 /// quick and no progress display is asked for (module documentation); else
-/// [`monitored`].
+/// [`monitored_with_setups`]. Returns the value and the set-up stages the call finished
+/// (none for a call that ran inline: such a call builds nothing).
 fn run_call<T: Send>(
     py: Python<'_>,
     report: &Report<'_>,
     quick: bool,
     work: impl FnOnce() -> pp_hj::Result<T> + Send,
-) -> PyResult<T> {
+) -> PyResult<(T, Vec<SetupRecord>)> {
     if quick && report.display.is_none() {
-        LAST_SETUPS.with(|last| last.borrow_mut().clear());
-        return py.detach(work).py_err();
+        return Ok((py.detach(work).py_err()?, Vec::new()));
     }
-    monitored(py, report, work)
+    monitored_with_setups(py, report, work)
 }
 
 /// Report the shortfall of a plain evaluation: in the calculator's warnings and as a
@@ -478,13 +482,15 @@ fn result_object<'py>(
 
 /// What a result object shows besides its data: the points (``s``, ``t``, ``u`` where they
 /// can be computed), the process, the seconds the call took and, in ``setup``, the set-up
-/// stages it finished on the way ([`setup_dict`]; their seconds are part of ``seconds``).
+/// stages it finished on the way (`setups`, as [`setup_dict`]; their seconds are part of
+/// ``seconds``).
 fn meta<'py>(
     py: Python<'py>,
     calculator: &Calculator,
     points: &Points,
     process: &str,
     seconds: f64,
+    setups: &[SetupRecord],
 ) -> PyResult<Bound<'py, PyDict>> {
     let dict = PyDict::new(py);
     if let Ok(batch) = calculator.kinematics(points) {
@@ -495,8 +501,7 @@ fn meta<'py>(
     dict.set_item("mh", calculator.parameters().mh())?;
     dict.set_item("process", process)?;
     dict.set_item("seconds", seconds)?;
-    let setups = LAST_SETUPS.with(|last| last.borrow().clone());
-    dict.set_item("setup", setup_list(py, &setups)?)?;
+    dict.set_item("setup", setup_list(py, setups)?)?;
     Ok(dict)
 }
 
@@ -1439,7 +1444,7 @@ impl PyCalculator {
         let result = PyDict::new(py);
         let helicity_label = helicity_text(helicity);
         if !detailed {
-            let (values, shortfall) = run_call(py, &report, quick, || {
+            let ((values, shortfall), setups) = run_call(py, &report, quick, || {
                 calc.evaluate_subprocess_with_shortfall(subprocess, &quantities, &points, coupling.get(), scale, helicity)
             })?;
             if let Some(shortfall) = &shortfall {
@@ -1448,12 +1453,12 @@ impl PyCalculator {
             for (key, values) in keys.iter().zip(values) {
                 result.set_item(key, array(py, values))?;
             }
-            let meta = meta(py, calc, &points, subprocess.label(), clock.elapsed().as_secs_f64())?;
+            let meta = meta(py, calc, &points, subprocess.label(), clock.elapsed().as_secs_f64(), &setups)?;
             meta.set_item("helicity", &helicity_label)?;
             meta.set_item("output", calc.qcd_options().output.label())?;
             return result_object(py, "Values", result, meta);
         }
-        let evaluation = run_call(py, &report, quick, || {
+        let (evaluation, setups) = run_call(py, &report, quick, || {
             calc.evaluate_subprocess_detailed(subprocess, &quantities, &points, coupling.get(), scale, helicity)
         })?;
         let values = PyDict::new(py);
@@ -1478,7 +1483,7 @@ impl PyCalculator {
         result.set_item("precision_target", evaluation.precision_target)?;
         result.set_item("rerequested_points", evaluation.rerequested_points)?;
         result.set_item("inputs", inputs_dict(py, &calculator, scales.is_some())?)?;
-        let meta = meta(py, calc, &points, subprocess.label(), clock.elapsed().as_secs_f64())?;
+        let meta = meta(py, calc, &points, subprocess.label(), clock.elapsed().as_secs_f64(), &setups)?;
         meta.set_item("helicity", &helicity_label)?;
         meta.set_item("output", calc.qcd_options().output.label())?;
         result_object(py, "Evaluation", result, meta)
@@ -1521,7 +1526,7 @@ impl PyCalculator {
         let calc: &Calculator = &calculator;
         let clock = Instant::now();
         let quick = is_quick(Subprocess::GgHg, [contribution], true, points.len());
-        let evaluation = run_call(py, &report, quick, || calc.form_factors(contribution, &points, tolerance))?;
+        let (evaluation, setups) = run_call(py, &report, quick, || calc.form_factors(contribution, &points, tolerance))?;
         let n = evaluation.values.len();
         let flat: Vec<Complex64> = evaluation
             .values
@@ -1533,7 +1538,7 @@ impl PyCalculator {
         result.set_item("relative_errors", array(py, evaluation.relative_errors))?;
         result.set_item("failures", evaluation.failures)?;
         result.set_item("tolerance", evaluation.tolerance)?;
-        let meta = meta(py, calc, &points, "g g > h g", clock.elapsed().as_secs_f64())?;
+        let meta = meta(py, calc, &points, "g g > h g", clock.elapsed().as_secs_f64(), &setups)?;
         meta.set_item("contribution", name)?;
         result_object(py, "FormFactors", result, meta)
     }
@@ -1587,7 +1592,7 @@ impl PyCalculator {
         let calc: &Calculator = &calculator;
         let clock = Instant::now();
         let quick = !remainder && is_quick(subprocess, [contribution], eps_order == 0, points.len());
-        let evaluation = run_call(py, &report, quick, || {
+        let (evaluation, setups) = run_call(py, &report, quick, || {
             if remainder {
                 calc.qcd_finite_remainder(contribution, subprocess, &points, plugin)
             } else {
@@ -1606,7 +1611,7 @@ impl PyCalculator {
         result.set_item("values", PyArray1::from_vec(py, flat).reshape([n, k])?)?;
         result.set_item("errors", PyArray1::from_vec(py, errors).reshape([n, k])?)?;
         result.set_item("failures", evaluation.failures)?;
-        let meta = meta(py, calc, &points, subprocess.label(), clock.elapsed().as_secs_f64())?;
+        let meta = meta(py, calc, &points, subprocess.label(), clock.elapsed().as_secs_f64(), &setups)?;
         meta.set_item("contribution", name)?;
         meta.set_item("eps_order", if remainder { None } else { Some(eps_order) })?;
         meta.set_item("remainder", remainder)?;
@@ -1648,7 +1653,8 @@ impl PyCalculator {
         )?;
         let calc: &Calculator = &calculator;
         let clock = Instant::now();
-        let check = monitored(py, &report, || calc.qcd_pole_check(contribution, subprocess, &points))?;
+        let (check, setups) =
+            monitored_with_setups(py, &report, || calc.qcd_pole_check(contribution, subprocess, &points))?;
         let n = check.relative.len();
         let result = PyDict::new(py);
         let relative: Vec<f64> = check.relative.iter().flatten().copied().collect();
@@ -1656,7 +1662,7 @@ impl PyCalculator {
         result.set_item("relative", PyArray1::from_vec(py, relative).reshape([n, 2])?)?;
         result.set_item("against_bounds", PyArray1::from_vec(py, bounds).reshape([n, 2])?)?;
         result.set_item("failures", check.failures)?;
-        let meta = meta(py, calc, &points, subprocess.label(), clock.elapsed().as_secs_f64())?;
+        let meta = meta(py, calc, &points, subprocess.label(), clock.elapsed().as_secs_f64(), &setups)?;
         meta.set_item("contribution", name)?;
         result_object(py, "PoleCheck", result, meta)
     }
@@ -1693,7 +1699,7 @@ impl PyCalculator {
         )?;
         let calc: &Calculator = &calculator;
         let quick = is_quick(Subprocess::GgHg, contributions.iter().copied(), true, points.len());
-        let amplitudes = run_call(py, &report, quick, || {
+        let (amplitudes, _) = run_call(py, &report, quick, || {
             calc.helicity_amplitudes(&contributions, &points, coupling.get())
         })?;
         let n = amplitudes.len();

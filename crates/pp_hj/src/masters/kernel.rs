@@ -339,8 +339,11 @@ impl KernelTransport {
         self.settings
     }
 
-    /// The kernel of a system, built on first use; returns it and the seconds spent
-    /// building. A build that fails is tried again by the next transport.
+    /// The kernel of a system, built on first use; returns it and the seconds of its set-up
+    /// stage: the construction, and the progress display that its announcement and its end
+    /// call (the callers take these seconds off a transport's wall-clock cap, and a display
+    /// that is slow there is no more time of the transport than the construction is). Zero
+    /// for a kernel that was there. A build that fails is tried again by the next transport.
     ///
     /// The construction is announced to the monitor of this thread before the slot of the
     /// kernel is locked, and nothing runs the monitor's poll while the lock is held: the
@@ -360,6 +363,7 @@ impl KernelTransport {
         crate::progress::check()?;
         let workers = KernelRoute::workers(self.settings.workers);
         let loops = if system == System::TwoLoop { 2 } else { 1 };
+        let whole = Instant::now();
         let stage = crate::progress::begin_setup(crate::setup::transport_kernel(loops, workers));
         let built = (|| {
             // a cancellation that came with the announcement stops the call before the
@@ -376,7 +380,9 @@ impl KernelTransport {
         })();
         // the slot is free again: the end of the stage may call a display
         stage.end(matches!(built, Ok((_, _, true))));
-        built.map(|(route, seconds, _)| (route, seconds))
+        // the stage as a whole, with its two calls of a display (its record has the seconds
+        // from the announcement to the end of the construction)
+        built.map(|(route, seconds, made)| (route, if made { whole.elapsed().as_secs_f64() } else { seconds }))
     }
 
     /// The digits of a job's first attempt (module documentation, "Precision").
