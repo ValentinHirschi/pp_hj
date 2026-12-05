@@ -27,7 +27,11 @@ wheel with micropip and runs pytest inside it. Natively these tests are skipped.
   long stage, are compiled once for all calculators;
 * a progress display that evaluates with another calculator gets its values at every stage of
   the call it reports on (a call that waits for itself would never return on one thread);
-* the wheel carries Symbolica's licence next to pp_hj's own.
+* the wheel carries Symbolica's licence next to pp_hj's own;
+* the Feynman graphs: the wheel alone draws none; with HEPKit (the ``symbolica`` package of the
+  release the page installs, fetched from PyPI) in the same Pyodide, imported after pp_hj or
+  before it, every graph of the catalogue is drawn as a still picture, and pp_hj's own
+  Symbolica computes the electroweak reference values next to HEPKit's.
 
 The interrupts need the harness: it gives Pyodide an interrupt buffer and has a second
 thread (a Node worker) write into it a given time after Python asks
@@ -37,11 +41,13 @@ of their own, which the harness starts and ends after a time limit
 interrupted from inside, and must fail its test, not stop the run.
 """
 
+import ast
 import io
 import json
 import math
 import os
 import pathlib
+import re
 import struct
 import time
 
@@ -252,10 +258,11 @@ def test_the_displays_say_what_holds_in_a_browser():
     assert "problems" not in page and "does not exist" not in page and "/home" not in page
     assert status.to_text().startswith("the browser build runs without a grid")
     assert status["kind"] == "none" and not status.ok  # the dict is what it is anywhere
-    # the catalogue has no graphs here, and says why instead of advising an install
+    # the wheel alone draws no graphs (HEPKit is a package of its own, which the page loads): the
+    # catalogue says so instead of advising an install
     catalogue = pp_hj.amplitudes()._repr_html_()
-    assert "install symbolica" not in catalogue and "not installed in the browser build" in catalogue
-    assert "<svg" not in catalogue
+    assert "install symbolica" not in catalogue and "HEPKit, which draws them, is not loaded" in catalogue
+    assert "<svg" not in catalogue and pp_hj.amplitudes().draw_graphs() == 0
 
 
 def test_a_display_shows_a_set_up_stage_at_once():
@@ -422,6 +429,121 @@ def run_isolated(code: str, seconds: float) -> None:
     print(f"  a Pyodide of its own: {time.perf_counter() - began:.1f} s of at most {seconds:.0f} s")
     assert not result["timed_out"], f"no result after {seconds:.0f} s: the call waits for itself"
     assert result["status"] == 0, f"exit code {result['status']}"
+
+
+# HEPKit next to pp_hj: two WebAssembly modules, each with a Symbolica of its own, in one Pyodide.
+# Each order of import runs in a Pyodide of its own. __SETTINGS__ is replaced by a string: the
+# packages to install and the electroweak case of the reference, as JSON.
+_HEPKIT = """
+import json, time
+import micropip
+import pyodide_js
+
+SETTINGS = json.loads(__SETTINGS__)
+CASE = SETTINGS["case"]
+DOT = ('digraph g { e1 [style=invis]; e2 [style=invis]; e3 [style=invis]; e4 [style=invis]; e1 -> a [particle="g"]; '
+       'e2 -> b [particle="g"]; a -> b [particle="t"]; b -> c [particle="t"]; c -> d [particle="t"]; d -> a [particle="t"]; '
+       'c -> e3 [particle="H"]; d -> e4 [particle="g"]; }')
+heap = lambda: pyodide_js._module.HEAP8.length / 2**20
+
+async def install():
+    began, before = time.perf_counter(), heap()
+    try:
+        # as the page installs it: without the widgets its metadata asks for
+        await micropip.install(SETTINGS["install"], deps=False)
+    except Exception as error:
+        print("HEPKIT NOT FETCHED: " + " ".join(f"{type(error).__name__}: {error}".split())[:300], flush=True)
+        return False
+    print(f"HEPKit installed in {time.perf_counter() - began:.1f} s, heap {before:.0f} -> {heap():.0f} MiB", flush=True)
+    return True
+
+def box():
+    from symbolica.community import hepkit
+    model = hepkit.Model.standard_model()
+    return hepkit.FeynmanDiagram.from_dot(model, DOT).render(style=hepkit.DiagramStyle(show_particle=True)).snapshot().to_svg()
+
+def electroweak(calc):
+    began = time.perf_counter()
+    out = calc.evaluate(s=CASE["s"], t=CASE["t"], terms=CASE["terms"], process=CASE["process"])
+    got = {term: [float(v) for v in out[term]] for term in CASE["terms"]}
+    wrong = {term: (got[term], CASE["values"][term]) for term in CASE["terms"] if got[term] != CASE["values"][term]}
+    assert not wrong, f"pp_hj's electroweak values next to HEPKit differ from the native reference: {wrong}"
+    print(f"electroweak, {len(CASE['s'])} points, {len(CASE['terms'])} terms bit for bit as natively, next to HEPKit: "
+          f"{time.perf_counter() - began:.1f} s, heap {heap():.0f} MiB", flush=True)
+
+def graphs(catalogue):
+    began = time.perf_counter()
+    drawn = catalogue.draw_graphs()
+    took = time.perf_counter() - began
+    page = catalogue._repr_html_()
+    assert drawn == 15 and page.count("<svg") == 15 and "graphs by HEPKit" in page, (drawn, page.count("<svg"))
+    sizes = {}
+    for amplitude in catalogue:
+        svg = amplitude.graph()
+        sizes[amplitude.name] = len(svg)
+        assert svg.startswith("<svg") and svg.endswith("</svg>") and len(svg) < 40_000, amplitude.name
+        assert "<script" not in svg and "@font-face" not in svg and "data-linnet-kind" not in svg and "<a " not in svg, amplitude.name
+        if amplitude.dot is not None:
+            # HEPKit's drawing: the loop in the colour of its quark or boson, the labels as MathML (no typst here)
+            assert f'stroke="{amplitude.colour}"' in svg and "<mtext>H</mtext>" in svg and "linnet-math-label" in svg, amplitude.name
+    print(f"15 graphs, 12 of them drawn by HEPKit in {took:.2f} s; {sum(sizes.values())} bytes in all, the largest "
+          f"{max(sizes.values())}; the table {len(page)} bytes", flush=True)
+
+if SETTINGS["order"] == "pp_hj first":
+    import pp_hj
+    calc = pp_hj.Calculator()
+    catalogue = pp_hj.amplitudes()
+    ggh = {piece: float(calc.ggh(piece)) for piece in ("heft_born", "heft_virtual")}
+    # the wheel alone: no graphs, and a table that was shown without them
+    assert pp_hj.licence_status()["licensed"] and catalogue.draw_graphs() == 0 and "<svg" not in catalogue._repr_html_()
+    if await install():
+        import symbolica
+        # the answer of the display is kept until someone asks again
+        assert "<svg" not in catalogue._repr_html_()
+        graphs(catalogue)
+        electroweak(calc)
+        assert {piece: float(calc.ggh(piece)) for piece in ggh} == ggh
+        print("HEPKIT DREW (" + ", ".join(SETTINGS["install"]) + ", " + str(symbolica.get_version()) + ")", flush=True)
+elif await install():
+    import symbolica
+    from symbolica import E
+    assert symbolica.is_licensed() and str(E("(x+1)^2").expand()) == "1+2*x+x^2"
+    first = box()
+    import pp_hj
+    calc = pp_hj.Calculator()
+    electroweak(calc)
+    graphs(pp_hj.amplitudes())
+    # HEPKit draws what it drew before pp_hj's module was loaded, and its Symbolica still computes
+    assert box() == first and str(E("(x+1)^2").expand()) == "1+2*x+x^2"
+    print("HEPKIT DREW (" + ", ".join(SETTINGS["install"]) + ", " + str(symbolica.get_version()) + ")", flush=True)
+"""
+
+
+def hepkit_requirements() -> list:
+    """The packages the browser page installs for its graphs: the one place that names them."""
+    script = pathlib.Path(__file__).resolve().parents[4] / "scripts" / "wasm" / "export_notebook.py"
+    if not script.is_file():
+        pytest.skip(f"{script} is not here: it names the release of HEPKit")
+    return list(ast.literal_eval(re.search(r"^GRAPHS = (\(.*\))$", script.read_text(), re.MULTILINE).group(1)))
+
+
+@needs_harness
+@pytest.mark.parametrize("order", ["pp_hj first", "HEPKit first"])
+def test_hepkit_draws_the_feynman_graphs_next_to_pp_hj(order):
+    case = next(case for case in REFERENCE["cases"] if case["name"] == "electroweak, g g > H g")
+    assert set(case["exact"]) == set(case["terms"])
+    settings = {"order": order, "install": hepkit_requirements(), "case": {k: case[k] for k in ("s", "t", "terms", "process", "values")}}
+    began = time.perf_counter()
+    result = harness.isolated(_HEPKIT.replace("__SETTINGS__", repr(json.dumps(settings))), 900.0)
+    result = result.to_py() if hasattr(result, "to_py") else result
+    output = str(result["output"])
+    for line in output.splitlines():
+        print("  | " + line)
+    print(f"  a Pyodide of its own: {time.perf_counter() - began:.1f} s")
+    assert not result["timed_out"] and result["status"] == 0, f"exit code {result['status']}"
+    if "HEPKIT NOT FETCHED" in output:
+        pytest.skip("HEPKit's wheels could not be fetched from PyPI: " + output.split("HEPKIT NOT FETCHED: ", 1)[1].splitlines()[0])
+    assert "HEPKIT DREW" in output
 
 
 @needs_harness

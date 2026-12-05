@@ -6,9 +6,17 @@ Jupyter. The graphs are drawn by HEPKit (the Feynman-diagram renderer of Symboli
 community modules, ``symbolica.community.hepkit``, with its Standard Model) when the
 ``symbolica`` package is installed and Symbolica is licensed, tinted by the quark the
 Higgs couples to (top blue, bottom rust, W violet, Z teal); the effective HEFT vertex,
-which the Standard Model has not, is drawn here. Without the package the table has no
-graphs (as in the browser build, where no ``symbolica`` package is installed). The
-coupling structures are rendered by Symbolica the same way.
+which the Standard Model has not, is drawn here. Each graph is a still picture of 10 to
+25 kB: HEPKit's drawing without its interactive viewer. Without the package the table has
+no graphs. The coupling structures are rendered by Symbolica the same way.
+
+The browser build draws them too, with the ``symbolica`` package of the same Pyodide
+(``await micropip.install("symbolica")`` puts its WebAssembly wheel there; Symbolica asks
+for no licence key on that platform). pp_hj's wheel does not contain it: the page of
+``just wasm-notebook`` loads it after everything else and then calls
+``Amplitudes.draw_graphs()``, which looks for the package again. There the labels are
+MathML in a font of the reader's system, since typst, which outlines them natively, has no
+build for Pyodide.
 """
 
 from __future__ import annotations
@@ -55,7 +63,8 @@ class Amplitude:
     effective: str | None = field(default=None, repr=False)  # built-in drawing
 
     def graph(self) -> str | None:
-        """The representative Feynman graph as SVG (None without HEPKit)."""
+        """The representative Feynman graph as SVG (None while HEPKit is not available: see
+        ``Amplitudes.draw_graphs``)."""
         return _graph(self.name)
 
     def graph_html(self) -> str:
@@ -217,6 +226,16 @@ class Amplitudes(list):
     def names(self) -> list[str]:
         return [a.name for a in self]
 
+    def draw_graphs(self) -> int:
+        """Draw the Feynman graphs of these amplitudes now, and return how many there are
+        (0 without HEPKit). The table draws them by itself when it is displayed; this call is
+        for a ``symbolica`` package that arrived after a display had found none, as on the
+        browser page, which installs it while it runs: it looks for the package again."""
+        if _hepkit() is None:
+            _hepkit.cache_clear()
+            _graph.cache_clear()
+        return sum(a.graph() is not None for a in self)
+
     def _repr_html_(self) -> str:
         graphs = _graph_available()
         head = ([H.th("", "l")] if graphs else []) + [
@@ -269,7 +288,8 @@ class Amplitudes(list):
         if graphs:
             source = "graphs by HEPKit (symbolica.community.hepkit)"
         elif _pp_hj.build_info()["platform"] == "webassembly":
-            source = "without graphs: the symbolica package that draws them is not installed in the browser build"
+            # the browser build: its page loads the package and says what happened to it
+            source = "without graphs: HEPKit, which draws them, is not loaded (the symbolica package)"
         else:
             source = "install symbolica for the graphs"
         note = '<div class="note">' + "<br>".join(notes) + "</div>"
@@ -293,7 +313,10 @@ def _processes(processes: tuple[str, ...]) -> str:
 
 @functools.cache
 def _hepkit():
-    """HEPKit's Standard Model, or None without a licensed symbolica package."""
+    """HEPKit and its Standard Model, or None without a symbolica package that may be used
+    here: natively Symbolica must be licensed (``results.symbolic``: two unlicensed Symbolica
+    instances cannot share a process); the WebAssembly build of Symbolica asks for no key, so
+    there the package is enough. The answer is kept; ``Amplitudes.draw_graphs`` asks again."""
     from .results import symbolic
 
     if symbolic("1") is None:
@@ -327,29 +350,83 @@ def _graph(name: str) -> str | None:
     return _restyle(svg, amplitude.colour, f"pphj-graph-{name}")
 
 
+# The fonts of a graph's labels when HEPKit writes them as MathML (it does without typst, as in
+# the browser build): the font HEPKit measured them in where it is installed, else a math font
+# or the serif of the reader's system.
+_LABEL_FONT = '"STIX Two Math","Cambria Math","Latin Modern Math",serif'
+
+
+def _without(svg: str, start: str, end: str, drop) -> str:
+    """`svg` without its elements from a `start` to the next `end` for which `drop(element)`
+    holds; `drop` may also return the text that takes the element's place. One forward scan."""
+    parts, at = [], 0
+    while True:
+        begin = svg.find(start, at)
+        stop = svg.find(end, begin) if begin >= 0 else -1
+        if stop < 0:
+            break
+        stop += len(end)
+        element = svg[begin:stop]
+        verdict = drop(element)
+        parts.append(svg[at:begin])
+        if verdict is not True:
+            parts.append(element if verdict is False else verdict)
+        at = stop
+    parts.append(svg[at:])
+    return "".join(parts)
+
+
+def _theme_rules(style: str):
+    """What becomes of one `<style>` element of a HEPKit drawing: the math font it embeds when
+    typst is missing and the rules of its interactive viewer go; of the colour rules those of
+    the light theme stay."""
+    if 'data-linnet-font="true"' in style[: style.find(">")] or "[data-linnet-interactive]" in style:
+        return True
+    font = style.find("@font-face{")
+    if font >= 0:
+        end = style.find("}", font)
+        if end >= 0:
+            style = style[:font] + style[end + 1 :]
+    style = re.sub(r"@media\s*\(prefers-color-scheme:dark\)\{[^{}]{0,2000}\{[^{}]{0,2000}\}\}", "", style)
+    return re.sub(r"[^{}]{0,400}\[data-theme=\"dark\"\][^{}]{0,400}\{[^{}]{0,2000}\}", "", style)
+
+
+def _viewer_target(anchor: str) -> bool:
+    """Whether an `<a>` element of a HEPKit drawing is one of its viewer's targets, which draw
+    nothing: a hidden carrier of a half-edge, or a transparent rectangle over an edge or a node."""
+    head = anchor[: anchor.find(">") + 1]
+    if "data-linnet-kind=" not in head:
+        return False
+    if "data-linnet-carrier=" in head:
+        return True
+    body = anchor[len(head) : -len("</a>")]
+    title = body.find("</title>")
+    body = body[title + len("</title>") :] if title >= 0 else body
+    return body.startswith("<rect ") and body.endswith("/>") and body.count("<") == 1 and 'fill="transparent"' in body
+
+
 def _restyle(svg: str, colour: str, scope: str) -> str:
-    """HEPKit's SVG with the quark loop in `colour` and the rest in ink, in every theme
-    (the graphs sit on a light background), its style rules scoped to this graph alone (they
-    address a class that every HEPKit drawing shares), without its interactive viewer and
-    without the math font it embeds when typst is missing (the labels then use the
-    browser's), coordinates rounded to a tenth of a point. Linear in the size of the SVG:
-    the patterns see the style block only."""
-    head, close, body = svg.partition("</style>")
-    open_at = head.find("<style")
-    if close and open_at >= 0:
-        style = head[open_at:]
-        font = style.find("@font-face{")
-        if font >= 0:
-            end = style.find("}", font)
-            if end >= 0:
-                style = style[:font] + style[end + 1 :]
-        style = re.sub(r"@media\s*\(prefers-color-scheme:dark\)\{[^{}]{0,2000}\{[^{}]{0,2000}\}\}", "", style)
-        style = re.sub(r"[^{}]{0,400}\[data-theme=\"dark\"\][^{}]{0,400}\{[^{}]{0,2000}\}", "", style)
-        svg = head[:open_at] + style + close + body
+    """HEPKit's SVG as a still picture: the quark loop in `colour` and the rest in ink, in every
+    theme (the graphs sit on a light background), its style rules scoped to this graph alone
+    (they address a class that every HEPKit drawing shares), without its interactive viewer
+    (the script, the viewer's style rules, and the invisible targets it puts over every edge
+    and node, nine tenths of the drawing) and without the math font it embeds when typst is
+    missing (0.7 MB in every graph; the labels, MathML then, use that font where it is
+    installed and else one of the reader's system), coordinates cut to a tenth of a point.
+    Linear in the size of the SVG: each step is one forward scan, and the patterns see style
+    rules only."""
+    svg = _without(svg, "<script", "</script>", lambda element: True)
+    svg = _without(svg, "<style", "</style>", _theme_rules)
+    svg = _without(svg, "<a ", "</a>", _viewer_target)
     svg = svg.replace("feynkit-diagram-svg", scope)
     svg = svg.replace("#6f4d85", colour).replace("#3d2645", "#3a3f47")
     svg = svg.replace("#b09dbc", colour).replace("#948899", "#8d99ae")
     svg = svg.replace(' data-linnet-interactive="true"', "")
+    if "linnet-math-label" in svg:
+        label = f".{scope} .linnet-math-label"
+        rule = f"<style>{label},{label} math{{color:#3a3f47;font-family:{_LABEL_FONT}}}</style>"
+        head = svg.find(">") + 1
+        svg = svg[:head] + rule + svg[head:]
     return re.sub(r"(\d+\.\d)\d+", r"\1", svg)
 
 

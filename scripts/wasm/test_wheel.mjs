@@ -22,7 +22,9 @@
 //   3. copies crates/pp_hj_py/tests and data/cache/qcd to the same places below /repo (the tests
 //      find the repository three directories above their own) and runs pytest there: the part of
 //      the Python suite that makes sense in a browser (the rest is skipped with a reason, marker
-//      `native`) and the tests of this build, tests/wasm.
+//      `native`) and the tests of this build, tests/wasm. scripts/wasm/export_notebook.py goes
+//      there too: it names the release of HEPKit the browser page installs for its Feynman
+//      graphs, which one test installs from PyPI next to pp_hj (skipped if PyPI is out of reach).
 // Pyodide gets an interrupt buffer, as a notebook page gives it, and a second thread (a worker)
 // writes an interrupt into it a given time after a test asks: the interrupt tests are real. The
 // module is told to abort on any attempt to start a thread (PP_HJ_ABORT_ON_THREAD), so a run that
@@ -221,6 +223,7 @@ if (!flag("--smoke")) {
   };
   await copy("crates/pp_hj_py/tests", (name) => /\.(py|json)$/.test(name));
   await copy("data/cache/qcd", (name) => name.endsWith(".pphj"));
+  await copy("scripts/wasm", (name) => name === "export_notebook.py");
   await pyodide.loadPackage(["pytest"], { messageCallback: () => {} });
   const args = ["-p", "no:cacheprovider", "-p", "no:faulthandler", "-s", "-v", "-ra", "--durations=12", ...pytestExtra];
   if (!pytestExtra.some((argument) => !argument.startsWith("-"))) args.push("/repo/crates/pp_hj_py/tests");

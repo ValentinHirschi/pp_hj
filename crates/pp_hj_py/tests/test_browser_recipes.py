@@ -9,10 +9,14 @@ directory it exports into.
 * an export that is interrupted, or killed, while it puts its finished page into place leaves
   or gives back the page that was there, and two exports into one directory do not run at once;
 * the page carries the licence files of its wheel, Symbolica's among them, and a wheel
-  without Symbolica's licence is not exported.
+  without Symbolica's licence is not exported;
+* the page's manifest names the packages that draw its Feynman graphs (HEPKit: the one release
+  the script pins), a self-contained page holds their wheels, in its own package index and
+  with their licence files, and ``--no-graphs`` gives a page that loads none.
 
 marimo is replaced by a stand-in that writes what marimo writes first (icons, its notes), then
-fails on demand or writes a page that installs the wheel; ``uv`` by a script that does nothing.
+fails on demand or writes a page that installs the wheel (with ``--offline`` also the lock file
+and the package directory of a self-contained page); ``uv`` by a script that does nothing.
 The real export and the page in a browser are tested by ``just wasm-notebook-test``.
 """
 
@@ -38,7 +42,7 @@ SYMBOLICA = b"# Symbolica Source-Available License 1.0\n\n(the text of the test)
 OWN = b"BSD Zero Clause License (the text of the test)\n"
 
 STAND_IN = '''
-import os, re, shutil, sys
+import hashlib, json, os, re, shutil, sys
 from pathlib import Path
 
 def main():
@@ -57,6 +61,16 @@ def main():
     (out / "public" / "wheels").mkdir(parents=True)
     shutil.copyfile(wheel, out / "public" / "wheels" / wheel.name)
     (out / "index.html").write_text(f"<html>../public/wheels/{wheel.name} {os.environ.get('PP_HJ_TEST_PAGE', '')}</html>")
+    if "--offline" in arguments:
+        # a self-contained page: its packages by their SHA-256, its own index, its lock file
+        digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+        (out / "packages" / digest).mkdir(parents=True)
+        shutil.copyfile(wheel, out / "packages" / digest / wheel.name)
+        (out / "packages" / "index" / "pp-hj").mkdir(parents=True)
+        (out / "packages" / "index" / "pp-hj" / "index.html").write_text(f'<!doctype html><a href="../../{digest}/{wheel.name}">{wheel.name}</a>')
+        (out / "lockfile").mkdir()
+        lock = {"packages": {"pp-hj": {"sha256": digest, "file_name": f"../packages/{digest}/{wheel.name}"}}}
+        (out / "lockfile" / "0123456789abcdef.json").write_text(json.dumps(lock))
 
 main()
 '''
@@ -277,3 +291,108 @@ def test_two_exports_into_one_directory_do_not_run_at_once(export, tmp_path):
     again = export(out, page="the third page")
     assert again.returncode == 0, again.stdout + again.stderr
     assert beside(out) == []
+
+
+def script_module():
+    spec = importlib.util.spec_from_file_location("pp_hj_export_notebook", SCRIPT)
+    script = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(script)
+    return script
+
+
+def make_hepkit(directory: pathlib.Path, requirements, platform: str) -> list:
+    """Wheels by the names PyPI gives HEPKit's, with licence files, which is all the export reads of them."""
+    directory.mkdir(parents=True, exist_ok=True)
+    made = []
+    for requirement in requirements:
+        name, version = requirement.split("==")
+        stem = f"{name.replace('-', '_')}-{version}"
+        tags = f"cp314-abi3-{platform}" if name == "symbolica" else "py3-none-any"
+        path = directory / f"{stem}-{tags}.whl"
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr(f"{name.replace('-', '_')}/__init__.py", f"# {name}\n")
+            archive.writestr(f"{stem}.dist-info/licenses/LICENSE", f"the licence of {name}\n")
+            archive.writestr(f"{stem}.dist-info/licenses/licenses/typst-NOTICE", f"a notice in {name}\n")
+            archive.writestr(f"{stem}.dist-info/METADATA", f"Metadata-Version: 2.4\nName: {name}\nVersion: {version}\n")
+        made.append(path)
+    # what else PyPI has of that release must not be taken for the page's wheel
+    (directory / f"symbolica-{requirements[0].split('==')[1]}-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl").write_bytes(b"native")
+    return made
+
+
+def test_the_export_names_the_packages_that_draw_the_graphs(export, tmp_path):
+    script = script_module()
+    # the one place that names HEPKit's release for the browser page, and its shape
+    names = [requirement.split("==")[0] for requirement in script.GRAPHS]
+    assert names == ["symbolica", "symbolica-fonts"] and all(requirement.count("==") == 1 for requirement in script.GRAPHS)
+    assert len({requirement.split("==")[1] for requirement in script.GRAPHS}) == 1  # the fonts of that very release
+    platform = "pyemscripten_2026_0_wasm32"
+    version = script.GRAPHS[0].split("==")[1]
+    assert script.platform_tag(pathlib.Path(WHEEL)) == platform
+    assert script.fits(f"symbolica-{version}-cp314-abi3-{platform}.whl", script.GRAPHS[0], platform)
+    assert script.fits(f"symbolica_fonts-{version}-py3-none-any.whl", script.GRAPHS[1], platform)
+    assert not script.fits(f"symbolica-{version}-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", script.GRAPHS[0], platform)
+    assert not script.fits(f"symbolica-0.0.1-cp314-abi3-{platform}.whl", script.GRAPHS[0], platform)
+    assert not script.fits(f"symbolica_fonts-{version}-py3-none-any.whl", script.GRAPHS[0], platform)
+    assert script.distribution(f"symbolica_fonts-{version}-py3-none-any.whl") == "symbolica-fonts"
+
+    # a page with its runtime from a CDN names them for the page to fetch from PyPI, and holds none
+    out = tmp_path / "notebook"
+    done = export(out)
+    assert done.returncode == 0, done.stdout + done.stderr
+    page = json.loads((out / "pp_hj-page.json").read_text())
+    assert page["graphs"] == {"install": list(script.GRAPHS), "from": "pypi"} and page["made_from"]["graphs"] == list(script.GRAPHS)
+    assert "loads HEPKit from PyPI at every visit" in done.stdout
+    assert not (out / "packages").exists() and not (out / "licenses" / "hepkit").exists()
+    # --no-graphs: the page is told to load nothing, and the same options again change nothing
+    done = export(out, extra=["--no-graphs"])
+    assert done.returncode == 0, done.stdout + done.stderr
+    page = json.loads((out / "pp_hj-page.json").read_text())
+    assert page["graphs"] is None and page["made_from"]["graphs"] == [] and "shows no Feynman graphs" in done.stdout
+    kept = export(out, extra=["--no-graphs", "--if-needed"])
+    assert kept.returncode == 0 and "nothing to do" in kept.stdout, kept.stdout + kept.stderr
+    # and the page with graphs is another page: it is exported again
+    again = export(out, extra=["--if-needed"])
+    assert again.returncode == 0 and "nothing to do" not in again.stdout, again.stdout + again.stderr
+    assert json.loads((out / "pp_hj-page.json").read_text())["graphs"]["from"] == "pypi"
+
+
+def test_a_self_contained_page_holds_the_wheels_that_draw_its_graphs(export, tmp_path):
+    script = script_module()
+    platform = script.platform_tag(pathlib.Path(WHEEL))
+    wheels = make_hepkit(tmp_path / "hepkit", script.GRAPHS, platform)
+    out = tmp_path / "notebook"
+    done = export(out, extra=["--offline", "--hepkit-wheels", str(tmp_path / "hepkit")])
+    assert done.returncode == 0, done.stdout + done.stderr
+    page = json.loads((out / "pp_hj-page.json").read_text())
+    assert page["graphs"]["install"] == list(script.GRAPHS) and page["graphs"]["from"] == "page"
+    assert [entry["name"] for entry in page["graphs"]["wheels"]] == [wheel.name for wheel in wheels]
+    for wheel, entry in zip(wheels, page["graphs"]["wheels"]):
+        digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+        assert entry["sha256"] == digest and entry["bytes"] == wheel.stat().st_size
+        # where the page's installer looks: the page's own index, as marimo writes its entries
+        assert (out / "packages" / digest / wheel.name).read_bytes() == wheel.read_bytes()
+        index = (out / "packages" / "index" / script.distribution(wheel.name) / "index.html").read_text()
+        assert index == f'<!doctype html><a href="../../{digest}/{wheel.name}">{wheel.name}</a>'
+        # the licence files of each wheel, unchanged
+        name = script.distribution(wheel.name)
+        licences = out / "licenses" / "hepkit" / "-".join(wheel.name.split("-")[:2])
+        assert (licences / "LICENSE").read_text() == f"the licence of {name}\n"
+        assert (licences / "licenses" / "typst-NOTICE").read_text() == f"a notice in {name}\n"
+        assert entry["licences"] == ["LICENSE", "licenses/typst-NOTICE"]
+    assert sorted(p.name for p in (out / "packages" / "index").iterdir()) == ["pp-hj", "symbolica", "symbolica-fonts"]
+    assert "holds HEPKit" in done.stdout and "licenses/hepkit/" in done.stdout
+    # the page's own licences are where they were
+    assert (out / "licenses" / "symbolica" / "License.md").read_bytes() == SYMBOLICA
+
+    # a directory without the wheels of the pinned release: no page, and the one that is there stays
+    before = files(out)
+    (tmp_path / "empty").mkdir()
+    refused = export(out, extra=["--offline", "--hepkit-wheels", str(tmp_path / "empty")])
+    assert refused.returncode == 1 and "expected exactly one wheel of symbolica==" in refused.stderr, refused.stdout + refused.stderr
+    assert files(out) == before and beside(out) == []
+    # without graphs a self-contained page holds no HEPKit
+    bare = tmp_path / "bare-page"
+    done = export(bare, extra=["--offline", "--no-graphs"])
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert sorted(p.name for p in (bare / "packages" / "index").iterdir()) == ["pp-hj"] and not (bare / "licenses" / "hepkit").exists()

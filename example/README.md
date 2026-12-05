@@ -21,8 +21,8 @@ export SYMBOLICA_LICENSE=<your licence key>      # see the README, "Symbolica li
 ```
 
 Without `symbolica` the notebook shows the same tables without graphs; its `notebook-display`
-extra (typst) draws the graphs' labels as outlines (without it HEPKit embeds a math font in every
-graph). Without a licence
+extra (typst) draws the graphs' labels as outlines (without it they are MathML in a font of your
+system). Without a licence
 everything runs on one thread; the monitor and Ctrl-C still work between points and transports
 ([The Symbolica licence](../DOCUMENTATION.md#the-symbolica-licence)).
 
@@ -104,17 +104,20 @@ just wasm-notebook-serve     # http://127.0.0.1:8000/ (a page opened from the di
 The page is the notebook above without what the browser build cannot do. That build has one
 thread and no grid: the scan between the nodes is left out, and `pp_hj.grids.status()` says so in
 one sentence.
-The named amplitudes come without Feynman graphs. The two long cells, the grid nodes and the W
-and Z scan, wait for a button with its cost next to it, so that opening the page computes nothing
-long and compiles nothing. The first click on each builds something once per visit of the page:
-the two-loop coefficient functions of the chosen subprocess (34 to 36 s for `g g → H g`, about a
-second for a quark channel), the electroweak engine with its projection (12 to 14 s). While it is
-built the progress bar says what it is, that it is built once per visit, what it took when we
-measured it in Chromium, and that the page cannot update until it is done; then it says that the
-one-time set-up is done, and the table of the result says what part of its seconds it was. A
-later click takes 7 to 11 s for the nodes (the button runs its cells when a control has changed)
-and 20 to 32 s for the scan. A page in marimo's run mode has no interrupt button;
-`just wasm-notebook --mode edit` gives marimo's editor.
+The Feynman graphs of the named amplitudes come last: HEPKit is not in pp_hj's wheel, so the page
+loads it when everything else is there (the `symbolica` package for Pyodide, 43 MB from PyPI,
+about 5 s in Chromium) and then draws them; if that fails the table stays without graphs and says
+why, and `just wasm-notebook --no-graphs` exports a page that does not try. The two long cells,
+the grid nodes and the W and Z scan, wait for a button with its cost next to it, so that opening
+the page computes nothing long and compiles nothing. The first click on each builds something
+once per visit of the page: the two-loop coefficient functions of the chosen subprocess (34 to
+36 s for `g g → H g`, about a second for a quark channel), the electroweak engine with its
+projection (12 to 14 s). While it is built the progress bar says what it is, that it is built
+once per visit, what it took when we measured it in Chromium, and that the page cannot update
+until it is done; then it says that the one-time set-up is done, and the table of the result says
+what part of its seconds it was. A later click takes 7 to 11 s for the nodes (the button runs its
+cells when a control has changed) and 20 to 32 s for the scan. A page in marimo's run mode has no
+interrupt button; `just wasm-notebook --mode edit` gives marimo's editor.
 [The notebook page](../DOCUMENTATION.md#the-notebook-page) has the self-contained export,
 publishing, the browsers that were tested and the limits.
 

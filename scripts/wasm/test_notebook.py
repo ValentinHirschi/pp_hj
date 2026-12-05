@@ -2,7 +2,8 @@
 """Test the page of `just wasm-notebook` in a headless browser: `just wasm-notebook-test`.
 
     python scripts/wasm/test_notebook.py [DIRECTORY] [--browser chromium|firefox|webkit] [--mode run|edit]
-                                         [--offline] [--no-export] [--no-isolation] [--interrupt]
+                                         [--offline] [--no-graphs] [--block-graphs] [--stall-graphs]
+                                         [--no-export] [--no-isolation] [--interrupt]
                                          [--screenshot FILE] [--report FILE] [--timeout SECONDS]
 
     DIRECTORY        the exported page (default dist/notebook). Unless --no-export, it is exported
@@ -11,6 +12,13 @@
     --browser        chromium (default), firefox or webkit, as Playwright provides them
     --offline        the page is a self-contained export: every request to another host is
                      refused, and the test fails if the page made one
+    --no-graphs      the page is exported without Feynman graphs (`just wasm-notebook --no-graphs`):
+                     it must say so, show its table without them and load no HEPKit
+    --block-graphs   the page cannot get HEPKit: every request for its wheels (and for their index
+                     entries) is refused. The page must open as otherwise, show its table without
+                     graphs and say why; the test ends there, without pressing the buttons
+    --stall-graphs   the same, with requests that are never answered: the page must stop waiting
+                     (after the minute example/_display.py gives it) and then be as above
     --no-isolation   serve without the two cross-origin isolation headers
     --interrupt      also press marimo's interrupt button during the W and Z scan (an edit-mode
                      page served with the isolation headers) and check that the scan stops
@@ -31,6 +39,14 @@ What it does, in one browser page:
    page leaves out: these must not have run. So opening the page starts no long computation,
    and it builds nothing: pp_hj's log of set-up stages (`pp_hj.progress.setup_log()`) must be
    empty. The time until the page is idle and the WebAssembly heap are reported.
+   The Feynman graphs. The page loads HEPKit (the `symbolica` package the export names) after
+   its other cells and draws them: every row of the catalogue must then show a graph, in each
+   of its tabs, a still picture (no script, no embedded font, none of HEPKit's viewer) with
+   the loop in the colour of its quark or boson, and the note under the table must say what
+   was loaded. What that cost is reported: the seconds of the download, the import and the
+   drawing as the page measured them, the WebAssembly memory before and after, and the bytes
+   of the wheels as the browser received them. With --block-graphs, --stall-graphs or
+   --no-graphs: no graph, the table as it is without them, and one sentence that says why.
 3. It presses "Evaluate at the two nodes", then "Scan W and Z". After each click a progress
    display must appear while the cell runs, and the cells of that button must succeed. The
    first click of each kind builds something once per visit, and the page must say so: while
@@ -108,6 +124,10 @@ SYMBOLICA_SAYS = (
     "This page runs Symbolica",
     "Symbolica has its own licence",
 )
+# The tabs of the catalogue of named amplitudes, and what the page says of its graphs.
+CATALOGUE_TABS = ("HEFT and one loop", "two loops, QCD", "two loops, QCD–EW", "g g → H")
+GRAPHS_DRAWN = "The Feynman graphs were drawn in your browser"
+GRAPHS_MISSING = "Without Feynman graphs"
 # What the outputs of the page must not say: advice a browser cannot follow, the problems of a
 # missing grid (none is how the page runs), and marimo's notice under a cell that waits.
 FORBIDDEN = ("grids fetch", "grids.fetch", "install symbolica", "just notebook", "Press ■", "✗ problems", "does not exist", "Ancestor stopped")
@@ -211,6 +231,40 @@ _TEXT = r"""
 }
 """
 
+# The graph cells of the catalogue's table that a reader sees now (the table of the open tab;
+# marimo keeps a hidden copy of every tab beside it): the amplitude of the row, and what its
+# drawing is made of.
+_GRAPH_CELLS = r"""
+() => {
+  const rows = [];
+  let tables = 0;
+  const visit = (root) => {
+    for (const table of root.querySelectorAll('.pphj table')) {
+      if (table.getClientRects().length === 0) continue;
+      if (![...table.querySelectorAll('th')].some((th) => th.innerText.includes('name · one call'))) continue;
+      tables += 1;
+      for (const row of table.querySelectorAll('tr')) {
+        const name = row.querySelector('td b code');
+        if (!name) continue;
+        const svg = row.querySelector('td.graph svg');
+        const box = svg?.getBoundingClientRect();
+        rows.push({
+          name: name.innerText, cells: row.querySelectorAll('td').length, svg: !!svg,
+          width: box?.width ?? 0, height: box?.height ?? 0,
+          strokes: svg ? [...new Set([...svg.querySelectorAll('[stroke]')].map((e) => e.getAttribute('stroke')))] : [],
+          labels: svg ? [...svg.querySelectorAll('mtext, text')].map((e) => e.textContent) : [],
+          viewer: svg ? svg.querySelectorAll('script, a, [data-linnet-kind]').length : 0,
+          markup: svg ? svg.outerHTML.length : 0, font: svg ? svg.outerHTML.includes('@font-face') : false,
+        });
+      }
+    }
+    for (const element of root.querySelectorAll('*')) if (element.shadowRoot) visit(element.shadowRoot);
+  };
+  visit(document);
+  return {tables, rows};
+}
+"""
+
 # Where the links of the cells' outputs lead, shadow trees included.
 _LINKS = r"""
 () => {
@@ -243,6 +297,21 @@ json.dumps(pp_hj.progress.setup_log())
 STANDS_STILL = "the page cannot update until it is done"
 ONCE_PER_VISIT = "once per visit of the page"
 SETUP_DONE = "one-time set-up done in"
+
+# What the page's loader of the Feynman graphs noted (example/_display.py, GRAPHS_LOADED), and the
+# catalogue as pp_hj has it: the colour of each amplitude and whether HEPKit draws its graph (the
+# three effective-vertex graphs are pp_hj's own drawings).
+_GRAPHS = """
+import json
+from marimo._runtime.context import get_context
+
+def _graphs():
+    g = get_context().globals
+    catalogue = [{"name": a.name, "colour": a.colour, "hepkit": a.dot is not None, "drawn": a.graph() is not None} for a in g["amplitudes"]]
+    return json.dumps({"loaded": dict(g["show"].GRAPHS_LOADED), "state": g["graphs"](), "catalogue": catalogue})
+
+_graphs()
+"""
 
 _VALUES = """
 import json
@@ -306,10 +375,13 @@ class Session:
     """One browser page on one served export directory (a context manager)."""
 
     def __init__(self, directory: Path, *, browser: str = "chromium", isolation: bool = True, deadline: float = 1500,
-                 block_external: bool = False, viewport: tuple[int, int] = (1280, 1600), keep_ld_library_path: bool = False):
+                 block_external: bool = False, block_graphs: bool = False, stall_graphs: bool = False,
+                 viewport: tuple[int, int] = (1280, 1600), keep_ld_library_path: bool = False):
         self.directory, self.browser_name, self.isolation = directory, browser, isolation
         self.deadline, self.block_external, self.viewport = deadline, block_external, viewport
-        self.keep_ld_library_path = keep_ld_library_path
+        self.block_graphs, self.stall_graphs, self.keep_ld_library_path = block_graphs, stall_graphs, keep_ld_library_path
+        self.received: dict[str, int] = {}
+        self.stalled: list = []
         self.console: list[dict] = []
         self.page_errors: list[str] = []
         self.requests: list[str] = []
@@ -353,7 +425,12 @@ class Session:
         self._context.add_init_script(_TAP)
         if self.block_external:
             self._context.route(lambda url: not url.startswith(self.origin) and not url.startswith(("data:", "blob:")), self._block)
+        if self.block_graphs:
+            self._context.route(hepkit_request, self._block)
+        if self.stall_graphs:
+            self._context.route(hepkit_request, self._stall)
         self._context.on("request", lambda request: self.requests.append(request.url))
+        self._context.on("requestfinished", self._finished)
         self._context.on("requestfailed", lambda r: self.failed_requests.append({"url": r.url, "failure": r.failure}))
         self._context.on("response", lambda r: self.bad_responses.append({"url": r.url, "status": r.status}) if r.status >= 400 else None)
         self.page = self._context.new_page()
@@ -379,6 +456,18 @@ class Session:
     def _block(self, route) -> None:
         self.blocked.append(route.request.url)
         route.abort()
+
+    def _stall(self, route) -> None:
+        """Never answer: the request stays open until the browser is closed."""
+        self.blocked.append(route.request.url)
+        self.stalled.append(route)
+
+    def _finished(self, request) -> None:
+        """The bytes of a response's body as they came over the wire (or from the browser's cache: 0)."""
+        try:
+            self.received[request.url] = self.received.get(request.url, 0) + max(request.sizes()["responseBodySize"], 0)
+        except Exception:  # noqa: BLE001 (a request whose page is gone)
+            pass
 
     def now(self) -> float:
         return round(time.monotonic() - self.started, 2)
@@ -472,6 +561,17 @@ class Session:
             host = parts.netloc or parts.scheme
             counts[host] = counts.get(host, 0) + 1
         return dict(sorted(counts.items(), key=lambda item: -item[1]))
+
+
+def hepkit_request(url: str) -> bool:
+    """Whether a request is one for HEPKit: a wheel of the symbolica package or of its fonts, or
+    their entry in a package index (PyPI's, or the page's own in a self-contained page). The
+    licence file of Symbolica that every page holds (licenses/symbolica/) is not."""
+    path = urlparse(url).path
+    name = path.rstrip("/").rsplit("/", 1)[-1]
+    wheel = name.endswith(".whl") and name.split("-", 1)[0] in ("symbolica", "symbolica_fonts")
+    entry = bool(re.search(r"/(simple|packages/index)/symbolica(-fonts)?(/|/index\.html)?$", path))
+    return wheel or entry
 
 
 class Checks:
@@ -587,17 +687,85 @@ def one_line(text: str) -> str:
     return " ".join(text.split())
 
 
+def feynman_graphs(checks: Checks, session: Session, graphs: dict | None, blocked: bool, text: str, report: dict) -> None:
+    """The Feynman graphs of the catalogue after the page has opened: drawn by HEPKit in every
+    row of every tab, or, where the page cannot or shall not load HEPKit, the table without
+    them and the sentence that says why. `graphs`: what the page's manifest says it loads."""
+    seen = json.loads(session.python(_GRAPHS))
+    loaded, catalogue = seen["loaded"], {entry["name"]: entry for entry in seen["catalogue"]}
+    rows: dict[str, dict] = {}
+    tables = 0
+    for tab in CATALOGUE_TABS:
+        session.page.get_by_role("tab", name=tab, exact=True).first.click(timeout=30000)
+        time.sleep(0.3)
+        cells = session.page.evaluate(_GRAPH_CELLS)
+        tables += cells["tables"]
+        rows.update({row["name"]: row for row in cells["rows"]})
+    session.page.get_by_role("tab", name=CATALOGUE_TABS[0], exact=True).first.click(timeout=30000)
+    checks.check(tables == len(CATALOGUE_TABS) and set(rows) == set(catalogue),
+                 f"the catalogue shows its {len(catalogue)} amplitudes in {len(CATALOGUE_TABS)} tabs", f"{tables} tables, rows {sorted(rows)}")
+    wheels = {url: size for url, size in session.received.items() if hepkit_request(url) and url.split("?")[0].endswith(".whl")}
+    report["graphs"] = {"page loads": graphs, "state": seen["state"], "loaded": loaded,
+                        "wheels received [bytes]": {url.rsplit("/", 1)[-1]: size for url, size in wheels.items()},
+                        "rows": {name: {k: row[k] for k in ("svg", "width", "height", "markup", "labels")} for name, row in rows.items()}}
+    seen_text = " ".join(text.split())
+    if graphs is None or blocked:
+        why = "was left out when this page was exported" if graphs is None else "did not arrive within" if session.stall_graphs else "could not be loaded"
+        checks.check(seen["state"] not in ("loading", "drawn") and not any(row["svg"] for row in rows.values())
+                     and all(row["cells"] == 6 for row in rows.values()) and not any(entry["drawn"] for entry in catalogue.values()),
+                     "without HEPKit the catalogue is the table without graphs", f"state {seen['state']!r}, rows {rows}")
+        checks.check(GRAPHS_MISSING in seen_text and why in seen_text and GRAPHS_DRAWN not in seen_text,
+                     f"the page says that it has no Feynman graphs, and why ({why})", seen_text[:300])
+        if graphs is None:
+            checks.check(not any(hepkit_request(url) for url in session.requests), "a page exported without graphs asks for no HEPKit")
+        else:
+            asked = [url for url in session.blocked if hepkit_request(url)]
+            checks.check(bool(asked), f"the page asked for HEPKit and was {'left without an answer' if session.stall_graphs else 'refused'} ({len(asked)} request(s))",
+                         f"blocked: {session.blocked}")
+            if session.stall_graphs:
+                waited = loaded.get("seconds in all") or 0.0
+                checks.check(30 <= waited <= 90, f"the page stopped waiting for it after {waited:.0f} s", str(loaded))
+        print(f"Feynman graphs: none ({seen['state']})", flush=True)
+        return
+    hepkit = [name for name, entry in catalogue.items() if entry["hepkit"]]
+    problems = []
+    for name, row in rows.items():
+        entry = catalogue[name]
+        if not row["svg"] or row["width"] < 40 or row["height"] < 40:
+            problems.append(f"{name}: no drawing is shown ({row['width']:.0f} x {row['height']:.0f})")
+        elif row["viewer"] or row["font"] or row["markup"] > 40_000:
+            problems.append(f"{name}: not a still picture ({row['viewer']} elements of HEPKit's viewer, embedded font {row['font']}, {row['markup']} characters)")
+        elif entry["hepkit"] and (entry["colour"] not in row["strokes"] or "H" not in row["labels"] or len(row["labels"]) < 3):
+            problems.append(f"{name}: the loop is not in {entry['colour']} or the labels are missing (strokes {row['strokes']}, labels {row['labels']})")
+    checks.check(not problems and seen["state"] == "drawn", f"every row of the catalogue shows its Feynman graph: {len(hepkit)} drawn by HEPKit, "
+                 f"the loop in the colour of its quark or boson, and pp_hj's {len(rows) - len(hepkit)} effective-vertex graphs", "; ".join(problems) or f"state {seen['state']!r}")
+    packages = ", ".join(f"{name} {version}" for name, version in loaded.get("packages", {}).items())
+    wanted = sorted(requirement.replace("==", " ") for requirement in graphs["install"])
+    checks.check(sorted(packages.split(", ")) == wanted and GRAPHS_DRAWN in seen_text and packages in seen_text,
+                 f"the page says what drew them ({packages}), the release its export names", f"loaded {packages!r}, export names {wanted}; {seen_text[:200]}")
+    took, steps = loaded.get("seconds in all"), loaded.get("seconds", {})
+    before, after = loaded.get("heap before [MiB]"), loaded.get("heap after [MiB]")
+    received = sum(wheels.values())
+    where = "the page itself" if graphs["from"] == "page" else "PyPI"
+    checks.check(len(wheels) == len(graphs["install"]) and all(size > 0 for size in wheels.values()),
+                 f"HEPKit's {len(graphs['install'])} wheels came from {where}: {received / 1e6:.1f} MB", str(wheels))
+    print(f"Feynman graphs: {len(rows)} shown, {len(hepkit)} drawn by HEPKit ({packages}) in {took:.1f} s "
+          f"({', '.join(f'{name} {value:.1f} s' for name, value in steps.items())}); heap {before:.0f} -> {after:.0f} MiB; "
+          f"{received / 1e6:.1f} MB of wheels from {where}", flush=True)
+
+
 def close(a: list[float], b: list[float], relative: float = 1e-12) -> bool:
     return len(a) == len(b) and all(abs(x - y) <= relative * max(abs(x), abs(y)) for x, y in zip(a, b))
 
 
-def run(args: argparse.Namespace, directory: Path, made_from: dict) -> tuple[Checks, dict]:
+def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict | None) -> tuple[Checks, dict]:
     checks = Checks()
     reference = json.loads(REFERENCE.read_text())
     cases = {case["name"]: case for case in reference["cases"]}
     report: dict = {"page": str(directory), "made_from": made_from}
     with Session(directory, browser=args.browser, isolation=not args.no_isolation, deadline=args.timeout,
-                 block_external=args.offline, keep_ld_library_path=args.keep_ld_library_path) as session:
+                 block_external=args.offline, block_graphs=args.block_graphs, stall_graphs=args.stall_graphs,
+                 keep_ld_library_path=args.keep_ld_library_path) as session:
         try:
             # -- opening --------------------------------------------------------------------------
             session.open()
@@ -621,6 +789,11 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict) -> tuple[Che
             symbolica_licence(checks, session, directory, made_from, text)
             built = setup_stages(session)
             checks.check(not built, "opening the page built nothing: no set-up stage has run (pp_hj.progress.setup_log())", str(built))
+            feynman_graphs(checks, session, graphs, args.block_graphs or args.stall_graphs, text, report)
+            if args.block_graphs or args.stall_graphs:
+                # the page without HEPKit is the page as it was: what it computes is tested without the block
+                reader(checks, session, args, report)
+                raise Finished
 
             # -- the two nodes of the QCD grid ---------------------------------------------------
             node_table = lambda state: "\n".join(  # noqa: E731 (what the cell of the node evaluation shows)
@@ -768,28 +941,20 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict) -> tuple[Che
             if good:
                 shown(checks, f"{OTHER_LABEL} at the two nodes", table, values, range(3, 10))
 
-            # -- the page as a reader sees it ----------------------------------------------------
-            text = session.text()
-            found = [needle for needle in FORBIDDEN if needle in text]
-            checks.check(not found, "the outputs advise nothing a browser cannot do and report no missing grid", f"the page shows {found}")
-            errors = [m["text"][:300] for m in session.console if m["type"] == "error"]
-            checks.check(not errors, "no error on the browser console", "; ".join(errors[:5]))
-            checks.check(not session.page_errors, "no uncaught exception in the page", "; ".join(session.page_errors[:5]))
-            lost = [f"{r['url']} ({r['failure']})" for r in session.failed_requests if r["url"] not in session.blocked]
-            # A self-contained page asks its own package index (packages/index/) for every package and
-            # gets a 404 for those that come from its lock file: marimo's way, not a missing file.
-            lookups = [r for r in session.bad_responses if args.offline and r["status"] == 404 and "/packages/index/" in r["url"]]
-            lost += [f"{r['url']} (HTTP {r['status']})" for r in session.bad_responses if r not in lookups]
-            checks.check(not lost, "every request of the page was answered" + (f" ({len(lookups)} lookup(s) in the page's own package index aside)" if lookups else ""), "; ".join(lost[:5]))
-            if args.offline:
-                checks.check(not session.blocked, "the self-contained page asked no other host for anything", "; ".join(session.blocked[:5]))
-            report["largest heap [MiB]"] = round(max(session.heap_seen))
+            reader(checks, session, args, report)
+        except Finished:
+            pass
         except Failed as failure:
             checks.fail(str(failure))
         except Exception as error:  # noqa: BLE001 (Playwright's own errors: report them with the state of the page)
             checks.fail(f"{type(error).__name__}: {str(error)[:800]}")
         report["hosts"] = session.hosts()
         report["wheels requested"] = sorted({url for url in session.requests if url.split("?")[0].endswith(".whl")})
+        by_host: dict[str, int] = {}
+        for url, size in session.received.items():
+            host = urlparse(url).netloc or urlparse(url).scheme
+            by_host[host] = by_host.get(host, 0) + size
+        report["received per host [bytes]"] = dict(sorted(by_host.items(), key=lambda item: -item[1]))
         report["seconds"] = session.now()
         try:
             report["page_cells"] = session.state()["cells"]
@@ -798,6 +963,34 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict) -> tuple[Che
         except Exception as error:  # noqa: BLE001
             checks.fail(f"the page could not be read at the end: {type(error).__name__}: {str(error)[:300]}")
     return checks, report
+
+
+class Finished(Exception):
+    """The run ends here, as planned (a run that tests one thing only)."""
+
+
+def reader(checks: Checks, session: Session, args: argparse.Namespace, report: dict) -> None:
+    """The page as a reader sees it at the end: no advice a browser cannot follow, no error on
+    the console, no uncaught exception, every request answered. Requests that the test refused
+    on purpose, and what the browser logs about them, are not the page's."""
+    text = session.text()
+    found = [needle for needle in FORBIDDEN if needle in text]
+    checks.check(not found, "the outputs advise nothing a browser cannot do and report no missing grid", f"the page shows {found}")
+    refused = "net::ERR_FAILED" if args.block_graphs or args.stall_graphs else None
+    errors = [m["text"][:300] for m in session.console if m["type"] == "error" and not (refused and refused in m["text"])]
+    checks.check(not errors, "no error on the browser console" + (" (the refused requests aside)" if refused else ""), "; ".join(errors[:5]))
+    checks.check(not session.page_errors, "no uncaught exception in the page", "; ".join(session.page_errors[:5]))
+    lost = [f"{r['url']} ({r['failure']})" for r in session.failed_requests if r["url"] not in session.blocked]
+    # (a request the test leaves without an answer is neither failed nor answered)
+    # A self-contained page asks its own package index (packages/index/) for every package and
+    # gets a 404 for those that come from its lock file: marimo's way, not a missing file.
+    lookups = [r for r in session.bad_responses if args.offline and r["status"] == 404 and "/packages/index/" in r["url"]]
+    lost += [f"{r['url']} (HTTP {r['status']})" for r in session.bad_responses if r not in lookups]
+    checks.check(not lost, "every request of the page was answered" + (f" ({len(lookups)} lookup(s) in the page's own package index aside)" if lookups else ""), "; ".join(lost[:5]))
+    if args.offline:
+        elsewhere = [url for url in session.blocked if not url.startswith(session.origin)]
+        checks.check(not elsewhere, "the self-contained page asked no other host for anything", "; ".join(elsewhere[:5]))
+    report["largest heap [MiB]"] = round(max(session.heap_seen))
 
 
 def interrupt(checks: Checks, session: Session, mark: int, report: dict) -> None:
@@ -822,6 +1015,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--browser", choices=["chromium", "firefox", "webkit"], default="chromium")
     parser.add_argument("--mode", choices=["run", "edit"], default="run")
     parser.add_argument("--offline", action="store_true")
+    parser.add_argument("--no-graphs", action="store_true")
+    parser.add_argument("--block-graphs", action="store_true")
+    parser.add_argument("--stall-graphs", action="store_true")
+    parser.add_argument("--hepkit-wheels", help="with --offline: the directory the export takes HEPKit's wheels from, instead of PyPI")
     parser.add_argument("--wheel", help="the wheel to export with (default: the one in dist)")
     parser.add_argument("--no-export", action="store_true")
     parser.add_argument("--no-isolation", action="store_true")
@@ -838,9 +1035,12 @@ def main(argv: list[str] | None = None) -> int:
     directory = Path(args.directory).resolve()
     if args.interrupt and (args.mode != "edit" or args.no_isolation):
         parser.error("--interrupt needs --mode edit and the isolation headers")
+    if (args.block_graphs or args.stall_graphs) and (args.no_graphs or args.interrupt or (args.block_graphs and args.stall_graphs)):
+        parser.error("--block-graphs and --stall-graphs each test the page that cannot get HEPKit, and nothing else")
     if not args.no_export:
         command = [sys.executable, str(HERE / "export_notebook.py"), str(directory), "--if-needed", "--mode", args.mode]
         command += ["--offline"] * args.offline + (["--wheel", args.wheel] if args.wheel else []) + ["--install-browser"] * args.install_browser
+        command += ["--no-graphs"] * args.no_graphs + (["--hepkit-wheels", args.hepkit_wheels] if args.hepkit_wheels else [])
         command += ["--keep-ld-library-path"] * args.keep_ld_library_path
         if subprocess.run(command, check=False).returncode != 0:
             return 1
@@ -848,10 +1048,12 @@ def main(argv: list[str] | None = None) -> int:
     if not (directory / "index.html").is_file() or not manifest.is_file():
         print(f"just wasm-notebook-test: no page of `just wasm-notebook` in {directory}", file=sys.stderr)
         return 2
-    made_from = json.loads(manifest.read_text())["made_from"]
-    if made_from["mode"] != args.mode or (args.offline and not made_from["offline"]):
+    exported = json.loads(manifest.read_text())
+    made_from, graphs = exported["made_from"], exported.get("graphs")
+    if made_from["mode"] != args.mode or (args.offline and not made_from["offline"]) or (graphs is None) != args.no_graphs:
         print(f"just wasm-notebook-test: {directory} holds a {made_from['mode']}-mode page"
-              f"{' with its runtime from a CDN' if not made_from['offline'] else ''}, not what was asked for", file=sys.stderr)
+              f"{' with its runtime from a CDN' if not made_from['offline'] else ''}"
+              f"{' without Feynman graphs' if graphs is None else ''}, not what was asked for", file=sys.stderr)
         return 2
     try:
         import playwright  # noqa: F401
@@ -863,7 +1065,7 @@ def main(argv: list[str] | None = None) -> int:
 
     print(f"testing {directory} (wheel {made_from['wheel']['name']}, sha256 {made_from['wheel']['sha256'][:16]}…, marimo {made_from['marimo']})", flush=True)
     try:
-        checks, report = run(args, directory, made_from)
+        checks, report = run(args, directory, made_from, graphs)
     except Failed as failure:
         print(f"just wasm-notebook-test: {failure}", file=sys.stderr)
         return 1
