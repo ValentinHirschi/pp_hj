@@ -1,0 +1,60 @@
+# The browser page on GitHub Pages: the self-contained page of a `browser-*` release, as it was built
+# and tested (`just wasm-wheel`, `just wasm-notebook --offline`, `just wasm-notebook-test`), published
+# without building anything here. Runs when such a release is published, or by hand (Actions, "Browser
+# page", Run workflow) with the tag of the release to publish (default: the latest `browser-*` release).
+name: Browser page
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Tag of the release whose page to publish (empty for the latest browser-* release)
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.release.tag_name, 'browser-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Take the page from the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAG" ]; then
+            TAG=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq '[.[] | select(.tag_name | startswith("browser-")) | select(.draft | not)][0].tag_name')
+          fi
+          echo "release: $TAG"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" --dir release \
+            --pattern 'pp_hj-browser-*.tar.gz' --pattern 'pp_hj-browser-*.tar.gz.sha256'
+          cd release
+          sha256sum -c pp_hj-browser-*.tar.gz.sha256
+          tar -xzf pp_hj-browser-*.tar.gz
+          bundle=$(find . -mindepth 1 -maxdepth 1 -type d -name 'pp_hj-browser-*')
+          (cd "$bundle" && sha256sum -c --quiet SHA256SUMS)
+          mv "$bundle/pp_hj-page" "$GITHUB_WORKSPACE/site"
+          echo "$(find "$GITHUB_WORKSPACE/site" -type f | wc -l) files, $(du -sh --apparent-size "$GITHUB_WORKSPACE/site" | cut -f1)"
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4
