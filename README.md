@@ -153,8 +153,9 @@ removes it), and a later visit in the same browser, a reload included, reads it.
 click on "Evaluate at the two nodes" then took 11 to 13 s, half a second of it reading, and
 "Scan W and Z" 22 to 24 s, 1 to 2 s of it building the engine. Nothing compiled is in the wheel
 or in the page: each browser compiles once for itself. Files that no visit used for 30 days are
-removed at the next one. Where a browser gives the page no storage of its own, or refuses a
-write, the page says so and compiles at every visit
+removed at the next one. Where the browser refuses the page's own database, or a write, the
+page says so and compiles at every visit; a browser without IndexedDB cannot open the page at
+all, since marimo keeps a database of its own there
 ([Keeping the compiled evaluators](DOCUMENTATION.md#keeping-the-compiled-evaluators)).
 
 Memory: the WebAssembly memory of the page is 0.5 GiB after opening and 1.4 GiB once the
@@ -182,7 +183,10 @@ page that is meant to last is better self-contained. The self-contained page nee
 files served as `application/wasm` and its `.mjs` files as JavaScript: Python's `http.server`,
 Caddy and npm's `http-server` do so as they come, while nginx as it comes has no type for
 `.mjs` and the page never starts (`types { application/javascript mjs; }` cures it). Its largest
-file, the wheel, is 29.7 MB: a host that limits a file to 25 MiB refuses it.
+file, the wheel, is 29.7 MB: a host that limits a file to 25 MiB refuses it. A visitor's browser
+keeps about 32 MB of compiled functions for the page's origin (scheme, host and port; over HTTP
+as over HTTPS): serve the page from one origin, since `http://` and `https://` of one host keep
+apart.
 `--mode edit` gives marimo's editor, whose interrupt button needs two response headers from the
 host and a secure address (HTTPS, or localhost).
 

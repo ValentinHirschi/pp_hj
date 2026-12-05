@@ -39,7 +39,7 @@
                      page must stop waiting. Either way the page must pass as otherwise, compile
                      at every visit and say that this browser does not keep what it compiles.
                      full: every write is refused (QuotaExceededError); the page must pass and
-                     say that what the visit compiled could not be kept
+                     say that a write to the storage failed
     --no-isolation   serve without the two cross-origin isolation headers
     --interrupt      also press marimo's interrupt button during the W and Z scan (an edit-mode
                      page served with the isolation headers) and check that the scan stops
@@ -347,11 +347,11 @@ SETUP_DONE = "one-time set-up done in"
 
 # What the page says of its compiled evaluators and the browser's storage (example/_display.py:
 # `_first_clicks` under the title, `node_cost` and `scan_cost` under the buttons).
-KEEPS = "The page keeps what it compiled in this browser"
+KEEPS = "The page keeps what it compiles in this browser"
 HAS_KEPT = "This browser has kept what this visit compiled"
 FOUND = "This browser has kept what an earlier visit compiled"
 NOT_KEPT = "This browser does not keep what the page compiles"
-UNKEPT = "What this visit compiled could not be kept"
+UNKEPT = "A write to the browser's storage failed"
 NODES_KEEP = "The page keeps them in this browser, and a later visit reads them in about half a second"
 NODES_READ = "This browser kept the compiled two-loop coefficient functions of g g → H g from an earlier visit"
 NODES_NOT_KEPT = "This browser does not keep them: every visit compiles"
@@ -1070,7 +1070,7 @@ def evaluators_on_opening(checks: Checks, session: Session, args: argparse.Names
         missing = [phrase for phrase in (KEEPS, NODES_KEEP, SCAN_KEEP, f"The first click of each kind builds something {ONCE_IN_BROWSER}") if phrase not in said]
         wrong = [phrase for phrase in (FOUND, HAS_KEPT, NOT_KEPT, UNKEPT, NODES_READ, SCAN_READ, NODES_NOT_KEPT, SCAN_NOT_KEPT) if phrase in said]
         checks.check(not missing and not wrong, f"{when}the notice under the title and the notes under the two buttons say that the first clicks compile once in this "
-                     "browser and that the page keeps what it compiled", f"not on the page: {missing}; on the page: {wrong}")
+                     "browser and that the page keeps what it compiles", f"not on the page: {missing}; on the page: {wrong}")
         return seen
     checks.check({name: entry[0] for name, entry in files.items()} == kept,
                  f"{when}the directory holds the {len(kept)} files that the visit before left in the browser's storage ({megabytes({name: [size] for name, size in kept.items()})})",
@@ -1079,7 +1079,7 @@ def evaluators_on_opening(checks: Checks, session: Session, args: argparse.Names
     counted = f"({len(kept)} file{'' if len(kept) == 1 else 's'}, {megabytes({name: [size] for name, size in kept.items()})})"
     wanted = [FOUND, counted, NODES_READ if nodes_read else NODES_KEEP, SCAN_READ if scan_read else SCAN_KEEP]
     if costs and nodes_read:
-        wanted.append(f"its WebAssembly memory is then {costs['read']} (the browser tab as a whole took {costs['read tab']} at most in Chromium) instead of {costs['nodes']}")
+        wanted.append(f"the WebAssembly memory of the page is {costs['read']} (the browser tab as a whole took {costs['read tab']} at most in Chromium) instead of {costs['nodes']}")
     if costs and scan_read:
         wanted.append(f"Pressed first, the scan leaves the WebAssembly memory of the page at {costs['scan read']}.")
     missing = [phrase for phrase in wanted if phrase not in said]
@@ -1110,7 +1110,7 @@ def kept_after(checks: Checks, session: Session, args: argparse.Namespace, when:
                      f"{when}: the browser's storage refused the write ({last.get('error')}); nothing is kept, and pp_hj is no longer told that its cache is",
                      f"writes {writes}, storage {stored}, told {seen['told']!r}")
         checks.check(said.count(UNKEPT) >= 3 and "QuotaExceededError" in said and KEEPS not in said and NODES_KEEP not in said and SCAN_KEEP not in said,
-                     f"{when}: the notice under the title and the notes under both buttons say that what this visit compiled could not be kept, and why",
+                     f"{when}: the notice under the title and the notes under both buttons say that a write to the storage failed, and why",
                      f"said {said.count(UNKEPT)} time(s); {said[:400]}")
     else:
         last = writes[-1] if writes else {}

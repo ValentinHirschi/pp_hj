@@ -389,7 +389,7 @@ def test_a_first_visit_compiles_once_in_this_browser_and_keeps_it(page, storage)
     assert kept() == page.Kept() and kept().works and page.EVALUATORS["fill"]["files"] == 0 and page.EVALUATORS["fill"]["error"] is None
     title, nodes, scan = said(page, kept)
     assert "The first click of each kind builds something once in this browser" in title
-    assert "The page keeps what it compiled in this browser, in its storage for this site (IndexedDB; clearing the site's data in the browser removes it)" in title
+    assert "The page keeps what it compiles in this browser, in its storage for this site (IndexedDB; clearing the site's data in the browser removes it)" in title
     assert "once in this browser and subprocess the compilation" in nodes and "a later visit reads them in about half a second" in nodes
     assert "once in this browser 11 to 18 s before that" in scan and "a later visit builds the engine in 1 to 2 s" in scan
     assert page.COSTS[False]["nodes"] in nodes and page.COSTS[False]["scan"] in scan
@@ -430,8 +430,8 @@ def test_a_later_visit_reads_what_was_kept_and_removes_what_no_visit_used(page, 
     title, nodes, scan = said(page, kept)
     assert "This browser has kept what an earlier visit compiled (3 files, 3 MB)" in title and "The first click of each kind reads it" in title
     assert "This browser kept the compiled two-loop coefficient functions of g g → H g from an earlier visit" in nodes
-    assert "reads them before that, in about half a second, instead of compiling them for 30 to 50 s" in nodes
-    assert f"its WebAssembly memory is then {page.COSTS[False]['read']} (the browser tab as a whole took {page.COSTS[False]['read tab']} at most in Chromium)" in nodes
+    assert "reads them in about half a second instead of compiling them for 30 to 50 s (after an update of the page it may compile them once more)" in nodes
+    assert f"the WebAssembly memory of the page is {page.COSTS[False]['read']} (the browser tab as a whole took {page.COSTS[False]['read tab']} at most in Chromium)" in nodes
     assert "compiles its own in about a second, once in this browser" in nodes
     assert "1 to 2 s before that" in scan and "this browser kept its compiled projection onto the form factors from an earlier visit" in scan
     assert f"Pressed first, the scan leaves the WebAssembly memory of the page at {page.COSTS[False]['scan read']}." in scan
@@ -489,7 +489,7 @@ def test_a_write_that_fails_is_told_and_the_next_one_can_succeed(page, storage):
     assert kept().failed == reason and not kept().works and kept().written is None and not storage.held
     # pp_hj words what it compiles from now on as once per visit, and the page says what happened
     assert page.KEPT_VARIABLE not in os.environ and page.EVALUATORS["writes"][-1]["error"] == reason
-    unkept = f"What this visit compiled could not be kept: the browser's storage refused it ({reason}), and a later visit compiles it again."
+    unkept = f"A write to the browser's storage failed ({reason}), so a later visit may compile again some of what this visit compiled."
     title, nodes, scan = said(page, kept)
     assert unkept in title and unkept in nodes and unkept in scan
     assert "once per visit of this page" in title and "once per visit and subprocess" in nodes and "once per visit 11 to 18 s" in scan
@@ -498,15 +498,17 @@ def test_a_write_that_fails_is_told_and_the_next_one_can_succeed(page, storage):
     storage.write_error = None
     asyncio.run(page.keep_evaluators(evaluators, after=object()))
     assert kept().works and kept().written == (1, 2_700_000) and set(storage.held) == {GG} and os.environ[page.KEPT_VARIABLE] == "1"
-    assert "This browser has kept what this visit compiled (1 file, 3 MB)" in said(page, kept)[0] and "could not be kept" not in "".join(said(page, kept))
+    assert "This browser has kept what this visit compiled (1 file, 3 MB)" in said(page, kept)[0] and "storage failed" not in "".join(said(page, kept))
     # a write that the browser never answers is given up, and told
     compile_into(storage, PROJECTION)
     storage.answers = False
     page.STORAGE_PATIENCE = 0.05
     asyncio.run(page.keep_evaluators(evaluators, after=object()))
     assert kept().failed == "no answer within 0 s" and set(storage.held) == {GG}
-    # a later visit that found files says so, and what the failed write means
-    assert "could not be kept" in said(page, kept)[1]
+    # the failed write is said, also after a write of this visit that succeeded, which stays said
+    title, nodes, _ = said(page, kept)
+    assert "storage failed (no answer within 0 s)" in nodes
+    assert "This browser has kept what this visit compiled (1 file, 3 MB)" in title and "storage failed (no answer within 0 s)" in title
 
 
 def test_a_cache_that_is_switched_off_is_not_mounted(page, storage, monkeypatch):

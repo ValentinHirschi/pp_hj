@@ -674,8 +674,8 @@ _MEASURED = (
 def _unkept(kept: Kept) -> str:
     """The sentence of a write that failed."""
     return (
-        f"**What this visit compiled could not be kept**: the browser's storage refused it ({kept.failed}), and a "
-        "later visit compiles it again."
+        f"**A write to the browser's storage failed** ({kept.failed}), so a later visit may compile again some of "
+        "what this visit compiled."
     )
 
 
@@ -697,12 +697,13 @@ def _first_clicks(kept: Kept | None) -> str:
             f"version of pp_hj, is built once: {_MEASURED}."
         )
         return f"{found} {_unkept(kept)}" if kept.failed else found
-    if kept.failed:
-        return f"{per_visit} {_unkept(kept)}"
     first = f"The first click of each kind builds something once in this browser: {_MEASURED}."
     if kept.written and kept.written[0]:
-        return f"{first} **This browser has kept what this visit compiled** ({stored}), {where}: a later visit reads it instead of compiling."
-    return f"{first} The page keeps what it compiled in this browser, {where}: a later visit reads it instead of compiling."
+        said = f"{first} **This browser has kept what this visit compiled** ({stored}), {where}: a later visit reads it instead of compiling."
+        return f"{said} {_unkept(kept)}" if kept.failed else said
+    if kept.failed:
+        return f"{per_visit} {_unkept(kept)}"
+    return f"{first} The page keeps what it compiles in this browser, {where}: a later visit reads it instead of compiling."
 
 
 # What the two long cells cost in memory, as the notes under their buttons say it: on a page that
@@ -750,11 +751,11 @@ def node_cost(graphs=None, kept=None):
     )
     if state is not None and not state.refused and state.coefficients:
         said = (
-            "7 to 11 s. This browser kept the compiled two-loop coefficient functions of g g → H g from an earlier "
-            "visit: the page reads them before that, in about half a second, instead of compiling them for 30 to 50 s, "
-            f"and its WebAssembly memory is then {cost['read']} (the browser tab as a whole took {cost['read tab']} at "
-            f"most in Chromium) instead of {cost['nodes']}. A quark channel that no earlier visit evaluated compiles its "
-            f"own in about a second, {once}."
+            "This browser kept the compiled two-loop coefficient functions of g g → H g from an earlier visit, and the "
+            "page reads them in about half a second instead of compiling them for 30 to 50 s (after an update of the "
+            "page it may compile them once more). A click then takes 7 to 11 s, and the WebAssembly memory of the page "
+            f"is {cost['read']} (the browser tab as a whole took {cost['read tab']} at most in Chromium) instead of "
+            f"{cost['nodes']}. A quark channel that no earlier visit evaluated compiles its own in about a second, {once}."
         )
     else:
         said = (
@@ -786,7 +787,8 @@ def scan_cost(graphs=None, kept=None):
         said = (
             "20 to 33 s for the 26 two-loop evaluations, with a live bar, and 1 to 2 s before that, in which the "
             "electroweak engine is built: this browser kept its compiled projection onto the form factors from an "
-            "earlier visit, and the page reads it instead of compiling it for 11 to 18 s."
+            "earlier visit, and the page reads it instead of compiling it for 11 to 18 s (after an update of the page "
+            "it may compile it once more)."
         )
         first = f"Pressed first, the scan leaves the WebAssembly memory of the page at {_costs(graphs)['scan read']}."
     else:

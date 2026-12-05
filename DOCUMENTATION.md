@@ -2098,7 +2098,7 @@ script: `unavailable` (opening the page's database fails), `unanswered` (it is n
 answered: the page must go on after its 20 s) and `full` (every write is refused with a
 `QuotaExceededError`). The page must pass as otherwise, say `once per visit of the page`
 from then on, and say in its notice and under both buttons that this browser does not keep
-what it compiles, or that what the visit compiled could not be kept, with the browser's
+what it compiles, or that a write to the browser's storage failed, with the browser's
 error; with `--visits 2` the second visit must compile again.
 `--screenshot FILE` writes a picture of the whole page at the end, and with
 `--screenshot-stages` also after opening, during each one-time set-up and after both buttons.
@@ -2244,7 +2244,10 @@ as JavaScript, and nginx as it comes has no type for `.mjs`, so that page never 
 from the CDN). A wrong type for `.wasm` stops it too. The type of `.whl`, compression on the
 fly, and `index.html` answered for a missing file did not matter. The largest file is the
 wheel, 29.7 MB (HEPKit's in a self-contained page, 42.7 MB): a host that limits a file to
-25 MiB refuses them. Only the interrupt button of an edit-mode page needs the two headers of
+25 MiB refuses them. A visitor's browser keeps about 32 MB of compiled functions for the
+page's origin ([Keeping the compiled evaluators](#keeping-the-compiled-evaluators)), over HTTP
+as over HTTPS; serve the page from one origin (redirect `http://` to `https://`), since each
+origin keeps its own. Only the interrupt button of an edit-mode page needs the two headers of
 a cross-origin isolated page, on a secure address (HTTPS, or localhost: over plain HTTP on
 another name Chromium ignores them),
 
@@ -2401,9 +2404,9 @@ under its title and under each button.
   site (IndexedDB) could not be read (SecurityError: The operation is insecure)`. It waits
   20 s for an answer, no longer.
 - *A write is refused* (a quota that is used up, a transaction that the browser aborts). The
-  page says `What this visit compiled could not be kept: the browser's storage refused it
-  (QuotaExceededError: The quota has been exceeded), and a later visit compiles it again`,
-  pp_hj says `once per visit of the page` from then on, and the write after the next click
+  page says `A write to the browser's storage failed (QuotaExceededError: The quota has been
+  exceeded), so a later visit may compile again some of what this visit compiled` (some: what
+  an earlier write kept stays, and a write that the browser refuses changes nothing), pp_hj says `once per visit of the page` from then on, and the write after the next click
   tries again.
 - *The browser emptied the storage between two visits.* The visit is a first one: it
   compiles, and keeps.
@@ -2436,8 +2439,11 @@ wrong is read that way; something is compiled once more.
 the IndexedDB database `/home/pyodide/.cache/pp_hj` (IDBFS names a database after the
 directory it holds). Clearing the site's data in the browser removes them, and so does
 deleting that database in the browser's developer tools; the next visit is a first one. The
-storage belongs to the origin of the page (scheme, host and port): every page of pp_hj that
-one host serves shares it, whatever its path, and uses the files whose keys are its own.
+storage belongs to the origin of the page (scheme, host and port): every page of pp_hj on one
+origin shares it, whatever its path, and uses the files whose keys are its own, while
+`http://` and `https://` of one host, other ports and other subdomains keep apart. Keeping
+needs no secure address: over plain HTTP on a name other than localhost a first visit kept 5
+files (27.9 MB) and the second read them (first click 10.9 s).
 
 **Other browsers.** Measured in Chromium, and twice in Playwright's Firefox 151, which runs
 WebAssembly five times slower ([Known limits](#known-limits)): two tests of two visits of
