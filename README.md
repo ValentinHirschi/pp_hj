@@ -154,14 +154,14 @@ light or dark, and marimo's settings change it for a visit; pp_hj's tables, badg
 graphs and charts read in both. `just wasm-notebook --mode run` exports the page marimo calls
 an app instead: the results with their code, nothing to edit and no interrupt.
 
-**The interrupt, on any host.** ■ stops an evaluation within seconds (1.9 to 2.2 s after the
-click in headless Chromium, 3.3 s in Playwright's Firefox), on a page that is cross-origin
-isolated: one whose host sends
+**The interrupt, on any host.** ■ stops an evaluation within seconds (1.8 to 2.5 s after the
+click in headless Chromium, 3.3 and 3.7 s in Playwright's Firefox), on a page that is
+cross-origin isolated: one whose host sends
 `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. A
 static host such as GitHub Pages cannot send them, so the page carries a service worker of its
 own for that (`pp_hj-isolation.js`, 50 lines): it adds the two headers to what the page's own
 host delivers and does nothing else. It keeps no copy of anything and leaves requests to other
-hosts alone. At the first visit the page registers it and loads itself once more, 1.2 to 1.4 s
+hosts alone. At the first visit the page registers it and loads itself once more, 0.4 to 1.5 s
 after it began; later visits are isolated at once, and a changed worker takes over by
 itself. Where the host sends the headers (`just wasm-notebook-serve` does) the page registers
 nothing. Where a browser allows no service worker (some private windows, a policy) the page

@@ -229,6 +229,8 @@ STOPS = "■ beside it stops a running evaluation within about a second"
 CANNOT_STOP = "■ beside it cannot stop an evaluation on this page"
 NOT_KEPT_EDITS = "Edits are not kept between visits: the page opens as it was published every time"
 NO_BUTTON = "a page in marimo's run mode has no interrupt button"
+# ... and of a page that could not read its manifest, where its mode stands: it names neither.
+EITHER_MODE = "unless the page shows marimo's ■"
 # The service worker of an edit-mode page (scripts/wasm/export_notebook.py puts it there), the
 # attribute in which the page's script says what became of the isolation, and what it says while
 # it is not done.
@@ -712,6 +714,8 @@ class Session:
         self.block_graphs, self.stall_graphs, self.keep_ld_library_path = block_graphs, stall_graphs, keep_ld_library_path
         self.manifest, self.storage = manifest, storage
         self.color_scheme, self.service_workers, self.subpath, self.mode = color_scheme, service_workers, subpath, mode
+        # the mode as the page knows it: it reads it in its manifest (None: it cannot)
+        self.told_mode = None if manifest else mode
         self.worker_served = 0
         # the version of the page's service worker that the host delivers (None: the file as it is)
         self.worker_version: int | None = None
@@ -1127,10 +1131,11 @@ def manifest_request(url: str) -> bool:
     return urlparse(url).path.rsplit("/", 1)[-1] == "pp_hj-page.json"
 
 
-def page_costs(mode: str) -> dict[bool, dict[str, str]]:
+def page_costs(mode: str | None) -> dict[bool, dict[str, str]]:
     """The memory figures of the notes under the two buttons of a page of this mode, with
     HEPKit loaded (True) and without: `COSTS` of example/_display.py, read from its source,
-    with the figures of `EDITOR_COSTS` on an editable page."""
+    with the figures of `EDITOR_COSTS` on an editable page (one that knows it is: a page that
+    could not read its manifest, None, quotes the others)."""
     import ast
 
     found = {}
@@ -1289,11 +1294,11 @@ def feynman_graphs(checks: Checks, session: Session, graphs: dict | None, blocke
     # what the page says of the graphs outside the catalogue: the figures of a page with HEPKit
     # in its memory or without, a graph promised and a second Symbolica named only where they are
     with_hepkit = not (graphs is None or blocked)
-    cost = page_costs(session.mode)[with_hepkit]
+    cost = page_costs(session.told_mode)[with_hepkit]
     notes = [f"brings the WebAssembly memory of the page to {cost['nodes']} for as long as the page is open (the browser tab as a whole took "
              f"{cost['tab']} in Chromium); the quark channels alone leave it at {cost['opened']}", f"Pressed first, the scan brings the WebAssembly memory of the page to {cost['scan']}."]
     missing = [note for note in notes if note not in seen_text]
-    checks.check(not missing, f"the notes under the two buttons quote the memory of {'an editable' if session.mode == 'edit' else 'a run-mode'} page {'with' if with_hepkit else 'without'} HEPKit "
+    checks.check(not missing, f"the notes under the two buttons quote the memory of {'an editable' if session.told_mode == 'edit' else 'a run-mode'} page {'with' if with_hepkit else 'without'} HEPKit "
                  f"({cost['nodes']}, {cost['tab']}, {cost['opened']}, {cost['scan']})", f"not on the page: {missing}")
     checks.check(abs(heap / 1024 - gib(cost["opened"])) <= 0.1, f"the page opened with {heap:.0f} MiB of WebAssembly memory, the {cost['opened']} its note quotes, to 0.1 GiB")
     checks.check((GRAPHS_PROMISED in seen_text) == with_hepkit and (SECOND_SYMBOLICA in seen_text) == with_hepkit,
@@ -1386,7 +1391,11 @@ def isolation(checks: Checks, session: Session, args: argparse.Namespace, state:
                      f"{when}the host sends no headers and the browser allows no service worker: the page is as it is ({said}), and did not load itself again", seen)
     # what the notice under the title says of it
     told = one_line(text)
-    if edit:
+    if session.told_mode is None:
+        # the page reads its mode in its manifest, which it could not get: it names neither mode
+        wanted, wrong = [EITHER_MODE, "(this one is)" if isolated else "(this one is not)"], [EDITABLE, NO_BUTTON, STOPS, CANNOT_STOP]
+        what = f"that ■, where a page shows it, stops an evaluation on a cross-origin isolated page, which this one is{'' if isolated else ' not'} (the page cannot read its mode)"
+    elif edit:
         wanted, wrong = [EDITABLE, STOPS if isolated else CANNOT_STOP, NOT_KEPT_EDITS], [NO_BUTTON, CANNOT_STOP if isolated else STOPS]
         what = "that the notebook can be edited, that edits are not kept between visits, and that ■ " + ("stops an evaluation" if isolated else "cannot stop one on this page")
     else:

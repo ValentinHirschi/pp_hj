@@ -1954,7 +1954,7 @@ The clicks take what they take in run mode: they are the same Python. The editor
 rest. It starts a second worker with a Pyodide of its own, which saves the notebook: the page
 has two workers with a Python instead of one, its tab holds 0.1 GiB more when it has settled
 after opening and 0.2 to 0.4 GiB more at a later visit, and it is ready up to 7 s later on
-our loaded host. Of that, 1.2 to 1.4 s are the second load of a first visit on a host without
+our loaded host. Of that, 0.4 to 1.5 s are the second load of a first visit on a host without
 the isolation headers; the service worker is a process of its own, 0.2 to 0.4 GiB of "all
 browser processes". The same page on a host that sends the headers (one test): idle after
 20.4 s and 20.5 to 20.7 s, the largest process 2.5 GiB at most at the first visit and 2.1 GiB
@@ -2294,7 +2294,8 @@ results with their code; nothing is editable and there is no interrupt button, s
 cell runs to its end. The page reads its mode in its manifest (`pp_hj-page.json`,
 `made_from.mode`), which its first cell fetches: marimo's Python in a browser is an editor's
 on either page (`mo.app_meta().mode` says `edit` on both), so the notice under the title
-cannot ask marimo.
+cannot ask marimo. A page that cannot read its manifest names neither mode, and its notes
+quote the figures of a run-mode page.
 
 **What the export changes in marimo's page.** marimo copies its default configuration into
 every page (`config` of the page's mount configuration) and lays what the page overrides over
@@ -2334,8 +2335,9 @@ edit of a cell they depend on runs them again, with what was compiled (one run, 
 buttons: the edit of the calculator's cell ran everything again in 29 s, the two nodes and the
 scan included, with 0.9 s for the electroweak engine of the new calculator and nothing
 compiled).
-`Restart kernel` in the menu starts the page's Python anew: what was compiled is read from the
-browser's storage, as at a later visit.
+`Restart kernel` in the menu asks and then loads the page again: that is a later visit, with
+the notebook as it was published and with what the browser kept (tried once, with an edit
+that was not saved).
 
 Edits are not kept between visits. marimo 0.26.0 keeps a copy of the notebook at a save
 (Ctrl-S, or its save button; nothing is saved by itself): in the page's address
@@ -2387,11 +2389,12 @@ edit-mode page therefore isolates itself where its host does not:
 
 In headless Chromium, served without the headers by the test's own server and by `python3 -m
 http.server` under a sub-path (as GitHub Pages serves a project's page): the page was asked
-for twice at the first visit and once at every later one, the second load began 1.2 to
-1.4 s after the first, and the requests the first load had open were ended by it
+for twice at the first visit and once at every later one, the second load began 0.4 to
+1.5 s after the first, and the requests the first load had open were ended by it
 (several hundred in a self-contained page, which marimo starts to fetch at once; none is
-the page's failure). ■ then stopped the scan and the page was idle 1.9 to 2.2 s after the
-click (1.5 s of which the test waits itself), in every run that pressed it. After a hard
+the page's failure). ■ then stopped the scan and the page was idle 1.8 to 2.2 s after the
+click (1.5 s of which the test waits itself), in every run that pressed it; on a page
+isolated by its host, 2.5 s in the one run of this revision. After a hard
 reload, which goes around a service worker, the page loaded itself once more and was
 isolated again (one run). A new version of the worker,
 delivered from the second visit on, took over while the page stayed isolated and was not
@@ -2699,9 +2702,11 @@ phone were not tried.
   included, runs 5 to 10 times slower in that build, while plain JavaScript is as fast. A
   release build of Firefox was not tested, so what a Firefox visitor waits is not known.
   The editable page, self-contained and served without the isolation headers, passed its
-  test there in two visits and in dark: its service worker isolated it after one more load,
-  ■ stopped the scan 3.3 s after the click, and the second visit read what the first had
-  kept (idle after 80 s, first clicks after 262 s and 173 s). Playwright's Firefox does not
+  test there in two visits and in dark, twice: its service worker isolated it after one more
+  load, ■ stopped the scan 3.3 and 3.7 s after the click, and the second visit read what the
+  first had kept (idle after 80 and 96 s; the first clicks 237 and 262 s, and 173 s for the
+  scan; 54 and 55 s for the nodes at the second visit; the largest process 5.2 and 5.4 GiB at
+  most). Playwright's Firefox does not
   pass the colour scheme of its context on to a cross-origin isolated page; the test asks
   the page itself, and marimo then changes its theme at once. With the
   Feynman graphs the page passed its test there three times, at two revisions and in a
