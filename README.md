@@ -109,8 +109,11 @@ browser), and the example notebook as a static [marimo](https://marimo.io) page 
 in the visitor's browser, without a server and without an installation. You need `uv`, `rustup`,
 `git`, GNU `make`, a C compiler with `ar`, `python3`, `curl`, `tar`, `sha256sum`, Node 24 or later
 and network access. The recipes install the rest, once: a Rust toolchain through `rustup` (where
-`rustup` keeps its toolchains), and everything else into `.wasm-tools` (Pyodide's cross-build
-environment alone is 0.7 GB).
+`rustup` keeps its toolchains), and everything else into `.wasm-tools`. A first build from a
+fresh clone took about 7 GB of disk, 1.7 GB of it Pyodide's cross-build environment.
+`just wasm-notebook --offline` and `just wasm-notebook-test` start a headless Chromium that
+Playwright downloads; where it does not start for want of system libraries,
+`PLAYWRIGHT_BROWSERS_PATH` can name browsers that do.
 
 ```sh
 just wasm-wheel             # the Pyodide wheel in dist/ (29.7 MB); 5 to 11 minutes on our host
@@ -169,14 +172,19 @@ without the graphs;
 Playwright's WebKit build could not load the module. Safari and the release builds of Firefox
 and Chrome were not tested.
 
-**Publishing.** `dist/notebook` is a static folder that any web server can serve (a page opened
+**Publishing.** `dist/notebook` is a static folder that a web server serves as it is, at the
+root of a site or under a sub-path, over HTTP or HTTPS, without special headers (a page opened
 from the disk does not run). `just wasm-notebook --offline` makes it self-contained (122 MB,
-HEPKit's wheels 43 MB of them); otherwise the page loads its Python runtime from a CDN at every
-visit, four packages from PyPI at the version PyPI then offers, and HEPKit from PyPI at the
-release the export names (`GRAPHS` in `scripts/wasm/export_notebook.py`), so a page that is
-meant to last is better self-contained.
+HEPKit's wheels 43 MB of them); otherwise the page loads at every visit its Python runtime from
+a CDN, four packages at the versions that marimo's lock file for its release names, and HEPKit
+from PyPI at the release the export names (`GRAPHS` in `scripts/wasm/export_notebook.py`), so a
+page that is meant to last is better self-contained. The self-contained page needs its `.wasm`
+files served as `application/wasm` and its `.mjs` files as JavaScript: Python's `http.server`,
+Caddy and npm's `http-server` do so as they come, while nginx as it comes has no type for
+`.mjs` and the page never starts (`types { application/javascript mjs; }` cures it). Its largest
+file, the wheel, is 29.7 MB: a host that limits a file to 25 MiB refuses it.
 `--mode edit` gives marimo's editor, whose interrupt button needs two response headers from the
-host.
+host and a secure address (HTTPS, or localhost).
 
 The wheel and the page hold Symbolica, compiled and unchanged, under Symbolica's own licence,
 not pp_hj's (<https://symbolica.io/license/>). The recipes put its licence file into the wheel

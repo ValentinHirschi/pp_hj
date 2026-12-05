@@ -76,6 +76,10 @@ if [ "$route" = pyodide ]; then
         echo "the toolchain $RUSTUP_TOOLCHAIN lacks the target: rustup toolchain install $RUSTUP_TOOLCHAIN --profile minimal --target wasm32-unknown-emscripten" >&2
         exit 2
     fi
+    # cargo and rustc of that toolchain, whatever other cargo comes first on the PATH (a
+    # distribution's, nix's): that one would ignore RUSTUP_TOOLCHAIN and lack the target
+    PATH="$(dirname "$(rustup which --toolchain "$RUSTUP_TOOLCHAIN" cargo)"):$PATH"
+    export PATH
     binaryen_bin="$(pyodide config get emsdk_dir)/upstream/bin"
     if [ ! -x "$binaryen_bin/wasm-opt" ]; then
         pyodide xbuildenv install-emscripten

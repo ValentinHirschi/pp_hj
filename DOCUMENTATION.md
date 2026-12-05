@@ -1564,14 +1564,17 @@ scripts run there), `python3`, `curl`, `tar`, `sha256sum`, Node 24 or later, and
 `sha256sum` and Node: `just wasm-test`). They install everything else on first use. Most of it
 goes into `.wasm-tools` of the checkout (or `$PP_HJ_WASM_TOOLS`), apart from pp_hj's own
 environment `.venv`; the Rust toolchain goes where `rustup` keeps its toolchains (about
-0.25 GB) and the Python 3.14 of the two tool environments where `uv` keeps its Pythons. The
-versions are pinned in the `justfile`:
+0.7 GB) and the Python 3.14 of the two tool environments where `uv` keeps its Pythons. A first
+build from a fresh clone took about 7 GB of disk in all (sizes of the files, on a file system
+that does not compress them). If another `cargo` comes first on the `PATH` (a distribution's),
+`just wasm-wheel` puts that of the toolchain before it. The versions are pinned in the
+`justfile`:
 
 | tool | version | used by |
 |---|---|---|
 | Rust toolchain with the target `wasm32-unknown-emscripten` | 1.98.0 (`RUSTUP_TOOLCHAIN` names another, at least 1.96) | `wasm-wheel` |
 | pyodide-build and maturin, in a Python 3.14 environment | 0.39.0 and 1.15.0 | `wasm-wheel` |
-| Pyodide's cross-build environment, with its Emscripten SDK and Pyodide's headers (0.7 GB) | 314.0.7 | `wasm-wheel` |
+| Pyodide's cross-build environment, with its Emscripten SDK and Pyodide's headers (1.7 GB) | 314.0.7 | `wasm-wheel` |
 | Pyodide, the npm package; numpy, micropip and pytest from Pyodide's CDN | 314.0.0, the release that marimo 0.26.0 loads | `wasm-test` |
 | marimo and Playwright, in a Python 3.14 environment | 0.26.0 and 1.61.0 | `wasm-notebook`, `wasm-notebook-test` |
 | Playwright's Chromium (or the browser asked for) | Playwright's | `wasm-notebook --offline`, `wasm-notebook-test` |
@@ -2216,7 +2219,8 @@ we have not found why, and it did not happen again.
 them) and loads the Python runtime and its packages from `cdn.jsdelivr.net`,
 `files.pythonhosted.org`, `pypi.org` and `wasm.marimo.app` at every visit: 33 requests in our
 runs. Four of them are for packages from PyPI (`marimo-base`, `markdown`, `pymdown-extensions`,
-`narwhals`), which the page takes at the version PyPI then offers, and four for HEPKit, at the
+`narwhals`), which the page takes at the versions and SHA-256 that marimo's lock file for its
+release names (`wasm.marimo.app/pyodide-lock.json`), and four for HEPKit, at the
 release the export names (its two wheels and their two entries in PyPI's index). `--offline`
 copies all of it into the page: 121.8 MB in 577 files, HEPKit's two wheels 43.2 MB of them
 (78.4 MB in 565 files with `--no-graphs`), and the page asks no other host for anything, so
@@ -2229,9 +2233,20 @@ needs Playwright's Chromium, which the recipe installs (marimo starts it without
 `LD_LIBRARY_PATH`, which breaks a downloaded browser on some systems;
 `--keep-ld-library-path` keeps it). The export itself needs network access either way.
 
-**Publishing.** The folder is static: any web server can serve it, over HTTP or HTTPS. A page
-opened from the disk does not run. The page runs without special headers. Only the interrupt
-button of an edit-mode page needs the two headers of a cross-origin isolated page,
+**Publishing.** The folder is static: a web server serves it as it is, over HTTP or HTTPS, at
+the root of a site or under a sub-path (its references are relative; the address ends in `/`).
+A page opened from the disk does not run. The page runs without special headers. We served
+both forms with Python's `http.server`, Caddy 2.11, npm's `http-server` 14.1 and nginx 1.30 as
+they come, at the root and under a sub-path, and the page test passed on each but one: the
+self-contained page needs its `.wasm` files served as `application/wasm` and its `.mjs` files
+as JavaScript, and nginx as it comes has no type for `.mjs`, so that page never starts there
+(`types { application/javascript mjs; }` cures it; the default page takes both kinds of file
+from the CDN). A wrong type for `.wasm` stops it too. The type of `.whl`, compression on the
+fly, and `index.html` answered for a missing file did not matter. The largest file is the
+wheel, 29.7 MB (HEPKit's in a self-contained page, 42.7 MB): a host that limits a file to
+25 MiB refuses them. Only the interrupt button of an edit-mode page needs the two headers of
+a cross-origin isolated page, on a secure address (HTTPS, or localhost: over plain HTTP on
+another name Chromium ignores them),
 
 ```text
 Cross-Origin-Opener-Policy: same-origin

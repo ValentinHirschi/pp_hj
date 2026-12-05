@@ -55,7 +55,8 @@ next to the page's other packages (packages/, with an entry in the page's own pa
 that the page installs them as it installs from PyPI), and their licence files go into
 licenses/hepkit/.
 
-The page is static: any web server can serve OUTDIR (`just wasm-notebook-serve` does, locally).
+The page is static: a web server serves OUTDIR as it is (`just wasm-notebook-serve` does, locally);
+a self-contained page needs .wasm served as application/wasm and .mjs as JavaScript.
 """
 
 from __future__ import annotations
