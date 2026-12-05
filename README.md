@@ -107,9 +107,9 @@ or a grid a colleague shared, installs with `pp_hj grids install FILE`
 
 ## In the browser
 
-**The page is online** at <https://valentinhirschi.github.io/pp_hj/>: the self-contained page of
-the latest `browser-*` [release](https://github.com/ValentinHirschi/pp_hj/releases), whose assets
-are that page and the wheel.
+**The page is online** at <https://valentinhirschi.github.io/pp_hj/>: the self-contained,
+editable page of the latest `browser-*` [release](https://github.com/ValentinHirschi/pp_hj/releases),
+whose assets are that page and the wheel.
 
 pp_hj also builds for WebAssembly: a wheel for [Pyodide](https://pyodide.org) (Python in the
 browser), and the example notebook as a static [marimo](https://marimo.io) page that computes

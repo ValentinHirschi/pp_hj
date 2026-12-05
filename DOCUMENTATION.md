@@ -2493,11 +2493,15 @@ release, a browser that kept the previous `index.html` may open that old page on
 its wheel gone (a private window, whose cache holds no wheel); a reload brings the new page,
 whose package index has a name of its own content (`packages/index-<digest>/`), so that no
 kept index of the previous page is taken for it.
-Two visits of the live page of the release `browser-f29e6aa`, a run-mode page, in headless
-Chromium 149 from our host: the first was ready after 23.3 s, its first click took 43.1 s (32.2
-s of it compiling) and the scan 33.2 s; the second read the 6 files that the first had kept
-(31.8 MB), and its first click took 11.3 s and the scan 22.8 s; the values of both visits were
-the same, and the 610 requests all went to `valentinhirschi.github.io`, without an error. GitHub
+Two visits of the live editable page of the release `browser-983923a` in headless Chromium 149
+from our host, in a fresh browser profile: the first loaded itself once more, was isolated by
+its service worker and ready after 24.8 s, its first click took 43.1 s (32.0 s of it compiling)
+and the scan 34.4 s; the second was isolated at once, read the 6 files that the first had kept
+(31.8 MB), and its first click took 11.6 s and the scan 24.0 s. The 1490 requests all went to
+`valentinhirschi.github.io`, without an error (the page's lookups in its own package index
+aside, answered with 404 as it expects); the page followed a dark system theme there too, its
+Feynman graphs drawn in light ink. (The run-mode page of `browser-f29e6aa` before it: 43.1 s,
+then 11.3 s.) GitHub
 documents a limit of 1 GB for a site and a soft limit of 100 GB of traffic a month, which at
 about 116 MB for a first visit of the editable page is about 850 first visits a month.
 
