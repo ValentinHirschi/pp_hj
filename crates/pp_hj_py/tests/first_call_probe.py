@@ -29,6 +29,10 @@ so the states of these stages are certain to arrive, and are required here. With
 native call works on another thread while the calling thread looks at it ten times a
 second: a stage shorter than that can pass unseen, so its states are checked when they are
 there, and what the call reports at its end always.
+
+The displays a user has are checked on the way: a terminal of 80 columns (``Watched``) must
+have written the sentence of a stage, whole, before the stage ended, and where the call
+works on the calling thread also that nothing moves until then, in the words of the build.
 """
 
 import io
@@ -40,6 +44,40 @@ import pp_hj
 EXPECT = os.environ.get("PP_HJ_PROBE_EXPECT", "compiled")
 BROWSER = pp_hj.build_info()["platform"] == "webassembly"
 SYNCHRONOUS = BROWSER or not pp_hj.licence_status()["licensed"]
+STANDS_STILL = "the page cannot update until it is done" if BROWSER else "this display stands still until it is done"
+assert pp_hj.progress.STANDS_STILL == STANDS_STILL, pp_hj.progress.STANDS_STILL
+os.environ["COLUMNS"] = "80"  # the terminal of `Watched`: narrower than any sentence of a stage
+
+
+class Watched(pp_hj.progress.Recorder):
+    """A Recorder that also feeds the display of a script on a terminal (``TerminalDisplay``
+    with its usual delay), and keeps what that terminal had written when the first set-up
+    stage of the call was over."""
+
+    def __init__(self):
+        super().__init__()
+        self.stream = io.StringIO()
+        self.terminal = pp_hj.progress.TerminalDisplay("probe", stream=self.stream)
+        self.written_before_the_end = None
+
+    def __call__(self, state):
+        if state["setup_done"] and self.written_before_the_end is None:
+            self.written_before_the_end = self.stream.getvalue()
+        self.terminal(state)
+        super().__call__(state)
+
+    def check(self, sentence, seconds):
+        """The terminal wrote ``sentence`` on a line of its own, uncut. Where the call works
+        on the calling thread: before the stage ended, and with what holds until then. With a
+        licence the terminal is fed ten times a second and appears after its delay, so a stage
+        of ``seconds`` shorter than that may pass it by."""
+        if SYNCHRONOUS:
+            before = self.written_before_the_end
+            assert before is not None and f"{sentence} · {STANDS_STILL}\n" in before, (sentence, before)
+        elif seconds >= 2.0:
+            assert f"{sentence}\n" in self.stream.getvalue(), (sentence, self.stream.getvalue())
+
+
 log = pp_hj.progress.setup_log
 key = lambda stage: (stage["kind"], stage["loops"], stage["subject"])  # noqa: E731
 setups = lambda recorder: [state for state in recorder.states if state["stage"] == "setup"]  # noqa: E731
@@ -70,7 +108,7 @@ assert all("one-loop coefficient functions of g g > H g" in state["detail"] for 
 assert setups(seen) or not SYNCHRONOUS
 
 # the first two-loop evaluation of a subprocess, and only then: its coefficient functions
-first = pp_hj.progress.Recorder()
+first = Watched()
 out = calc.evaluate(s=S, t=T, terms="2Re(ytqcd top*)", process="q g > h q", detailed=True, progress=first)
 assert out["failures"] == [None], out["failures"]
 announced = setups(first)
@@ -84,7 +122,7 @@ for state in announced:
     assert state["setup_done"] == [], state
     blocked = pp_hj.progress.describe(state)
     assert blocked.startswith(sentence), blocked
-    assert blocked.endswith("the page cannot update until it is done") == BROWSER, blocked
+    assert blocked.endswith(STANDS_STILL) == SYNCHRONOUS, blocked
 done = first.last["setup_done"]
 assert [key(stage) for stage in done] == [("coefficients", 2, "q g > H q")], done
 stage = done[0]
@@ -93,6 +131,8 @@ assert stage["what"].startswith(f"{past} two-loop coefficient functions of q g >
 assert stage["once"] == once and stage["kept"] == ("process" if BROWSER or EXPECT == "read" else "machine"), stage
 assert 0.0 < stage["seconds"] <= first.last["elapsed"], (stage, first.last["elapsed"])
 assert stage["text"] == f"{stage['what']} in {stage['seconds']:.1f} s ({once})", stage
+if announced:
+    first.check(announced[0]["detail"], stage["seconds"])
 # The states after the stage say that it is over, and the displays word it, if it took long
 # enough to matter to a reader (this small set compiles in about half a second natively and
 # a second in the browser build: either side of that line).
@@ -131,7 +171,7 @@ keys = [key(stage) for stage in log()]
 assert len(keys) == len(set(keys)) and [k for k in keys if k[1] == 2] == [("coefficients", 2, "q g > H q")], log()
 
 # the electroweak amplitudes: the first engine of the process compiles the projection
-electroweak = pp_hj.progress.Recorder()
+electroweak = Watched()
 values = calc.evaluate(s=[250000.0], t=[-90000.0], terms="2Re(W HEFT*)", progress=electroweak)
 announced = setups(electroweak)
 assert announced or not SYNCHRONOUS, [(state["stage"], state["detail"]) for state in electroweak.states]
@@ -143,6 +183,8 @@ engine = electroweak.last["setup_done"]
 assert [key(stage) for stage in engine] == [("electroweak engine", 2, "")], engine
 assert ("compiled its projection" in engine[0]["what"]) == (EXPECT == "compiled"), engine
 assert engine[0]["once"] == once, engine
+if announced:
+    electroweak.check(announced[0]["detail"], engine[0]["seconds"])
 # seconds of work that every display mentions: while the call still runs, in the closing line
 # of a terminal, and in the table of the result
 assert engine[0]["seconds"] >= pp_hj.progress.NOTABLE, engine

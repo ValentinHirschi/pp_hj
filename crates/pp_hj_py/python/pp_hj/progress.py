@@ -69,9 +69,16 @@ took less than ``NOTABLE`` seconds (half a second: a one-loop kernel, a file rea
 evaluator cache) is in these lists and is not mentioned by the displays. ``setup_log()``
 returns the stages of the whole process.
 
-The browser build has one thread: a set-up stage runs without a state in between, and
-nothing on the page can update until it is over. Its displays therefore appear with the
-state that announces such a stage, without their usual delay, and say so.
+A terminal has one line, and the sentence is longer than most terminals are wide:
+``TerminalDisplay`` writes it once on a line of its own, whole, and below it its usual line
+with ``one-time set-up`` and the seconds of the call so far.
+
+Where a call works on the calling thread, a set-up stage runs without a state in between,
+and no display can update until it is over: in the browser build, which has one thread,
+and natively without a Symbolica licence (an unlicensed Symbolica belongs to one thread).
+The displays therefore appear with the state that announces such a stage, without their
+usual delay, and say so: ``the page cannot update until it is done`` in the browser build,
+``this display stands still until it is done`` natively.
 
 >>> import pp_hj
 >>> calc = pp_hj.Calculator(progress=True)        # every call shows its progress
@@ -102,11 +109,16 @@ __all__ = [
 # A display appears only for calls that run longer than this (no flicker for fast calls).
 DELAY = 0.4
 
-# The browser build: one thread, so no state arrives while a set-up stage runs.
+# The browser build: one thread, so every call works on the calling thread.
 _ONE_THREAD = not _pp_hj.build_info()["threads"]
 
-# What a display adds to the sentence of a set-up stage on that build.
-STANDS_STILL = "the page cannot update until it is done"
+# What a display adds to the sentence of a set-up stage where no state arrives while the stage
+# runs (``_blocks``): in the browser build nothing on the page can change meanwhile, natively
+# it is this display that cannot.
+STANDS_STILL = "the page cannot update until it is done" if _ONE_THREAD else "this display stands still until it is done"
+
+# What the line of a terminal says of a set-up stage whose sentence stands above it.
+SETUP_LINE = "one-time set-up"
 
 # A finished set-up stage shorter than this many seconds is not worth a sentence to a reader
 # (a one-loop kernel, a file read from the evaluator cache): the displays and the tables of
@@ -133,11 +145,19 @@ def setup_log() -> list[dict]:
     return _pp_hj.setup_log()
 
 
+def _on_calling_thread() -> bool:
+    """Whether the calls of this process work on the calling thread, so that the displays are
+    fed from the checkpoints of the work: in the browser build, which has one thread, and
+    natively without a Symbolica licence (an unlicensed Symbolica belongs to one thread; with
+    a licence a call works on another thread while the calling one feeds the display)."""
+    return _ONE_THREAD or not _pp_hj.licence_status_dict()["licensed"]
+
+
 def _blocks(state: dict) -> bool:
     """Whether this state announces work during which no further state will arrive: a set-up
-    stage on a build with one thread. A display shows it at once, or it would show nothing
-    until the stage is over."""
-    return _ONE_THREAD and state.get("stage") == "setup" and not state.get("finished")
+    stage of a call that works on the calling thread. A display shows it at once, or it would
+    show nothing until the stage is over."""
+    return state.get("stage") == "setup" and not state.get("finished") and _on_calling_thread()
 
 
 def eta(state: dict) -> float | None:
@@ -234,7 +254,10 @@ class Recorder:
 
 class TerminalDisplay:
     """One line on standard error, redrawn in place: a bar, the stage and counts, and the
-    estimated time left; a closing line when the call returns."""
+    estimated time left; a closing line when the call returns. The line is cut at the width
+    of the terminal. The sentence of a set-up stage is not: it is written once, whole, on a
+    line of its own that stays (a terminal wraps it), and the redrawn line below it reads
+    ``one-time set-up`` with the seconds of the call so far."""
 
     def __init__(self, title: str = "pp_hj", stream=None, delay: float = DELAY, width: int = 18):
         self.title = title
@@ -243,6 +266,7 @@ class TerminalDisplay:
         self.width = width
         self.shown = False
         self._last = 0.0
+        self._sentence: str | None = None  # of the set-up stage in progress, once written
 
     def _bar(self, fraction: float | None) -> str:
         if fraction is None:
@@ -258,21 +282,37 @@ class TerminalDisplay:
 
     def __call__(self, state: dict) -> None:
         if state.get("finished"):
+            self._sentence = None
             if self.shown:
                 self.stream.write("\r\x1b[2K" + _summary(state) + "\n")
                 self.stream.flush()
             return
-        if not self.shown and state.get("elapsed", 0.0) < self.delay and not _blocks(state):
+        blocks = _blocks(state)
+        if not self.shown and state.get("elapsed", 0.0) < self.delay and not blocks:
             return
+        # a set-up stage, and whether its sentence is still to be written
+        sentence = (state.get("detail") or None) if state.get("stage") == "setup" else None
+        new = sentence is not None and sentence != self._sentence
         now = time.monotonic()
-        if self.shown and now - self._last < 0.1 and not _blocks(state):
+        if self.shown and now - self._last < 0.1 and not blocks and not new:
             return
         self._last = now
         self.shown = True
+        if new:
+            # once, whole, on a line that stays: it says what is built, that it is built once
+            # and what it took, which the cut line below would lose
+            self.stream.write("\r\x1b[2K" + " · ".join([sentence, *([STANDS_STILL] if blocks else [])]) + "\n")
+        self._sentence = sentence
+        if sentence is None:
+            text = describe(state)
+        elif blocks:
+            text = SETUP_LINE  # no seconds: they would stay at what they were when the stage began
+        else:
+            text = f"{SETUP_LINE} · {_duration(state.get('elapsed', 0.0))}"
         fraction = state.get("fraction")
         percent = f"{100 * fraction:3.0f}%" if fraction is not None else "  … "
         hint = "  (cancelling…)" if state.get("status") == "cancelling" else "  Ctrl-C stops"
-        line = f"pp_hj {self._bar(fraction)} {percent}  {describe(state)}{hint}"
+        line = f"pp_hj {self._bar(fraction)} {percent}  {text}{hint}"
         columns = shutil.get_terminal_size((100, 20)).columns
         if len(line) > columns - 1:
             line = line[: max(columns - 2, 10)] + "…"

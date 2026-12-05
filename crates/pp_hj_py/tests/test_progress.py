@@ -259,8 +259,12 @@ def test_the_displays_word_a_set_up_stage(monkeypatch):
     # while the stage runs: its sentence, as pp_hj announced it
     running = pp_hj.progress.describe(base)
     assert running.startswith(sentence), running
+    # where a call works on the calling thread (the browser build; natively without a licence)
+    # no state arrives while the stage runs, and the display says so in the words of its build
     one_thread = not pp_hj.build_info()["threads"]
-    assert running.endswith(pp_hj.progress.STANDS_STILL) == one_thread, running
+    blocks = one_thread or not pp_hj.licence_status()["licensed"]
+    assert running.endswith(pp_hj.progress.STANDS_STILL) == blocks, running
+    assert pp_hj.progress.STANDS_STILL == ("the page cannot update until it is done" if one_thread else "this display stands still until it is done")
     # when it is over: that it is, and what it took
     later = {**base, "stage": "form factors", "detail": "ytqcd, g g > H g", "points_done": 1, "elapsed": 19.0,
              "fraction": 0.5, "setup_done": [SETUP_STAGE]}
@@ -274,8 +278,12 @@ def test_the_displays_word_a_set_up_stage(monkeypatch):
     time.sleep(0.12)  # a terminal line is redrawn at most ten times a second
     display(later)
     display({**later, "status": "done", "finished": True, "stage": "finished", "points_done": 2, "fraction": 1.0, "elapsed": 20.0})
+    # a terminal: the sentence on a line of its own, its usual line below, then that the
+    # set-up is done
     lines = stream.getvalue().replace("\x1b[2K", "").split("\r")
-    assert sentence in lines[1] and "one-time set-up done in 18.2 s" in lines[2], lines
+    assert lines[1] == sentence + (" · " + pp_hj.progress.STANDS_STILL if blocks else "") + "\n", lines
+    assert lines[2].startswith("pp_hj ") and "one-time set-up" in lines[2] and sentence not in lines[2], lines
+    assert "one-time set-up done in 18.2 s" in lines[3], lines
     closing = lines[-1]
     assert closing.startswith("✓ test · 20.0 s · 2 point evaluations · of which one-time set-up: ") and closing.endswith(
         "compiled the two-loop coefficient functions of g g > H g in 18.2 s (once on this machine)\n"
@@ -292,6 +300,47 @@ def test_the_displays_word_a_set_up_stage(monkeypatch):
     quiet = pp_hj.Values({"|top|^2": np.array([1.0])}, s=np.array([1.0e6]), t=np.array([-3.0e5]), u=np.array([-6.8e5]),
                          mh=125.0, process="g g > H g", seconds=2.0)
     assert quiet.setup == [] and "set-up" not in quiet._repr_html_() + quiet.to_text()
+
+
+@pytest.mark.parametrize("blocks", [False, True])
+def test_a_terminal_writes_the_sentence_of_a_set_up_stage_whole_and_its_own_line_stays_short(monkeypatch, blocks):
+    # A terminal of ordinary width: the sentence is longer than its line, which is cut there.
+    # `blocks`: whether the call works on the calling thread (no licence, or the browser
+    # build), where one state announces the stage and the next one comes when it is over; with
+    # a licence the state of the stage arrives ten times a second.
+    monkeypatch.setenv("COLUMNS", "80")
+    monkeypatch.setattr(pp_hj.progress, "_on_calling_thread", lambda: blocks)
+    sentence = "compiling the two-loop coefficient functions of g g > H g for their first use, once on this machine (20 to 35 s in our measurements)"
+    kernel = "building the two-loop transport kernel of this calculator on 8 threads, once per calculator (11 to 17 s in our measurements)"
+    base = dict(title="test", stage="setup", detail=sentence, points_done=0, points_total=2, transports_done=0,
+                transports_planned=1, charts=0, cancelled=False, elapsed=0.5, fraction=0.0, finished=False,
+                status="running", setup_done=[])
+    stream = io.StringIO()
+    display = pp_hj.progress.TerminalDisplay("test", stream=stream)  # with its usual delay of 0.4 s
+    display({**base, "stage": "idle", "detail": "", "elapsed": 0.0})
+    assert stream.getvalue() == ""
+    for k in range(4):
+        display({**base, "elapsed": 0.5 + 4.0 * k})
+        time.sleep(0.12)  # a terminal line is redrawn at most ten times a second
+    over = {**base, "stage": "transports", "detail": "", "elapsed": 18.9, "setup_done": [SETUP_STAGE]}
+    display(over)
+    display({**over, "stage": "setup", "detail": kernel, "elapsed": 19.0})
+    time.sleep(0.12)
+    display({**over, "elapsed": 31.0, "transports_done": 1, "fraction": 0.5})
+    written = stream.getvalue()
+    # each sentence once, whole, on a line of its own that stays
+    suffix = " · " + pp_hj.progress.STANDS_STILL if blocks else ""
+    for text in (sentence, kernel):
+        assert written.count(text) == 1 and "\r\x1b[2K" + text + suffix + "\n" in written, written
+    # the redrawn lines fit the terminal and say what the sentence above them is about; with
+    # states in between the seconds go on, without them none are shown
+    drawn = [line for line in written.replace("\x1b[2K", "").split("\r") if line.startswith("pp_hj ")]
+    assert len(drawn) == 7 and all(len(line) <= 79 for line in drawn), drawn
+    seconds = ["", "", "", ""] if blocks else [" · 0.5 s", " · 4.5 s", " · 8.5 s", " · 12.5 s"]
+    assert [line.split("  ")[-2] for line in drawn[:4]] == ["one-time set-up" + s for s in seconds], drawn
+    assert all(line.endswith("  Ctrl-C stops") for line in drawn[:4]), drawn
+    assert "one-time set-up done in 18.2 s" in drawn[4] and "one-time set-up" + ("" if blocks else " · 19.0 s") + "  Ctrl-C stops" in drawn[5], drawn
+    assert "one-time set-up done in 18.2 s" in drawn[6] and kernel not in drawn[6], drawn
 
 
 def test_the_log_of_set_up_stages_is_a_list_of_dicts():
@@ -349,12 +398,43 @@ def test_set_up_starts_at_the_first_call_that_needs_it_and_once_on_a_machine(tmp
     assert [stage["kept"] for stage in second] == ["process", "process", "process", "calculator"], second
     assert all(stage["what"].startswith(("read the compiled", "built the electroweak engine")) for stage in second), second
     assert sorted(file.name for file in (tmp_path / "evaluators").iterdir()) == files
+    # A file of the cache that is damaged is found, so a third process announces a read; it
+    # then compiles what the file held, and what it reports of the stage says so.
+    for name in files:
+        if name.startswith(("qcd-qqhg2-2l-ytqcd-", "projection-")):
+            file = tmp_path / "evaluators" / name
+            content = bytearray(file.read_bytes())
+            content[len(content) // 2] ^= 0xFF
+            file.write_bytes(bytes(content))
+    done = run_python(DAMAGED, environment)
+    assert done.returncode == 0, (done.stdout[-1500:], done.stderr[-3000:])
+    third = json.loads([l for l in done.stdout.splitlines() if l.startswith("SETUP ")][-1][len("SETUP ") :])
+    said = {(stage["kind"], stage["loops"]): (stage["what"], stage["kept"]) for stage in third}
+    assert said[("coefficients", 2)] == ("compiled the two-loop coefficient functions of q g > H q", "machine"), third
+    assert said[("electroweak engine", 2)] == ("built the electroweak engine and compiled its projection onto the form factors", "machine"), third
+    assert sorted(file.name for file in (tmp_path / "evaluators").iterdir()) == files
+
+
+# The first two-loop evaluation of a quark channel and the first electroweak evaluation of a
+# process: what its log of set-up stages holds afterwards.
+DAMAGED = """
+import json
+import pp_hj
+
+calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4))
+calc.evaluate(s=[998001.0], t=[-282783.94857142857], terms="2Re(ytqcd top*)", process="q g > h q")
+calc.evaluate(s=[250000.0], t=[-90000.0], terms="2Re(W HEFT*)")
+print("SETUP " + json.dumps(pp_hj.progress.setup_log()))
+"""
 
 
 @pytest.mark.native("a child process without a Symbolica licence")
 def test_set_up_stages_reach_the_display_of_a_call_on_the_calling_thread(tmp_path):
-    # without a licence a call works on the calling thread, as in the browser build: the
-    # display is called when a stage starts and when it ends, whatever the stage takes
+    # Without a licence a call works on the calling thread, as in the browser build: the
+    # display is called when a stage starts and when it ends, whatever the stage takes. The
+    # probe requires it there: a terminal display with its usual delay must have written the
+    # sentence of the stage, whole and with "this display stands still until it is done",
+    # before the stage ended (first_call_probe.py, `Watched`).
     environment = dict(unlicensed_environment(), PP_HJ_CACHE_DIR="", XDG_DATA_HOME=str(tmp_path / "data"),
                        PP_HJ_EVALUATOR_CACHE=str(tmp_path / "evaluators"))
     stages = probe(environment, "compiled")
