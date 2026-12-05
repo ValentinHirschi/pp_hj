@@ -109,10 +109,11 @@ def page(monkeypatch):
     spec = importlib.util.spec_from_file_location("_display_under_test", REPOSITORY / "example" / "_display.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    browser = types.SimpleNamespace(fetch=None, install=None, asked=[], installed=[])
+    browser = types.SimpleNamespace(fetch=None, install=None, asked=[], installed=[], options=[])
 
-    async def pyfetch(url):
+    async def pyfetch(url, **options):
         browser.asked.append(url)
+        browser.options.append(options)
         return await browser.fetch()
 
     async def install(requirements, deps=True):
@@ -334,7 +335,7 @@ def test_the_notice_says_what_a_visitor_can_do_on_the_page_it_stands_on(page, mo
     monkeypatch.setattr(page, "_cross_origin_isolated", lambda: True)
     said = text_of(page.title(None))
     assert "This page computes in your browser" in said and "The notebook can be edited: this is marimo's editor" in said
-    assert "■ beside it stops a running evaluation within about a second" in said and "cannot stop" not in said
+    assert "■ above it stops a running evaluation within about a second" in said and "cannot stop" not in said
     assert "run mode" not in said and "A started cell runs to its end" not in said and "This page runs Symbolica" in said
     # what becomes of edits, in marimo 0.26: the published notebook at every visit
     assert "Edits are not kept between visits: the page opens as it was published every time, also after a save (Ctrl-S) and after a reload" in said
@@ -342,8 +343,8 @@ def test_the_notice_says_what_a_visitor_can_do_on_the_page_it_stands_on(page, mo
     # an editable page that could not be isolated says that it cannot interrupt, and why
     monkeypatch.setattr(page, "_cross_origin_isolated", lambda: False)
     said = text_of(page.title(None))
-    assert "■ beside it cannot stop an evaluation on this page, so a started cell runs to its end" in said
-    assert "this browser gave the page no service worker" in said and "stops a running evaluation" not in said
+    assert "■ above it cannot stop an evaluation on this page, so a started cell runs to its end" in said
+    assert "the page's service worker could not add them" in said and "stops a running evaluation" not in said
 
 
 def test_the_page_reads_its_manifest_once_and_its_mode_in_it(page, storage):
@@ -351,6 +352,8 @@ def test_the_page_reads_its_manifest_once_and_its_mode_in_it(page, storage):
     page.browser.fetch = answered(manifest_of("edit"))
     _, kept = asyncio.run(page.restore_evaluators())
     assert page._page_mode() == "edit" and len(page.browser.asked) == 1 and page.browser.asked[0].endswith("/page/pp_hj-page.json")
+    # revalidated: a static host lets a browser keep the manifest of the page this one replaced
+    assert page.browser.options == [{"cache": "no-cache"}]
     assert "The notebook can be edited" in text_of(page.title(kept))
     # the cell of the graphs reads the same answer: nothing is asked for twice
     graphs, _ = asyncio.run(page.graphs_state())

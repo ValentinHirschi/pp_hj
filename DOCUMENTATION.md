@@ -1959,7 +1959,10 @@ the isolation headers; the service worker is a process of its own, 0.2 to 0.4 Gi
 browser processes". The same page on a host that sends the headers (one test): idle after
 20.4 s and 20.5 to 20.7 s, the largest process 2.5 GiB at most at the first visit and 2.1 GiB
 at the later ones, all processes 2.8 and 2.4 GiB. A whole test of one visit received 98.6 to
-99.2 MB with the runtime from a CDN (three tests; 98.0 MB in run mode). These are the figures
+109.2 MB with the runtime from a CDN (six tests; 98.0 MB in run mode). Served as GitHub Pages
+serves it (one probe), the self-contained editable page took 115.6 MB over the network at a
+first visit, the run-mode page 104.8 MB: the editor's second Python fetches `pyodide.asm.wasm`
+(9.6 MB) once more. These are the figures
 of the notes under the two buttons of an editable page (`EDITOR_COSTS` in
 `example/_display.py`): 2.4 to 2.6 GiB for the tab at a visit that compiles and 2.0 to 2.2 GiB
 at one that reads, 2.1 GiB and 1.4 to 1.5 GiB without HEPKit; the WebAssembly memory is that
@@ -2286,9 +2289,9 @@ Symbolica, as the native notebook does.
   which is memory: the tab then settled at 1.2 GiB after opening instead of 1.36 GiB.
 
 **Modes.** `--mode edit` (the default) gives marimo's editor in the browser, with the
-notebook's cells run when the page opens. A visitor changes a cell and runs it (Ctrl-Enter),
-adds cells, runs every cell that is out of date (▶ at the bottom right), stops an evaluation
-(■ beside it), and switches to the page without code and back (marimo's app view: Ctrl-., or
+notebook's cells run when the page opens. A visitor changes a cell and runs it (Ctrl-Enter;
+⌘ instead of Ctrl on a Mac), adds cells, runs every cell that is out of date (▶ at the bottom
+right), stops an evaluation (■ above it), and switches to the page without code and back (marimo's app view: Ctrl-., or
 `Present as` in the menu at the top right). `--mode run` gives what marimo calls an app: the
 results with their code; nothing is editable and there is no interrupt button, so a started
 cell runs to its end. The page reads its mode in its manifest (`pp_hj-page.json`,
@@ -2367,7 +2370,7 @@ host on which you can set response headers can send them (your own nginx, Apache
 Netlify and Cloudflare Pages through a `_headers` file; Vercel), and GitHub Pages cannot. An
 edit-mode page therefore isolates itself where its host does not:
 
-- *The worker.* `pp_hj-isolation.js` (`scripts/wasm/pp_hj-isolation.js`, 50 lines of our own,
+- *The worker.* `pp_hj-isolation.js` (`scripts/wasm/pp_hj-isolation.js`, 51 lines of our own,
   which the export copies into the page) is a service worker that answers the requests for
   the page's own files, those below its directory, with the host's answer and the two headers
   added. It does nothing else: it keeps no copy of anything (the browser's cache works as
@@ -2452,8 +2455,8 @@ needs Playwright's Chromium, which the recipe installs (marimo starts it without
 
 **Publishing.** The folder is static: a web server serves it as it is, over HTTP or HTTPS, at
 the root of a site or under a sub-path (its references are relative; the address ends in `/`).
-A page opened from the disk does not run. The page runs without special headers. We served
-both forms with Python's `http.server`, Caddy 2.11, npm's `http-server` 14.1 and nginx 1.30 as
+A page opened from the disk does not run. The page runs without special headers. At an
+earlier revision, before the service worker, we served both forms with Python's `http.server`, Caddy 2.11, npm's `http-server` 14.1 and nginx 1.30 as
 they come, at the root and under a sub-path, and the page test passed on each but one: the
 self-contained page needs its `.wasm` files served as `application/wasm` and its `.mjs` files
 as JavaScript, and nginx as it comes has no type for `.mjs`, so that page never starts there
@@ -2467,7 +2470,11 @@ as over HTTPS; serve the page from one origin (redirect `http://` to `https://`)
 origin keeps its own. The interrupt button needs a cross-origin isolated page, which an
 edit-mode page makes of itself where its host does not send the two headers (above): for
 that its service worker, `pp_hj-isolation.js`, must lie beside `index.html`, be served as
-JavaScript, and the address be a secure one (HTTPS, or localhost).
+JavaScript, and the address be a secure one (HTTPS, or localhost). Give the page a directory
+(or a site) of its own: the worker adds the two headers to everything below that directory.
+A visitor's browser keeps a worker it has once installed: a later page at the same address
+that does without it should keep a `pp_hj-isolation.js` that removes itself (one that calls
+`self.registration.unregister()` when it activates), or keep the current file.
 
 **On GitHub Pages.** This repository's page, <https://valentinhirschi.github.io/pp_hj/>, is the
 self-contained page of a `browser-*` release, whose assets are the page's archive (with
@@ -2481,13 +2488,18 @@ pages.yml -f tag=browser-...`). GitHub Pages sends `.wasm` as `application/wasm`
 package index with 404, as the page expects. It sends no isolation headers: an edit-mode page
 there isolates itself with its service worker, whose scope is the page's own path (`/pp_hj/`).
 That was tested here with `python3 -m http.server` under that path, not on GitHub Pages itself.
+GitHub Pages lets a browser keep the page's files for ten minutes. For that long after a new
+release, a browser that kept the previous `index.html` may open that old page once and find
+its wheel gone (a private window, whose cache holds no wheel); a reload brings the new page,
+whose package index has a name of its own content (`packages/index-<digest>/`), so that no
+kept index of the previous page is taken for it.
 Two visits of the live page of the release `browser-f29e6aa`, a run-mode page, in headless
 Chromium 149 from our host: the first was ready after 23.3 s, its first click took 43.1 s (32.2
 s of it compiling) and the scan 33.2 s; the second read the 6 files that the first had kept
 (31.8 MB), and its first click took 11.3 s and the scan 22.8 s; the values of both visits were
 the same, and the 610 requests all went to `valentinhirschi.github.io`, without an error. GitHub
-documents a limit of 1 GB for a site and a soft limit of 100 GB of traffic a month, which at 106
-MB for a first visit is about 900 first visits a month.
+documents a limit of 1 GB for a site and a soft limit of 100 GB of traffic a month, which at
+about 116 MB for a first visit of the editable page is about 850 first visits a month.
 
 **Symbolica's licence in the wheel and the page.** The wheel and the page hold Symbolica,
 compiled to WebAssembly and unchanged. pp_hj's own licence does not cover it: Symbolica comes
@@ -2702,7 +2714,9 @@ phone were not tried.
   included, runs 5 to 10 times slower in that build, while plain JavaScript is as fast. A
   release build of Firefox was not tested, so what a Firefox visitor waits is not known.
   The editable page, self-contained and served without the isolation headers, passed its
-  test there in two visits and in dark, twice: its service worker isolated it after one more
+  test there in two visits and in dark once, and once more with only its three dark-theme
+  checks failing (Playwright's colour-scheme limitation below, which the test now works
+  around): its service worker isolated it after one more
   load, ■ stopped the scan 3.3 and 3.7 s after the click, and the second visit read what the
   first had kept (idle after 80 and 96 s; the first clicks 237 and 262 s, and 173 s for the
   scan; 54 and 55 s for the nodes at the second visit; the largest process 5.2 and 5.4 GiB at
@@ -2734,9 +2748,12 @@ phone were not tried.
   two-loop transport kernel (60 to 90 s), the compilation of the two-loop coefficient
   functions of `g g > H g` (30 to 50 s) and the construction of the first electroweak engine
   (11 to 18 s). The page cannot update either while one runs; its display says so.
-  An interrupt written meanwhile takes effect when the stage ends; that was not measured. A
+  An interrupt written meanwhile takes effect when the stage ends (one run: the page was
+  idle 29 s after ■, pressed 4.6 s into the compilation for `g g > H g`). A
   run-mode page has no interrupt button, and an edit-mode page cannot interrupt where the
-  browser allows it no service worker and its host sends no isolation headers.
+  browser allows it no service worker and its host sends no isolation headers. A hard reload
+  (Ctrl-Shift-R), which passes the worker by, leaves the page without the interrupt until the
+  next reload; the note under the title then says so (Chromium, two probes).
 - **The service worker.** It was tested in Playwright's Chromium and Firefox, served by the
   test's own server and by `python3 -m http.server` under a sub-path. Not tested: GitHub
   Pages itself and other hosts, Safari and WebKit, phones, a real private window (the test

@@ -142,8 +142,9 @@ amplitudes with HEPKit, which is not in the wheel: the page loads it last, as a 
 own (`symbolica` for Pyodide), and shows its table without graphs if that fails.
 
 **An editable notebook.** The page is marimo's editor with the notebook's cells run, all but
-the two long ones: a visitor changes a cell and runs it (Ctrl-Enter), adds cells, runs
-everything that is out of date (▶ at the bottom right), stops an evaluation (■ beside it), or
+the two long ones: a visitor changes a cell and runs it (Ctrl-Enter; ⌘ instead of Ctrl on a
+Mac), adds cells, runs everything that is out of date (▶ at the bottom right), stops an
+evaluation (■ above it), or
 reads the page without code (app view, Ctrl-.). An edit runs the cells that depend on it, as in
 every marimo notebook; a long cell is among them only once its button was pressed, so no edit
 sets off a compilation by itself. Edits are not kept between visits: marimo 0.26 writes a copy
@@ -154,12 +155,13 @@ light or dark, and marimo's settings change it for a visit; pp_hj's tables, badg
 graphs and charts read in both. `just wasm-notebook --mode run` exports the page marimo calls
 an app instead: the results with their code, nothing to edit and no interrupt.
 
-**The interrupt, on any host.** ■ stops an evaluation within seconds (1.8 to 2.5 s after the
-click in headless Chromium, 3.3 and 3.7 s in Playwright's Firefox), on a page that is
+**The interrupt on a static host.** ■ stops an evaluation within seconds (1.8 to 2.5 s after
+the click in headless Chromium, 3.3 and 3.7 s in Playwright's Firefox; a one-time set-up that
+has begun, such as the compilation at a first click, finishes first), on a page that is
 cross-origin isolated: one whose host sends
 `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: require-corp`. A
 static host such as GitHub Pages cannot send them, so the page carries a service worker of its
-own for that (`pp_hj-isolation.js`, 50 lines): it adds the two headers to what the page's own
+own for that (`pp_hj-isolation.js`, 51 lines): it adds the two headers to what the page's own
 host delivers and does nothing else. It keeps no copy of anything and leaves requests to other
 hosts alone. At the first visit the page registers it and loads itself once more, 0.4 to 1.5 s
 after it began; later visits are isolated at once, and a changed worker takes over by
@@ -167,7 +169,7 @@ itself. Where the host sends the headers (`just wasm-notebook-serve` does) the p
 nothing. Where a browser allows no service worker (some private windows, a policy) the page
 works as it is, a started cell runs to its end, and the note under the title says so.
 
-**What a visitor waits for.** A first visit downloads about 99 MB, the wheel 29.7 MB and
+**What a visitor waits for.** A first visit downloads about 99 to 109 MB, the wheel 29.7 MB and
 HEPKit 43 MB of them. With the page served from the same machine, in headless Chromium 149 on
 our loaded host, it was ready 21 to 28 s after opening, the last 4 to 5 s of that for HEPKit and
 the graphs (the second load of a first visit on a static host is within that). Opening it
@@ -229,7 +231,8 @@ as over HTTPS): serve the page from one origin, since `http://` and `https://` o
 apart.
 The interrupt button needs a secure address (HTTPS, or localhost) and, on a host that does not
 send the two headers, the page's service worker: `pp_hj-isolation.js` beside `index.html`,
-served as JavaScript. This repository publishes its page with
+served as JavaScript. Give the page a directory (or a site) of its own: its service worker
+adds the two headers to everything below that directory. This repository publishes its page with
 `.github/workflows/pages.yml`: when a `browser-*` release is published, or by hand, it deploys
 the page archive of that release to GitHub Pages, building nothing.
 

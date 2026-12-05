@@ -32,6 +32,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -90,9 +91,20 @@ def main():
         (out / "lockfile").mkdir()
         lock = {"packages": {"pp-hj": {"sha256": digest, "file_name": f"../packages/{digest}/{wheel.name}"}}}
         (out / "lockfile" / "0123456789abcdef.json").write_text(json.dumps(lock))
+        # where the page's installer looks, as marimo names it in the page
+        page = out / "index.html"
+        page.write_text(page.read_text().replace("<body>", '<body><marimo-wasm hidden="" data-pypi-index-url="./packages/index/"></marimo-wasm>'))
 
 main()
 '''
+
+
+def package_index(out: pathlib.Path) -> pathlib.Path:
+    """The package index of a self-contained page: packages/index-<16 hex digits of its content>,
+    the one directory the page names (a cached index of an earlier page has another name)."""
+    named = re.findall(r'data-pypi-index-url="\./packages/(index-[0-9a-f]{16})/"', (out / "index.html").read_text())
+    assert len(named) == 1 and not (out / "packages" / "index").exists(), named
+    return out / "packages" / named[0]
 
 
 def make_wheel(directory: pathlib.Path, *, symbolica: bool = True) -> pathlib.Path:
@@ -399,7 +411,7 @@ def test_a_self_contained_page_holds_the_wheels_that_draw_its_graphs(export, tmp
         assert entry["sha256"] == digest and entry["bytes"] == wheel.stat().st_size
         # where the page's installer looks: the page's own index, as marimo writes its entries
         assert (out / "packages" / digest / wheel.name).read_bytes() == wheel.read_bytes()
-        index = (out / "packages" / "index" / script.distribution(wheel.name) / "index.html").read_text()
+        index = (package_index(out) / script.distribution(wheel.name) / "index.html").read_text()
         assert index == f'<!doctype html><a href="../../{digest}/{wheel.name}">{wheel.name}</a>'
         # the licence files of each wheel, unchanged
         name = script.distribution(wheel.name)
@@ -407,7 +419,7 @@ def test_a_self_contained_page_holds_the_wheels_that_draw_its_graphs(export, tmp
         assert (licences / "LICENSE").read_text() == f"the licence of {name}\n"
         assert (licences / "licenses" / "typst-NOTICE").read_text() == f"a notice in {name}\n"
         assert entry["licences"] == ["LICENSE", "licenses/typst-NOTICE"]
-    assert sorted(p.name for p in (out / "packages" / "index").iterdir()) == ["pp-hj", "symbolica", "symbolica-fonts"]
+    assert sorted(p.name for p in package_index(out).iterdir()) == ["pp-hj", "symbolica", "symbolica-fonts"]
     assert "holds HEPKit" in done.stdout and "licenses/hepkit/" in done.stdout
     # the page's own licences are where they were
     assert (out / "licenses" / "symbolica" / "License.md").read_bytes() == SYMBOLICA
@@ -422,7 +434,7 @@ def test_a_self_contained_page_holds_the_wheels_that_draw_its_graphs(export, tmp
     bare = tmp_path / "bare-page"
     done = export(bare, extra=["--offline", "--no-graphs"])
     assert done.returncode == 0, done.stdout + done.stderr
-    assert sorted(p.name for p in (bare / "packages" / "index").iterdir()) == ["pp-hj"] and not (bare / "licenses" / "hepkit").exists()
+    assert sorted(p.name for p in package_index(bare).iterdir()) == ["pp-hj"] and not (bare / "licenses" / "hepkit").exists()
 
 
 # --- the page of each mode ------------------------------------------------------------------

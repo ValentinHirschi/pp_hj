@@ -100,7 +100,7 @@ system:
 
 ```sh
 just wasm-wheel              # the Pyodide wheel, once: 5 to 11 minutes on our host
-just wasm-notebook           # the page, in dist/notebook (--mode run: results only, nothing to edit)
+just wasm-notebook           # the page, in dist/notebook (--mode run: nothing to edit)
 just wasm-notebook-serve     # http://127.0.0.1:8000/ (a page opened from the disk does not run)
 ```
 

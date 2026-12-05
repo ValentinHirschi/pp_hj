@@ -369,6 +369,31 @@ def bundle_graphs(out: Path, wheels: list[Path]) -> list[dict]:
     return listed
 
 
+PACKAGE_INDEX = 'data-pypi-index-url="./packages/index/"'
+
+
+def name_index(out: Path) -> str:
+    """Give the package index of a self-contained page (packages/index/, where its installer
+    looks) a name of its content, index-<16 hex digits of the SHA-256 of its files>, and point the
+    page at it. A browser may keep the files of a page for as long as its host allows (ten minutes
+    on GitHub Pages); under one name for every release, the index of the page it kept would lead
+    the page that replaced it to wheels that are gone. The wheels and the lock file already have
+    names of their content; the links of the index (../../<sha256>/<wheel>) stay as they are."""
+    index = out / "packages" / "index"
+    page = out / "index.html"
+    text = page.read_text()
+    if text.count(PACKAGE_INDEX) != 1 or not index.is_dir():
+        fail(f"the self-contained page of marimo {marimo_version()} does not name its package index as this script "
+             f"expects ({PACKAGE_INDEX}): it was written for the marimo the justfile pins")
+    digest = hashlib.sha256()
+    for path in sorted(p for p in index.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(index).as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
+    name = f"index-{digest.hexdigest()[:16]}"
+    index.rename(index.parent / name)
+    page.write_text(text.replace(PACKAGE_INDEX, f'data-pypi-index-url="./packages/{name}/"'))
+    return name
+
+
 def wheel_licences(wheel: Path) -> dict[str, bytes]:
     """The licence files a wheel carries (`*.dist-info/licenses/`), by their path below that directory."""
     found: dict[str, bytes] = {}
@@ -642,6 +667,7 @@ def export(args: argparse.Namespace, wheel: Path, made_from: dict, licences: dic
         # marimo also leaves the copy a page with its runtime from a CDN installs from; the
         # self-contained page never asks for it (30 MB less to publish)
         shipped.unlink()
+        name_index(out)
     elif f"../public/wheels/{wheel.name}" not in text:
         fail("the page does not install the wheel from public/wheels/")
     # the licence files of the wheel, unchanged: the page distributes what the wheel holds

@@ -225,8 +225,8 @@ SECOND_SYMBOLICA = "HEPKit holds a Symbolica of its own"
 # What the notice under the title says of the page's mode and of its interrupt (example/_display.py,
 # `title` and `_editing`).
 EDITABLE = "The notebook can be edited"
-STOPS = "■ beside it stops a running evaluation within about a second"
-CANNOT_STOP = "■ beside it cannot stop an evaluation on this page"
+STOPS = "■ above it stops a running evaluation within about a second"
+CANNOT_STOP = "■ above it cannot stop an evaluation on this page"
 NOT_KEPT_EDITS = "Edits are not kept between visits: the page opens as it was published every time"
 NO_BUTTON = "a page in marimo's run mode has no interrupt button"
 # ... and of a page that could not read its manifest, where its mode stands: it names neither.
@@ -1122,7 +1122,7 @@ def hepkit_request(url: str) -> bool:
     path = urlparse(url).path
     name = path.rstrip("/").rsplit("/", 1)[-1]
     wheel = name.endswith(".whl") and name.split("-", 1)[0] in ("symbolica", "symbolica_fonts")
-    entry = bool(re.search(r"/(simple|packages/index)/symbolica(-fonts)?(/|/index\.html)?$", path))
+    entry = bool(re.search(r"/(simple|packages/index(-[0-9a-f]{16})?)/symbolica(-fonts)?(/|/index\.html)?$", path))
     return wheel or entry
 
 
@@ -2103,9 +2103,9 @@ def reader(checks: Checks, session: Session, args: argparse.Namespace, report: d
     ended = [r for r in session.failed_requests if any(word in str(r["failure"]) for word in ABORTED) and (r["worker"] or any(a < r["number"] <= b for a, b in session.reloads))]
     lost = [f"{r['url']} ({r['failure']})" for r in session.failed_requests if r["url"] not in session.blocked and r not in ended]
     # (a request the test leaves without an answer is neither failed nor answered)
-    # A self-contained page asks its own package index (packages/index/) for every package and
+    # A self-contained page asks its own package index (packages/index-<digest>/) for every package and
     # gets a 404 for those that come from its lock file: marimo's way, not a missing file.
-    lookups = [r for r in session.bad_responses if args.offline and r["status"] == 404 and "/packages/index/" in r["url"]]
+    lookups = [r for r in session.bad_responses if args.offline and r["status"] == 404 and re.search(r"/packages/index(-[0-9a-f]{16})?/", r["url"])]
     lost += [f"{r['url']} (HTTP {r['status']})" for r in session.bad_responses if r not in lookups and r["url"] not in session.blocked]
     aside = [f"{len(lookups)} lookup(s) in the page's own package index"] * bool(lookups) + [f"{len(ended)} that the page's second load ended"] * bool(ended)
     checks.check(not lost, "every request of the page was answered" + (f" ({' and '.join(aside)} aside)" if aside else ""), "; ".join(lost[:5]))

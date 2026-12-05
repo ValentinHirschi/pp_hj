@@ -172,15 +172,21 @@ def _editing(isolated: bool) -> str:
     becomes of edits (marimo 0.26 opens the published notebook at every visit: a saved copy in
     the browser is not read again)."""
     if isolated:
-        stop = "■ beside it stops a running evaluation within about a second, and the calculator stays usable."
+        stop = (
+            "■ above it stops a running evaluation within about a second (a one-time set-up that has begun, such as the "
+            "compilation at a first click, finishes first), and the calculator stays usable; run a stopped cell again with "
+            "its own ▶ (its button does nothing while the controls are unchanged)."
+        )
     else:
         stop = (
-            "■ beside it cannot stop an evaluation on this page, so a started cell runs to its end: the interrupt needs a "
-            "cross-origin isolated page, and this one is not (its host does not send the headers for that, and this "
-            "browser gave the page no service worker to add them, as some private windows do not)."
+            "■ above it cannot stop an evaluation on this page, so a started cell runs to its end: the interrupt needs a "
+            "cross-origin isolated page, and this one could not be made one here (its host does not send the headers for "
+            "that, and the page's service worker could not add them in this window: some private windows allow none, and a "
+            "hard reload passes it by until the next reload)."
         )
     return (
-        "**The notebook can be edited**: this is marimo's editor. Change a cell and run it with Ctrl-Enter, add cells, "
+        "**The notebook can be edited**: this is marimo's editor. Change a cell and run it with Ctrl-Enter (⌘ instead of "
+        "Ctrl on a Mac), add cells, "
         f"and run everything that is out of date with ▶ at the bottom right. {stop} An edit runs the cells that depend "
         "on it, the two long cells among them only once their button was pressed. Edits are not kept between visits: "
         "the page opens as it was published every time, also after a save (Ctrl-S) and after a reload, so export a "
@@ -365,7 +371,7 @@ async def _manifest() -> dict:
     from pyodide.http import pyfetch  # type: ignore[import-not-found]
 
     try:
-        response = await asyncio.wait_for(pyfetch(str(mo.notebook_location() / PAGE_MANIFEST)), MANIFEST_PATIENCE)
+        response = await asyncio.wait_for(pyfetch(str(mo.notebook_location() / PAGE_MANIFEST), cache="no-cache"), MANIFEST_PATIENCE)
         text = await asyncio.wait_for(response.string(), MANIFEST_PATIENCE) if response.ok else None
     except TimeoutError:
         _MANIFEST = {"timeout": True}
