@@ -21,7 +21,9 @@
 //!
 //! The durations are what the stages took in our own runs: the browser build in the page of
 //! `just wasm-notebook` in Chromium and under Node, the native build on one core, all on one
-//! loaded host (2 x AMD EPYC 9754). They tell a reader whether to expect a second or a
+//! loaded host (2 x AMD EPYC 9754). Each is one range, which covers every run we made that
+//! no other job of ours disturbed, and the documents quote the same range wherever they
+//! speak of the stage. They tell a reader whether to expect a second or a
 //! minute; they are not bounds, and another browser or machine can take several times as
 //! long. A stage that takes less than about a second states none. DOCUMENTATION.md, "The
 //! browser build", has the measurements.
@@ -108,7 +110,7 @@ pub fn coefficients(set: AmplitudeSet, loops: u8, cached: bool) -> Setup {
     let (measured, cost) = match (WEBASSEMBLY, large, cached) {
         (true, true, false) => (Some("30 to 50 s"), Some("memory grows by about 0.9 GiB")),
         (true, false, false) if loops >= 2 => (Some("about 1 s"), None),
-        (false, true, false) => (Some("20 to 35 s"), None),
+        (false, true, false) => (Some("22 to 32 s"), None),
         _ => (None, None),
     };
     Setup {
@@ -151,13 +153,13 @@ pub fn electroweak_engine(projection: ProjectionAt) -> Setup {
             "building the electroweak engine, whose compiled projection onto the form factors is read from the evaluator cache",
             "built the electroweak engine and read its compiled projection onto the form factors from the evaluator cache",
             Kept::Process,
-            if WEBASSEMBLY { Some("about 1 s") } else { None },
+            if WEBASSEMBLY { Some("1 to 2 s") } else { None },
         ),
         ProjectionAt::Missing => (
             "building the electroweak engine, whose projection onto the form factors is compiled first",
             "built the electroweak engine and compiled its projection onto the form factors",
             compiled_kept(),
-            if WEBASSEMBLY { Some("11 to 15 s") } else { Some("7 to 12 s") },
+            if WEBASSEMBLY { Some("11 to 18 s") } else { Some("7 to 9 s") },
         ),
     };
     Setup {
@@ -180,7 +182,7 @@ pub fn transport_kernel(loops: u8, workers: usize) -> Setup {
     // on one thread and on the eight of the examples
     let measured = match (WEBASSEMBLY, loops >= 2, workers) {
         (true, true, _) => Some("60 to 90 s"),
-        (false, true, 1) => Some("40 to 55 s"),
+        (false, true, 1) => Some("42 to 54 s"),
         (false, true, 8) => Some("11 to 17 s"),
         _ => None,
     };

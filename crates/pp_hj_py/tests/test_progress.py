@@ -252,7 +252,7 @@ SETUP_STAGE = dict(
 
 def test_the_displays_word_a_set_up_stage(monkeypatch):
     monkeypatch.setenv("COLUMNS", "400")  # a wide terminal: the line is not cut
-    sentence = "compiling the two-loop coefficient functions of g g > H g for their first use, once on this machine (20 to 35 s in our measurements)"
+    sentence = "compiling the two-loop coefficient functions of g g > H g for their first use, once on this machine (22 to 32 s in our measurements)"
     base = dict(title="test", stage="setup", detail=sentence, points_done=0, points_total=2, transports_done=0,
                 transports_planned=0, charts=0, cancelled=False, elapsed=0.5, fraction=0.0, finished=False,
                 status="running", setup_done=[])
@@ -310,7 +310,7 @@ def test_a_terminal_writes_the_sentence_of_a_set_up_stage_whole_and_its_own_line
     # a licence the state of the stage arrives ten times a second.
     monkeypatch.setenv("COLUMNS", "80")
     monkeypatch.setattr(pp_hj.progress, "_on_calling_thread", lambda: blocks)
-    sentence = "compiling the two-loop coefficient functions of g g > H g for their first use, once on this machine (20 to 35 s in our measurements)"
+    sentence = "compiling the two-loop coefficient functions of g g > H g for their first use, once on this machine (22 to 32 s in our measurements)"
     kernel = "building the two-loop transport kernel of this calculator on 8 threads, once per calculator (11 to 17 s in our measurements)"
     base = dict(title="test", stage="setup", detail=sentence, points_done=0, points_total=2, transports_done=0,
                 transports_planned=1, charts=0, cancelled=False, elapsed=0.5, fraction=0.0, finished=False,

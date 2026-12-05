@@ -129,7 +129,6 @@ def title():
                     "**This page computes in your browser.** It runs pp_hj's WebAssembly build: one thread, the "
                     "data inside its wheel, no grid, and nothing is sent to a server. Two cells compute for long "
                     "and wait for a button; nothing long runs, and nothing is compiled, before one is pressed. "
-                    "Everything else is there when the page has loaded, the Feynman graphs last. "
                     "The first click of each kind builds something once per visit of this page: the progress bar "
                     "names it and says what it took when we measured it in Chromium (another browser or a slower "
                     "machine can take several times as long), and the page cannot update until it is built. A "
@@ -399,8 +398,8 @@ def _graphs_note(state: str):
 # channel leaves it, and after the scan when that is pressed first. The page test compares the
 # first and the third with what it sees.
 COSTS = {
-    True: {"nodes": "1.4 GiB", "tab": "about 2.2 GiB", "opened": "0.5 GiB", "scan": "0.6 GiB"},
-    False: {"nodes": "1.3 GiB", "tab": "about 1.8 GiB", "opened": "0.3 GiB", "scan": "0.4 GiB"},
+    True: {"nodes": "1.4 GiB", "tab": "2.1 to 2.5 GiB", "opened": "0.5 GiB", "scan": "0.6 GiB"},
+    False: {"nodes": "1.3 GiB", "tab": "1.7 to 1.8 GiB", "opened": "0.3 GiB", "scan": "0.4 GiB"},
 }
 
 
@@ -433,8 +432,8 @@ def scan_cost(graphs=None):
     if not BROWSER:
         return None
     return mo.md(
-        "<small>**What a click costs.** 20 to 32 s for the 26 two-loop evaluations, with a live bar, "
-        "and once per visit 11 to 15 s before that, in which the electroweak engine is built and its "
+        "<small>**What a click costs.** 20 to 33 s for the 26 two-loop evaluations, with a live bar, "
+        "and once per visit 11 to 18 s before that, in which the electroweak engine is built and its "
         "projection onto the form factors compiled. Pressed first, the scan brings the WebAssembly memory of the "
         f"page to {_costs(graphs)['scan']}.</small>"
     )
