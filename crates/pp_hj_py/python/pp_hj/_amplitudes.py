@@ -354,6 +354,13 @@ def _graph(name: str) -> str | None:
 # the browser build): the font HEPKit measured them in where it is installed, else a math font
 # or the serif of the reader's system.
 _LABEL_FONT = '"STIX Two Math","Cambria Math","Latin Modern Math",serif'
+# The ink of a graph (gluons, the Higgs, arrows, labels) and its muted ink (light quarks) on a
+# light ground, and on a dark one, where they are the ink of pp_hj's tables there. The loop
+# keeps the colour of its quark or boson on both grounds.
+_INK, _MUTED = "#3a3f47", "#8d99ae"
+_DARK_INK, _DARK_MUTED = H.DARK_INK, H.DARK_MUTED
+# The class of pp_hj's own drawings (the effective vertices), which HEPKit does not draw.
+_OWN_GRAPH = "pphj-graph-own"
 
 
 def _without(svg: str, start: str, end: str, drop) -> str:
@@ -379,7 +386,9 @@ def _without(svg: str, start: str, end: str, drop) -> str:
 def _theme_rules(style: str):
     """What becomes of one `<style>` element of a HEPKit drawing: the math font it embeds when
     typst is missing and the rules of its interactive viewer go; of the colour rules those of
-    the light theme stay."""
+    the light theme stay (they give every colour through a variable; `_restyle` adds the
+    values of pp_hj's own dark theme, not HEPKit's, which follows the system setting and not
+    the notebook's)."""
     if 'data-linnet-font="true"' in style[: style.find(">")] or "[data-linnet-interactive]" in style:
         return True
     font = style.find("@font-face{")
@@ -406,8 +415,9 @@ def _viewer_target(anchor: str) -> bool:
 
 
 def _restyle(svg: str, colour: str, scope: str) -> str:
-    """HEPKit's SVG as a still picture: the quark loop in `colour` and the rest in ink, in every
-    theme (the graphs sit on a light background), its style rules scoped to this graph alone
+    """HEPKit's SVG as a still picture: the quark loop in `colour` and the rest in ink, dark ink
+    on a light ground and light ink where the notebook's theme is dark (`_html.DARK`; the
+    drawing has no ground of its own), its style rules scoped to this graph alone
     (they address a class that every HEPKit drawing shares), without its interactive viewer
     (the script, the viewer's style rules, and the invisible targets it puts over every edge
     and node, nine tenths of the drawing) and without the math font it embeds when typst is
@@ -419,14 +429,16 @@ def _restyle(svg: str, colour: str, scope: str) -> str:
     svg = _without(svg, "<style", "</style>", _theme_rules)
     svg = _without(svg, "<a ", "</a>", _viewer_target)
     svg = svg.replace("feynkit-diagram-svg", scope)
-    svg = svg.replace("#6f4d85", colour).replace("#3d2645", "#3a3f47")
-    svg = svg.replace("#b09dbc", colour).replace("#948899", "#8d99ae")
+    svg = svg.replace("#6f4d85", colour).replace("#3d2645", _INK)
+    svg = svg.replace("#b09dbc", colour).replace("#948899", _MUTED)
     svg = svg.replace(' data-linnet-interactive="true"', "")
+    # HEPKit's rules give the ink through two variables: their values where the theme is dark
+    rules = f"{H.DARK} .{scope}{{--feynkit-ink:{_DARK_INK};--feynkit-ink-sink:{_DARK_MUTED}}}"
     if "linnet-math-label" in svg:
         label = f".{scope} .linnet-math-label"
-        rule = f"<style>{label},{label} math{{color:#3a3f47;font-family:{_LABEL_FONT}}}</style>"
-        head = svg.find(">") + 1
-        svg = svg[:head] + rule + svg[head:]
+        rules += f"{label},{label} math{{color:var(--feynkit-ink,{_INK});font-family:{_LABEL_FONT}}}"
+    head = svg.find(">") + 1
+    svg = svg[:head] + f"<style>{rules}</style>" + svg[head:]
     return re.sub(r"(\d+\.\d)\d+", r"\1", svg)
 
 
@@ -450,8 +462,10 @@ def _coil(x0: float, y0: float, x1: float, y1: float, loops: int | None = None, 
 
 def _effective_svg(kind: str) -> str:
     """The effective-vertex graphs in the style of HEPKit's drawings: ``ggHg`` (g g > H g),
-    ``ggH`` (g g > H), ``ggH1`` (g g > H with a virtual gluon)."""
-    ink, muted = "#3a3f47", "#8d99ae"
+    ``ggH`` (g g > H), ``ggH1`` (g g > H with a virtual gluon). Their lines and labels are in
+    the colour of the drawing (`currentColor`), which is the ink of HEPKit's graphs on a light
+    ground and on a dark one."""
+    ink, muted = "currentColor", _MUTED
     vx, vy = 98.0, 58.0
     line = f'fill="none" stroke="{ink}" stroke-width="1.1" stroke-linecap="round"'
     parts = [f'<path d="{_coil(20, 18, vx, vy, r=2.6)}" {line}/>', f'<path d="{_coil(20, 98, vx, vy, r=2.6)}" {line}/>']
@@ -465,9 +479,10 @@ def _effective_svg(kind: str) -> str:
         labels += [(182, vy + 4, "H")]
     if kind == "ggH1":
         parts.append(f'<path d="{_coil(50, 34, 50, 82, loops=5, r=2.6)}" {line}/>')
-        parts += [f'<circle cx="50" cy="{y}" r="2.6" fill="white" stroke="{ink}" stroke-width="1.3"/>' for y in (34, 82)]
+        parts += [f'<circle cx="50" cy="{y}" r="2.6" fill="{ink}" stroke="{ink}" stroke-width="1.3"/>' for y in (34, 82)]
     parts.append(f'<circle cx="{vx}" cy="{vy}" r="6" fill="{muted}" stroke="{ink}" stroke-width="1.3"/>')
     text = "".join(
         f'<text x="{x}" y="{y}" font-family="serif" font-size="11" fill="{ink}">{t}</text>' for x, y, t in labels
     )
-    return f'<svg viewBox="0 0 196 116" xmlns="http://www.w3.org/2000/svg">{"".join(parts)}{text}</svg>'
+    style = f"<style>.{_OWN_GRAPH}{{color:{_INK}}}{H.DARK} .{_OWN_GRAPH}{{color:{_DARK_INK}}}</style>"
+    return f'<svg class="{_OWN_GRAPH}" viewBox="0 0 196 116" xmlns="http://www.w3.org/2000/svg">{style}{"".join(parts)}{text}</svg>'

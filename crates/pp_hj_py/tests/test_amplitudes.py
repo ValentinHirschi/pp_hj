@@ -71,17 +71,19 @@ def test_a_graph_is_a_still_picture_of_hepkits_drawing(labels):
     # the viewer goes: its script, its rules, the hidden carriers and the transparent targets
     for gone in ("<script", "<a ", "data-linnet-kind", "data-linnet-interactive", "<title>", "querySelectorAll"):
         assert gone not in svg, gone
-    # the embedded font goes, and the labels get a colour and a font of their own
+    # the embedded font goes, and the labels get the ink of the graph and a font of their own
     assert "@font-face" not in svg and "base64" not in svg and "Linnet Offline Math" not in svg
     if labels == "mathml":
-        assert ".pphj-graph-top .linnet-math-label,.pphj-graph-top .linnet-math-label math{color:#3a3f47;font-family:" in svg
+        assert ".pphj-graph-top .linnet-math-label,.pphj-graph-top .linnet-math-label math{color:var(--feynkit-ink,#3a3f47);font-family:" in svg
     else:
         assert "linnet-math-label" not in svg
-    # the colour rules address this graph alone, and only those of the light theme are left
+    # the colour rules address this graph alone; of HEPKit's those of the light theme are left
     assert "feynkit-diagram-svg" not in svg and svg.startswith('<svg class="pphj-graph-top" viewBox=')
-    assert "prefers-color-scheme" not in svg and '[data-theme="dark"]' not in svg and '[data-theme="light"]' in svg
+    assert "prefers-color-scheme" not in svg and "#f8effa" not in svg and "#d8b9e3" not in svg and '[data-theme="light"]' in svg
     assert "#3d2645" not in svg and "#6f4d85" not in svg
-    assert svg.count("<style") == (2 if labels == "mathml" else 1) and svg.endswith("</svg>")
+    # where the notebook's theme is dark the ink is light: pp_hj's own values of HEPKit's variables
+    assert ':is(.dark,[data-theme="dark"]) .pphj-graph-top{--feynkit-ink:#e8ebef;--feynkit-ink-sink:#a9b2bd}' in svg
+    assert svg.count("<style") == 2 and svg.endswith("</svg>")
     assert len(svg) < 0.6 * len(raw)
 
 
@@ -96,6 +98,22 @@ def test_what_draws_something_is_kept():
     # a drawing that ends in the middle of an element keeps what was complete, and that element
     cut = _amplitudes._restyle(drawing(MATHML_LABEL, FONT)[: -len(SCRIPT + "</svg>") + 30], "#c8501f", "g")
     assert 'stroke="#c8501f" stroke-width="1.5" d="M48.5 36.3C' in cut and cut.endswith(SCRIPT[:30])
+
+
+def test_the_graphs_have_no_ground_and_no_ink_of_one_theme():
+    # pp_hj's own drawings (the effective vertices): lines and labels in the colour of the
+    # drawing, which is dark on a light ground and light where the theme is dark
+    for kind in ("ggHg", "ggH", "ggH1"):
+        svg = _amplitudes._effective_svg(kind)
+        assert svg.startswith('<svg class="pphj-graph-own" ') and svg.endswith("</svg>")
+        assert '.pphj-graph-own{color:#3a3f47}:is(.dark,[data-theme="dark"]) .pphj-graph-own{color:#e8ebef}' in svg
+        drawn = svg[svg.index("</style>") :]
+        assert 'stroke="currentColor"' in drawn and '<text x="9" y="18" font-family="serif" font-size="11" fill="currentColor">g</text>' in drawn
+        assert "white" not in drawn and "#3a3f47" not in drawn and "#fff" not in drawn
+    # and the table gives a graph no ground of its own in either theme
+    graph_rules = [rule for rule in _amplitudes.H.CSS.split("}") if ".graph" in rule]
+    assert graph_rules and not any("background" in rule for rule in graph_rules)
+    assert ':is(.dark,[data-theme="dark"]) .pphj{--ink:#e8ebef;--ink2:#a9b2bd;' in _amplitudes.H.CSS
 
 
 def test_the_catalogue_with_and_without_hepkit():

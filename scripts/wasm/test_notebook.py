@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Test the page of `just wasm-notebook` in a headless browser: `just wasm-notebook-test`.
 
-    python scripts/wasm/test_notebook.py [DIRECTORY] [--browser chromium|firefox|webkit] [--mode run|edit]
+    python scripts/wasm/test_notebook.py [DIRECTORY] [--browser chromium|firefox|webkit] [--mode edit|run]
                                          [--offline] [--no-graphs] [--block-graphs] [--stall-graphs]
                                          [--manifest missing|refused]
-                                         [--visits N [--stale]] [--storage unavailable|unanswered|full]
-                                         [--no-export] [--no-isolation] [--interrupt]
+                                         [--visits N [--stale] [--new-worker]] [--storage unavailable|unanswered|full]
+                                         [--color-scheme light|dark]
+                                         [--no-export] [--no-isolation] [--service-workers block] [--subpath PATH]
+                                         [--interrupt]
                                          [--screenshot FILE [--screenshot-stages]] [--report FILE]
                                          [--timeout SECONDS]
 
@@ -13,6 +15,11 @@
                      first when it is not the page of the wheel and the notebook as they are
                      (scripts/wasm/export_notebook.py --if-needed, with --mode and --offline).
     --browser        chromium (default), firefox or webkit, as Playwright provides them
+    --mode           edit (default): the editable page, which `just wasm-notebook` exports by
+                     default; run: the page of `just wasm-notebook --mode run`
+    --color-scheme   the theme the browser asks for, as a visitor's system does: light (default)
+                     or dark. The page must follow it, and none of pp_hj's outputs may be in the
+                     ink or on the ground of the other theme (see "The two themes" below)
     --offline        the page is a self-contained export: every request to another host is
                      refused, and the test fails if the page made one
     --no-graphs      the page is exported without Feynman graphs (`just wasm-notebook --no-graphs`):
@@ -40,9 +47,21 @@
                      at every visit and say that this browser does not keep what it compiles.
                      full: every write is refused (QuotaExceededError); the page must pass and
                      say that a write to the storage failed
-    --no-isolation   serve without the two cross-origin isolation headers
+    --new-worker     with --visits 2 or more, an edit-mode page and --no-isolation: from the second
+                     visit on the host delivers another version of the page's service worker. It
+                     must take over while the page stays isolated and is not loaded again
+    --no-isolation   serve without the two cross-origin isolation headers, as a static host does.
+                     An edit-mode page must then isolate itself: register its service worker, load
+                     itself again, once, and be isolated from then on (at a later visit at once)
+    --service-workers   block: the browser allows no service worker (as some private windows, or
+                     a policy). With --no-isolation an edit-mode page must then work as it is,
+                     without loading itself again, and say that it cannot interrupt
+    --subpath        serve the page as a static host does, with Python's own server
+                     (`python3 -m http.server`, which sends no isolation headers) and below this
+                     path of it, such as /pp_hj/ (GitHub Pages serves a project's page so)
     --interrupt      also press marimo's interrupt button during the W and Z scan (an edit-mode
-                     page served with the isolation headers) and check that the scan stops
+                     page that is cross-origin isolated, by its host or by its service worker) and
+                     check that the scan stops
     --screenshot     a PNG of the whole page at the end
     --screenshot-stages   with --screenshot FILE.png: also the page as a visitor sees it on the
                      way: FILE-opened.png (idle after opening), FILE-compiling.png (the first
@@ -59,6 +78,14 @@ What it does, in one browser page:
 
 1. It serves DIRECTORY from a thread on 127.0.0.1 (a free port, the server of
    scripts/wasm/serve_notebook.py with its headers) and opens the page.
+   Cross-origin isolation. A page whose host sends the two headers is isolated, and an
+   edit-mode page then registers no service worker. Without the headers a run-mode page is not
+   isolated; an edit-mode page isolates itself (scripts/wasm/pp_hj-isolation.js): at the first
+   visit it is loaded twice, the second time through its worker, and never more often; the
+   requests the first load had open are ended by the second, and are not the page's failures.
+   The notice under the title must say what holds: that the notebook can be edited and that ■
+   stops an evaluation, or that it cannot on this page, or (run mode) that there is no
+   interrupt button.
 2. Opening. It waits until no cell is queued or running. Every cell must have succeeded,
    except the cells that wait for a button and the scan between the nodes, which the browser
    page leaves out: these must not have run. So opening the page starts no long computation,
@@ -111,6 +138,22 @@ What it does, in one browser page:
    the licence file of the wheel (licenses/symbolica/License.md), the server must deliver it, and
    the page must say in a visible sentence that it runs Symbolica and that Symbolica has its own
    licence, with links to the file and to https://symbolica.io/license/.
+9. The two themes. marimo must show the theme the browser asks for (--color-scheme). What
+   pp_hj draws must read on that theme's ground: the texts of its tables and badges against
+   the ground behind them, the lines and labels of every Feynman graph (the computed colours
+   of the elements, in each tab of the catalogue), and the charts, which are canvases: no
+   opaque pixel of one may be near the page's ground in luminance, and a chart must have no
+   ground of its own. On an edit-mode page the theme must also be a setting a visitor can
+   change: the page's configuration names the system's theme and does not override it.
+10. An editable page (edit mode). Before a button is pressed the test changes the cell that
+   nearly every other cell depends on (the calculator's) and runs it: the cells that depend on
+   it must run again, nothing may be built and neither long cell may start. Then it saves, as
+   a visitor would (Ctrl-S): marimo keeps a copy in the browser (the address, the site's
+   storage, its own database). With --visits 2 the second visit opens that address: it must
+   show the notebook as it was published, as the page says. marimo's kernel writes every
+   mount of the page back to the browser's storage after an operation of its file panel:
+   the test makes that call after the scan, and the storage of the evaluators must then hold
+   what the directory holds, and marimo's own database its notebook only.
 
 How cells are observed. marimo runs the notebook in a Web Worker and sends the page a stream of
 events (runs, executions, outputs). An init script wraps `window.Worker` and keeps a summary of
@@ -133,9 +176,11 @@ import json
 import math
 import os
 import re
+import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -174,6 +219,28 @@ GRAPHS_DRAWN = "The Feynman graphs were drawn in your browser"
 GRAPHS_MISSING = "Without Feynman graphs"
 GRAPHS_PROMISED = "with a representative Feynman graph"
 SECOND_SYMBOLICA = "HEPKit holds a Symbolica of its own"
+# What the notice under the title says of the page's mode and of its interrupt (example/_display.py,
+# `title` and `_editing`).
+EDITABLE = "The notebook can be edited"
+STOPS = "■ beside it stops a running evaluation within about a second"
+CANNOT_STOP = "■ beside it cannot stop an evaluation on this page"
+NOT_KEPT_EDITS = "Edits are not kept between visits: the page opens as it was published every time"
+NO_BUTTON = "a page in marimo's run mode has no interrupt button"
+# The service worker of an edit-mode page (scripts/wasm/export_notebook.py puts it there), the
+# attribute in which the page's script says what became of the isolation, and what it says while
+# it is not done.
+ISOLATION_WORKER = "pp_hj-isolation.js"
+ISOLATION_STATE = "document.documentElement.dataset.ppHjIsolation ?? null"
+ISOLATION_PENDING = ("waiting", "reloading")
+# How a browser names a request that the page's second load ended.
+ABORTED = ("net::ERR_ABORTED", "NS_BINDING_ABORTED", "cancelled", "Load request cancelled")
+# The comment the test adds to a cell, as a visitor's edit.
+VISITORS_EDIT = "# edited by a visitor of the page"
+# The least contrast (WCAG) of a text of pp_hj's against the ground behind it, and of a line or
+# a mark: below them it is in the ink of the other theme. (The faintest text of the tables has
+# 3.0 on white; the series colours have 2.9 or more on marimo's dark ground.)
+TEXT_CONTRAST, MARK_CONTRAST = 2.9, 2.4
+
 # What the outputs of the page must not say: advice a browser cannot follow, the problems of a
 # missing grid (none is how the page runs), and marimo's notice under a cell that waits.
 FORBIDDEN = ("grids fetch", "grids.fetch", "install symbolica", "just notebook", "Press ■", "✗ problems", "does not exist", "Ancestor stopped")
@@ -230,11 +297,13 @@ _STATE = r"""
   for (const id of tap.order ?? []) { const x = tap.executions[id]; if (x && x.cell_id && !x.removed) latest[x.cell_id] = x; }
   const kind = (x) => (x && x.outcome && typeof x.outcome === 'object') ? (x.outcome.kind ?? null) : (x?.outcome ?? null);
   const cells = {};
+  // a chart: in the output itself, or in the shadow tree of the element marimo draws it in
+  const drawn = (root) => !!root && (!!root.querySelector('canvas, svg.marks, .vega-embed') || [...root.querySelectorAll('marimo-mime-renderer')].some((e) => drawn(e.shadowRoot)));
   for (const cell of document.querySelectorAll('.marimo-cell')) {
     const area = cell.querySelector('.output-area');
     cells[cell.dataset.cellId] = {
       shown: !!area, text: (area?.innerText ?? '').trim(),
-      figure: !!area?.querySelector('canvas, svg.marks, .vega-embed'),
+      figure: drawn(area),
     };
   }
   for (const [id, x] of Object.entries(latest)) {
@@ -308,6 +377,113 @@ _GRAPH_CELLS = r"""
   };
   visit(document);
   return {tables, rows};
+}
+"""
+
+# Shared by the two scripts below: a CSS colour as sRGB with its alpha (whatever its syntax: the
+# browser paints it), the ground behind an element (the backgrounds of its ancestors over the
+# page's, shadow trees crossed), and the contrast of two colours (WCAG).
+_COLOURS = r"""
+  const probe = document.createElement('canvas'); probe.width = probe.height = 1;
+  const paint = probe.getContext('2d', {willReadFrequently: true});
+  const rgba = (colour) => { paint.clearRect(0, 0, 1, 1); paint.fillStyle = '#000'; paint.fillStyle = colour; paint.fillRect(0, 0, 1, 1); const d = paint.getImageData(0, 0, 1, 1).data; return [d[0], d[1], d[2], d[3] / 255]; };
+  const over = (top, below) => { const a = top[3]; return [0, 1, 2].map((k) => top[k] * a + below[k] * (1 - a)).concat([1]); };
+  const parent = (element) => element.parentElement ?? element.getRootNode()?.host ?? null;
+  const page = (() => { for (const e of [document.body, document.documentElement]) { const c = rgba(getComputedStyle(e).backgroundColor); if (c[3] > 0) return over(c, [255, 255, 255, 1]); } return [255, 255, 255, 1]; })();
+  const ground = (element) => { const layers = []; for (let e = element; e; e = parent(e)) { const c = rgba(getComputedStyle(e).backgroundColor); if (c[3] > 0) layers.push(c); } return layers.reverse().reduce((below, top) => over(top, below), page); };
+  const luminance = (c) => { const [r, g, b] = [0, 1, 2].map((k) => { const v = c[k] / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  const contrast = (a, b) => { const [x, y] = [luminance(a), luminance(b)]; return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+  const hex = (c) => '#' + [0, 1, 2].map((k) => Math.round(c[k]).toString(16).padStart(2, '0')).join('');
+"""
+
+# The inks of pp_hj's own outputs that a reader sees now (the `.pphj` blocks: its tables, with the
+# Feynman graphs of the catalogue): of every text the colour, the ground behind it and their
+# contrast; of every line, filled shape and label of a graph the same. Returned: how many of
+# each, the least contrast, and the worst few.
+_INKS = "() => {" + _COLOURS + r"""
+  const texts = [], marks = [];
+  const seen = (element) => element.getClientRects().length > 0;
+  const blocks = [];
+  const visit = (root) => { for (const e of root.querySelectorAll('.pphj')) if (seen(e)) blocks.push(e); for (const e of root.querySelectorAll('*')) if (e.shadowRoot) visit(e.shadowRoot); };
+  visit(document);
+  for (const block of blocks) {
+    for (const element of block.querySelectorAll('*')) {
+      if (!seen(element) || element.closest('svg') || element.tagName === 'STYLE') continue;
+      const own = [...element.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
+      if (!own) continue;
+      const style = getComputedStyle(element), below = ground(element);
+      const ink = over(rgba(style.color), below);
+      texts.push({what: element.textContent.trim().slice(0, 40), ink: hex(ink), ground: hex(below), contrast: contrast(ink, below)});
+    }
+    for (const svg of block.querySelectorAll('td.graph svg')) {
+      if (!seen(svg)) continue;
+      const below = ground(svg);
+      for (const element of svg.querySelectorAll('path, line, circle, ellipse, rect, polygon, polyline, use, text, mtext')) {
+        if (element.closest('defs, symbol')) continue;
+        const style = getComputedStyle(element);
+        const sample = (kind, colour, opacity) => { const c = rgba(colour); c[3] *= opacity; if (c[3] <= 0) return; const ink = over(c, below); marks.push({what: `${kind} of <${element.tagName.toLowerCase()}>`, ink: hex(ink), ground: hex(below), contrast: contrast(ink, below)}); };
+        const all = Number(style.opacity);
+        if (element.tagName.toLowerCase() === 'mtext') { sample('label', style.color, all); continue; }
+        if (style.stroke !== 'none' && parseFloat(style.strokeWidth) > 0) sample('stroke', style.stroke, all * Number(style.strokeOpacity));
+        const name = element.tagName.toLowerCase();
+        if (style.fill !== 'none' && name !== 'line' && name !== 'polyline') sample(name === 'text' ? 'label' : 'fill', style.fill, all * Number(style.fillOpacity));
+      }
+    }
+  }
+  const brief = (samples) => ({count: samples.length, least: samples.length ? Math.min(...samples.map((s) => s.contrast)) : null,
+                               worst: [...samples].sort((a, b) => a.contrast - b.contrast).slice(0, 4), inks: [...new Set(samples.map((s) => s.ink))].slice(0, 24)});
+  return {page: hex(page), page_luminance: luminance(page), body: document.body.className, blocks: blocks.length, texts: brief(texts), marks: brief(marks)};
+}
+"""
+
+# The charts a reader sees now. example/_display.py draws each for a light ground and for a dark
+# one and the page shows one of them; marimo draws it on a canvas (in the shadow tree of the
+# element that holds the specification). Of the one that is shown: the
+# inks its specification names (of its texts, and of the faint lines of its axes and grid) with
+# their contrast against the page's ground, and what was painted: the share of the canvas that
+# nothing was drawn on (a chart without a ground of its own lets the page's show through), and
+# the colours of the pixels (those at least half opaque) whose contrast with the ground is below
+# `limit`, which may only be the faint lines.
+_CHARTS = "(limit) => {" + _COLOURS + r"""
+  const charts = [];
+  for (const chart of document.querySelectorAll('.output-area .pphj-chart')) {
+    const variants = [...chart.children].filter((e) => e.tagName === 'DIV');
+    const shown = variants.filter((e) => e.getClientRects().length > 0);
+    const row = {variants: variants.map((e) => e.className), shown: shown.map((e) => e.className)};
+    charts.push(row);
+    if (shown.length !== 1) continue;
+    const renderer = shown[0].querySelector('marimo-mime-renderer');
+    let config = {};
+    try { let spec = JSON.parse(renderer.dataset.data); if (typeof spec === 'string') spec = JSON.parse(spec); config = spec.config ?? {}; } catch (error) { row.error = String(error); continue; }
+    const canvas = renderer.shadowRoot?.querySelector('canvas') ?? shown[0].querySelector('canvas');
+    if (!canvas || !canvas.width || !canvas.height) { row.error = 'no canvas'; continue; }
+    const below = ground(canvas);
+    const named = (colour) => (colour ? {ink: colour, contrast: contrast(over(rgba(colour), below), below)} : null);
+    row.background = config.background ?? null;
+    row.texts = {axis_labels: named(config.axis?.labelColor), axis_titles: named(config.axis?.titleColor), legend: named(config.legend?.labelColor),
+                 title: named(config.title?.color), subtitle: named(config.title?.subtitleColor)};
+    const faint = [config.axis?.gridColor, config.axis?.domainColor, config.axis?.tickColor].filter(Boolean).map((colour) => rgba(colour));
+    row.faint = faint.map(hex);
+    let data;
+    try { data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data; }
+    catch (error) { row.error = String(error); continue; }
+    let empty = 0, drawn = 0, low = 0, other = 0;
+    const others = {};
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] === 0) { empty += 1; continue; }
+      if (data[i + 3] < 128) continue;
+      drawn += 1;
+      const pixel = [data[i], data[i + 1], data[i + 2]];
+      if (contrast(pixel, below) >= limit) continue;
+      low += 1;
+      if (faint.some((f) => Math.abs(f[0] - pixel[0]) + Math.abs(f[1] - pixel[1]) + Math.abs(f[2] - pixel[2]) <= 24)) continue;
+      other += 1;
+      others[hex(pixel)] = (others[hex(pixel)] ?? 0) + 1;
+    }
+    Object.assign(row, {width: canvas.width, height: canvas.height, empty: empty / (data.length / 4), drawn, low, other, ground: hex(below),
+                        others: Object.entries(others).sort((a, b) => b[1] - a[1]).slice(0, 5)});
+  }
+  return charts;
 }
 """
 
@@ -526,17 +702,40 @@ class Session:
     def __init__(self, directory: Path, *, browser: str = "chromium", isolation: bool = True, deadline: float = 1500,
                  block_external: bool = False, block_graphs: bool = False, stall_graphs: bool = False,
                  manifest: str | None = None, storage: str | None = None, viewport: tuple[int, int] = (1280, 1600),
-                 keep_ld_library_path: bool = False):
-        self.directory, self.browser_name, self.isolation = directory, browser, isolation
+                 keep_ld_library_path: bool = False, color_scheme: str | None = None, service_workers: str | None = None,
+                 subpath: str | None = None):
+        self.directory, self.browser_name, self.isolation = directory, browser, isolation and not subpath
         self.deadline, self.block_external, self.viewport = deadline, block_external, viewport
         self.block_graphs, self.stall_graphs, self.keep_ld_library_path = block_graphs, stall_graphs, keep_ld_library_path
         self.manifest, self.storage = manifest, storage
+        self.color_scheme, self.service_workers, self.subpath = color_scheme, service_workers, subpath
         self.worker_served = 0
-        self.received: dict[str, int] = {}
+        # the version of the page's service worker that the host delivers (None: the file as it is)
+        self.worker_version: int | None = None
+        # of the last opening: what the page's script says of its isolation (None: a page without
+        # the script), and how often the page's document was asked for
+        self.isolated_how: str | None = None
+        self.documents = 0
+        # every request has a number, in the order in which the browser reported it; `commits`: the
+        # number reached when a document of the page was there; `reloads`: for each opening in
+        # which the page loaded itself again, the numbers between which its first document asked
+        # (what was open of that when the second document came was ended by it)
+        self.asked = 0
+        self.numbers: dict = {}
+        self.commits: list[int] = []
+        self.reloads: list[tuple[int, int]] = []
+        self.saved_address: str | None = None
+        # the bytes of the bodies the page received, by address, and the same for what the page's
+        # service worker fetched for it (an edit-mode page on a host without the headers has one:
+        # the browser then reports a file twice, as the page's request and as the worker's)
+        self.received_by_page: dict[str, int] = {}
+        self.received_by_worker: dict[str, int] = {}
         self.stalled: list = []
         self.console: list[dict] = []
         self.page_errors: list[str] = []
         self.requests: list[str] = []
+        # the requests for a document of the page itself (not those its service worker makes for them)
+        self.navigations: list[str] = []
         self.failed_requests: list[dict] = []
         self.bad_responses: list[dict] = []
         self.blocked: list[str] = []
@@ -548,10 +747,14 @@ class Session:
         self._watchdog = threading.Timer(self.deadline, self._expired)
         self._watchdog.daemon = True
         self._watchdog.start()
-        handler = self._with_line(BROKEN_STORAGE[self.storage]) if self.storage else serve_notebook.Handler
-        self._server = serve_notebook.server(self.directory, isolation=self.isolation, log=[], handler=handler)
-        threading.Thread(target=self._server.serve_forever, daemon=True).start()
-        self.origin = f"http://127.0.0.1:{self._server.server_address[1]}"
+        self._server = self._static = self._root = None
+        if self.subpath:
+            self._serve_as_a_static_host()
+        else:
+            self._server = serve_notebook.server(self.directory, isolation=self.isolation, log=[], handler=self._handler())
+            threading.Thread(target=self._server.serve_forever, daemon=True).start()
+            self.origin = f"http://127.0.0.1:{self._server.server_address[1]}"
+            self.base = self.origin + "/"
 
         from playwright.sync_api import sync_playwright
 
@@ -563,8 +766,7 @@ class Session:
             self._browser = getattr(self._playwright, self.browser_name).launch(headless=True, env=env)
         except Exception as error:  # noqa: BLE001 (Playwright's error: the browser is missing or cannot start)
             self._playwright.stop()
-            self._server.shutdown()
-            self._server.server_close()
+            self._stop_serving()
             self._watchdog.cancel()
             lines = [line for line in str(error).splitlines() if line.strip()][:6]
             raise Failed(
@@ -574,7 +776,10 @@ class Session:
                 "starts the browser with this shell's LD_LIBRARY_PATH."
             ) from None
         self.browser_version = self._browser.version
-        self._context = self._browser.new_context(viewport={"width": self.viewport[0], "height": self.viewport[1]})
+        options = {"color_scheme": self.color_scheme} if self.color_scheme else {}
+        if self.service_workers:
+            options["service_workers"] = self.service_workers
+        self._context = self._browser.new_context(viewport={"width": self.viewport[0], "height": self.viewport[1]}, **options)
         self._context.add_init_script(_TAP)
         if self.block_external:
             self._context.route(lambda url: not url.startswith(self.origin) and not url.startswith(("data:", "blob:")), self._block)
@@ -584,13 +789,14 @@ class Session:
             self._context.route(hepkit_request, self._stall)
         if self.manifest:
             self._context.route(manifest_request, self._block if self.manifest == "refused" else self._missing)
-        self._context.on("request", lambda request: self.requests.append(request.url))
+        self._context.on("request", self._asked)
         self._context.on("requestfinished", self._finished)
-        self._context.on("requestfailed", lambda r: self.failed_requests.append({"url": r.url, "failure": r.failure}))
+        self._context.on("requestfailed", self._failed)
         self._context.on("response", lambda r: self.bad_responses.append({"url": r.url, "status": r.status}) if r.status >= 400 else None)
         self.page = self._context.new_page()
         self.page.on("console", lambda m: self.console.append({"t": self.now(), "type": m.type, "text": m.text[:2000]}))
         self.page.on("pageerror", lambda error: self.page_errors.append(str(error)[:2000]))
+        self.page.on("framenavigated", lambda frame: self.commits.append(self.asked) if frame == self.page.main_frame else None)
         return self
 
     def __exit__(self, *exc) -> None:
@@ -607,35 +813,121 @@ class Session:
                 close()
             except Exception:  # noqa: BLE001 (closing a browser that is already gone)
                 pass
-        self._server.shutdown()
-        self._server.server_close()
+        self._stop_serving()
         self._watchdog.cancel()
+
+    def _serve_as_a_static_host(self) -> None:
+        """Serve the page below `subpath` of Python's own server, started as `python3 -m
+        http.server` is: it adds no header, as a static host. The page lies in a directory of
+        its own, as a link to the export."""
+        parts = [part for part in self.subpath.split("/") if part]
+        if not parts or any(part in (".", "..") for part in parts):
+            raise Failed(f"--subpath {self.subpath!r} names no path below the server's root")
+        self._root = Path(tempfile.mkdtemp(prefix="pp_hj-static-host-"))
+        above = self._root.joinpath(*parts[:-1])
+        above.mkdir(parents=True, exist_ok=True)
+        (above / parts[-1]).symlink_to(self.directory, target_is_directory=True)
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        self._static = subprocess.Popen([sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1", "--directory", str(self._root)],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        end = time.monotonic() + 30
+        while True:
+            try:
+                socket.create_connection(("127.0.0.1", port), timeout=1).close()
+                break
+            except OSError:
+                if time.monotonic() > end or self._static.poll() is not None:
+                    self._stop_serving()
+                    raise Failed(f"`{Path(sys.executable).name} -m http.server` did not start on port {port}") from None
+                time.sleep(0.2)
+        self.origin = f"http://127.0.0.1:{port}"
+        self.base = f"{self.origin}/{'/'.join(parts)}/"
+
+    def _stop_serving(self) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+        if self._static is not None:
+            self._static.terminate()
+            try:
+                self._static.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                self._static.kill()
+        if self._root is not None:
+            # the link to the export, then the empty directories above it
+            parts = [part for part in (self.subpath or "").split("/") if part]
+            link = self._root.joinpath(*parts)
+            if link.is_symlink():
+                link.unlink()
+            for depth in range(len(parts) - 1, -1, -1):
+                try:
+                    self._root.joinpath(*parts[:depth]).rmdir()
+                except OSError:
+                    break
 
     def _expired(self) -> None:
         sys.stderr.write(f"just wasm-notebook-test: the deadline of {self.deadline:.0f} s expired\n")
         sys.stderr.flush()
         os._exit(124)
 
-    def _with_line(self, line: str):
-        """The server's answers, with `line` in front of marimo's worker script: the script in
-        which the page's Python runs, so the line is there before anything of the page."""
+    def _handler(self):
+        """The class that answers the test's own server: the files of the page, of which two may
+        be changed. With --storage, marimo's worker script gets a line in front: the script in
+        which the page's Python runs, so the line is there before anything of the page. And the
+        page's service worker is delivered as another version of itself (a line more) once
+        `worker_version` says so, as a host does on which the page was updated."""
         session = self
+        line = BROKEN_STORAGE[self.storage] if self.storage else None
 
         class Handler(serve_notebook.Handler):
             def send_head(self):
                 path = self.path.split("?", 1)[0]
                 file = Path(self.translate_path(path))
-                if not WORKER_SCRIPT.search(path) or not file.is_file():
+                if line is not None and WORKER_SCRIPT.search(path) and file.is_file():
+                    body = line.encode() + b"\n" + file.read_bytes()
+                    session.worker_served += 1
+                elif session.worker_version is not None and path.endswith("/" + ISOLATION_WORKER) and file.is_file():
+                    body = file.read_bytes() + f"\nself.pp_hj_version_of_the_test = {session.worker_version};\n".encode()
+                else:
                     return super().send_head()
-                body = line.encode() + b"\n" + file.read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/javascript")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                session.worker_served += 1
                 return io.BytesIO(body)
 
         return Handler
+
+    def _asked(self, request) -> None:
+        self.requests.append(request.url)
+        self.asked += 1
+        self.numbers[request] = self.asked
+        try:
+            if request.is_navigation_request() and request.service_worker is None and request.frame == self.page.main_frame:
+                self.navigations.append(request.url)
+        except Exception:  # noqa: BLE001 (a request without a frame: a service worker's own)
+            pass
+
+    @staticmethod
+    def _by_worker(request) -> bool:
+        """Whether a request is one the page's service worker made (for a request of the page,
+        which the browser reports as well)."""
+        try:
+            return request.service_worker is not None
+        except Exception:  # noqa: BLE001
+            return False
+
+    @property
+    def received(self) -> dict[str, int]:
+        """The bytes of each body as they came over the wire: what the page received, or, where
+        the page's service worker fetched it, what that received."""
+        return {url: max(self.received_by_page.get(url, 0), self.received_by_worker.get(url, 0)) for url in {*self.received_by_page, *self.received_by_worker}}
+
+    def _failed(self, request) -> None:
+        """A request that failed, with its number, and whether the page's service worker made it."""
+        self.failed_requests.append({"url": request.url, "failure": request.failure, "number": self.numbers.get(request, self.asked), "worker": self._by_worker(request)})
 
     def _block(self, route) -> None:
         self.blocked.append(route.request.url)
@@ -654,7 +946,8 @@ class Session:
     def _finished(self, request) -> None:
         """The bytes of a response's body as they came over the wire (or from the browser's cache: 0)."""
         try:
-            self.received[request.url] = self.received.get(request.url, 0) + max(request.sizes()["responseBodySize"], 0)
+            counts = self.received_by_worker if self._by_worker(request) else self.received_by_page
+            counts[request.url] = counts.get(request.url, 0) + max(request.sizes()["responseBodySize"], 0)
         except Exception:  # noqa: BLE001 (a request whose page is gone)
             pass
 
@@ -668,9 +961,40 @@ class Session:
 
     # -- the page ---------------------------------------------------------------------------------
 
-    def open(self, timeout: float = 120) -> None:
+    def open(self, timeout: float = 120, address: str | None = None) -> None:
+        """Open the page (at `address`: with what a visit left in it) and wait until its script
+        has said what became of its isolation: an edit-mode page on a host without the headers
+        loads itself once more."""
         self.started, self.opened_at = time.monotonic(), time.time()
-        self.page.goto(self.origin + "/", timeout=timeout * 1000, wait_until="load")
+        asked, first = len(self.navigations), self.asked
+        try:
+            if address and address == self.page.url:
+                # the address the page has: a visitor's reload (going there would load nothing)
+                self.page.reload(timeout=timeout * 1000, wait_until="load")
+            else:
+                self.page.goto(address or self.base, timeout=timeout * 1000, wait_until="load")
+        except Exception as error:  # noqa: BLE001 (Playwright's word for a page that loads itself again meanwhile)
+            if "interrupted by another navigation" not in str(error):
+                raise
+        end = time.monotonic() + 60
+        settled, now = None, None
+        while time.monotonic() < end:
+            try:
+                now = self.page.evaluate(f"[document.readyState, {ISOLATION_STATE}]")
+            except Exception:  # noqa: BLE001 (the page is loading again)
+                now = None
+            if now is not None and now[0] == "complete" and now[1] not in ISOLATION_PENDING:
+                settled = settled or time.monotonic()
+                if time.monotonic() - settled >= 0.5:
+                    break
+            else:
+                settled = None
+            time.sleep(0.1)
+        self.isolated_how = now[1] if now else None
+        self.documents = len(self.navigations) - asked
+        if self.documents > 1:
+            # what the page asked for before its second document was there
+            self.reloads.append((first, self.commits[-1] if self.commits else self.asked))
 
     def state(self) -> dict:
         return self.page.evaluate(_STATE)
@@ -898,7 +1222,7 @@ def symbolica_licence(checks: Checks, session: Session, directory: Path, made_fr
     missing = [phrase for phrase in SYMBOLICA_SAYS if phrase not in seen]
     checks.check(not missing, "the page says that it runs Symbolica, which has its own licence", f"not on the page: {missing}")
     links = session.page.evaluate(_LINKS)
-    wanted = [f"{session.origin}/{SYMBOLICA_LICENCE}", SYMBOLICA_TERMS]
+    wanted = [f"{session.base}{SYMBOLICA_LICENCE}", SYMBOLICA_TERMS]
     checks.check(all(link in links for link in wanted), "that sentence links to the licence file in the page and to Symbolica's licence terms",
                  f"not linked: {[link for link in wanted if link not in links]}")
 
@@ -1006,6 +1330,184 @@ def feynman_graphs(checks: Checks, session: Session, graphs: dict | None, blocke
     print(f"Feynman graphs: {len(rows)} shown, {len(hepkit)} drawn by HEPKit ({packages}) in {took:.1f} s "
           f"({', '.join(f'{name} {value:.1f} s' for name, value in steps.items())}); heap {before:.0f} -> {after:.0f} MiB; "
           f"{received / 1e6:.1f} MB of wheels from {where}", flush=True)
+
+
+def isolation(checks: Checks, session: Session, args: argparse.Namespace, state: dict, text: str, visit: int = 1) -> bool:
+    """What became of the page's cross-origin isolation at this opening, and what the notice
+    under the title says of it. A host that sends the two headers isolates any page; without
+    them an edit-mode page isolates itself with its service worker, by loading itself once
+    more at the first visit; where the browser allows no service worker it stays as it is.
+    Returns whether the page is isolated."""
+    when = f"visit {visit}: " if visit > 1 else ""
+    isolated, said, documents = bool(state["cross_origin_isolated"]), session.isolated_how, session.documents
+    try:
+        registered = session.page.evaluate("async () => navigator.serviceWorker ? (await navigator.serviceWorker.getRegistrations()).map((r) => r.scope) : null")
+    except Exception as error:  # noqa: BLE001 (a browser that refuses the question, as it refuses the worker)
+        registered = f"refused ({str(error).splitlines()[0][:80]})"
+    seen = f"isolated: {isolated}, the page's script says {said!r}, the page was asked for {documents} time(s), service workers: {registered}"
+    edit, blocked = args.mode == "edit", args.service_workers == "block"
+    if not edit:
+        checks.check(isolated == session.isolation and said is None and documents == 1 and not registered,
+                     f"{when}a run-mode page is cross-origin isolated exactly when its host sends the two headers (here: {isolated}), and registers no service worker", seen)
+    elif session.isolation:
+        checks.check(isolated and said == "by the host" and documents == 1 and not registered,
+                     f"{when}the host sends the two headers: the page is cross-origin isolated, was loaded once and registered no service worker", seen)
+    elif not blocked:
+        checks.check(isolated and said == "by the service worker" and documents == (2 if visit == 1 else 1) and registered == [session.base],
+                     f"{when}the host sends no headers: the page is cross-origin isolated by its own service worker, "
+                     + ("after loading itself once more" if visit == 1 else "at once, without loading itself again"), seen)
+    else:
+        checks.check(not isolated and str(said).startswith("none:") and documents == 1,
+                     f"{when}the host sends no headers and the browser allows no service worker: the page is as it is ({said}), and did not load itself again", seen)
+    # what the notice under the title says of it
+    told = one_line(text)
+    if edit:
+        wanted, wrong = [EDITABLE, STOPS if isolated else CANNOT_STOP, NOT_KEPT_EDITS], [NO_BUTTON, CANNOT_STOP if isolated else STOPS]
+        what = "that the notebook can be edited, that edits are not kept between visits, and that ■ " + ("stops an evaluation" if isolated else "cannot stop one on this page")
+    else:
+        wanted, wrong = [NO_BUTTON, "this one is)" if isolated else "this one is not)"], [EDITABLE, STOPS, CANNOT_STOP]
+        what = f"that a run-mode page has no interrupt button, and that this one is {'' if isolated else 'not '}cross-origin isolated"
+    missing, there = [phrase for phrase in wanted if phrase not in told], [phrase for phrase in wrong if phrase in told]
+    checks.check(not missing and not there, f"{when}the notice under the title says {what}", f"not on the page: {missing}; on the page: {there}")
+    return isolated
+
+
+def themes(checks: Checks, session: Session, args: argparse.Namespace, report: dict, when: str, tabs: bool = False) -> None:
+    """What a reader sees now, in the theme the browser asks for: marimo shows that theme, and
+    what pp_hj draws reads on its ground: the texts of its tables, the lines and labels of
+    the Feynman graphs (with `tabs`: in each tab of the catalogue), and the charts."""
+    scheme = args.color_scheme or "light"
+    seen: dict = {}
+    names = CATALOGUE_TABS if tabs else (None,)
+    for tab in names:
+        if tab is not None:
+            session.page.get_by_role("tab", name=tab, exact=True).first.click(timeout=30000)
+            time.sleep(0.3)
+        inks = session.page.evaluate(_INKS)
+        for kind in ("texts", "marks"):
+            row = seen.setdefault(kind, {"count": 0, "least": None, "worst": [], "inks": []})
+            row["count"] += inks[kind]["count"]
+            row["worst"] = sorted(row["worst"] + inks[kind]["worst"], key=lambda sample: sample["contrast"])[:4]
+            row["inks"] = sorted(set(row["inks"]) | set(inks[kind]["inks"]))
+            if inks[kind]["least"] is not None:
+                row["least"] = min(inks[kind]["least"], row["least"] or inks[kind]["least"])
+        seen.update(page=inks["page"], luminance=inks["page_luminance"], body=inks["body"], blocks=max(inks["blocks"], seen.get("blocks", 0)))
+    if tabs:
+        session.page.get_by_role("tab", name=CATALOGUE_TABS[0], exact=True).first.click(timeout=30000)
+    charts = session.page.evaluate(_CHARTS, MARK_CONTRAST)
+    seen["charts"] = charts
+    report.setdefault("themes", {"color scheme": scheme})[when] = seen
+    classes, dark = seen["body"].split(), scheme == "dark"
+    checks.check(scheme in classes and ("light" if dark else "dark") not in classes and (seen["luminance"] < 0.1 if dark else seen["luminance"] > 0.8),
+                 f"{when}: marimo shows its {scheme} theme, as the browser asks (the page's ground is {seen['page']})", f"body class {seen['body']!r}, ground {seen['page']}")
+
+    def worst(row: dict) -> str:
+        return "; ".join(f"{sample['what']!r} in {sample['ink']} on {sample['ground']} ({sample['contrast']:.1f})" for sample in row["worst"])
+
+    texts, marks = seen["texts"], seen["marks"]
+    checks.check(texts["count"] > 0 and texts["least"] >= TEXT_CONTRAST,
+                 f"{when}: the {texts['count']} texts of pp_hj's tables read on their ground: the least contrast is {texts['least'] or 0:.1f}", worst(texts))
+    if marks["count"]:
+        checks.check(marks["least"] >= MARK_CONTRAST, f"{when}: the {marks['count']} lines, shapes and labels of the Feynman graphs read on the page's ground: "
+                     f"the least contrast is {marks['least']:.1f} ({len(marks['inks'])} inks: {', '.join(marks['inks'][:8])})", worst(marks))
+    for number, chart in enumerate(charts, 1):
+        wanted = "pphj-on-dark" if dark else "pphj-on-light"
+        inks = {name: entry for name, entry in (chart.get("texts") or {}).items() if entry}
+        least = min((entry["contrast"] for entry in inks.values()), default=0.0)
+        checks.check(chart["shown"] == [wanted] and len(chart["variants"]) == 2 and "error" not in chart and len(inks) == 5 and least >= 4.5,
+                     f"{when}: of the two drawings of chart {number} the page shows the one for a {scheme} ground, whose texts are in "
+                     f"{', '.join(sorted({entry['ink'] for entry in inks.values()}))}: the least contrast with the page's ground is {least:.1f}", str(chart))
+        # (where a line of a series crosses a faint line a few pixels are a mixture of the two: not one in a hundred)
+        drawn, other = chart.get("drawn") or 0, chart.get("other")
+        checks.check(chart.get("background") == "transparent" and chart.get("empty", 0) > 0.5 and drawn > 500 and other is not None and other <= 0.01 * drawn,
+                     f"{when}: chart {number} has no ground of its own ({100 * chart.get('empty', 0):.0f}% of its canvas is empty), and of its {drawn} "
+                     f"painted pixels only the faint lines of its axes and grid are near the page's ground ({chart.get('low')} pixels, in "
+                     f"{', '.join(sorted(set(chart.get('faint') or [])))}; {other} others where lines cross)",
+                     str({key: chart.get(key) for key in ("background", "empty", "drawn", "low", "other", "others", "ground", "error")}))
+
+
+def theme_setting(checks: Checks, session: Session) -> None:
+    """The theme is a default of the page that a visitor can change: its configuration names the
+    system's theme, and nothing overrides it (what marimo's settings cannot change)."""
+    mount = session.page.evaluate("({theme: window.__MARIMO_MOUNT_CONFIG__?.config?.display?.theme ?? null, "
+                                  "override: window.__MARIMO_MOUNT_CONFIG__?.configOverrides?.display ?? null})")
+    checks.check(mount == {"theme": "system", "override": None}, "the page's configuration names the theme of the visitor's system and does not override it "
+                 "(marimo's settings can change it)", str(mount))
+
+
+def visitors_edit(checks: Checks, session: Session, args: argparse.Namespace, cells: dict, groups: dict, graphs: dict | None, report: dict) -> None:
+    """An edit-mode page, before a button is pressed: change the cell that defines the
+    calculator (and `pp_hj` and `np`: nearly every cell depends on it) and run it. The cells
+    that depend on it run again; nothing is built, and neither long cell starts. Then save,
+    as a visitor would: marimo keeps a copy in the browser."""
+    page = session.page
+    cell = page.locator(".marimo-cell", has_text="MH2 = calc.parameters.mh**2")
+    if not checks.check(cell.count() == 1, "the page shows the code of the calculator's cell, in an editor", f"{cell.count()} such cells"):
+        return
+    mark = session.state()["events"]
+    cell.first.locator(".cm-content").first.click(timeout=30000)
+    page.keyboard.press("Control+End")
+    page.keyboard.type("\n" + VISITORS_EDIT)
+    page.keyboard.press("Control+Enter")
+    state = session.wait_idle(args.cell_timeout, since=mark)
+    now = json.loads(session.python(_CELLS))
+    edited = [cid for cid, entry in now.items() if VISITORS_EDIT in entry["code"]]
+    after = depends_on(now, "calc")
+    checks.check(len(edited) == 1 and len(now) == len(cells) and state["cells"].get(edited[0] if edited else "", {}).get("outcome") == "succeeded",
+                 f"a visitor's edit of the calculator's cell ran: the notebook's Python has it, and {len(after)} of the {len(now)} cells depend on that cell", str(edited))
+    waiting = groups["nodes"] | groups["scan"] | groups["left out"]
+    check_cells(checks, state, now, waiting, "after that edit")
+    built = setup_stages(session)
+    checks.check(not built, "that edit built nothing and started neither long cell: no set-up stage has run", str(built))
+    if graphs is not None:
+        drawn = json.loads(session.python(_GRAPHS))["state"]
+        checks.check(drawn == "drawn", "the Feynman graphs are drawn again after that edit", f"state {drawn!r}")
+    # a save, as a visitor's Ctrl-S: marimo keeps a copy in the browser
+    page.keyboard.press("Control+s")
+    copy = "(localStorage.getItem('marimo:file') ?? '')"
+    end = time.monotonic() + 30
+    while time.monotonic() < end and not page.evaluate(f"{copy}.includes({json.dumps(VISITORS_EDIT)})"):
+        time.sleep(0.5)
+    time.sleep(1.0)
+    kept = page.evaluate(f"({{storage: {copy}.includes({json.dumps(VISITORS_EDIT)}), address: location.hash.startsWith('#code/'), length: location.hash.length}})")
+    database = session.stored(MARIMO_DATABASE) or {}
+    report["edit"] = {"cells that depend on the calculator's": len(after), "saved": kept, "marimo's database": {name: entry[0] for name, entry in database.items()}}
+    checks.check(kept["storage"] and kept["address"] and set(database) == {"notebook.py"},
+                 f"a save (Ctrl-S) keeps a copy of the edited notebook in the browser: in the page's address (#code/…, {kept['length']} characters), in the site's "
+                 "storage (marimo:file) and in marimo's own database (/marimo/notebook.py)", f"{kept}, database {sorted(database)}")
+    session.saved_address = page.url
+
+
+def marimo_writes_back(checks: Checks, session: Session, args: argparse.Namespace) -> None:
+    """marimo's kernel writes every mount of the page's Python back to the browser's storage
+    after an operation of its file panel (an edit-mode page has one). Make that very call: the
+    storage of the evaluators must then hold what the directory holds, as after a write of the
+    page's own, and marimo's database its notebook only."""
+    answer = session.kernel().evaluate("() => new Promise((resolve) => self.pyodide.FS.syncfs(false, (error) => resolve(error ? String(error) : null)))")
+    kept_after(checks, session, args, "after marimo wrote every mount back (as after an operation of its file panel)")
+    own = session.stored(MARIMO_DATABASE) or {}
+    checks.check(answer is None and set(own) == {"notebook.py"}, "that write left marimo's own database with its notebook only: the two databases hold what is theirs",
+                 f"answer {answer!r}, /marimo holds {sorted(own)}")
+
+
+def new_worker(checks: Checks, session: Session, visit: int) -> None:
+    """The host has delivered another version of the page's service worker since this visit
+    opened the page: it must take over, and the page stays as it is (isolated, not loaded
+    again)."""
+    wanted, found, end = session.worker_version, None, time.monotonic() + 45
+    while time.monotonic() < end and found != wanted:
+        for worker in session._context.service_workers:
+            try:
+                found = worker.evaluate("self.pp_hj_version_of_the_test ?? null")
+            except Exception:  # noqa: BLE001 (a worker that was replaced meanwhile)
+                continue
+            if found == wanted:
+                break
+        time.sleep(0.5)
+    still = session.page.evaluate(f"[window.crossOriginIsolated, {ISOLATION_STATE}, navigator.serviceWorker.controller?.scriptURL ?? null]")
+    checks.check(found == wanted and still == [True, "by the service worker", session.base + ISOLATION_WORKER],
+                 f"visit {visit}: the host delivers another version of the page's service worker, which has taken over; the page is still isolated and was not loaded again",
+                 f"version {found!r} of {wanted!r}; the page: {still}")
 
 
 def setup_log(session: "Session") -> list[dict]:
@@ -1144,7 +1646,8 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
     once_later = ONCE_PER_VISIT if args.storage else ONCE_IN_BROWSER
     with Session(directory, browser=args.browser, isolation=not args.no_isolation, deadline=args.timeout,
                  block_external=args.offline, block_graphs=args.block_graphs, stall_graphs=args.stall_graphs,
-                 manifest=args.manifest, storage=args.storage, keep_ld_library_path=args.keep_ld_library_path) as session:
+                 manifest=args.manifest, storage=args.storage, keep_ld_library_path=args.keep_ld_library_path,
+                 color_scheme=args.color_scheme, service_workers=args.service_workers, subpath=args.subpath) as session:
 
         def stage(name: str) -> None:
             """The page as a visitor sees it now, as FILE-name.png (--screenshot-stages)."""
@@ -1164,7 +1667,8 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
                           cells=len(cells), opening={"idle after [s]": opened, "heap [MiB]": round(heap)})
             print(f"{report['browser']}, {made_from.get('mode', '?')} mode, cross-origin isolated: {state['cross_origin_isolated']}", flush=True)
             print(f"opening: idle after {opened:.1f} s, heap {heap:.0f} MiB, {len(cells)} cells", flush=True)
-            checks.check(state["cross_origin_isolated"] == (not args.no_isolation), "the page is cross-origin isolated exactly when its server sends the two headers")
+            if args.subpath:
+                checks.ok(f"the page is served by Python's own server (`-m http.server`, no isolation headers) at {session.base}")
             for name, size in (("nodes", 2), ("scan", 2), ("left out", 2)):
                 checks.check(len(groups[name]) >= size, f"the notebook has the cells of '{name}'", f"found {sorted(groups[name])}")
             waiting = groups["nodes"] | groups["scan"] | groups["left out"]
@@ -1172,6 +1676,8 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
             text = session.text()
             for needle in ("This page computes in your browser", "runs without a grid", "What a click costs", "named amplitudes"):
                 checks.check(needle in text, f"the page says {needle!r}")
+            isolation(checks, session, args, state, text)
+            report["isolation"] = {"isolated": state["cross_origin_isolated"], "the page's script says": session.isolated_how, "the page was asked for": session.documents}
             symbolica_licence(checks, session, directory, made_from, text)
             built = setup_stages(session)
             checks.check(not built, "opening the page built nothing: no set-up stage has run (pp_hj.progress.setup_log())", str(built))
@@ -1183,12 +1689,17 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
             report["visits"] = [visit]
             without = args.block_graphs or args.stall_graphs or bool(args.manifest)
             feynman_graphs(checks, session, graphs, without, text, report, heap)
+            themes(checks, session, args, report, "on opening", tabs=True)
+            theme_setting(checks, session)
             stage("opened")
             if without:
                 # the page without HEPKit is the page as it was: what it computes is tested without the block
                 reader(checks, session, args, report)
                 raise Finished
             costs = page_costs()[graphs is not None]
+            if args.mode == "edit":
+                visitors_edit(checks, session, args, cells, groups, graphs, report)
+                state = session.state()
 
             # -- the two nodes of the QCD grid ---------------------------------------------------
             node_table = lambda state: "\n".join(  # noqa: E731 (what the cell of the node evaluation shows)
@@ -1265,6 +1776,8 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
                          "the scan built the electroweak engine, once, and nothing else of two loops", str(built))
             kept = kept_after(checks, session, args, "after the scan")
             visit["scan"] = {"idle after [s]": round(took, 1), "heap [MiB]": round(heap), "done at": round(time.time(), 1), "writes": kept["record"].get("writes")}
+            if args.mode == "edit" and not args.storage:
+                marimo_writes_back(checks, session, args)
             visit["set-up stages"] = [(stage["kind"], stage["loops"], stage["subject"], round(stage["seconds"], 2), stage["text"]) for stage in setup_log(session)]
 
             # -- the numbers ----------------------------------------------------------------------
@@ -1354,6 +1867,7 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
                 counted = f"({len(kept['files'])} files, {megabytes(kept['files'])})"
                 checks.check(HAS_KEPT in one_line(session.text()) and counted in one_line(session.text()),
                              f"the notice under the title says that this browser has kept what this visit compiled {counted}")
+            themes(checks, session, args, report, "at the end of the visit")
             first_visit = {"numbers": numbers, "first click [s]": first_click}
             for number in range(2, args.visits + 1):
                 left = {name: entry[0] for name, entry in (session.stored(kept["record"]["directory"]) or {}).items()} if kept["record"].get("directory") else {}
@@ -1364,8 +1878,12 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
                     print(f"--stale: the storage holds {stale}, unused for {STALE_DAYS} days; {aged} is {AGED_DAYS} days old", flush=True)
                 kept = later_visit(checks, session, args, report, number, graphs, cases, first_visit, left, stale, aged)
             own = session.stored(MARIMO_DATABASE)
-            checks.check(not own, "nothing is in marimo's own database of the browser's storage (/marimo): the page exchanged only the mount of the evaluator cache",
-                         f"it holds {sorted(own or {})}")
+            if args.mode == "edit":
+                checks.check(set(own or {}) <= {"notebook.py"}, "marimo's own database of the browser's storage (/marimo) holds its notebook and nothing else",
+                             f"it holds {sorted(own or {})}")
+            else:
+                checks.check(not own, "nothing is in marimo's own database of the browser's storage (/marimo): the page exchanged only the mount of the evaluator cache",
+                             f"it holds {sorted(own or {})}")
 
             reader(checks, session, args, report)
         except Finished:
@@ -1416,13 +1934,26 @@ def later_visit(checks: Checks, session: Session, args: argparse.Namespace, repo
     in the storage, the first clicks must read it and compile nothing; where the storage holds
     nothing (it failed), the visit compiles again. The values must be those of the first visit."""
     when = f"visit {number}: "
-    session.open()
+    # the visit after a save is a reload of the page, at the address the save left; the others open the page's own
+    address = session.saved_address if number == 2 else None
+    if args.new_worker and number == 2:
+        session.worker_version = 2
+    session.open(address=address)
     state = session.wait_idle(args.open_timeout)
     opened, heap = session.now(), session.heap()
     cells = json.loads(session.python(_CELLS))
     groups = cell_groups(cells)
     print(f"visit {number}: idle after {opened:.1f} s, heap {heap:.0f} MiB", flush=True)
     check_cells(checks, state, cells, groups["nodes"] | groups["scan"] | groups["left out"], f"visit {number}, on opening")
+    isolation(checks, session, args, state, session.text(), number)
+    if args.new_worker and number == 2:
+        new_worker(checks, session, number)
+    if address:
+        copy = session.page.evaluate(f"[(localStorage.getItem('marimo:file') ?? '').includes({json.dumps(VISITORS_EDIT)}), location.hash.startsWith('#code/')]")
+        published = not any(VISITORS_EDIT in cell["code"] for cell in cells.values())
+        checks.check(published and copy == [True, True], f"{when}the page was loaded again at the address the save left, and the browser still has the copies of the edited "
+                     "notebook; the page shows the notebook as it was published, without the visitor's edit, as its notice says",
+                     f"the edit is {'not ' if published else ''}in the notebook's cells; copy in the site's storage, in the address: {copy}")
     built = setup_stages(session)
     checks.check(not built, f"{when}opening the page built nothing and read nothing: no set-up stage has run", str(built))
     costs = page_costs()[graphs is not None]
@@ -1504,15 +2035,21 @@ def reader(checks: Checks, session: Session, args: argparse.Namespace, report: d
     errors = [m["text"][:300] for m in session.console if m["type"] == "error" and not any(mark in m["text"] for mark in refused)]
     checks.check(not errors, "no error on the browser console" + (" (the refused requests aside)" if refused else ""), "; ".join(errors[:5]))
     checks.check(not session.page_errors, "no uncaught exception in the page", "; ".join(session.page_errors[:5]))
-    lost = [f"{r['url']} ({r['failure']})" for r in session.failed_requests if r["url"] not in session.blocked]
+    # what the first load of a page had open when the page loaded itself again (to become cross-origin isolated)
+    # (and what the service worker was fetching for such a request: a fetch of the worker that fails for
+    # a request the page still waits for fails that request too, which is reported as the page's)
+    ended = [r for r in session.failed_requests if any(word in str(r["failure"]) for word in ABORTED) and (r["worker"] or any(a < r["number"] <= b for a, b in session.reloads))]
+    lost = [f"{r['url']} ({r['failure']})" for r in session.failed_requests if r["url"] not in session.blocked and r not in ended]
     # (a request the test leaves without an answer is neither failed nor answered)
     # A self-contained page asks its own package index (packages/index/) for every package and
     # gets a 404 for those that come from its lock file: marimo's way, not a missing file.
     lookups = [r for r in session.bad_responses if args.offline and r["status"] == 404 and "/packages/index/" in r["url"]]
     lost += [f"{r['url']} (HTTP {r['status']})" for r in session.bad_responses if r not in lookups and r["url"] not in session.blocked]
-    checks.check(not lost, "every request of the page was answered" + (f" ({len(lookups)} lookup(s) in the page's own package index aside)" if lookups else ""), "; ".join(lost[:5]))
+    aside = [f"{len(lookups)} lookup(s) in the page's own package index"] * bool(lookups) + [f"{len(ended)} that the page's second load ended"] * bool(ended)
+    checks.check(not lost, "every request of the page was answered" + (f" ({' and '.join(aside)} aside)" if aside else ""), "; ".join(lost[:5]))
     if args.offline:
         elsewhere = [url for url in session.blocked if not url.startswith(session.origin)]
+        elsewhere += [url for url in session.requests if not url.startswith((session.origin, "data:", "blob:")) and url not in elsewhere]
         checks.check(not elsewhere, "the self-contained page asked no other host for anything", "; ".join(elsewhere[:5]))
     report["largest heap [MiB]"] = round(max(session.heap_seen))
 
@@ -1537,7 +2074,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("directory", nargs="?", default="dist/notebook")
     parser.add_argument("--browser", choices=["chromium", "firefox", "webkit"], default="chromium")
-    parser.add_argument("--mode", choices=["run", "edit"], default="run")
+    parser.add_argument("--mode", choices=["edit", "run"], default="edit")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--no-graphs", action="store_true")
     parser.add_argument("--block-graphs", action="store_true")
@@ -1550,6 +2087,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--wheel", help="the wheel to export with (default: the one in dist)")
     parser.add_argument("--no-export", action="store_true")
     parser.add_argument("--no-isolation", action="store_true")
+    parser.add_argument("--service-workers", choices=["block"], help="the browser allows no service worker")
+    parser.add_argument("--subpath", help="serve the page with Python's own server (`-m http.server`), below this path of it")
+    parser.add_argument("--new-worker", action="store_true", help="with --visits 2 or more: the host delivers another version of the page's service worker from the second visit on")
+    parser.add_argument("--color-scheme", choices=["light", "dark"], help="the theme the browser asks for (default: light)")
     parser.add_argument("--interrupt", action="store_true")
     parser.add_argument("--install-browser", action="store_true", help="let Playwright download the browser first if it is missing")
     parser.add_argument("--keep-ld-library-path", action="store_true", help="start the browser (and that of a self-contained export) with this process's LD_LIBRARY_PATH")
@@ -1562,8 +2103,13 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     directory = Path(args.directory).resolve()
-    if args.interrupt and (args.mode != "edit" or args.no_isolation):
-        parser.error("--interrupt needs --mode edit and the isolation headers")
+    plain = args.no_isolation or bool(args.subpath)  # a host that sends no isolation headers
+    if args.interrupt and (args.mode != "edit" or (plain and args.service_workers == "block")):
+        parser.error("--interrupt needs an edit-mode page that is cross-origin isolated: by its host, or by its own service worker")
+    if args.subpath and args.storage:
+        parser.error("--subpath serves the page as it is, with Python's own server: --storage needs the test's own")
+    if args.new_worker and (args.visits < 2 or args.mode != "edit" or not args.no_isolation or args.service_workers or args.browser != "chromium"):
+        parser.error("--new-worker needs --visits 2 or more, an edit-mode page, --no-isolation, service workers, and Chromium (whose service workers Playwright shows)")
     without = [bool(args.block_graphs), bool(args.stall_graphs), bool(args.manifest)]
     if any(without) and (args.no_graphs or args.interrupt or sum(without) > 1):
         parser.error("--block-graphs, --stall-graphs and --manifest each test the page that cannot get HEPKit, and nothing else")

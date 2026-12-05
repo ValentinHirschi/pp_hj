@@ -13,11 +13,17 @@ directory it exports into.
 * the page's manifest names the packages that draw its Feynman graphs (HEPKit: the one release
   the script pins) and what a browser downloads for them, a self-contained page holds their
   wheels, in its own package index and with their licence files, and ``--no-graphs`` gives a
-  page that loads none.
+  page that loads none;
+* the page is an editable one unless ``--mode run`` asks for the other: it follows the theme of
+  the visitor's system in both modes, and an edit-mode page runs its cells when it opens,
+  overrides what a static page has no server for, and carries the script and the service worker
+  that make it cross-origin isolated; a page of marimo that is not shaped as the script expects
+  is refused.
 
 marimo is replaced by a stand-in that writes what marimo writes first (icons, its notes), then
-fails on demand or writes a page that installs the wheel (with ``--offline`` also the lock file
-and the package directory of a self-contained page); ``uv`` by a script that does nothing.
+fails on demand or writes a page that installs the wheel, with the mount configuration of a
+page of its mode (with ``--offline`` also the lock file and the package directory of a
+self-contained page); ``uv`` by a script that does nothing.
 The real export and the page in a browser are tested by ``just wasm-notebook-test``.
 """
 
@@ -61,7 +67,19 @@ def main():
     wheel = Path(re.search(r'"pp_hj @ (.*)"', notebook.read_text()).group(1))
     (out / "public" / "wheels").mkdir(parents=True)
     shutil.copyfile(wheel, out / "public" / "wheels" / wheel.name)
-    (out / "index.html").write_text(f"<html>../public/wheels/{wheel.name} {os.environ.get('PP_HJ_TEST_PAGE', '')}</html>")
+    # the page: a script in its head, and the mount configuration marimo 0.26 writes for its mode
+    mode = arguments[arguments.index("--mode") + 1]
+    config = os.environ.get("PP_HJ_TEST_CONFIG") or '"display": {"theme": "light"}, "runtime": {"auto_instantiate": false}'
+    mount = (
+        f'"mode": "{"edit" if mode == "edit" else "read"}", "config": {{{config}}}, "configOverrides": {{}}, '
+        f'"pairConfig": {{"command": "uvx marimo@latest", "hostEnabled": {"true" if mode == "edit" else "false"}}}'
+    )
+    (out / "index.html").write_text(
+        '<html><head><meta charset="utf-8" /><script data-marimo="true">function __resizeIframe(obj) {}</script></head>'
+        f"<body>../public/wheels/{wheel.name} {os.environ.get('PP_HJ_TEST_PAGE', '')}"
+        '<script data-marimo="true">Object.defineProperty(window, "__MARIMO_MOUNT_CONFIG__", {value: Object.freeze({'
+        + mount + "})});</script></body></html>"
+    )
     if "--offline" in arguments:
         # a self-contained page: its packages by their SHA-256, its own index, its lock file
         digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
@@ -93,7 +111,8 @@ def make_wheel(directory: pathlib.Path, *, symbolica: bool = True) -> pathlib.Pa
 
 @pytest.fixture
 def export(tmp_path):
-    """Run the export with the stand-ins: ``export(out, page="text", fails=False, wheel=None, extra=())``."""
+    """Run the export with the stand-ins: ``export(out, page="text", fails=False, wheel=None, extra=(),
+    config="")`` (``config``: what the stand-in writes as the configuration of marimo's page)."""
     stand_ins = tmp_path / "stand-ins"
     (stand_ins / "marimo").mkdir(parents=True)
     (stand_ins / "marimo" / "__init__.py").write_text('__version__ = "0.0.0+test"\n')
@@ -104,11 +123,12 @@ def export(tmp_path):
     uv.chmod(0o755)
     default_wheel = make_wheel(tmp_path / "wheels")
 
-    def run(out, *, page="", fails=False, wheel=None, extra=()):
+    def run(out, *, page="", fails=False, wheel=None, extra=(), config=""):
         env = dict(os.environ)
         env["PYTHONPATH"] = str(stand_ins)
         env["PATH"] = f"{stand_ins / 'bin'}{os.pathsep}{env['PATH']}"
         env["PP_HJ_TEST_PAGE"] = page
+        env["PP_HJ_TEST_CONFIG"] = config
         env.pop("PP_HJ_TEST_EXPORT_FAILS", None)
         if fails:
             env["PP_HJ_TEST_EXPORT_FAILS"] = "1"
@@ -403,3 +423,95 @@ def test_a_self_contained_page_holds_the_wheels_that_draw_its_graphs(export, tmp
     done = export(bare, extra=["--offline", "--no-graphs"])
     assert done.returncode == 0, done.stdout + done.stderr
     assert sorted(p.name for p in (bare / "packages" / "index").iterdir()) == ["pp-hj"] and not (bare / "licenses" / "hepkit").exists()
+
+
+# --- the page of each mode ------------------------------------------------------------------
+
+WASM = REPOSITORY / "scripts" / "wasm"
+
+
+def mount_configuration(out: pathlib.Path) -> dict:
+    """The mount configuration of an exported page, as marimo's page reads it."""
+    text = (out / "index.html").read_text()
+    begin = text.index("Object.freeze(") + len("Object.freeze(")
+    return json.loads(text[begin : text.index("})});</script></body>") + 1])
+
+
+def test_the_page_is_an_editable_one_that_follows_the_system_theme_and_isolates_itself(export, tmp_path):
+    script = script_module()
+    out = tmp_path / "notebook"
+    done = export(out, page="the page")
+    assert done.returncode == 0, done.stdout + done.stderr
+    made = json.loads((out / "pp_hj-page.json").read_text())
+    assert made["made_from"]["mode"] == "edit" and "(edit mode)" in done.stdout and "an editable notebook" in done.stdout
+    mount = mount_configuration(out)
+    # two defaults of marimo's export are changed where a visitor can change them back: the theme
+    # of the visitor's system, and cells that run when the page opens
+    assert mount["mode"] == "edit" and mount["config"] == {"display": {"theme": "system"}, "runtime": {"auto_instantiate": True}}
+    # what a static page has no server for is overridden, which a visitor cannot change
+    overrides = mount["configOverrides"]
+    assert overrides == script.EDIT_OVERRIDES and overrides["ai"]["enabled"] is False and overrides["completion"] == {"copilot": False}
+    assert sorted(overrides["language_servers"]) == ["basedpyright", "pylsp", "pyrefly", "ty"]
+    assert all(server == {"enabled": False} for server in overrides["language_servers"].values())
+    assert "display" not in overrides and "runtime" not in overrides and mount["pairConfig"]["hostEnabled"] is False
+    # the script that isolates the page stands before marimo's own, whole, and its worker is in the page
+    text = (out / "index.html").read_text()
+    register = (WASM / "pp_hj-isolation-register.js").read_text()
+    ours = f'<script data-pp-hj="isolation">\n{register}</script>'
+    assert text.count(ours) == 1 and text.index(ours) < text.index('<script data-marimo="true">') and text.index("<head>") < text.index(ours)
+    assert (out / "pp_hj-isolation.js").read_bytes() == (WASM / "pp_hj-isolation.js").read_bytes()
+    assert "pp_hj-isolation.js" in made["entries"] and '"pp_hj-isolation.js"' in register
+    assert made["made_from"]["page"]["overrides"] == overrides and sorted(made["made_from"]["page"]["isolation"]) == ["pp_hj-isolation-register.js", "pp_hj-isolation.js"]
+    # the same options again change nothing; the other mode is another page
+    kept = export(out, page="the page", extra=["--if-needed"])
+    assert kept.returncode == 0 and "nothing to do" in kept.stdout, kept.stdout + kept.stderr
+
+    done = export(out, page="the page", extra=["--mode", "run", "--if-needed"])
+    assert done.returncode == 0 and "nothing to do" not in done.stdout and "(run mode)" in done.stdout, done.stdout + done.stderr
+    made = json.loads((out / "pp_hj-page.json").read_text())
+    mount = mount_configuration(out)
+    # a run-mode page: the theme of the system too, and nothing else of the above
+    assert made["made_from"]["mode"] == "run" and mount["mode"] == "read" and mount["configOverrides"] == {}
+    assert mount["config"] == {"display": {"theme": "system"}, "runtime": {"auto_instantiate": False}}
+    text = (out / "index.html").read_text()
+    assert "pp-hj" not in text and "serviceWorker" not in text and "an editable notebook" not in done.stdout
+    # ... and the worker of the page that was there is gone with that page
+    assert not (out / "pp_hj-isolation.js").exists() and made["made_from"]["page"]["isolation"] is None
+
+
+def test_a_page_of_marimo_that_is_not_shaped_as_expected_is_refused(export, tmp_path):
+    out = tmp_path / "notebook"
+    assert export(out, page="the page that was there").returncode == 0
+    before = files(out)
+    # a marimo whose export writes another theme, or whose page has no such setting
+    for config in ('"display": {"theme": "dark"}, "runtime": {"auto_instantiate": false}', '"display": {}, "runtime": {"auto_instantiate": false}'):
+        done = export(out, page="another", config=config)
+        assert done.returncode == 1 and "does not have the theme in its configuration" in done.stderr, done.stdout + done.stderr
+        assert "it was written for the marimo the justfile pins" in done.stderr
+        assert files(out) == before and beside(out) == []
+    # an edit-mode page whose cells would not run when it opens (run mode does not look for that)
+    config = '"display": {"theme": "light"}, "runtime": {}'
+    done = export(out, page="another", config=config)
+    assert done.returncode == 1 and "whether its cells run when it opens" in done.stderr and files(out) == before
+    done = export(out, page="another", config=config, extra=["--mode", "run"])
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
+def test_the_service_worker_adds_two_headers_and_keeps_nothing():
+    worker = (WASM / "pp_hj-isolation.js").read_text()
+    code = "\n".join(line for line in worker.splitlines() if not line.lstrip().startswith("//"))
+    for header in ('["Cross-Origin-Opener-Policy", "same-origin"]', '["Cross-Origin-Embedder-Policy", "require-corp"]'):
+        assert header in code
+    # only GET requests below its own directory; no cache, no storage, no message, no other host
+    assert 'request.method !== "GET" || !request.url.startsWith(self.registration.scope)' in code
+    for absent in ("caches", "indexedDB", "localStorage", "importScripts", "http://", "https://", "postMessage"):
+        assert absent not in code, absent
+    # a new version takes over at once
+    assert "self.skipWaiting()" in code and "self.clients.claim()" in code
+    register = (WASM / "pp_hj-isolation-register.js").read_text()
+    code = "\n".join(line for line in register.splitlines() if not line.lstrip().startswith("//"))
+    # it does nothing on an isolated page, gives up without service workers, and reloads once
+    assert code.index("if (window.crossOriginIsolated)") < code.index("navigator.serviceWorker.register(")
+    assert "if (!window.isSecureContext || !navigator.serviceWorker)" in code and ".catch(" in code
+    assert code.count("window.location.reload()") == 1 and "sessionStorage" in code and "</script" not in register
+

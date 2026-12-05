@@ -4,9 +4,16 @@ figures.
 
 Palette of the benchmark report: top-Yukawa pieces blue, bottom-Yukawa pieces rust, W
 violet, Z teal (validated as pairs for colour-vision deficiencies; a chart shows one pair).
+The figures read in marimo's light theme and in its dark one. The series colours are the
+same in both (they were checked against both grounds). A chart has no ground of its own, and
+its texts, axes and grid are in the ink of one ground: a chart is a canvas, which cannot take
+the colour of the text around it, so every chart is drawn twice, for a light ground and for a
+dark one, and the page shows the one of its theme (``_on_both_grounds``). The tables and
+Feynman graphs are pp_hj's, which follow the theme too (``pp_hj._html``).
 
 In the browser (`just wasm-notebook` exports the notebook as a static page that runs pp_hj's
-WebAssembly build: one thread, the data inside the wheel, no grid) the same notebook differs
+WebAssembly build: one thread, the data inside the wheel, no grid; by default an editable
+page, marimo's editor) the same notebook differs
 in five ways, all of them here (``BROWSER``): the texts say what holds in a browser, the scan
 between the nodes is left out, the two cells that compute for long wait for a button that
 says what a click costs, instead of running when the page opens, the Feynman graphs come
@@ -43,32 +50,62 @@ from pp_hj import _html as H
 BROWSER = pp_hj.build_info()["platform"] == "webassembly"
 
 TOP, BOTTOM, W, Z = "#2a6cb0", "#c8501f", "#7a4fb0", "#009a8f"
-INK, INK2, HAIR = "#16202e", "#5a6573", "#e3e7ec"
+
+
+class Ink(NamedTuple):
+    """The ink of a chart on one ground: of its title and legend, of the fainter texts (the
+    axes, a subtitle, a note in the plot), of the lines and ticks of its axes, of its grid."""
+
+    text: str
+    faint: str
+    line: str
+    grid: str
+
+
+# On a light ground the ink of the benchmark report, on a dark one that of pp_hj's tables there.
+ON_LIGHT = Ink("#16202e", "#5a6573", "#c9d0d8", "#e3e7ec")
+ON_DARK = Ink(H.DARK_INK, H.DARK_MUTED, "#4b535d", "#2e343b")
 CHANNELS = {"g g > h g": "g g → H g", "q q~ > h g": "q q̄ → H g", "q g > h q": "q g → H q"}
 
 
 @alt.theme.register("pp_hj", enable=True)
 def _theme() -> alt.theme.ThemeConfig:
+    """What holds for a chart on every ground: its fonts and marks, and no ground of its own
+    (the page's shows through, light or dark). The ink of its texts and axes is that of one
+    ground: ``_inked``."""
     return {
         "config": {
+            "background": "transparent",
             "font": "system-ui, -apple-system, Segoe UI, Roboto, sans-serif",
             "view": {"stroke": None},
-            "axis": {
-                "labelColor": INK2,
-                "titleColor": INK2,
-                "titleFontWeight": 500,
-                "titleFontSize": 11.5,
-                "labelFontSize": 11,
-                "gridColor": HAIR,
-                "domainColor": "#c9d0d8",
-                "tickColor": "#c9d0d8",
-            },
-            "legend": {"labelColor": INK, "titleColor": INK2, "labelFontSize": 11.5, "orient": "top"},
-            "title": {"color": INK, "fontSize": 13.5, "fontWeight": 600, "anchor": "start", "subtitleColor": INK2},
+            "axis": {"titleFontWeight": 500, "titleFontSize": 11.5, "labelFontSize": 11},
+            "legend": {"labelFontSize": 11.5, "orient": "top"},
+            "title": {"fontSize": 13.5, "fontWeight": 600, "anchor": "start"},
             "line": {"strokeWidth": 2, "strokeCap": "round", "strokeJoin": "round"},
-            "point": {"size": 34, "filled": True, "strokeWidth": 1.5, "stroke": "white"},
+            "point": {"size": 34, "filled": True},
         }
     }
+
+
+def _inked(chart, ink: Ink):
+    """``chart`` with the ink of one ground for its texts, axes and grid."""
+    return (
+        chart.configure_axis(labelColor=ink.faint, titleColor=ink.faint, gridColor=ink.grid, domainColor=ink.line, tickColor=ink.line)
+        .configure_legend(labelColor=ink.text, titleColor=ink.faint)
+        .configure_title(color=ink.text, subtitleColor=ink.faint)
+    )
+
+
+# Of the two drawings of a chart the page shows the one of its theme: marimo's class on the page
+# says which (``pp_hj._html.DARK``).
+_BOTH_GROUNDS = f"<style>.pphj-on-dark{{display:none}}{H.DARK} .pphj-on-light{{display:none}}{H.DARK} .pphj-on-dark{{display:block}}</style>"
+
+
+def _on_both_grounds(draw) -> mo.Html:
+    """The chart ``draw(ink)`` for a light ground and for a dark one, of which a reader sees
+    the one of the notebook's theme, also when the theme changes while the page is open."""
+    light, dark = (mo.as_html(_inked(draw(ink), ink)) for ink in (ON_LIGHT, ON_DARK))
+    return mo.Html(f'<div class="pphj-chart">{_BOTH_GROUNDS}<div class="pphj-on-light">{light}</div><div class="pphj-on-dark">{dark}</div></div>')
 
 
 # --- text and controls -------------------------------------------------------------------
@@ -118,35 +155,65 @@ SYMBOLICA_NOTICE = (
 SECOND_SYMBOLICA = "HEPKit holds a Symbolica of its own, a second copy on this page, under the same licence."
 
 
+def _editable() -> bool:
+    """Whether the notebook is open in marimo's editor (an edit-mode page), not as an app."""
+    try:
+        return mo.app_meta().mode == "edit"
+    except Exception:
+        return False
+
+
+def _editing(isolated: bool) -> str:
+    """What the notice under the title says of an editable page: what a visitor can do, whether
+    ■ stops an evaluation here (it needs a cross-origin isolated page: `just wasm-notebook`
+    gives the page a service worker for that, which not every browser window allows), and what
+    becomes of edits (marimo 0.26 opens the published notebook at every visit: a saved copy in
+    the browser is not read again)."""
+    if isolated:
+        stop = "■ beside it stops a running evaluation within about a second, and the calculator stays usable."
+    else:
+        stop = (
+            "■ beside it cannot stop an evaluation on this page, so a started cell runs to its end: the interrupt needs a "
+            "cross-origin isolated page, and this one is not (its host does not send the headers for that, and this "
+            "browser gave the page no service worker to add them, as some private windows do not)."
+        )
+    return (
+        "**The notebook can be edited**: this is marimo's editor. Change a cell and run it with Ctrl-Enter, add cells, "
+        f"and run everything that is out of date with ▶ at the bottom right. {stop} An edit runs the cells that depend "
+        "on it, the two long cells among them only once their button was pressed. Edits are not kept between visits: "
+        "the page opens as it was published every time, also after a save (Ctrl-S) and after a reload, so export a "
+        "changed notebook to keep it (the menu at the top right: Export…). The same menu shows the page without code "
+        "(Present as, or Ctrl-.)."
+    )
+
+
 def title(kept=None):
     """The title. In the browser with the notice under it: what the page is, what the first click
     of each kind builds and whether this browser keeps it (``kept``: the state of
-    ``restore_evaluators``)."""
+    ``restore_evaluators``), and what a visitor can do on it: edit it (an edit-mode page), and
+    stop an evaluation or not."""
     if not BROWSER:
         return mo.md(
             _TITLE
             + " Press ■ (interrupt) to stop a running cell: the calculation stops within about a second\n"
             "and the calculator stays usable.\n"
         )
-    here = "this one is" if _cross_origin_isolated() else "this one is not"
-    return mo.vstack(
-        [
-            mo.md(_TITLE),
-            mo.callout(
-                mo.md(
-                    "**This page computes in your browser.** It runs pp_hj's WebAssembly build: one thread, the "
-                    "data inside its wheel, no grid, and nothing is sent to a server. Two cells compute for long "
-                    "and wait for a button; nothing long runs, and nothing is compiled, before one is pressed. "
-                    f"{_first_clicks(kept() if kept is not None else None)} A "
-                    "started cell runs to its end: a page in marimo's run mode has no interrupt "
-                    f"button (in edit mode ■ stops an evaluation on a cross-origin isolated page; {here}).\n\n"
-                    + SYMBOLICA_NOTICE
-                ),
-                kind="info",
-            ),
-            mo.Html(_PAGE_STYLE),
-        ]
+    isolated = _cross_origin_isolated()
+    computes = (
+        "**This page computes in your browser.** It runs pp_hj's WebAssembly build: one thread, the "
+        "data inside its wheel, no grid, and nothing is sent to a server. Two cells compute for long "
+        "and wait for a button; nothing long runs, and nothing is compiled, before one is pressed. "
+        f"{_first_clicks(kept() if kept is not None else None)}"
     )
+    if _editable():
+        said = f"{computes}\n\n{_editing(isolated)}"
+    else:
+        here = "this one is" if isolated else "this one is not"
+        said = (
+            f"{computes} A started cell runs to its end: a page in marimo's run mode has no interrupt "
+            f"button (in edit mode ■ stops an evaluation on a cross-origin isolated page; {here})."
+        )
+    return mo.vstack([mo.md(_TITLE), mo.callout(mo.md(f"{said}\n\n{SYMBOLICA_NOTICE}"), kind="info"), mo.Html(_PAGE_STYLE)])
 
 
 def inputs(values):
@@ -414,7 +481,9 @@ def _graphs_note(state: str):
 # Only this mount. `FS.syncfs` exchanges every IDBFS mount of the page's Python with the storage,
 # and marimo has one of its own: its working directory, /marimo, which it fills when the page
 # starts and where an edit-mode page saves its notebook from a second worker. The page calls the
-# exchange of its own mount, so that nothing of marimo's is read again or written.
+# exchange of its own mount, so that nothing of marimo's is read again or written. (marimo
+# itself writes every mount back after an operation of its file panel, which an edit-mode page
+# has: this directory too, as `keep_evaluators` would, and the next write here finds it done.)
 #
 # Stale files. A page built from another revision of pp_hj compiles its own files (the cache
 # keys cover what a file depends on) and leaves the others. pp_hj sets a file's modification
@@ -990,9 +1059,14 @@ def _stroke_legend():
     return alt.Legend(symbolType="stroke", symbolStrokeWidth=2.5, symbolSize=260)
 
 
-def scan_chart(scan: dict, target: float):
+def scan_chart(scan: dict, target: float) -> mo.Html:
     """Each Yukawa coupling's two loops over its one loop against sqrt(s), one column per
     channel, and the relative error estimates under the precision target, on shared axes."""
+    return _on_both_grounds(lambda ink: _scan_figure(scan, target, ink))
+
+
+def _scan_figure(scan: dict, target: float, ink: Ink):
+    """The chart of ``scan_chart``, with the note in its plot in the ink of one ground."""
     rows = _scan_rows(scan)
     worst = max((r["relative_error"] for r in rows), default=1e-12)
     error_domain = [10.0 ** math.floor(math.log10(min(r["relative_error"] for r in rows) / 3)), target * 10] if rows else [1e-14, target * 10]
@@ -1042,8 +1116,8 @@ def scan_chart(scan: dict, target: float):
                 ),
             )
             + base.mark_point(size=20).encode(x=x_bottom, y="relative_error:Q", tooltip=tooltip)
-            + rule.mark_rule(color=INK2, strokeWidth=1, strokeDash=[4, 3]).encode(y="target:Q")
-            + rule.mark_text(align="right", baseline="bottom", dx=-2, dy=-2, color=INK2, fontSize=10.5).encode(
+            + rule.mark_rule(color=ink.faint, strokeWidth=1, strokeDash=[4, 3]).encode(y="target:Q")
+            + rule.mark_text(align="right", baseline="bottom", dx=-2, dy=-2, color=ink.faint, fontSize=10.5).encode(
                 y="target:Q", x=alt.value(190), text="label:N"
             )
         ).properties(width=190, height=90)
@@ -1071,8 +1145,13 @@ def _setup_share(result) -> str:
     return f", of which {sum(stage['seconds'] for stage in stages):.1f} s one-time set-up"
 
 
-def ew_chart(ew, root: float, target: float):
+def ew_chart(ew, root: float, target: float) -> mo.Html:
     """2Re(V HEFT*)/|HEFT|^2 for V = W, Z against z, and their relative errors, side by side."""
+    return _on_both_grounds(lambda ink: _ew_figure(ew, root, target))
+
+
+def _ew_figure(ew, root: float, target: float):
+    """The chart of ``ew_chart`` (every ink of it is that of its axes and texts)."""
     heft = ew["values"]["|HEFT|^2"]
     rows = []
     for term, boson in (("2Re(W HEFT*)", "W"), ("2Re(Z HEFT*)", "Z")):

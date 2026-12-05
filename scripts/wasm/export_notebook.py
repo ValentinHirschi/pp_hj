@@ -11,8 +11,12 @@
                    undone by the next one). One export into a directory at a time. Other
                    files in OUTDIR (a host's configuration, say) are left alone; a directory that holds
                    something else and no page is refused.
-    --mode         run (default): the cells' results with their code, nothing editable;
-                   edit: marimo's editor in the browser (cells are started by the reader)
+    --mode         edit (default): marimo's editor in the browser. The cells run when the page
+                   opens; a visitor changes them, runs them one by one or all, adds cells, stops
+                   an evaluation, and switches to the page without code and back (marimo's app
+                   view). The page is made cross-origin isolated where its host does not do
+                   that, which the interrupt needs (see below);
+                   run: the cells' results with their code, nothing editable, no interrupt
     --offline      a self-contained page: the Python runtime and every package are copied into
                    OUTDIR and the page asks no other host for anything (needs Playwright with
                    Chromium in this Python). Without it the runtime comes from a CDN at each visit.
@@ -37,11 +41,32 @@ What it does:
 2. `marimo export html-wasm` on the copy, into a new directory beside OUTDIR: marimo copies the
    wheel to public/wheels/, packs _display.py as a second small wheel, and the page installs
    both before its first cell.
-3. It removes the CLAUDE.md marimo copies into every export, checks that the page names no
-   directory of this machine, copies the licence files the wheel carries into licenses/ (pp_hj's
-   own, and Symbolica's: the page runs Symbolica, compiled into the wheel, and must carry its
-   licence), and writes pp_hj-page.json: what was exported from what.
+3. It removes the CLAUDE.md marimo copies into every export, sets what the page changes in
+   marimo's configuration (below), checks that the page names no directory of this machine,
+   copies the licence files the wheel carries into licenses/ (pp_hj's own, and Symbolica's: the
+   page runs Symbolica, compiled into the wheel, and must carry its licence), and writes
+   pp_hj-page.json: what was exported from what.
 4. Only then it puts the page into OUTDIR, in place of the one that was there.
+
+marimo's configuration. marimo copies its default configuration into the page (`config` of the
+page's mount configuration) and lays what the page overrides over it (`configOverrides`): a
+visitor changes a default in marimo's settings, and cannot change what is overridden. The
+export changes two defaults (CONFIGURATION): every page follows the theme of the visitor's
+system, light or dark (marimo's export pins the light one), and an edit-mode page runs its
+cells when it opens, as a run-mode page does. And an edit-mode page overrides what needs a
+server it does not have (EDIT_OVERRIDES: marimo's AI features, Copilot, the language servers)
+and offers no pairing with a coding agent.
+
+Cross-origin isolation. marimo's interrupt button needs a page that may share memory with the
+worker its Python runs in: one whose host sends `Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp`. `just wasm-notebook-serve` sends them; a static
+host such as GitHub Pages cannot. An edit-mode page therefore carries a service worker of its
+own, pp_hj-isolation.js, which adds the two headers to what the page's host delivers and does
+nothing else, and a script at the top of index.html that registers it and loads the page once
+more when the worker has taken over (scripts/wasm/pp_hj-isolation.js and
+pp_hj-isolation-register.js say how, and what they do where a browser has no service workers:
+nothing, and the page runs without interrupt). Where the host sends the headers the script
+does nothing.
 
 The Feynman graphs. HEPKit draws them, and HEPKit is not in pp_hj's wheel: it is the `symbolica`
 package, whose Pyodide wheel holds a Symbolica of its own. The page installs it while it runs,
@@ -78,7 +103,8 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-REPOSITORY = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+REPOSITORY = HERE.parents[1]
 EXAMPLE = REPOSITORY / "example"
 WHEEL = re.compile(r"^pp_hj-.*-pyemscripten_\d+_\d+_wasm32\.whl$")
 MANIFEST = "pp_hj-page.json"
@@ -94,10 +120,36 @@ SYMBOLICA_LICENCE = "symbolica/License.md"
 # touched. A directory that holds only such names is a page, or what an interrupted export of
 # an earlier version of this script left of one.
 EXPORTED = (
-    "index.html", "assets", "public", "pyodide", "packages", "lockfile", "CLAUDE.md", MANIFEST, LICENCES,
+    "index.html", "assets", "public", "pyodide", "packages", "lockfile", "CLAUDE.md", MANIFEST, LICENCES, "pp_hj-isolation.js",
     "favicon.ico", "favicon-16x16.png", "favicon-32x32.png", "android-chrome-192x192.png", "android-chrome-512x512.png",
     "apple-touch-icon.png", "logo.png", "manifest.json", "site.webmanifest", ".nojekyll",
 )  # fmt: skip
+
+# What a page changes in the configuration marimo copies into it (`config` of the page's mount
+# configuration), as (what marimo's export writes, what the page has instead, what it is): the
+# defaults of the page, which a visitor of an edit-mode page changes in marimo's settings.
+CONFIGURATION = (
+    # the theme of the visitor's system, light or dark
+    ('"theme": "light"', '"theme": "system"', "the theme"),
+)
+# And in edit mode: the cells run when the page opens, as those of a run-mode page do (the page
+# is read first; marimo's page takes this one from the configuration, not from the overrides).
+EDIT_CONFIGURATION = (
+    ('"auto_instantiate": false', '"auto_instantiate": true', "whether its cells run when it opens"),
+)
+# What an edit-mode page overrides (`configOverrides` of its mount configuration, which marimo
+# lays over the configuration and a visitor cannot change): what needs a server that a static
+# page does not have.
+EDIT_OVERRIDES = {
+    "ai": {"enabled": False, "allow_provider_config": False, "inline_tooltip": False},
+    "completion": {"copilot": False},
+    "language_servers": {name: {"enabled": False} for name in ("pylsp", "ty", "basedpyright", "pyrefly")},
+}
+# The service worker of an edit-mode page, which makes it cross-origin isolated on a host that
+# does not (the file goes into the page under this name), and the script that registers it,
+# which goes into the head of index.html. Both live beside this script.
+ISOLATION_WORKER = "pp_hj-isolation.js"
+ISOLATION_REGISTER = "pp_hj-isolation-register.js"
 
 # HEPKit, which draws the Feynman graphs of the page: the release of the `symbolica` package the
 # page was tested with (`just wasm-notebook-test`), and the fonts package that release requires.
@@ -163,9 +215,55 @@ def marimo_version() -> str:
     return marimo.__version__
 
 
+def configuration(mode: str) -> tuple:
+    """The defaults a page of this mode changes in marimo's configuration."""
+    return CONFIGURATION + (EDIT_CONFIGURATION if mode == "edit" else ())
+
+
+def overrides(mode: str) -> dict:
+    """What a page of this mode overrides in marimo's configuration."""
+    return EDIT_OVERRIDES if mode == "edit" else {}
+
+
+def configure(out: Path, mode: str) -> None:
+    """Make marimo's page the page of this export: its configuration (`configuration`,
+    `overrides`), and in edit mode no pairing with a coding agent (it needs marimo's server),
+    the script that makes the page cross-origin isolated, before marimo's own, and the service
+    worker it registers."""
+    page = out / "index.html"
+    text = page.read_text()
+
+    def once(old: str, new: str, what: str) -> str:
+        if text.count(old) != 1:
+            fail(f"the page of marimo {marimo_version()} does not have {what} where this script looks for it "
+                 f"({old!r} is there {text.count(old)} times): it was written for the marimo the justfile pins")
+        return text.replace(old, new)
+
+    for default, ours, what in configuration(mode):
+        text = once(default, ours, f"{what} in its configuration")
+    text = once('"configOverrides": {}', '"configOverrides": ' + json.dumps(overrides(mode), sort_keys=True), "the overrides of its mount configuration")
+    if mode == "edit":
+        text = once('"hostEnabled": true', '"hostEnabled": false', "the pairing with a coding agent")
+        first = text.find("<script")
+        if first < 0 or text.find("<head>") < 0 or first < text.find("<head>"):
+            fail(f"the page of marimo {marimo_version()} has no script in its head, before which the export puts its own")
+        register = (HERE / ISOLATION_REGISTER).read_text()
+        if "</script" in register:
+            fail(f"scripts/wasm/{ISOLATION_REGISTER} cannot stand inside a script element as it is")
+        text = text[:first] + f'<script data-pp-hj="isolation">\n{register}</script>\n    ' + text[first:]
+        shutil.copyfile(HERE / ISOLATION_WORKER, out / ISOLATION_WORKER)
+    page.write_text(text)
+
+
 def identity(wheel: Path, mode: str, offline: bool, licences: dict[str, bytes], graphs: tuple[str, ...]) -> dict:
     """What a page is exported from; equal identities give equal pages."""
     return {
+        # what the export itself puts into the page: marimo's configuration, the isolation scripts
+        "page": {
+            "configuration": [ours for _, ours, _ in configuration(mode)],
+            "overrides": overrides(mode),
+            "isolation": {name: sha256(HERE / name) for name in (ISOLATION_WORKER, ISOLATION_REGISTER)} if mode == "edit" else None,
+        },
         "wheel": {"name": wheel.name, "bytes": wheel.stat().st_size, "sha256": sha256(wheel)},
         "licences": {name: hashlib.sha256(content).hexdigest() for name, content in sorted(licences.items())},
         "notebook": {"sha256": sha256(EXAMPLE / "notebook.py")},
@@ -383,7 +481,7 @@ def only_export_into(out: Path):
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("outdir", nargs="?", default="dist/notebook")
-    parser.add_argument("--mode", choices=["run", "edit"], default="run")
+    parser.add_argument("--mode", choices=["edit", "run"], default="edit")
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--wheel", default=str(REPOSITORY / "dist"))
     parser.add_argument("--no-graphs", action="store_true")
@@ -462,6 +560,9 @@ def export_into(args: argparse.Namespace, out: Path) -> int:
         print(f"for its Feynman graphs the page holds HEPKit ({', '.join(graphs)}: {held / 1e6:.1f} MB of it, their licence "
               f"files in {LICENCES}/{HEPKIT_LICENCES}/)")
     print(f"the page runs Symbolica, whose licence is in {LICENCES}/{SYMBOLICA_LICENCE} (https://symbolica.io/license/)")
+    if args.mode == "edit":
+        print(f"an editable notebook: its interrupt button needs a cross-origin isolated page, which the page makes of itself "
+              f"with a service worker ({ISOLATION_WORKER}) where its host does not send the two headers")
     print("serve it with `just wasm-notebook-serve` (a page opened from the disk does not run)")
     return 0
 
@@ -516,6 +617,7 @@ def export(args: argparse.Namespace, wheel: Path, made_from: dict, licences: dic
     shipped = out / "public" / "wheels" / wheel.name
     if not page.is_file() or not shipped.is_file():
         fail(f"the export is incomplete: {page.name} or public/wheels/{wheel.name} is missing")
+    configure(out, args.mode)
     if sha256(shipped) != made_from["wheel"]["sha256"]:
         fail(f"public/wheels/{wheel.name} is not the wheel that was given")
     text = page.read_text()

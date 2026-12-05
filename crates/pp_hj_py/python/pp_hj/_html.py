@@ -4,6 +4,11 @@ number formatting and status badges.
 The palette is that of the benchmark report (``docs/benchmark``): ink and hairlines in
 blue-grey, the top loop in blue, the bottom loop in rust, W in violet, Z in teal; the
 status colours (target met, missed, failed) always come with an icon and a word.
+
+Two themes. Ink, hairlines, washes and the status colours are variables of the ``.pphj``
+block, with a second set for a dark ground: where an ancestor carries the class or attribute
+by which a notebook says that its theme is dark (``DARK``: marimo sets the class ``dark``).
+The series colours are the same on both grounds; they were checked against both.
 """
 
 from __future__ import annotations
@@ -21,13 +26,20 @@ Z = "#009a8f"
 QUARKS = "#8d99ae"
 HIGGS = "#008300"
 
+# How a notebook says that its theme is dark, as a CSS selector of an ancestor: the class marimo
+# sets on the page and on the frame of each of its components, or the attribute of the same
+# meaning. The style rules of the tables and of the Feynman graphs name it.
+DARK = ':is(.dark,[data-theme="dark"])'
+# The ink of text and lines on a dark ground, and the muted ink beside it.
+DARK_INK, DARK_MUTED = "#e8ebef", "#a9b2bd"
+
 CSS = """
 .pphj{--ink:#16202e;--ink2:#5a6573;--ink3:#8b95a1;--hair:#e3e7ec;--wash:#f5f7f9;
  --good:#0b7a0b;--good-bg:#e6f4e6;--warn:#9a4a12;--warn-bg:#fcefe4;--bad:#b42323;--bad-bg:#fbe9e9;
  --top:#2a6cb0;--bottom:#c8501f;--w:#7a4fb0;--z:#009a8f;
  font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;
  color:var(--ink);font-size:13px;line-height:1.4;max-width:100%;overflow-x:auto}
-:is(.dark,[data-theme="dark"]) .pphj{--ink:#e8ebef;--ink2:#a9b2bd;--ink3:#7d8794;--hair:#343a42;
+@dark .pphj{--ink:@ink;--ink2:@muted;--ink3:#7d8794;--hair:#343a42;
  --wash:#22272e;--good:#5fd35f;--good-bg:#173317;--warn:#f0a36b;--warn-bg:#3a2516;--bad:#ff8a8a;--bad-bg:#3d1c1c}
 .pphj .hd{display:flex;align-items:baseline;gap:.55em;flex-wrap:wrap;margin:0 0 .4em}
 .pphj .ttl{font-weight:650;font-size:14px;letter-spacing:.005em}
@@ -55,7 +67,6 @@ CSS = """
 .pphj .mono,.pphj code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px}
 .pphj .sw{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;vertical-align:0}
 .pphj .graph svg{height:84px;width:auto;max-width:170px;display:block}
-:is(.dark,[data-theme="dark"]) .pphj .graph{background:#f5f7f9;border-radius:6px}
 .pphj .graph{padding:2px 6px}
 .pphj .sec{margin:.2em 0 1.1em}
 .pphj .kv td{text-align:left}
@@ -63,7 +74,7 @@ CSS = """
 .pphj .grid2{display:flex;gap:28px;flex-wrap:wrap;align-items:flex-start}
 .pphj .call{margin-top:4px;max-width:24em;white-space:normal;overflow-wrap:anywhere}
 .pphj .call code{font-size:11.5px}
-"""
+""".replace("@dark", DARK).replace("@ink", DARK_INK).replace("@muted", DARK_MUTED)
 
 
 def esc(text: object) -> str:

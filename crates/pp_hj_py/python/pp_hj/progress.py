@@ -391,14 +391,15 @@ def _progress_html(state: dict) -> str:
         ""
         if finished
         else (
-            '<div style="height:4px;background:#e3e7ec;border-radius:2px;width:260px;margin:3px 0">'
+            '<div style="height:4px;background:rgba(128,128,128,.28);border-radius:2px;width:260px;margin:3px 0">'
             f'<div style="height:4px;width:{width:.1f}%;background:{colour};border-radius:2px"></div></div>'
         )
     )
+    # the text in the colour of the notebook's own (a light or a dark theme), the detail fainter
     return (
-        '<div style="font-family:system-ui,sans-serif;font-size:12.5px;color:#16202e">'
+        '<div style="font-family:system-ui,sans-serif;font-size:12.5px">'
         f"<b>{esc(state.get('title', 'pp_hj'))}</b>{bar}"
-        f'<div style="color:#5a6573">{esc(text)}</div></div>'
+        f'<div style="opacity:.72">{esc(text)}</div></div>'
     )
 
 

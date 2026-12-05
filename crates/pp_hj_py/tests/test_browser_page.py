@@ -16,7 +16,13 @@ package), and the functions of the page are called as its cells call them:
   sentence (pp_hj's own three drawings of the effective vertex do not count as HEPKit's);
 * the section text promises a graph, and the page names HEPKit's own Symbolica, only where
   the page has or still expects HEPKit; the notes under the two buttons quote the memory of
-  a page with HEPKit or without.
+  a page with HEPKit or without;
+* the notice under the title says what a visitor can do on the page it stands on: on an
+  editable page (the default of `just wasm-notebook`) that it can be edited, whether ■ stops an
+  evaluation there, and that edits are not kept between visits; on a run-mode page that a
+  started cell runs to its end;
+* the charts have no ink and no ground of one theme: their texts and guides take the colour of
+  the page's text, and only the series have colours of their own.
 
 The compiled evaluators. The page mounts pp_hj's evaluator cache directory on the browser's
 storage (Emscripten's IDBFS), fills it before any cell computes and writes it back after the
@@ -284,6 +290,91 @@ def test_elsewhere_the_page_functions_do_nothing(page, monkeypatch, tmp_path):
     assert page.KEPT_VARIABLE not in os.environ and not (tmp_path / "evaluators").exists() and not page.EVALUATORS
     assert page.node_cost(None, None) is None and page.scan_cost(None, None) is None
     assert "This page computes in your browser" not in text_of(page.title(None)) and "interrupt" in text_of(page.title(None))
+
+
+# --- what a visitor can do, and the two themes -----------------------------------------------
+
+
+def test_the_notice_says_what_a_visitor_can_do_on_the_page_it_stands_on(page, monkeypatch):
+    # a run-mode page (outside marimo's editor `_editable` says no): no interrupt button
+    monkeypatch.setattr(page, "_cross_origin_isolated", lambda: False)
+    assert page._editable() is False
+    said = text_of(page.title(None))
+    assert "a page in marimo's run mode has no interrupt button" in said and "this one is not)" in said
+    assert "The notebook can be edited" not in said and "This page runs Symbolica" in said
+    # an editable page that is cross-origin isolated: ■ stops an evaluation
+    monkeypatch.setattr(page, "_editable", lambda: True)
+    monkeypatch.setattr(page, "_cross_origin_isolated", lambda: True)
+    said = text_of(page.title(None))
+    assert "This page computes in your browser" in said and "The notebook can be edited: this is marimo's editor" in said
+    assert "■ beside it stops a running evaluation within about a second" in said and "cannot stop" not in said
+    assert "run mode" not in said and "A started cell runs to its end" not in said and "This page runs Symbolica" in said
+    # what becomes of edits, in marimo 0.26: the published notebook at every visit
+    assert "Edits are not kept between visits: the page opens as it was published every time, also after a save (Ctrl-S) and after a reload" in said
+    assert "export a changed notebook to keep it" in said and "the two long cells among them only once their button was pressed" in said
+    # an editable page that could not be isolated says that it cannot interrupt, and why
+    monkeypatch.setattr(page, "_cross_origin_isolated", lambda: False)
+    said = text_of(page.title(None))
+    assert "■ beside it cannot stop an evaluation on this page, so a started cell runs to its end" in said
+    assert "this browser gave the page no service worker" in said and "stops a running evaluation" not in said
+    # the mode is marimo's own word for it
+    monkeypatch.undo()
+    assert page._editable() is False
+
+
+class Evaluated(dict):
+    """The result of an evaluation, as far as the figures read one."""
+
+    def __init__(self, points, values, seconds=12.0):
+        super().__init__(values=values, relative_errors={term: [3e-9] * points for term in values})
+        self.s = [float(300 + 100 * k) ** 2 for k in range(points)]
+        self.z = [0.1 + 0.2 * k for k in range(points)]
+        self.seconds, self.setup = seconds, []
+
+
+def colours(spec) -> set:
+    """Every colour a Vega-Lite specification names, wherever it stands."""
+    found = set()
+    if isinstance(spec, dict):
+        for value in spec.values():
+            found |= colours(value)
+    elif isinstance(spec, list):
+        for value in spec:
+            found |= colours(value)
+    elif isinstance(spec, str) and (re.fullmatch(r"#[0-9a-fA-F]{3,8}", spec) or spec.lower() in ("white", "black", "currentcolor", "transparent")):
+        found.add(spec)
+    return found
+
+
+def test_the_charts_are_drawn_for_a_light_ground_and_for_a_dark_one(page):
+    scan = {channel: Evaluated(3, {term: [1.0, 2.0, 3.0] for term in ("2Re(qcd2lt top*)", "|top|^2", "2Re(qcd2lb bottom*)", "|bottom|^2")})
+            for channel in page.CHANNELS}
+    electroweak = Evaluated(3, {term: [1.0, 2.0, 3.0] for term in ("2Re(W HEFT*)", "2Re(Z HEFT*)", "|HEFT|^2")})
+    light, dark = page.ON_LIGHT, page.ON_DARK
+    assert not set(light) & set(dark) and dark.text == "#e8ebef"
+    figures = (
+        (lambda ink: page._scan_figure(scan, 1e-5, ink), {page.TOP, page.BOTTOM}),
+        (lambda ink: page._ew_figure(electroweak, 500.0, 1e-5), {page.W, page.Z}),
+    )
+    for draw, pair in figures:
+        for ink in (light, dark):
+            spec = page._inked(draw(ink), ink).to_dict()
+            config = spec["config"]
+            # no ground of its own, and every text and line in the ink of this ground
+            assert config["background"] == "transparent" and "stroke" not in config["point"]
+            assert (config["axis"]["labelColor"], config["axis"]["titleColor"]) == (ink.faint, ink.faint)
+            assert (config["axis"]["domainColor"], config["axis"]["tickColor"], config["axis"]["gridColor"]) == (ink.line, ink.line, ink.grid)
+            assert (config["legend"]["labelColor"], config["title"]["color"], config["title"]["subtitleColor"]) == (ink.text, ink.text, ink.faint)
+            # no other colour than those of the series of this chart: none of the other ground, no black, no white
+            assert colours(spec) <= pair | set(ink) | {"transparent"}, colours(spec)
+            assert pair <= colours(spec)
+    # the page gets both drawings, and shows the one of its theme by marimo's class
+    for chart in (page.scan_chart(scan, 1e-5), page.ew_chart(electroweak, 500.0, 1e-5)):
+        markup = chart.text
+        assert markup.count("<marimo-mime-renderer") == 2 and markup.index('class="pphj-on-light"') < markup.index('class="pphj-on-dark"')
+        assert '.pphj-on-dark{display:none}:is(.dark,[data-theme="dark"]) .pphj-on-light{display:none}:is(.dark,[data-theme="dark"]) .pphj-on-dark{display:block}' in markup
+        for ink in (light, dark):
+            assert ink.text in markup and ink.grid in markup
 
 
 # --- the compiled evaluators between visits ------------------------------------------------
