@@ -341,7 +341,8 @@ impl CompiledAmplitude {
         // came with the announcement stops the call before it starts. The announcement says
         // whether the programs are compiled or read from the evaluator cache
         // ([`crate::setup`]: its wording is not part of the build recipe of this file).
-        let stage = crate::progress::begin_setup(crate::setup::coefficients(set, loops, Self::in_cache(set, loops)));
+        let found = Self::in_cache(set, loops);
+        let mut stage = crate::progress::begin_setup(crate::setup::coefficients(set, loops, found));
         let mut here = false;
         let built = stage.check().map(|()| {
             slot.get_or_init(|| {
@@ -350,6 +351,14 @@ impl CompiledAmplitude {
             })
             .clone()
         });
+        // The record says what was done: a file that failed its checks was compiled again
+        // (and a set that another process stored meanwhile was read).
+        if let (true, Ok(Ok(amplitude))) = (here, &built) {
+            let read = amplitude.statistics().loaded == amplitude.pieces.len();
+            if read != found {
+                stage.turned_out(crate::setup::coefficients(set, loops, read));
+            }
+        }
         stage.end(here && matches!(built, Ok(Ok(_))));
         built?.map_err(Error::Unsupported)
     }

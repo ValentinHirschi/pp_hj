@@ -48,12 +48,29 @@ pub const KEPT_VARIABLE: &str = "PP_HJ_EVALUATOR_CACHE_KEPT";
 
 /// Where a compiled evaluator stays once it is built: in the evaluator cache when that
 /// outlives the process (natively a directory on disk; in the browser build when the page
-/// keeps it, [`KEPT_VARIABLE`]), else with the process (a page that keeps nothing, and a
-/// process whose cache is switched off).
+/// keeps it, [`KEPT_VARIABLE`]) and a file can be stored there, else with the process (a
+/// page that keeps nothing, a process whose cache is switched off, a cache directory that
+/// cannot be made or written).
 fn compiled_kept() -> Kept {
-    let cache = crate::ew::projection::evaluator_cache_dir().is_some();
     let outlives = if WEBASSEMBLY { std::env::var_os(KEPT_VARIABLE).is_some_and(|value| !value.is_empty()) } else { true };
-    if cache && outlives { Kept::Machine } else { Kept::Process }
+    let stores = outlives && crate::ew::projection::evaluator_cache_dir().is_some_and(|directory| takes_files(&directory));
+    if stores { Kept::Machine } else { Kept::Process }
+}
+
+/// Whether a file can be stored in the evaluator cache `directory`, tried as the store of a
+/// compiled evaluator does it: the directory is made if it is missing, and a temporary file
+/// is written there, empty here and removed at once. A directory that is read-only, or
+/// whose path cannot be made, takes none: every process then compiles for itself, and its
+/// sentences must not promise "once on this machine".
+fn takes_files(directory: &std::path::Path) -> bool {
+    if std::fs::create_dir_all(directory).is_err() {
+        return false;
+    }
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let probe = directory.join(format!(".probe.{}.{stamp}.tmp", std::process::id()));
+    let written = std::fs::write(&probe, b"").is_ok();
+    let _ = std::fs::remove_file(&probe);
+    written
 }
 
 /// The subprocess whose amplitudes a set holds, as the titles of the calls name it. The
@@ -67,7 +84,8 @@ pub fn subject(set: AmplitudeSet) -> &'static str {
 }
 
 /// The compiled coefficient functions of `set` at `loops`: compiled, or with `cached` read
-/// from the evaluator cache.
+/// from the evaluator cache. An announcement goes by the files it finds there; a file that
+/// fails its checks is compiled again, and the stage is then recorded as compiled.
 pub fn coefficients(set: AmplitudeSet, loops: u8, cached: bool) -> Setup {
     let (order, subject) = (loop_word(loops), subject(set));
     let large = set == AmplitudeSet::Gghg && loops >= 2;
@@ -106,7 +124,9 @@ pub fn coefficients(set: AmplitudeSet, loops: u8, cached: bool) -> Setup {
 }
 
 /// What the first electroweak evaluation of a calculator finds of the compiled projection
-/// onto the form factors, which every electroweak engine of the process shares.
+/// onto the form factors, which every electroweak engine of the process shares. A file of
+/// the evaluator cache that fails its checks is compiled again: the stage is then recorded
+/// as `Missing`, whatever was announced.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProjectionAt {
     /// Built by an earlier engine of this process.

@@ -315,6 +315,17 @@ impl SetupStage {
         self.monitor.as_ref()
     }
 
+    /// The construction turned out to be `setup`, not the one announced: [`Self::end`] then
+    /// records `setup`. An announcement is made before the construction and goes by what it
+    /// finds (a file in the evaluator cache means "reading"); a file that fails its checks
+    /// is compiled again, and the record must not call that a read. No display is called
+    /// here.
+    pub fn turned_out(&mut self, setup: Setup) {
+        if self.setup.is_some() {
+            self.setup = Some(setup);
+        }
+    }
+
     /// The stage is over. With `built` (this call made the construction, and it succeeded)
     /// it is recorded with the seconds since the announcement, in the monitor's
     /// [`Snapshot::setups`] and in the process-wide [`setup_log`]; not when the construction
@@ -384,8 +395,9 @@ pub struct Snapshot {
     pub cancelled: bool,
     /// Seconds since the monitor was created, reset or last entered by [`Monitor::run`].
     pub elapsed: f64,
-    /// The set-up stages that the monitored calls have finished, in order (module
-    /// documentation, "Set-up stages"): one-time constructions, and what each took.
+    /// The set-up stages finished since the clock of `elapsed` started, in order (module
+    /// documentation, "Set-up stages"): one-time constructions, and what each took. Their
+    /// seconds are part of `elapsed`.
     pub setups: Vec<SetupRecord>,
 }
 
@@ -516,10 +528,12 @@ impl Monitor {
 
     /// Run `work` on this thread under this monitor: the pp_hj calls inside it report
     /// to the monitor and stop with [`crate::Error::Cancelled`] once it is cancelled.
-    /// Restarts the clock of [`Snapshot::elapsed`]; the stage is [`Stage::Finished`]
+    /// Restarts the clock of [`Snapshot::elapsed`] and forgets the set-up stages of an
+    /// earlier run, whose seconds were part of that run's; the stage is [`Stage::Finished`]
     /// when `work` returns. Nested runs use the innermost monitor.
     pub fn run<T>(&self, work: impl FnOnce() -> T) -> T {
         *self.shared.start.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        self.shared.setups.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let result = scoped(Some(self), work);
         self.set_stage(Stage::Finished, "");
         result
@@ -1027,10 +1041,23 @@ mod tests {
         // without a monitor a stage is recorded in the log alone
         begin_setup(a_setup("something unwatched")).end(true);
         assert!(setup_log().iter().any(|logged| logged.setup.done == "built something unwatched"));
-        // a reset forgets the stages of the monitor, not those of the process
+        // a stage that turned out to be another construction is recorded as that one
+        monitor.run(|| {
+            let mut stage = begin_setup(a_setup("what the cache was thought to hold"));
+            stage.turned_out(a_setup("it anew"));
+            stage.end(true);
+        });
+        // a run starts its clock anew, and with it the stages that are part of its seconds
+        let again = monitor.snapshot().setups;
+        assert_eq!(again.iter().map(|record| record.setup.done.as_str()).collect::<Vec<_>>(), vec!["built it anew"]);
+        monitor.run(|| ());
+        assert!(monitor.snapshot().setups.is_empty());
+        // a reset forgets the stages of the monitor too, and neither forgets those of the process
+        monitor.run(|| begin_setup(a_setup("one more")).end(true));
         monitor.reset();
         assert!(monitor.snapshot().setups.is_empty());
         assert!(setup_log().iter().any(|logged| logged == record));
+        assert!(setup_log().iter().any(|logged| logged.setup.done == "built it anew"));
     }
 
     #[test]

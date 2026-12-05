@@ -1479,8 +1479,24 @@ impl Calculator {
         } else {
             crate::setup::ProjectionAt::Missing
         };
-        let stage = crate::progress::begin_setup(crate::setup::electroweak_engine(projection));
+        let mut stage = crate::progress::begin_setup(crate::setup::electroweak_engine(projection));
         let built = stage.check().and_then(|()| self.build_ew_state());
+        // The record says what was done with the projection: a file of the cache that failed
+        // its checks was compiled again (and one that another process stored meanwhile was
+        // read).
+        if projection != crate::setup::ProjectionAt::Built
+            && matches!(built, Ok((_, true)))
+            && crate::ew::projection::Projection::shared_is_built()
+            && let Ok(shared) = crate::ew::projection::Projection::shared()
+        {
+            let was = match shared.origin() {
+                crate::ew::projection::EvaluatorOrigin::Loaded(_) => crate::setup::ProjectionAt::Cached,
+                crate::ew::projection::EvaluatorOrigin::Built { .. } => crate::setup::ProjectionAt::Missing,
+            };
+            if was != projection {
+                stage.turned_out(crate::setup::electroweak_engine(was));
+            }
+        }
         stage.end(matches!(built, Ok((_, true))));
         built.map(|(state, _)| state)
     }
