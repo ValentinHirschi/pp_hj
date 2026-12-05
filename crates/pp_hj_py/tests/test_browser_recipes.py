@@ -11,8 +11,9 @@ directory it exports into.
 * the page carries the licence files of its wheel, Symbolica's among them, and a wheel
   without Symbolica's licence is not exported;
 * the page's manifest names the packages that draw its Feynman graphs (HEPKit: the one release
-  the script pins), a self-contained page holds their wheels, in its own package index and
-  with their licence files, and ``--no-graphs`` gives a page that loads none.
+  the script pins) and what a browser downloads for them, a self-contained page holds their
+  wheels, in its own package index and with their licence files, and ``--no-graphs`` gives a
+  page that loads none.
 
 marimo is replaced by a stand-in that writes what marimo writes first (icons, its notes), then
 fails on demand or writes a page that installs the wheel (with ``--offline`` also the lock file
@@ -341,7 +342,12 @@ def test_the_export_names_the_packages_that_draw_the_graphs(export, tmp_path):
     done = export(out)
     assert done.returncode == 0, done.stdout + done.stderr
     page = json.loads((out / "pp_hj-page.json").read_text())
-    assert page["graphs"] == {"install": list(script.GRAPHS), "from": "pypi"} and page["made_from"]["graphs"] == list(script.GRAPHS)
+    # ... and says what a browser downloads for them: the page tells its visitor, and nothing but
+    # this script names the release or its size (42.7 MB and 0.6 MB for the release pinned now)
+    assert page["graphs"] == {"install": list(script.GRAPHS), "from": "pypi", "bytes": script.GRAPHS_BYTES}
+    assert page["made_from"]["graphs"] == list(script.GRAPHS) and 1e6 < script.GRAPHS_BYTES < 2e8
+    display = (REPOSITORY / "example" / "_display.py").read_text()
+    assert script.GRAPHS[0].split("==")[1] not in display and "43 MB" not in display
     assert "loads HEPKit from PyPI at every visit" in done.stdout
     assert not (out / "packages").exists() and not (out / "licenses" / "hepkit").exists()
     # --no-graphs: the page is told to load nothing, and the same options again change nothing
@@ -366,6 +372,7 @@ def test_a_self_contained_page_holds_the_wheels_that_draw_its_graphs(export, tmp
     assert done.returncode == 0, done.stdout + done.stderr
     page = json.loads((out / "pp_hj-page.json").read_text())
     assert page["graphs"]["install"] == list(script.GRAPHS) and page["graphs"]["from"] == "page"
+    assert page["graphs"]["bytes"] == sum(wheel.stat().st_size for wheel in wheels)  # of the wheels it holds
     assert [entry["name"] for entry in page["graphs"]["wheels"]] == [wheel.name for wheel in wheels]
     for wheel, entry in zip(wheels, page["graphs"]["wheels"]):
         digest = hashlib.sha256(wheel.read_bytes()).hexdigest()

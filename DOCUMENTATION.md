@@ -1999,8 +1999,8 @@ before its first cell. The notebook is one source for both builds and adapts thr
 - the first click on each button builds something once per visit, and pp_hj's own display
   says so while it is built and after ([What is built, and when](#what-is-built-and-when)):
   the progress bar shows `compiling the two-loop coefficient functions of g g > H g for their
-  first use, once per visit of the page (30 to 50 s in our measurements; memory grows to about
-  1.3 GiB) · the page cannot update until it is done`, then `one-time set-up done in
+  first use, once per visit of the page (30 to 50 s in our measurements; memory grows by about
+  0.9 GiB) · the page cannot update until it is done`, then `one-time set-up done in
   34.1 s` while the terms are evaluated, and the table of the result reads
   `42.55 s, of which 34.08 s one-time set-up`, with the sentence below it (the
   numbers of one run under Node). The notes under the buttons give the cost of a click and of

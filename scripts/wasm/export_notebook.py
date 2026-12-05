@@ -46,8 +46,9 @@ What it does:
 The Feynman graphs. HEPKit draws them, and HEPKit is not in pp_hj's wheel: it is the `symbolica`
 package, whose Pyodide wheel holds a Symbolica of its own. The page installs it while it runs,
 after its other cells (example/_display.py, `load_graphs`), and shows its table without graphs
-if that fails. Which release it installs is written here, in GRAPHS, and goes into the page's
-manifest (pp_hj-page.json, `graphs`), which the page reads. A page with its runtime from a CDN
+if that fails. Which release it installs, and what a browser downloads for it, is written here,
+in GRAPHS and GRAPHS_BYTES, and goes into the page's manifest (pp_hj-page.json, `graphs`), which
+the page reads. A page with its runtime from a CDN
 gets the two wheels from PyPI at each visit. A self-contained page holds them: they are
 downloaded from PyPI when the page is exported (checked against the SHA-256 PyPI gives), put
 next to the page's other packages (packages/, with an entry in the page's own package index, so
@@ -101,10 +102,15 @@ EXPORTED = (
 # page was tested with (`just wasm-notebook-test`), and the fonts package that release requires.
 # This is the one place that names it. The page installs exactly these two, without their further
 # requirements (anywidget and what it brings, for HEPKit's interactive displays: a dozen packages
-# that a still picture does not need). To move to another release: change both versions here,
-# run `just wasm-notebook-test` and `just wasm-notebook-test --offline`, and put the size of the
-# new wheels into example/_display.py (HEPKIT_DOWNLOAD) and the documents.
+# that a still picture does not need). To move to another release: change both versions and
+# GRAPHS_BYTES here, run `just wasm-notebook-test` and `just wasm-notebook-test --offline`, and
+# put the size of the new wheels into the documents.
 GRAPHS = ("symbolica==3.0.3", "symbolica-fonts==3.0.3")
+# What a browser downloads for them: the bytes of the two wheels of that release for Pyodide as
+# PyPI serves them (42,658,783 and 581,638). The page tells its visitor this figure, which it
+# reads in its manifest. A self-contained export, which has the wheels, writes what they weigh
+# and refuses wheels from PyPI that do not weigh this.
+GRAPHS_BYTES = 43_240_421
 # Where the licence files of HEPKit's wheels go in a page that holds them.
 HEPKIT_LICENCES = "hepkit"
 PYPI = "https://pypi.org/pypi/{name}/{version}/json"
@@ -451,7 +457,7 @@ def export_into(args: argparse.Namespace, out: Path) -> int:
     elif page["graphs"]["from"] == "pypi":
         print(f"for its Feynman graphs the page loads HEPKit from PyPI at every visit, after its other cells ({', '.join(graphs)})")
     else:
-        held = sum(file["bytes"] for file in page["graphs"]["wheels"])
+        held = page["graphs"]["bytes"]
         print(f"for its Feynman graphs the page holds HEPKit ({', '.join(graphs)}: {held / 1e6:.1f} MB of it, their licence "
               f"files in {LICENCES}/{HEPKIT_LICENCES}/)")
     print(f"the page runs Symbolica, whose licence is in {LICENCES}/{SYMBOLICA_LICENCE} (https://symbolica.io/license/)")
@@ -492,9 +498,16 @@ def export(args: argparse.Namespace, wheel: Path, made_from: dict, licences: dic
         if not graphs:
             page_graphs = None
         elif args.offline:
-            page_graphs = {"install": list(graphs), "from": "page", "wheels": bundle_graphs(out, hepkit)}
+            held = sum(wheel.stat().st_size for wheel in hepkit)
+            if not args.hepkit_wheels and held != GRAPHS_BYTES:
+                fail(
+                    f"the wheels of {', '.join(graphs)} from PyPI weigh {held} bytes, and GRAPHS_BYTES in "
+                    f"scripts/wasm/export_notebook.py says {GRAPHS_BYTES}: correct it (a page with its runtime from a "
+                    "CDN tells its visitor that figure)"
+                )
+            page_graphs = {"install": list(graphs), "from": "page", "bytes": held, "wheels": bundle_graphs(out, hepkit)}
         else:
-            page_graphs = {"install": list(graphs), "from": "pypi"}
+            page_graphs = {"install": list(graphs), "from": "pypi", "bytes": GRAPHS_BYTES}
 
     # marimo copies its notes for coding assistants into every export: not part of the page
     (out / "CLAUDE.md").unlink(missing_ok=True)

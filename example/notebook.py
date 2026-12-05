@@ -59,9 +59,9 @@ def _(pp_hj):
 
 
 @app.cell(hide_code=True)
-def _(show):
+def _(graphs, show):
     # Section text.
-    show.amplitudes_section()
+    show.amplitudes_section(graphs)
     return
 
 
@@ -72,9 +72,9 @@ def _(pp_hj):
 
 
 @app.cell(hide_code=True)
-def _(show):
-    # In the browser the Feynman graphs come last (the notebook's final cell): what the catalogue shows until then.
-    graphs, set_graphs = show.graphs_state()
+async def _(show):
+    # In the browser the Feynman graphs come last (the notebook's final cell): what the page says of them until then.
+    graphs, set_graphs = await show.graphs_state()
     return graphs, set_graphs
 
 
@@ -91,6 +91,13 @@ def _(show):
     node_controls = show.node_controls()
     show.node_section(node_controls)
     return (node_controls,)
+
+
+@app.cell(hide_code=True)
+def _(graphs, show):
+    # In the browser: what a click on that button costs.
+    show.node_cost(graphs)
+    return
 
 
 @app.cell(hide_code=True)
@@ -152,6 +159,13 @@ def _(show):
     ew_start = show.start_button("Scan W and Z")
     show.electroweak_section(ew_start)
     return (ew_start,)
+
+
+@app.cell(hide_code=True)
+def _(graphs, show):
+    # In the browser: what a click on that button costs.
+    show.scan_cost(graphs)
+    return
 
 
 @app.cell(hide_code=True)

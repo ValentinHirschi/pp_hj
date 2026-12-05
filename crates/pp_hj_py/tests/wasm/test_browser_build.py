@@ -363,7 +363,7 @@ began = time.perf_counter()
 value = float(calc.evaluate(s=NODE[0], t=NODE[1], terms="2Re(ytqcd top*)", progress=display)["2Re(ytqcd top*)"][0])
 print(f"the calculator that reported: {value!r} in {time.perf_counter() - began:.1f} s", flush=True)
 assert len(entered) == 2 and entered[0].startswith("compiling the two-loop coefficient functions of g g > H g for their first use, once per visit of the page ("), entered
-assert "in our measurements" in entered[0] and "memory grows to about" in entered[0], entered
+assert "in our measurements" in entered[0] and "memory grows by about" in entered[0], entered
 assert value == entered[1], (value, entered)
 # compiled once, by the calculator whose call got there first (the display's): the log of the
 # page has the stage once, and a third calculator, other options included, compiles nothing

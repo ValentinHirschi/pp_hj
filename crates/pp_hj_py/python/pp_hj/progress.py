@@ -55,8 +55,8 @@ their calculator.
 While such a stage runs, ``stage`` is ``"setup"`` and ``detail`` is a sentence that says
 what is being built, that it is built once and for what, and what it took where we measured
 it, for example ``compiling the two-loop coefficient functions of g g > H g for their first
-use, once per visit of the page (30 to 50 s in our measurements; memory grows to about
-1.3 GiB)``. The durations are measurements on our host, not bounds. When the stage is over, ``setup_done`` gains a
+use, once per visit of the page (30 to 50 s in our measurements; memory grows by about
+0.9 GiB)``. The durations are measurements on our host, not bounds. When the stage is over, ``setup_done`` gains a
 dict: ``kind`` (``"coefficients"``, ``"electroweak engine"``, ``"transport kernel"``,
 ``"general route"``), ``loops`` (1 or 2), ``subject`` (the subprocess of coefficient
 functions), ``what`` (what was built), ``kept`` (``"process"``, ``"machine"`` or

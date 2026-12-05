@@ -106,7 +106,7 @@ pub fn coefficients(set: AmplitudeSet, loops: u8, cached: bool) -> Setup {
     // a set back takes less than a second on either build, and the other compilations less
     // than a second natively: no duration for those.
     let (measured, cost) = match (WEBASSEMBLY, large, cached) {
-        (true, true, false) => (Some("30 to 50 s"), Some("memory grows to about 1.3 GiB")),
+        (true, true, false) => (Some("30 to 50 s"), Some("memory grows by about 0.9 GiB")),
         (true, false, false) if loops >= 2 => (Some("about 1 s"), None),
         (false, true, false) => (Some("20 to 35 s"), None),
         _ => (None, None),

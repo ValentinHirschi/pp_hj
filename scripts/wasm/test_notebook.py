@@ -3,8 +3,10 @@
 
     python scripts/wasm/test_notebook.py [DIRECTORY] [--browser chromium|firefox|webkit] [--mode run|edit]
                                          [--offline] [--no-graphs] [--block-graphs] [--stall-graphs]
+                                         [--manifest missing|refused]
                                          [--no-export] [--no-isolation] [--interrupt]
-                                         [--screenshot FILE] [--report FILE] [--timeout SECONDS]
+                                         [--screenshot FILE [--screenshot-stages]] [--report FILE]
+                                         [--timeout SECONDS]
 
     DIRECTORY        the exported page (default dist/notebook). Unless --no-export, it is exported
                      first when it is not the page of the wheel and the notebook as they are
@@ -19,10 +21,17 @@
                      graphs and say why; the test ends there, without pressing the buttons
     --stall-graphs   the same, with requests that are never answered: the page must stop waiting
                      (after the minute example/_display.py gives it) and then be as above
+    --manifest       the page cannot read its manifest, which names the release of HEPKit: the
+                     request is answered with 404 (missing) or refused. The page must open, show
+                     its table without graphs and say which of the two happened; the test ends there
     --no-isolation   serve without the two cross-origin isolation headers
     --interrupt      also press marimo's interrupt button during the W and Z scan (an edit-mode
                      page served with the isolation headers) and check that the scan stops
     --screenshot     a PNG of the whole page at the end
+    --screenshot-stages   with --screenshot FILE.png: also the page as a visitor sees it on the
+                     way: FILE-opened.png (idle after opening), FILE-compiling.png (the first
+                     click, while its coefficient functions compile), FILE-engine.png (the scan,
+                     while its engine is built) and FILE-both.png (after both buttons)
     --report         what was measured and seen, as JSON
     --timeout        deadline of the whole test in seconds (default 1500); the process ends
                      with exit code 124 when it expires
@@ -45,8 +54,13 @@ What it does, in one browser page:
    the loop in the colour of its quark or boson, and the note under the table must say what
    was loaded. What that cost is reported: the seconds of the download, the import and the
    drawing as the page measured them, the WebAssembly memory before and after, and the bytes
-   of the wheels as the browser received them. With --block-graphs, --stall-graphs or
-   --no-graphs: no graph, the table as it is without them, and one sentence that says why.
+   of the wheels as the browser received them. With --block-graphs, --stall-graphs,
+   --manifest or --no-graphs: no graph, the table as it is without them, and one sentence that
+   says why. What the page says of the graphs elsewhere must fit the page it is: the section
+   text promises a graph only where there are graphs, the note under the table says that
+   HEPKit holds a second Symbolica only where HEPKit is loaded, and the notes under the two
+   buttons quote the memory of a page with HEPKit or without (`COSTS` in example/_display.py),
+   which must be what the test sees, to 0.1 GiB.
 3. It presses "Evaluate at the two nodes", then "Scan W and Z". After each click a progress
    display must appear while the cell runs, and the cells of that button must succeed. The
    first click of each kind builds something once per visit, and the page must say so: while
@@ -128,6 +142,8 @@ SYMBOLICA_SAYS = (
 CATALOGUE_TABS = ("HEFT and one loop", "two loops, QCD", "two loops, QCD–EW", "g g → H")
 GRAPHS_DRAWN = "The Feynman graphs were drawn in your browser"
 GRAPHS_MISSING = "Without Feynman graphs"
+GRAPHS_PROMISED = "with a representative Feynman graph"
+SECOND_SYMBOLICA = "HEPKit holds a Symbolica of its own"
 # What the outputs of the page must not say: advice a browser cannot follow, the problems of a
 # missing grid (none is how the page runs), and marimo's notice under a cell that waits.
 FORBIDDEN = ("grids fetch", "grids.fetch", "install symbolica", "just notebook", "Press ■", "✗ problems", "does not exist", "Ancestor stopped")
@@ -376,10 +392,11 @@ class Session:
 
     def __init__(self, directory: Path, *, browser: str = "chromium", isolation: bool = True, deadline: float = 1500,
                  block_external: bool = False, block_graphs: bool = False, stall_graphs: bool = False,
-                 viewport: tuple[int, int] = (1280, 1600), keep_ld_library_path: bool = False):
+                 manifest: str | None = None, viewport: tuple[int, int] = (1280, 1600), keep_ld_library_path: bool = False):
         self.directory, self.browser_name, self.isolation = directory, browser, isolation
         self.deadline, self.block_external, self.viewport = deadline, block_external, viewport
         self.block_graphs, self.stall_graphs, self.keep_ld_library_path = block_graphs, stall_graphs, keep_ld_library_path
+        self.manifest = manifest
         self.received: dict[str, int] = {}
         self.stalled: list = []
         self.console: list[dict] = []
@@ -429,6 +446,8 @@ class Session:
             self._context.route(hepkit_request, self._block)
         if self.stall_graphs:
             self._context.route(hepkit_request, self._stall)
+        if self.manifest:
+            self._context.route(manifest_request, self._block if self.manifest == "refused" else self._missing)
         self._context.on("request", lambda request: self.requests.append(request.url))
         self._context.on("requestfinished", self._finished)
         self._context.on("requestfailed", lambda r: self.failed_requests.append({"url": r.url, "failure": r.failure}))
@@ -439,6 +458,14 @@ class Session:
         return self
 
     def __exit__(self, *exc) -> None:
+        # a request that was left without an answer is ended first: Playwright reports a route
+        # that is still open when its context closes
+        for route in self.stalled:
+            try:
+                route.abort()
+            except Exception:  # noqa: BLE001 (a request the page gave up meanwhile)
+                pass
+        self.stalled.clear()
         for close in (lambda: self._context.close(), lambda: self._browser.close(), lambda: self._playwright.stop()):
             try:
                 close()
@@ -458,9 +485,14 @@ class Session:
         route.abort()
 
     def _stall(self, route) -> None:
-        """Never answer: the request stays open until the browser is closed."""
+        """Never answer: the request stays open until the session ends."""
         self.blocked.append(route.request.url)
         self.stalled.append(route)
+
+    def _missing(self, route) -> None:
+        """Answer as a host that does not have the file."""
+        self.blocked.append(route.request.url)
+        route.fulfill(status=404, content_type="text/plain", body="not found")
 
     def _finished(self, request) -> None:
         """The bytes of a response's body as they came over the wire (or from the browser's cache: 0)."""
@@ -546,13 +578,16 @@ class Session:
         self.heap_seen.append(mib)
         return mib
 
-    def screenshot(self, path: Path) -> None:
-        """A PNG of the whole notebook (the page scrolls inside marimo's frame, so the window is made as tall)."""
+    def screenshot(self, path: Path, *, restore: bool = False) -> None:
+        """A PNG of the whole notebook (the page scrolls inside marimo's frame, so the window is
+        made as tall; with `restore` it gets its size back, for a test that goes on)."""
         height = self.page.evaluate("Math.max(...[document.querySelector('#App'), document.body].filter(Boolean).map((e) => e.scrollHeight))")
         self.page.set_viewport_size({"width": self.viewport[0], "height": int(min(max(height + 80, self.viewport[1]), 16000))})
         time.sleep(1.0)
         path.parent.mkdir(parents=True, exist_ok=True)
         self.page.screenshot(path=str(path), full_page=True)
+        if restore:
+            self.page.set_viewport_size({"width": self.viewport[0], "height": self.viewport[1]})
 
     def hosts(self) -> dict[str, int]:
         counts: dict[str, int] = {}
@@ -572,6 +607,27 @@ def hepkit_request(url: str) -> bool:
     wheel = name.endswith(".whl") and name.split("-", 1)[0] in ("symbolica", "symbolica_fonts")
     entry = bool(re.search(r"/(simple|packages/index)/symbolica(-fonts)?(/|/index\.html)?$", path))
     return wheel or entry
+
+
+def manifest_request(url: str) -> bool:
+    """Whether a request is the page's for its own manifest."""
+    return urlparse(url).path.rsplit("/", 1)[-1] == "pp_hj-page.json"
+
+
+def page_costs() -> dict[bool, dict[str, str]]:
+    """The memory figures of the notes under the two buttons, with HEPKit loaded (True) and
+    without: `COSTS` of example/_display.py, read from its source."""
+    import ast
+
+    for node in ast.parse((REPOSITORY / "example" / "_display.py").read_text()).body:
+        if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == "COSTS" for target in node.targets):
+            return ast.literal_eval(node.value)
+    raise Failed("example/_display.py has no COSTS: the test compares the notes under the buttons with it")
+
+
+def gib(text: str) -> float:
+    """The number of a figure such as `about 2.2 GiB`."""
+    return float(re.search(r"(\d+(?:\.\d+)?) GiB", text).group(1))
 
 
 class Checks:
@@ -687,10 +743,12 @@ def one_line(text: str) -> str:
     return " ".join(text.split())
 
 
-def feynman_graphs(checks: Checks, session: Session, graphs: dict | None, blocked: bool, text: str, report: dict) -> None:
+def feynman_graphs(checks: Checks, session: Session, graphs: dict | None, blocked: bool, text: str, report: dict, heap: float) -> None:
     """The Feynman graphs of the catalogue after the page has opened: drawn by HEPKit in every
     row of every tab, or, where the page cannot or shall not load HEPKit, the table without
-    them and the sentence that says why. `graphs`: what the page's manifest says it loads."""
+    them and the sentence that says why. `graphs`: what the page's manifest says it loads.
+    And what the page says of the graphs elsewhere, which must fit the page it is (`heap`: its
+    WebAssembly memory now, in MiB)."""
     seen = json.loads(session.python(_GRAPHS))
     loaded, catalogue = seen["loaded"], {entry["name"]: entry for entry in seen["catalogue"]}
     rows: dict[str, dict] = {}
@@ -709,8 +767,23 @@ def feynman_graphs(checks: Checks, session: Session, graphs: dict | None, blocke
                         "wheels received [bytes]": {url.rsplit("/", 1)[-1]: size for url, size in wheels.items()},
                         "rows": {name: {k: row[k] for k in ("svg", "width", "height", "markup", "labels")} for name, row in rows.items()}}
     seen_text = " ".join(text.split())
+    # what the page says of the graphs outside the catalogue: the figures of a page with HEPKit
+    # in its memory or without, a graph promised and a second Symbolica named only where they are
+    with_hepkit = not (graphs is None or blocked)
+    cost = page_costs()[with_hepkit]
+    notes = [f"brings the WebAssembly memory of the page to {cost['nodes']} for as long as the page is open (the browser tab as a whole took "
+             f"{cost['tab']} in Chromium); the quark channels alone leave it at {cost['opened']}", f"Pressed first, the scan brings the WebAssembly memory of the page to {cost['scan']}."]
+    missing = [note for note in notes if note not in seen_text]
+    checks.check(not missing, f"the notes under the two buttons quote the memory of a page {'with' if with_hepkit else 'without'} HEPKit "
+                 f"({cost['nodes']}, {cost['tab']}, {cost['opened']}, {cost['scan']})", f"not on the page: {missing}")
+    checks.check(abs(heap / 1024 - gib(cost["opened"])) <= 0.1, f"the page opened with {heap:.0f} MiB of WebAssembly memory, the {cost['opened']} its note quotes, to 0.1 GiB")
+    checks.check((GRAPHS_PROMISED in seen_text) == with_hepkit and (SECOND_SYMBOLICA in seen_text) == with_hepkit,
+                 "the section text promises a Feynman graph, and the page says that HEPKit holds a Symbolica of its own, "
+                 + ("as the page has both" if with_hepkit else "nowhere: the page has neither"),
+                 f"promised: {GRAPHS_PROMISED in seen_text}, second copy: {SECOND_SYMBOLICA in seen_text}")
     if graphs is None or blocked:
-        why = "was left out when this page was exported" if graphs is None else "did not arrive within" if session.stall_graphs else "could not be loaded"
+        why = ("was left out when this page was exported" if graphs is None else "it has no manifest" if session.manifest == "missing"
+               else "could not be fetched" if session.manifest == "refused" else "did not arrive within" if session.stall_graphs else "could not be loaded")
         checks.check(seen["state"] not in ("loading", "drawn") and not any(row["svg"] for row in rows.values())
                      and all(row["cells"] == 6 for row in rows.values()) and not any(entry["drawn"] for entry in catalogue.values()),
                      "without HEPKit the catalogue is the table without graphs", f"state {seen['state']!r}, rows {rows}")
@@ -718,6 +791,11 @@ def feynman_graphs(checks: Checks, session: Session, graphs: dict | None, blocke
                      f"the page says that it has no Feynman graphs, and why ({why})", seen_text[:300])
         if graphs is None:
             checks.check(not any(hepkit_request(url) for url in session.requests), "a page exported without graphs asks for no HEPKit")
+        elif session.manifest:
+            asked = [url for url in session.blocked if manifest_request(url)]
+            checks.check(bool(asked) and not any(hepkit_request(url) for url in session.requests),
+                         f"the page asked for its manifest, {'got a 404' if session.manifest == 'missing' else 'was refused'}, and asked for no HEPKit",
+                         f"blocked: {session.blocked}")
         else:
             asked = [url for url in session.blocked if hepkit_request(url)]
             checks.check(bool(asked), f"the page asked for HEPKit and was {'left without an answer' if session.stall_graphs else 'refused'} ({len(asked)} request(s))",
@@ -741,14 +819,20 @@ def feynman_graphs(checks: Checks, session: Session, graphs: dict | None, blocke
                  f"the loop in the colour of its quark or boson, and pp_hj's {len(rows) - len(hepkit)} effective-vertex graphs", "; ".join(problems) or f"state {seen['state']!r}")
     packages = ", ".join(f"{name} {version}" for name, version in loaded.get("packages", {}).items())
     wanted = sorted(requirement.replace("==", " ") for requirement in graphs["install"])
-    checks.check(sorted(packages.split(", ")) == wanted and GRAPHS_DRAWN in seen_text and packages in seen_text,
-                 f"the page says what drew them ({packages}), the release its export names", f"loaded {packages!r}, export names {wanted}; {seen_text[:200]}")
+    size = f"{graphs.get('bytes', 0) / 1e6:.0f} MB"
+    checks.check(sorted(packages.split(", ")) == wanted and GRAPHS_DRAWN in seen_text and packages in seen_text
+                 and f"which the page loaded last: {size}." in seen_text,
+                 f"the page says what drew them ({packages}), the release its export names, and what it downloaded for them ({size}), as its manifest says",
+                 f"loaded {packages!r}, export names {wanted} and {graphs.get('bytes')} bytes; {seen_text[:300]}")
     took, steps = loaded.get("seconds in all"), loaded.get("seconds", {})
     before, after = loaded.get("heap before [MiB]"), loaded.get("heap after [MiB]")
     received = sum(wheels.values())
     where = "the page itself" if graphs["from"] == "page" else "PyPI"
-    checks.check(len(wheels) == len(graphs["install"]) and all(size > 0 for size in wheels.values()),
-                 f"HEPKit's {len(graphs['install'])} wheels came from {where}: {received / 1e6:.1f} MB", str(wheels))
+    # (as received: a server may frame a body, so the bytes on the wire are the file's to a percent)
+    named = graphs.get("bytes") or 0
+    checks.check(len(wheels) == len(graphs["install"]) and all(size > 0 for size in wheels.values()) and abs(received - named) <= 0.01 * named,
+                 f"HEPKit's {len(graphs['install'])} wheels came from {where}: {received / 1e6:.1f} MB received, for the {named / 1e6:.1f} MB the manifest names",
+                 f"{wheels}, manifest {graphs.get('bytes')}")
     print(f"Feynman graphs: {len(rows)} shown, {len(hepkit)} drawn by HEPKit ({packages}) in {took:.1f} s "
           f"({', '.join(f'{name} {value:.1f} s' for name, value in steps.items())}); heap {before:.0f} -> {after:.0f} MiB; "
           f"{received / 1e6:.1f} MB of wheels from {where}", flush=True)
@@ -765,7 +849,14 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
     report: dict = {"page": str(directory), "made_from": made_from}
     with Session(directory, browser=args.browser, isolation=not args.no_isolation, deadline=args.timeout,
                  block_external=args.offline, block_graphs=args.block_graphs, stall_graphs=args.stall_graphs,
-                 keep_ld_library_path=args.keep_ld_library_path) as session:
+                 manifest=args.manifest, keep_ld_library_path=args.keep_ld_library_path) as session:
+
+        def stage(name: str) -> None:
+            """The page as a visitor sees it now, as FILE-name.png (--screenshot-stages)."""
+            if args.screenshot and args.screenshot_stages:
+                target = Path(args.screenshot)
+                session.screenshot(target.with_name(f"{target.stem}-{name}{target.suffix}"), restore=True)
+
         try:
             # -- opening --------------------------------------------------------------------------
             session.open()
@@ -789,11 +880,14 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
             symbolica_licence(checks, session, directory, made_from, text)
             built = setup_stages(session)
             checks.check(not built, "opening the page built nothing: no set-up stage has run (pp_hj.progress.setup_log())", str(built))
-            feynman_graphs(checks, session, graphs, args.block_graphs or args.stall_graphs, text, report)
-            if args.block_graphs or args.stall_graphs:
+            without = args.block_graphs or args.stall_graphs or bool(args.manifest)
+            feynman_graphs(checks, session, graphs, without, text, report, heap)
+            stage("opened")
+            if without:
                 # the page without HEPKit is the page as it was: what it computes is tested without the block
                 reader(checks, session, args, report)
                 raise Finished
+            costs = page_costs()[graphs is not None]
 
             # -- the two nodes of the QCD grid ---------------------------------------------------
             node_table = lambda state: "\n".join(  # noqa: E731 (what the cell of the node evaluation shows)
@@ -805,11 +899,12 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
             first = session.wait_text(STANDS_STILL, 60)
             checks.ok(f"'{NODES_BUTTON}': a progress display after {first:.1f} s, while the cell computes")
             said = one_line(session.text())
-            wanted = ["compiling the two-loop coefficient functions of g g > H g", ONCE_PER_VISIT, "in our measurements", "memory grows to about", STANDS_STILL]
+            wanted = ["compiling the two-loop coefficient functions of g g > H g", ONCE_PER_VISIT, "in our measurements", "memory grows by about", STANDS_STILL]
             missing = [phrase for phrase in wanted if phrase not in said]
             checks.check(not missing, "while the coefficient functions of g g > H g compile, the display names them, says once per visit, what it took and that the page cannot update",
                          f"not on the page: {missing}")
             checks.check("Ancestor stopped" not in said, "no notice of marimo under the cell that is queued behind the computing one")
+            stage("compiling")
             over = session.wait_text(SETUP_DONE, args.cell_timeout)
             compiled = time.monotonic() - began
             checks.ok(f"'{NODES_BUTTON}': the display says that the one-time set-up is done, {compiled:.1f} s after the click")
@@ -819,6 +914,8 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
                                "set-up done after [s]": round(compiled, 1), "heap [MiB]": round(heap)}
             print(f"'{NODES_BUTTON}': idle after {took:.1f} s, heap {heap:.0f} MiB", flush=True)
             check_cells(checks, state, cells, groups["scan"] | groups["left out"], "after the first button")
+            checks.check(abs(heap / 1024 - gib(costs["nodes"])) <= 0.1,
+                         f"the first button brought the WebAssembly memory to {heap:.0f} MiB, the {costs['nodes']} its note quotes, to 0.1 GiB")
             table = one_line(node_table(state))
             checks.check("one-time set-up" in table and "One-time set-up of this call: compiled the two-loop coefficient functions of g g > H g in" in table
                          and f"({ONCE_PER_VISIT})" in table,
@@ -841,6 +938,7 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
             missing = [phrase for phrase in wanted if phrase not in said]
             checks.check(not missing, "while the electroweak engine is built, the display names it, says once per visit, what it took and that the page cannot update",
                          f"not on the page: {missing}")
+            stage("engine")
             session.wait_text(SETUP_DONE, 120)
             engine = time.monotonic() - began
             checks.ok(f"'{SCAN_BUTTON}': the display says that the one-time set-up is done, {engine:.1f} s after the click")
@@ -857,6 +955,7 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
                               "set-up done after [s]": round(engine, 1), "live progress after [s]": round(live, 1), "heap [MiB]": round(heap)}
             print(f"'{SCAN_BUTTON}': idle after {took:.1f} s, heap {heap:.0f} MiB", flush=True)
             check_cells(checks, state, cells, groups["left out"], "after both buttons")
+            stage("both")
             built = setup_stages(session)
             report["scan"]["set-up stages"] = built
             checks.check([stage for stage in built if stage[1] == 2] == [("coefficients", 2, "g g > H g"), ("electroweak engine", 2, "")],
@@ -976,8 +1075,9 @@ def reader(checks: Checks, session: Session, args: argparse.Namespace, report: d
     text = session.text()
     found = [needle for needle in FORBIDDEN if needle in text]
     checks.check(not found, "the outputs advise nothing a browser cannot do and report no missing grid", f"the page shows {found}")
-    refused = "net::ERR_FAILED" if args.block_graphs or args.stall_graphs else None
-    errors = [m["text"][:300] for m in session.console if m["type"] == "error" and not (refused and refused in m["text"])]
+    # what the browser logs about a request the test refused, or answered with a 404, on purpose
+    refused = ("net::ERR_FAILED", "status of 404") if args.block_graphs or args.stall_graphs or args.manifest else ()
+    errors = [m["text"][:300] for m in session.console if m["type"] == "error" and not any(mark in m["text"] for mark in refused)]
     checks.check(not errors, "no error on the browser console" + (" (the refused requests aside)" if refused else ""), "; ".join(errors[:5]))
     checks.check(not session.page_errors, "no uncaught exception in the page", "; ".join(session.page_errors[:5]))
     lost = [f"{r['url']} ({r['failure']})" for r in session.failed_requests if r["url"] not in session.blocked]
@@ -985,7 +1085,7 @@ def reader(checks: Checks, session: Session, args: argparse.Namespace, report: d
     # A self-contained page asks its own package index (packages/index/) for every package and
     # gets a 404 for those that come from its lock file: marimo's way, not a missing file.
     lookups = [r for r in session.bad_responses if args.offline and r["status"] == 404 and "/packages/index/" in r["url"]]
-    lost += [f"{r['url']} (HTTP {r['status']})" for r in session.bad_responses if r not in lookups]
+    lost += [f"{r['url']} (HTTP {r['status']})" for r in session.bad_responses if r not in lookups and r["url"] not in session.blocked]
     checks.check(not lost, "every request of the page was answered" + (f" ({len(lookups)} lookup(s) in the page's own package index aside)" if lookups else ""), "; ".join(lost[:5]))
     if args.offline:
         elsewhere = [url for url in session.blocked if not url.startswith(session.origin)]
@@ -1018,6 +1118,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-graphs", action="store_true")
     parser.add_argument("--block-graphs", action="store_true")
     parser.add_argument("--stall-graphs", action="store_true")
+    parser.add_argument("--manifest", choices=["missing", "refused"])
     parser.add_argument("--hepkit-wheels", help="with --offline: the directory the export takes HEPKit's wheels from, instead of PyPI")
     parser.add_argument("--wheel", help="the wheel to export with (default: the one in dist)")
     parser.add_argument("--no-export", action="store_true")
@@ -1026,6 +1127,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--install-browser", action="store_true", help="let Playwright download the browser first if it is missing")
     parser.add_argument("--keep-ld-library-path", action="store_true", help="start the browser (and that of a self-contained export) with this process's LD_LIBRARY_PATH")
     parser.add_argument("--screenshot")
+    parser.add_argument("--screenshot-stages", action="store_true")
     parser.add_argument("--report")
     parser.add_argument("--timeout", type=float, default=1500)
     parser.add_argument("--open-timeout", type=float, default=600, help="seconds for the page to load and run its first cells")
@@ -1035,8 +1137,11 @@ def main(argv: list[str] | None = None) -> int:
     directory = Path(args.directory).resolve()
     if args.interrupt and (args.mode != "edit" or args.no_isolation):
         parser.error("--interrupt needs --mode edit and the isolation headers")
-    if (args.block_graphs or args.stall_graphs) and (args.no_graphs or args.interrupt or (args.block_graphs and args.stall_graphs)):
-        parser.error("--block-graphs and --stall-graphs each test the page that cannot get HEPKit, and nothing else")
+    without = [bool(args.block_graphs), bool(args.stall_graphs), bool(args.manifest)]
+    if any(without) and (args.no_graphs or args.interrupt or sum(without) > 1):
+        parser.error("--block-graphs, --stall-graphs and --manifest each test the page that cannot get HEPKit, and nothing else")
+    if args.screenshot_stages and not args.screenshot:
+        parser.error("--screenshot-stages needs --screenshot FILE")
     if not args.no_export:
         command = [sys.executable, str(HERE / "export_notebook.py"), str(directory), "--if-needed", "--mode", args.mode]
         command += ["--offline"] * args.offline + (["--wheel", args.wheel] if args.wheel else []) + ["--install-browser"] * args.install_browser

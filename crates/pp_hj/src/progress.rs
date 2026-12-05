@@ -228,8 +228,8 @@ impl Setup {
     /// The sentence that announces the stage, its detail in a [`Snapshot`]: what is built,
     /// that it is built once and for what, and how long it took where it was measured, for
     /// example `compiling the two-loop coefficient functions of g g > H g for their first
-    /// use, once per visit of the page (30 to 50 s in our measurements; memory grows to about
-    /// 1.3 GiB)`.
+    /// use, once per visit of the page (30 to 50 s in our measurements; memory grows by about
+    /// 0.9 GiB)`.
     pub fn announcement(&self) -> String {
         let mut text = format!("{}, {}", self.doing, self.kept.once());
         let notes: Vec<String> = [self.measured.map(|range| format!("{range} in our measurements")), self.cost.map(str::to_owned)]

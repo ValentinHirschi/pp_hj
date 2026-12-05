@@ -16,13 +16,15 @@ else is there (``load_graphs``).
 What the first click of each kind builds once per visit (the compiled coefficient functions of
 a subprocess, the electroweak engine with its projection) is said by pp_hj itself: the progress
 bar names it while it is built (``pp_hj.progress``) and the result says what part of its
-seconds it was. The notes under the buttons only prepare the visitor for it.
+seconds it was. The notes under the buttons only prepare the visitor for it; their memory
+figures are those of the page they stand on, with HEPKit loaded or without (``COSTS``).
 """
 
 from __future__ import annotations
 
 import asyncio
 import math
+import re
 import time
 
 import altair as alt
@@ -99,15 +101,16 @@ def _cross_origin_isolated() -> bool:
 
 
 # What the page says about Symbolica, which it runs: pp_hj's WebAssembly module holds it, compiled
-# and unchanged, under Symbolica's own licence, and so does HEPKit's (the `symbolica` package the
-# page loads for the Feynman graphs: a second copy, of another revision with the same licence
-# file). The export puts the licence file of pp_hj's wheel next to the page
-# (`licenses/symbolica/License.md`). The page test looks for this sentence.
+# and unchanged, under Symbolica's own licence. The export puts the licence file of pp_hj's wheel
+# next to the page (`licenses/symbolica/License.md`). The page test looks for this sentence. A
+# page that loads HEPKit runs a second copy (the `symbolica` package, of another revision with
+# the same licence file): the note under the catalogue says so where the package is loaded
+# (`_graphs_note`), not this notice, which stands on every page.
 SYMBOLICA_NOTICE = (
-    "**This page runs [Symbolica](https://symbolica.io)**, compiled into pp_hj's WebAssembly module; HEPKit, which "
-    "draws the Feynman graphs, holds a second copy. Symbolica has its own licence: "
-    "[the text](licenses/symbolica/License.md), and <https://symbolica.io/license/>."
+    "**This page runs [Symbolica](https://symbolica.io)**, compiled into pp_hj's WebAssembly module. Symbolica has "
+    "its own licence: [the text](licenses/symbolica/License.md), and <https://symbolica.io/license/>."
 )
+SECOND_SYMBOLICA = "HEPKit holds a Symbolica of its own, a second copy on this page, under the same licence."
 
 
 def title():
@@ -146,10 +149,14 @@ def inputs(values):
     return mo.accordion({f"Calculator inputs: {values.summary()}": values})
 
 
-def amplitudes_section():
-    return mo.md(
-        "## The named amplitudes\n\nEvery piece pp_hj computes, with a representative Feynman graph and one call each."
-    )
+def amplitudes_section(graphs=None):
+    """The section text. In the browser it promises a Feynman graph only while the page has
+    them or still loads them (``graphs``: the state of ``graphs_state``)."""
+    if graphs is None or _hepkit_expected(graphs()):
+        return mo.md(
+            "## The named amplitudes\n\nEvery piece pp_hj computes, with a representative Feynman graph and one call each."
+        )
+    return mo.md("## The named amplitudes\n\nEvery piece pp_hj computes, with one call each.")
 
 
 def amplitude_tabs(catalogue, graphs=None):
@@ -167,37 +174,73 @@ def amplitude_tabs(catalogue, graphs=None):
 # Pyodide wheel the page installs while it runs, after every other cell, so that the page is
 # there and usable first. The catalogue shows its table at once and gets the graphs when they
 # are drawn; if the package cannot be fetched or loaded, the table stays without graphs and the
-# page says why. Which release: `just wasm-notebook` writes it into the page's manifest
-# (scripts/wasm/export_notebook.py, GRAPHS), from PyPI or, in a self-contained page, from the
-# page itself.
+# page says why. Which release, and what a browser downloads for it: `just wasm-notebook` writes
+# both into the page's manifest (scripts/wasm/export_notebook.py, GRAPHS and GRAPHS_BYTES), from
+# PyPI or, in a self-contained page, from the page itself. Nothing here names a release.
 
-# The page's manifest, next to its index.html, and what HEPKit's two wheels weigh as a browser
-# downloads them (symbolica 3.0.3: 42.7 MB, symbolica-fonts: 0.6 MB).
+# The page's manifest, next to its index.html.
 PAGE_MANIFEST = "pp_hj-page.json"
-HEPKIT_DOWNLOAD = "43 MB"
-# How long the page waits for that download, in seconds. The page's Python does one thing at a
-# time: while it waits, a click on a button waits too, so a download that never ends must not
-# hold the page for ever.
+# How long the page waits for its manifest, which its own host delivers, and for HEPKit's
+# download, in seconds. The page's Python does one thing at a time: while it waits, a click on a
+# button waits too, so a request that is never answered must not hold the page for ever.
+MANIFEST_PATIENCE = 10.0
 HEPKIT_PATIENCE = 60.0
 
+# What the page's manifest says of the Feynman graphs, read once when the page opens
+# (`graphs_state`): `install` (the packages that draw them), `from` (PyPI or the page) and `bytes`
+# (what a browser downloads for them); or `without`: why this page loads none, the end of a
+# sentence that begins with "HEPKit".
+PAGE_GRAPHS: dict = {}
 # What the last load did, for the page's own sentence and for the page test: the seconds of each
 # step, the WebAssembly memory before and after in MiB, the packages, or the reason of a failure.
 GRAPHS_LOADED: dict = {}
+# How the state of a page begins on which HEPKit was loaded and did not draw all its graphs.
+INCOMPLETE = "was loaded and drew "
 
 
-def graphs_state():
-    """``(graphs, set_graphs)``: what became of the Feynman graphs, for the catalogue's cell, and
-    the function that tells it. In the browser a marimo state, ``"loading"`` until ``load_graphs``
-    has set it to ``"drawn"`` or to what happened to HEPKit instead (the end of a sentence that
-    begins with "HEPKit"); the cells that read it run again then. Elsewhere ``(None, None)``:
-    pp_hj draws the graphs when it displays the table."""
+async def graphs_state():
+    """``(graphs, set_graphs)``: what became of the Feynman graphs, for the cells that say
+    something about them, and the function that tells them. In the browser a marimo state. It
+    begins as ``"loading"``, or, on a page that loads no HEPKit, as the reason (the end of a
+    sentence that begins with "HEPKit"): the page's manifest says which, and is read here.
+    ``load_graphs`` sets it to ``"drawn"`` or to what happened to HEPKit instead; the cells that
+    read it run again then. Elsewhere ``(None, None)``: pp_hj draws the graphs when it displays
+    the table."""
     if not BROWSER:
         return None, None
-    return mo.state("loading")
+    PAGE_GRAPHS.clear()
+    PAGE_GRAPHS.update(await _page_graphs())
+    return mo.state(PAGE_GRAPHS.get("without", "loading"))
 
 
 class _NotOnThisPage(Exception):
-    """The page is not meant to load HEPKit; the text ends the sentence "HEPKit ..."."""
+    """HEPKit did not do what the page loads it for; the text ends the sentence "HEPKit ..."."""
+
+
+def _reason(error: BaseException) -> str:
+    """Why something failed, for a visitor: the kind of the error and the first sentence of its
+    message, on one line. What an installer adds after that (its advice on package names, index
+    URLs and the headers of a server) is for the author of a page."""
+    text = " ".join(str(error).split())
+    first = re.split(r"(?<=[.!?])\s+(?=[A-Z])", text, maxsplit=1)[0].rstrip(".")
+    reason = f"{type(error).__name__}: {first}" if first else type(error).__name__
+    return reason if len(reason) <= 240 else reason[:240] + "…"
+
+
+def _megabytes(size) -> str:
+    """A download's size as the page writes it, in whole megabytes, or '' when the manifest names none."""
+    return f"{size / 1e6:.0f} MB" if isinstance(size, (int, float)) and size > 0 else ""
+
+
+def _package() -> str:
+    """What the page loads for its graphs, in words: the package and what a browser downloads."""
+    return ", ".join(part for part in ("the `symbolica` package", _megabytes(PAGE_GRAPHS.get("bytes"))) if part)
+
+
+def _hepkit_expected(state: str) -> bool:
+    """Whether the page has HEPKit in its memory, or still expects it: it is loading, or its
+    wheels were installed (also when it then did not draw)."""
+    return state == "loading" or "download and install" in GRAPHS_LOADED.get("seconds", {})
 
 
 def _heap_mib() -> float | None:
@@ -226,36 +269,55 @@ def _free_module_file(name: str) -> None:
     gc.collect()  # the downloaded wheels are garbage of the installer by now
 
 
-async def _hepkit_requirements() -> list[str]:
-    """The packages that draw the graphs, as the page's manifest names them."""
+async def _page_graphs() -> dict:
+    """What the page's manifest says of the Feynman graphs (``PAGE_GRAPHS``). A manifest that is
+    missing and one that could not be fetched are told apart: the first is a page that was not
+    made by `just wasm-notebook`, the second may be there at the next visit."""
     import json
 
     from pyodide.http import pyfetch  # type: ignore[import-not-found]
 
+    unread = f"could not be loaded: the page's manifest (`{PAGE_MANIFEST}`), which says which release to load, "
     try:
-        response = await pyfetch(str(mo.notebook_location() / PAGE_MANIFEST))
-        manifest = json.loads(await response.string()) if response.ok else None
-    except Exception:
-        manifest = None
-    if not isinstance(manifest, dict) or "graphs" not in manifest:
-        raise _NotOnThisPage("is not named by this page: it was not exported with `just wasm-notebook`, which says which release to load")
-    if not manifest["graphs"]:
-        raise _NotOnThisPage("was left out when this page was exported (`just wasm-notebook --no-graphs`)")
-    return [str(requirement) for requirement in manifest["graphs"]["install"]]
+        response = await asyncio.wait_for(pyfetch(str(mo.notebook_location() / PAGE_MANIFEST)), MANIFEST_PATIENCE)
+        text = await asyncio.wait_for(response.string(), MANIFEST_PATIENCE) if response.ok else None
+    except TimeoutError:
+        return {"without": unread + f"did not arrive within {MANIFEST_PATIENCE:.0f} s"}
+    except Exception as error:  # noqa: BLE001 (a request that failed, whatever the browser calls it)
+        return {"without": unread + f"could not be fetched ({_reason(error)})"}
+    if text is None:
+        return {
+            "without": f"is not named by this page: it has no manifest (`{PAGE_MANIFEST}`: HTTP {response.status}), which "
+            "`just wasm-notebook` writes and which says which release to load"
+        }
+    try:
+        graphs = json.loads(text)["graphs"]
+        if not graphs:
+            return {"without": "was left out when this page was exported (`just wasm-notebook --no-graphs`)"}
+        return {"install": [str(requirement) for requirement in graphs["install"]], "from": graphs.get("from"), "bytes": graphs.get("bytes")}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return {
+            "without": f"is not named by this page: its manifest (`{PAGE_MANIFEST}`) does not say which release to load, as "
+            "one that `just wasm-notebook` writes does"
+        }
 
 
 async def load_graphs(catalogue, set_graphs) -> None:
     """In the browser: install HEPKit into the page's Python, draw the graphs of ``catalogue``
-    and tell the catalogue's cell (``set_graphs`` of ``graphs_state``). Nothing can go wrong for
-    the page: a failure is told the same way, as what happened to HEPKit. Elsewhere this does
-    nothing."""
+    and tell the cells that wait for it (``set_graphs`` of ``graphs_state``). Nothing can go
+    wrong for the page: a failure is told the same way, as what happened to HEPKit. On a page
+    that loads no HEPKit, and elsewhere, this does nothing."""
     if set_graphs is None:
         return
     GRAPHS_LOADED.clear()
+    if "install" not in PAGE_GRAPHS:
+        # the state has said why since the page opened
+        GRAPHS_LOADED["failure"] = PAGE_GRAPHS.get("without", "is not named by this page")
+        return
     seconds = GRAPHS_LOADED.setdefault("seconds", {})
     GRAPHS_LOADED["heap before [MiB]"] = _heap_mib()
     began = step = time.perf_counter()
-    doing = "the page could not read which release to load"
+    doing = "its download failed"
 
     def done(name: str, then: str) -> None:
         nonlocal step, doing
@@ -264,8 +326,7 @@ async def load_graphs(catalogue, set_graphs) -> None:
     try:
         import micropip  # type: ignore[import-not-found]
 
-        requirements = await asyncio.wait_for(_hepkit_requirements(), HEPKIT_PATIENCE)
-        done("manifest", "its download failed")
+        requirements = PAGE_GRAPHS["install"]
         # without their further requirements: widgets for HEPKit's interactive displays, a
         # dozen packages that a still picture does not need
         await asyncio.wait_for(micropip.install(requirements, deps=False), HEPKIT_PATIENCE)
@@ -275,21 +336,22 @@ async def load_graphs(catalogue, set_graphs) -> None:
         from symbolica.community import hepkit  # noqa: F401 (the module, 168 MB of WebAssembly)
 
         done("import", "it failed to draw")
-        drawn = catalogue.draw_graphs()
+        catalogue.draw_graphs()
         done("draw", "")
-        if not drawn:
-            raise _NotOnThisPage("was loaded and drew no graph")
         _free_module_file("symbolica.core")
+        # HEPKit's graphs: the others (the effective vertices) are pp_hj's own drawings
+        theirs = [amplitude for amplitude in catalogue if amplitude.dot is not None]
+        drawn = sum(amplitude.graph() is not None for amplitude in theirs)
         GRAPHS_LOADED.update(drawn=drawn, packages={name.split("==")[0]: version(name.split("==")[0]) for name in requirements})
+        if drawn < len(theirs):
+            raise _NotOnThisPage(f"{INCOMPLETE}{drawn} of its {len(theirs)} graphs")
         outcome = "drawn"
     except _NotOnThisPage as told:
         outcome = GRAPHS_LOADED["failure"] = str(told)
     except TimeoutError:
         outcome = GRAPHS_LOADED["failure"] = f"did not arrive within {HEPKIT_PATIENCE:.0f} s, and the page stopped waiting for it"
     except Exception as error:  # noqa: BLE001 (whatever it is, the page goes on without graphs)
-        reason = " ".join(f"{type(error).__name__}: {error}".split()).rstrip(".")
-        reason = reason if len(reason) <= 240 else reason[:240] + "…"
-        outcome = GRAPHS_LOADED["failure"] = f"could not be loaded: {doing} ({reason})"
+        outcome = GRAPHS_LOADED["failure"] = f"could not be loaded: {doing} ({_reason(error)})"
     GRAPHS_LOADED["seconds in all"] = time.perf_counter() - began
     GRAPHS_LOADED["heap after [MiB]"] = _heap_mib()
     set_graphs(outcome)
@@ -297,27 +359,84 @@ async def load_graphs(catalogue, set_graphs) -> None:
 
 def _graphs_note(state: str):
     """What the page says under the catalogue about its graphs."""
-    package = f"the `symbolica` package, {HEPKIT_DOWNLOAD}"
     if state == "loading":
         return mo.md(
-            f"<small>**The Feynman graphs come last.** HEPKit draws them in your browser: {package}, which the page "
-            "loads when everything else is there. A click on a button waits until they are drawn, at most "
-            f"{HEPKIT_PATIENCE:.0f} s for a download that does not come.</small>"
+            f"<small>**The Feynman graphs come last.** HEPKit draws them in your browser: {_package()}, which the "
+            f"page loads when everything else is there. {SECOND_SYMBOLICA} A click on a button waits until the "
+            f"graphs are drawn, at most {HEPKIT_PATIENCE:.0f} s for a download that does not come.</small>"
         )
     if state == "drawn":
         packages = ", ".join(f"{name} {version}" for name, version in GRAPHS_LOADED.get("packages", {}).items())
+        size = _megabytes(PAGE_GRAPHS.get("bytes"))
         took = GRAPHS_LOADED.get("seconds in all")
         cost = f" That took {took:.0f} s on this visit." if took is not None else ""
         return mo.md(
             f"<small>**The Feynman graphs were drawn in your browser** by HEPKit ({packages}), which the page loaded "
-            f"last: {HEPKIT_DOWNLOAD}.{cost}</small>"
+            f"last{': ' + size if size else ''}.{cost} {SECOND_SYMBOLICA}</small>"
+        )
+    if state.startswith(INCOMPLETE):
+        return mo.callout(
+            mo.md(
+                f"**Feynman graphs are missing.** HEPKit, which draws them ({_package()}), {state}; the table shows "
+                f"the graphs there are. {SECOND_SYMBOLICA} Everything else on this page works without the graphs."
+            ),
+            kind="warn",
         )
     return mo.callout(
         mo.md(
-            f"**Without Feynman graphs.** HEPKit, which draws them ({package}), {state}. Everything else on this "
+            f"**Without Feynman graphs.** HEPKit, which draws them ({_package()}), {state}. Everything else on this "
             "page works without it."
         ),
         kind="warn",
+    )
+
+
+# What the two long cells cost in memory, as the notes under their buttons say it: on a page that
+# has HEPKit in its memory (True) and on one that has not (False: exported with --no-graphs, or
+# HEPKit could not be had). Measured in Chromium with `just wasm-notebook-test` (DOCUMENTATION.md,
+# "Measurements"): the WebAssembly memory of the page after the first click for g g → H g, the
+# browser tab as a whole then, the WebAssembly memory with which the page opens and a quark
+# channel leaves it, and after the scan when that is pressed first. The page test compares the
+# first and the third with what it sees.
+COSTS = {
+    True: {"nodes": "1.4 GiB", "tab": "about 2.2 GiB", "opened": "0.5 GiB", "scan": "0.6 GiB"},
+    False: {"nodes": "1.3 GiB", "tab": "about 1.8 GiB", "opened": "0.3 GiB", "scan": "0.4 GiB"},
+}
+
+
+def _costs(graphs) -> dict:
+    """The figures of ``COSTS`` for this page as it is now."""
+    return COSTS[_hepkit_expected(graphs())]
+
+
+def node_cost(graphs=None):
+    """In the browser: what a click on the button of the two nodes costs, under the button
+    (``graphs``: the state of ``graphs_state``; the memory depends on whether HEPKit is
+    loaded). Elsewhere None."""
+    if not BROWSER:
+        return None
+    cost = _costs(graphs)
+    return mo.md(
+        "<small>**What a click costs.** 7 to 11 s, and once per visit and subprocess the compilation of "
+        "its two-loop coefficient functions before that: 30 to 50 s for g g → H g, about a second for "
+        "q q̄ → H g and q g → H q. The compilation for g g → H g brings the WebAssembly memory of the "
+        f"page to {cost['nodes']} for as long as the page is open (the browser tab as a whole took {cost['tab']} "
+        f"in Chromium); the quark channels alone leave it at {cost['opened']}. The button runs its cells when a "
+        "control has changed.</small>"
+    )
+
+
+def scan_cost(graphs=None):
+    """In the browser: what a click on the button of the W and Z scan costs, under the button
+    (the memory is that of a page on which nothing else was pressed: it never shrinks, so
+    after the first button the page is beyond it). Elsewhere None."""
+    if not BROWSER:
+        return None
+    return mo.md(
+        "<small>**What a click costs.** 20 to 32 s for the 26 two-loop evaluations, with a live bar, "
+        "and once per visit 11 to 15 s before that, in which the electroweak engine is built and its "
+        "projection onto the form factors compiled. Pressed first, the scan brings the WebAssembly memory of the "
+        f"page to {_costs(graphs)['scan']}.</small>"
     )
 
 
@@ -362,6 +481,9 @@ def node_choices(controls):
 
 
 def node_section(controls):
+    """The section text and the controls (in the browser what a click costs follows in a cell
+    of its own, ``node_cost``: it depends on the graphs, and the controls must not be made anew
+    when the graphs arrive)."""
     modes = (
         "the output modes: the plugin's ε orders, one Laurent coefficient of the squared terms, or the "
         "Catani-subtracted finite remainder."
@@ -384,14 +506,6 @@ def node_section(controls):
                 f"cells, which run when the button is pressed; {modes}"
             ),
             controls,
-            mo.md(
-                "<small>**What a click costs.** 6 to 10 s, and once per visit and subprocess the compilation of "
-                "its two-loop coefficient functions before that: 30 to 50 s for g g → H g, about a second for "
-                "q q̄ → H g and q g → H q. The compilation for g g → H g brings the WebAssembly memory of the "
-                "page to 1.3 GiB for as long as the page is open (the browser tab as a whole took about 1.8 GiB "
-                "in Chromium); the quark channels alone stay at 0.3 GiB. The button runs its cells when a "
-                "control has changed.</small>"
-            ),
         ]
     )
 
@@ -462,24 +576,14 @@ def missing_grid():
 
 def electroweak_section(start=None):
     """The section text; with the button of the scan (``start_button``: in the browser) also
-    the button and what a click costs."""
+    the button (what a click costs follows in a cell of its own, ``scan_cost``)."""
     text = mo.md(
         "## Mixed QCD–electroweak, g g → H g\n\nThe two-loop light-quark amplitude with W and Z bosons, "
         "interfered with HEFT, against the scattering angle."
     )
     if start is None:
         return text
-    return mo.vstack(
-        [
-            text,
-            start,
-            mo.md(
-                "<small>**What a click costs.** 20 to 32 s for the 26 two-loop evaluations, with a live bar, "
-                "and once per visit 11 to 15 s before that, in which the electroweak engine is built and its "
-                "projection onto the form factors compiled; 0.4 GiB of WebAssembly memory.</small>"
-            ),
-        ]
-    )
+    return mo.vstack([text, start])
 
 
 def ggh_section():
