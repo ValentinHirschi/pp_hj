@@ -431,9 +431,10 @@ def test_a_later_visit_reads_what_was_kept_and_removes_what_no_visit_used(page, 
     assert "This browser has kept what an earlier visit compiled (3 files, 3 MB)" in title and "The first click of each kind reads it" in title
     assert "This browser kept the compiled two-loop coefficient functions of g g → H g from an earlier visit" in nodes
     assert "reads them before that, in about half a second, instead of compiling them for 30 to 50 s" in nodes
-    assert f"its WebAssembly memory is then {page.COSTS[False]['read']} (the browser tab as a whole took {page.COSTS[False]['read tab']} in Chromium)" in nodes
+    assert f"its WebAssembly memory is then {page.COSTS[False]['read']} (the browser tab as a whole took {page.COSTS[False]['read tab']} at most in Chromium)" in nodes
     assert "compiles its own in about a second, once in this browser" in nodes
     assert "1 to 2 s before that" in scan and "this browser kept its compiled projection onto the form factors from an earlier visit" in scan
+    assert f"Pressed first, the scan leaves the WebAssembly memory of the page at {page.COSTS[False]['scan read']}." in scan
     # a page that has HEPKit in its memory quotes its own figures there too
     assert page.COSTS[True]["read"] in text_of(page.node_cost(lambda: "loading", kept)) and page.COSTS[True]["read"] != page.COSTS[False]["read"]
 

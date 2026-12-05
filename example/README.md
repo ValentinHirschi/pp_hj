@@ -111,13 +111,17 @@ loads it when everything else is there (the `symbolica` package for Pyodide, 43 
 why, and `just wasm-notebook --no-graphs` exports a page that does not try. The two long cells,
 the grid nodes and the W and Z scan, wait for a button with its cost under it, so that opening
 the page computes nothing long and compiles nothing. The first click on each builds something
-once per visit of the page: the two-loop coefficient functions of the chosen subprocess (30 to
+once in the visitor's browser: the two-loop coefficient functions of the chosen subprocess (30 to
 50 s for `g g → H g`, about a second for a quark channel), the electroweak engine with its
 projection (11 to 18 s). While it is built the progress bar says what it is, that it is built
-once per visit, what it took when we measured it in Chromium, and that the page cannot update
-until it is done; then it says that the one-time set-up is done, and the table of the result says
-what part of its seconds it was. A later click takes 7 to 11 s for the nodes (the button runs its
-cells when a control has changed) and 20 to 33 s for the scan. The notes under the buttons also
+once in this browser, what it took when we measured it in Chromium, and that the page cannot
+update until it is done; then it says that the one-time set-up is done, and the table of the
+result says what part of its seconds it was. A later click takes 7 to 11 s for the nodes (the
+button runs its cells when a control has changed) and 20 to 33 s for the scan. The page keeps
+what it compiled in the browser's storage for its site (IndexedDB, 32 MB), and a later visit in
+the same browser reads it in about half a second, and builds the engine in 1 to 2 s, instead of
+compiling; the notice under the title and the notes under the buttons say which of the two this
+visit does, and say so too when a browser does not keep it. The notes under the buttons also
 say what memory a click takes on the page they stand on, with HEPKit loaded or without. A page in
 marimo's run mode has no interrupt button; `just wasm-notebook --mode edit` gives marimo's editor.
 [The notebook page](../DOCUMENTATION.md#the-notebook-page) has the self-contained export,

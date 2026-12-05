@@ -710,13 +710,22 @@ def _first_clicks(kept: Kept | None) -> str:
 # HEPKit could not be had). Measured in Chromium with `just wasm-notebook-test` (DOCUMENTATION.md,
 # "Measurements"): the WebAssembly memory of the page after the first click for g g → H g, the
 # browser tab as a whole then, the WebAssembly memory with which the page opens and a quark
-# channel leaves it, and after the scan when that is pressed first; then the same first click
-# and the browser tab at a visit that reads the coefficient functions an earlier visit kept
-# (`read`, `read tab`). The page test compares `nodes`, `opened` and `read` with what it sees.
+# channel leaves it, and after the scan when that is pressed first. Then the same at a visit
+# that reads what an earlier visit kept (DOCUMENTATION.md, "Keeping the compiled evaluators"):
+# the WebAssembly memory after the first click for g g → H g (the lower figure when it is
+# pressed first, the higher after the scan), the browser tab as a whole at most during such a
+# visit, and the WebAssembly memory after the scan when that is pressed first (`read`, `read
+# tab`, `scan read`). The page test compares `nodes`, `opened` and `read` with what it sees.
 COSTS = {
-    True: {"nodes": "1.4 GiB", "tab": "2.1 to 2.5 GiB", "opened": "0.5 GiB", "scan": "0.6 GiB", "read": "0.6 GiB", "read tab": "1.3 GiB"},
-    False: {"nodes": "1.3 GiB", "tab": "1.7 to 1.8 GiB", "opened": "0.3 GiB", "scan": "0.4 GiB", "read": "0.4 GiB", "read tab": "0.9 GiB"},
-}
+    True: {
+        "nodes": "1.4 GiB", "tab": "2.1 to 2.5 GiB", "opened": "0.5 GiB", "scan": "0.6 GiB",
+        "read": "0.6 to 0.7 GiB", "read tab": "1.7 to 2.1 GiB", "scan read": "0.5 GiB",
+    },
+    False: {
+        "nodes": "1.3 GiB", "tab": "1.7 to 1.8 GiB", "opened": "0.3 GiB", "scan": "0.4 GiB",
+        "read": "0.4 to 0.5 GiB", "read tab": "1.1 to 1.2 GiB", "scan read": "0.4 GiB",
+    },
+}  # fmt: skip
 
 
 def _costs(graphs) -> dict:
@@ -743,9 +752,9 @@ def node_cost(graphs=None, kept=None):
         said = (
             "7 to 11 s. This browser kept the compiled two-loop coefficient functions of g g → H g from an earlier "
             "visit: the page reads them before that, in about half a second, instead of compiling them for 30 to 50 s, "
-            f"and its WebAssembly memory is then {cost['read']} (the browser tab as a whole took {cost['read tab']} in "
-            f"Chromium) instead of {cost['nodes']}. A quark channel that no earlier visit evaluated compiles its own in "
-            f"about a second, {once}."
+            f"and its WebAssembly memory is then {cost['read']} (the browser tab as a whole took {cost['read tab']} at "
+            f"most in Chromium) instead of {cost['nodes']}. A quark channel that no earlier visit evaluated compiles its "
+            f"own in about a second, {once}."
         )
     else:
         said = (
@@ -772,12 +781,14 @@ def scan_cost(graphs=None, kept=None):
         return None
     state = kept() if kept is not None else None
     once = "once in this browser" if state is not None and state.works else "once per visit"
+    first = f"Pressed first, the scan brings the WebAssembly memory of the page to {_costs(graphs)['scan']}."
     if state is not None and not state.refused and state.projection:
         said = (
             "20 to 33 s for the 26 two-loop evaluations, with a live bar, and 1 to 2 s before that, in which the "
             "electroweak engine is built: this browser kept its compiled projection onto the form factors from an "
             "earlier visit, and the page reads it instead of compiling it for 11 to 18 s."
         )
+        first = f"Pressed first, the scan leaves the WebAssembly memory of the page at {_costs(graphs)['scan read']}."
     else:
         said = (
             f"20 to 33 s for the 26 two-loop evaluations, with a live bar, and {once} 11 to 18 s before that, in which "
@@ -789,10 +800,7 @@ def scan_cost(graphs=None, kept=None):
             said += " The page keeps the projection in this browser, and a later visit builds the engine in 1 to 2 s."
     if state is not None and state.failed:
         said += f" {_unkept(state)}"
-    return mo.md(
-        f"<small>**What a click costs.** {said} Pressed first, the scan brings the WebAssembly memory of the page to "
-        f"{_costs(graphs)['scan']}.</small>"
-    )
+    return mo.md(f"<small>**What a click costs.** {said} {first}</small>")
 
 
 PIECES = {

@@ -663,7 +663,8 @@ process, in order: it is empty until a call needs one, and what the process keep
 once. In Rust the same
 are `pp_hj::progress::{Setup, SetupRecord, setup_log}` and `Snapshot::setups`, and the
 sentences are made in `pp_hj::setup`. [The browser build](#what-is-built-and-when) has the
-same stages with other durations, kept for one visit of a page.
+same stages with other durations, kept for one visit of a page, or by the browser where a
+page keeps its evaluator cache there.
 
 The results are the dicts above with displays for marimo and Jupyter (`pp_hj.results`:
 values ± errors, targets met or missed, eps-order tables), `pp_hj.amplitudes()` lists the
@@ -1497,8 +1498,9 @@ an earlier key are not removed: after such an update they can be deleted by hand
 Which of the two happens, a compilation or a read, is said by the progress display of the
 call that needs the evaluators, and recorded
 ([What the first calls build](#python)). In the browser build the directory lies in the
-page's memory and is gone when the page is closed: every visit compiles again
-([What is built, and when](#what-is-built-and-when)).
+page's memory and is gone when the page is closed, unless the page keeps it in the storage of
+the browser, as the page of `just wasm-notebook` does
+([Keeping the compiled evaluators](#keeping-the-compiled-evaluators)).
 
 ## The browser build (WebAssembly)
 
@@ -1582,7 +1584,7 @@ marimo is pinned because a release of marimo fixes the Pyodide its pages load.
 | `just wasm-test [ARGUMENTS]` | installs the wheel in Pyodide under Node and runs the smoke test and pytest ([Tests](#tests-of-the-browser-build)), once per Pyodide release | `--quick` (without the off-node two-loop QCD transports), `--smoke` (the smoke test only), `--wheel PATH` (a wheel, or a directory with exactly one; default `dist`), `--report FILE` (what was measured, as JSON), `-- PYTEST ARGUMENTS` |
 | `just wasm-notebook [OUTDIR]` | exports `example/notebook.py` with the wheel as a static page into `OUTDIR` (default `dist/notebook`), with the licence files of the wheel in `licenses/`, and writes `pp_hj-page.json`, what was exported from what. The page is built beside `OUTDIR` and takes the place of an earlier one only when it is complete: a failed or interrupted export leaves the earlier page as it was. Files in `OUTDIR` that are not part of a page stay; a directory that holds such files and no page is refused | `--mode run` (default) or `edit`, `--offline`, `--no-graphs` (a page that loads no HEPKit), `--hepkit-wheels DIRECTORY` (with `--offline`: HEPKit's wheels from there, not from PyPI), `--wheel PATH`, `--if-needed` (nothing when the page is up to date), `--keep-ld-library-path` (with `--offline`: start marimo's browser with the caller's `LD_LIBRARY_PATH`; by default without it, as the test does) |
 | `just wasm-notebook-serve [DIRECTORY]` | serves the page with Python's own server and the two isolation headers ([The notebook page](#the-notebook-page)) | `--port PORT` (default 8000; 0: a free port), `--bind ADDRESS` (default 127.0.0.1), `--no-isolation` |
-| `just wasm-notebook-test [DIRECTORY]` | exports the page if it is not up to date, serves it and checks it in a headless browser | `--browser chromium` (default), `firefox` or `webkit`; `--mode`, `--offline`, `--no-graphs`, `--hepkit-wheels` and `--wheel` as for the export; `--block-graphs`, `--stall-graphs`, `--manifest missing` or `refused` (the page that cannot get HEPKit: [Tests](#tests-of-the-browser-build)); `--no-export`, `--no-isolation`, `--interrupt`, `--screenshot FILE` (with `--screenshot-stages` also the page on the way), `--report FILE`, `--timeout SECONDS` (the whole test, default 1500), `--open-timeout` and `--cell-timeout` (default 600 each), `--keep-ld-library-path` (start the browser with the caller's `LD_LIBRARY_PATH`) |
+| `just wasm-notebook-test [DIRECTORY]` | exports the page if it is not up to date, serves it and checks it in a headless browser | `--browser chromium` (default), `firefox` or `webkit`; `--mode`, `--offline`, `--no-graphs`, `--hepkit-wheels` and `--wheel` as for the export; `--block-graphs`, `--stall-graphs`, `--manifest missing` or `refused` (the page that cannot get HEPKit: [Tests](#tests-of-the-browser-build)); `--visits N` (N visits in one browser context: the later ones must read what the first compiled), with it `--stale`, and `--storage unavailable`, `unanswered` or `full` (the storage that keeps the compiled evaluators fails); `--no-export`, `--no-isolation`, `--interrupt`, `--screenshot FILE` (with `--screenshot-stages` also the page on the way), `--report FILE`, `--timeout SECONDS` (the whole test, default 1500, and 400 more for every visit after the first), `--open-timeout` and `--cell-timeout` (default 600 each), `--keep-ld-library-path` (start the browser with the caller's `LD_LIBRARY_PATH`) |
 
 | variable | meaning |
 |---|---|
@@ -1679,7 +1681,8 @@ has spaces (one of the nine was built so, and its wheel passed the smoke test).
   state that announces such a stage, without its usual delay of 0.4 s, and shows the sentence
   of the stage ([What the first calls build](#python)) followed by `the page cannot update
   until it is done`. The sentence says what is built, that it is built once per visit of the
-  page, what it took when we measured it and, for the one stage that needs it, the memory it
+  page (once in this browser, on a page that keeps its evaluator cache between visits), what
+  it took when we measured it and, for the one stage that needs it, the memory it
   takes ([What is built, and when](#what-is-built-and-when)). The display is called again as
   soon as the stage is over, and then reads `one-time set-up done in 34.1 s`. During an
   8-point electroweak call 38 to 40 states arrived. A display may compute: it is called while pp_hj
@@ -1712,8 +1715,12 @@ has spaces (one of the nine was built so, and its wheel passed the smoke test).
   ([The Symbolica licence](#the-symbolica-licence)).
 - **Files live in memory.** Pyodide's file system is in the page's memory: banks can be
   written and read there (without file locks, which `pp_hj.verify_bank` reports), and the
-  cache of compiled evaluators starts empty at every visit. What a native installation
-  compiles once on a machine, a page compiles once per visit, and its displays say so.
+  cache of compiled evaluators starts empty at every visit, unless the page fills it from the
+  storage of the browser. What a native installation compiles once on a machine, a page
+  compiles once per visit, or once in a browser when it keeps the cache there, as the page of
+  `just wasm-notebook` does
+  ([Keeping the compiled evaluators](#keeping-the-compiled-evaluators)); its displays say
+  which.
 - **Arithmetic.** Symbolica's pure-Rust numbers replace GMP and MPFR. Their `Float::to_f64`
   loses digits on a 32-bit target: a number of at most 32 bits comes back with 10 digits
   ([symbolica-dev/symbolica#181](https://github.com/symbolica-dev/symbolica/issues/181)).
@@ -1767,17 +1774,19 @@ stays at 1188 to 1211 MiB whatever it does next.
 README and the notes of the page quote the same one wherever they speak of that stage. The
 range covers every run we made of it that no other job of ours disturbed: the instances
 above, the page in headless Chromium at both revisions and in their reviews
-([Measurements](#measurements)), with and without the Feynman graphs.
+([Measurements](#measurements)), with and without the Feynman graphs, and the page at the
+revision that keeps its compiled evaluators between visits
+([Keeping the compiled evaluators](#keeping-the-compiled-evaluators)).
 
 | stage of the browser build | the displays quote | what the runs gave |
 |---|---|---|
-| compiling the two-loop coefficient functions of `g g > H g` | 30 to 50 s; memory grows by about 0.9 GiB | 30.7 to 38.5 s in every run but two, which took 43.4 s (the page in Chromium) and 49.9 s (a first call for `ytmt` alone, under Node); the WebAssembly memory grew by 865 to 1035 MiB (to 1.2 GiB under Node, 1.3 GiB on a page without HEPKit and 1.4 GiB on one with it) |
+| compiling the two-loop coefficient functions of `g g > H g` | 30 to 50 s; memory grows by about 0.9 GiB | 29.7 to 38.5 s in every run but two, which took 43.4 s (the page in Chromium) and 49.9 s (a first call for `ytmt` alone, under Node); the WebAssembly memory grew by 865 to 1035 MiB (to 1.2 GiB under Node, 1.3 GiB on a page without HEPKit and 1.4 GiB on one with it) |
 | compiling the two-loop coefficient functions of a quark channel | about 1 s | 0.6 to 1.0 s |
-| building the electroweak engine and compiling its projection | 11 to 18 s | 11.3 to 14.8 s, and 17.3 s in one visit of the page |
+| building the electroweak engine and compiling its projection | 11 to 18 s | 11.1 to 14.8 s, and 17.3 s in one visit of the page |
 | building the engine of a further calculator | about 1 s | 0.9 to 1.0 s |
-| building the engine with the projection read from a kept cache | 1 to 2 s | 1.5 to 1.6 s |
+| building the engine with the projection read from a kept cache | 1 to 2 s | 1.2 to 1.6 s |
 | building the two-loop transport kernel of a calculator | 60 to 90 s | 61 to 87 s |
-| the one-loop coefficient functions, a one-loop kernel, a set read back from a kept cache | no duration | 0.6 s or less |
+| the one-loop coefficient functions, a one-loop kernel, a set read back from a kept cache | no duration | 0.6 s or less (0.5 to 0.6 s for the two-loop set of `g g > H g`, 27.7 MB) |
 
 Visits of the page that were made while a compilation started on the same host took longer:
 44.1 and 51.2 s for the coefficient functions, 15.2, 16.7, 18.4 and 18.7 s for the engine with
@@ -1807,10 +1816,15 @@ its projection. Of these, 51.2 s, 18.4 s and 18.7 s are outside the range the di
   transport kernels (60 to 90 s at two loops): the reason to use one calculator for such
   points ([Known limits](#known-limits)). A second run of the W and Z scan on the same
   calculator took 18 to 20 s after 30 to 38 s: it evaluates its 26 terms again.
-- **What is repeated at the next visit?** Everything in the table. A reload is a new visit:
-  the evaluator cache lies in the memory of the page
-  ([Keeping the compiled evaluators](#keeping-the-compiled-evaluators) has what would change
-  that).
+- **What is repeated at the next visit?** Under Node, and on a page that does not keep its
+  evaluator cache, everything in the table: a reload is a new visit, and the cache lies in
+  the memory of the page. The page of `just wasm-notebook` keeps the cache in the storage of
+  the browser, and a later visit in the same browser reads the coefficient functions and the
+  projection instead of compiling them: its first two-loop evaluation of `g g > H g` took
+  11 to 13 s instead of 40 to 55 s and left the heap at 0.4 to 0.7 GiB instead of 1.3 to
+  1.4 GiB, and its first electroweak evaluation built the engine in 1.2 to 1.6 s
+  ([Keeping the compiled evaluators](#keeping-the-compiled-evaluators)). The download, the
+  installation and the evaluations themselves are repeated.
 
 ### Measurements
 
@@ -1822,9 +1836,9 @@ whole, which the second table below gives for the processes of the browser.
 Under Node 24 in Pyodide 314.0.0 the steps of a page, with what each builds, are in
 [What is built, and when](#what-is-built-and-when). The first calls are long because they
 compile the coefficient functions and the projection, which a native installation reads from
-[its cache](#the-compiled-projection) from the second process on;
-[Keeping the compiled evaluators](#keeping-the-compiled-evaluators) has what a page saves
-with such a cache.
+[its cache](#the-compiled-projection) from the second process on, and the page of `just
+wasm-notebook` from the storage of the browser from the second visit on:
+[Keeping the compiled evaluators](#keeping-the-compiled-evaluators) has those visits.
 
 HEPKit next to pp_hj (symbolica 3.0.3 and symbolica-fonts 3.0.3, 43.2 MB, without their
 further requirements), under Node 24 in Pyodide 314.0.0 and 314.0.7: two runs of ours from
@@ -1849,32 +1863,39 @@ installation took 10.4 s (one run). symbolica-fonts is needed: without it HEPKit
 draw.
 
 In the page of `just wasm-notebook`, headless, with `just wasm-notebook-test`: the page as it
-is exported, and the page without HEPKit (`--no-graphs`). The Chromium columns are the runs of
-this revision, which merged the Feynman graphs with the messages of the set-up stages: nine
-complete tests with the graphs and five without, at the two commits whose wheels were tested
-(they differ in the figures the page quotes), on the host at load 120 to 182. The memory of
-the browser's processes also covers the runs of the revision that added the graphs.
+is exported, and the page without HEPKit (`--no-graphs`), at a first visit in a browser. The
+Chromium columns are the runs of the revision that merged the Feynman graphs with the
+messages of the set-up stages: nine complete tests with the graphs and five without, at the
+two commits whose wheels were tested (they differ in the figures the page quotes), on the
+host at load 120 to 182; and the first visits of eight tests at the revision that keeps the
+compiled evaluators, four of each page (load 50 to 110), which were a second faster in places
+and moved the lower end of four ranges. The memory of the browser's processes also covers the
+runs of the revision that added the graphs. A later visit in the same browser reads what the
+first one compiled: [Keeping the compiled evaluators](#keeping-the-compiled-evaluators) has
+its figures.
 The Firefox column with the graphs is three runs: one at the revision that added the graphs,
 one in its review and one at this revision. The Firefox column without graphs is from earlier
 revisions (host load 100 to 290).
 
 | | Chromium 149 | Chromium 149, without graphs | Playwright's Firefox 151 | Playwright's Firefox 151, without graphs |
 |---|---|---|---|---|
-| idle after opening | 19 to 27 s | 15 to 21 s | 75 to 82 s | 58 to 72 s |
+| idle after opening | 18 to 27 s | 15 to 21 s | 75 to 82 s | 58 to 72 s |
 | of that the Feynman graphs: HEPKit's download and installation, its import, the drawing | 3.9 to 5.3 s: 2.8 to 3.8 s, 0.1 s, 0.9 to 1.3 s | | 15.0 to 15.9 s | |
-| "Evaluate at the two nodes", first click | 41 to 55 s | 42 to 49 s | 226 to 234 s | 222 to 259 s |
-| "Scan W and Z", first click | 33 to 37 s | 33 to 40 s | 231 to 252 s | 228 to 263 s |
+| "Evaluate at the two nodes", first click | 40 to 55 s | 40 to 49 s | 226 to 235 s | 222 to 259 s |
+| "Scan W and Z", first click | 32 to 37 s | 32 to 40 s | 231 to 252 s | 228 to 263 s |
 | heap after opening | 541 MiB | 308 MiB | 541 MiB | 256 to 308 MiB |
-| largest heap | 1406 to 1424 MiB | 1236 to 1292 MiB | 1410 to 1422 MiB | 1253 to 1294 MiB |
+| largest heap | 1406 to 1424 MiB | 1236 to 1294 MiB | 1410 to 1422 MiB | 1253 to 1294 MiB |
 | the largest browser process: after opening, and at most during the visit | 1.2 GiB, and 2.1 to 2.5 GiB | 0.7 GiB, and 1.7 to 1.8 GiB | 3.7 to 4.0 GiB, and 4.6 to 5.1 GiB | 1.7 to 1.9 GiB, and 2.6 to 2.7 GiB |
-| all browser processes, at most | 2.4 to 2.8 GiB | 2.0 to 2.1 GiB | 5.8 GiB (two of the runs) | 2.9 to 3.2 GiB |
+| all browser processes, at most | 2.4 to 2.8 GiB | 2.0 to 2.2 GiB | 5.8 GiB (two of the runs) | 2.9 to 3.2 GiB |
 | received in a whole test | 98.0 MB | 54.7 MB | 97.8 MB (one run) | |
 
 The first click on each button contains its one-time stage, whose duration is in
-[What each stage took](#what-is-built-and-when): in these fourteen Chromium tests the
-coefficient functions of `g g > H g` compiled in 30.8 to 43.4 s and the electroweak engine
-with its projection was built in 11.3 to 13.3 s. The progress bar appeared 1.4 to 2.0 s after
-the click on the first button, with the sentence of the stage, and 0.1 to 0.2 s after the
+[What each stage took](#what-is-built-and-when): in the fourteen Chromium tests of the first
+of these revisions the coefficient functions of `g g > H g` compiled in 30.8 to 43.4 s and
+the electroweak engine with its projection was built in 11.3 to 13.3 s, and in the eight
+first visits of the second in 29.7 to 32.1 s and 11.1 to 12.0 s. The progress bar appeared
+1.4 to 2.0 s after the click on the first button, with the sentence of the stage, and 0.1 to
+0.2 s after the
 click on the scan; it said `one-time set-up done` when the stage was over, and the cells of
 the first button were done 9 to 12 s after that. A later click on the first button, with
 another precision target, took 7 to 11 s and built nothing; the first click for `q g → H q`
@@ -2020,7 +2041,7 @@ unless: opening started no long computation, built nothing (the log of set-up st
 empty) and every other cell succeeded; each button shows
 a progress display while its cells run, and they succeed; while the first click on each
 button builds what it builds once, the display names it (the coefficient functions with their
-subprocess, the electroweak engine), says `once per visit of the page`, what it took and that
+subprocess, the electroweak engine), says `once in this browser`, what it took and that
 the page cannot update, and then that the one-time set-up is done; the table of the nodes says
 what part of its seconds was set-up; the log holds exactly what the clicks needed; a later
 click for the same subprocess, with another precision target, builds nothing again and is
@@ -2048,6 +2069,30 @@ must open, stop waiting after its minute, show the table without graphs and say 
 `--manifest missing` answers the page's request for its manifest with a 404 and `--manifest
 refused` refuses it (the page must say which of the two happened, and ask for no HEPKit);
 these four end there. `--no-graphs` tests a page that was exported without them, to its end.
+The compiled evaluators between visits
+([Keeping the compiled evaluators](#keeping-the-compiled-evaluators)): in every run the
+evaluator cache directory must be mounted on the storage of the browser and filled without
+an error when the page opens, the cells of the two buttons must depend on the cell that does
+it in marimo's dataflow, pp_hj must be told that its cache is kept, and the notice and the
+notes must say that the page keeps what it compiles; after each button the storage must hold
+the files of the directory, with their times; and marimo's own database in that storage must
+be as empty at the end as marimo left it. `--visits N` visits the page N times in one browser
+context, whose storage lasts from visit to visit: every later visit must find what the visits
+before it left, say so with the number and the size of the files, read at its first clicks
+and compile nothing (pp_hj's log of set-up stages must say `read ... from the evaluator
+cache`, the first click must be much shorter than at the first visit, and the WebAssembly
+memory must be the figure the note quotes for a visit that reads), and give the values of the
+first visit bit for bit, error estimates included. `--stale`, with it, puts a file into the
+storage that no visit used for 31 days and ages a file of the first visit to 29 days before
+the second visit, which must remove the first from the directory and the storage and keep the
+second, whose time in the storage is that of this visit once it was loaded. `--storage` makes
+the storage fail, with a line that the test's own server puts in front of marimo's worker
+script: `unavailable` (opening the page's database fails), `unanswered` (it is never
+answered: the page must go on after its 20 s) and `full` (every write is refused with a
+`QuotaExceededError`). The page must pass as otherwise, say `once per visit of the page`
+from then on, and say in its notice and under both buttons that this browser does not keep
+what it compiles, or that what the visit compiled could not be kept, with the browser's
+error; with `--visits 2` the second visit must compile again.
 `--screenshot FILE` writes a picture of the whole page at the end, and with
 `--screenshot-stages` also after opening, during each one-time set-up and after both buttons.
 The exit code is 0 when it passed, 1 for a failed check, 2 for wrong usage
@@ -2066,7 +2111,14 @@ drawing of the shape HEPKit writes, and with it where it is installed.
 `crates/pp_hj_py/tests/test_browser_page.py` runs the page's own Python
 (`example/_display.py`) with stand-ins for the browser: every way in which the manifest or
 HEPKit can fail must give its own sentence, HEPKit that draws fewer graphs than it should
-must count as a failure, and the texts and the memory figures of the page must follow.
+must count as a failure, and the texts and the memory figures of the page must follow. The
+same file tests how the page keeps its evaluators, against a stand-in with IDBFS's behaviour:
+a first visit, a later one, the files that no visit used for 30 days, a storage that cannot
+be read or does not answer, a write that fails and the next one that succeeds, a cache that
+is switched off; that only the page's own mount is ever exchanged; that natively nothing is
+mounted, set or written; and, on the notebook's source, that every cell that evaluates
+through a button runs after the cell that fills the directory, and each cell that writes back
+after the cells whose compilations it keeps.
 
 ### The notebook page
 
@@ -2080,10 +2132,11 @@ before its first cell. The notebook is one source for both builds and adapts thr
 - the two cells that compute for long wait for a button with its cost next to it ("Evaluate
   at the two nodes", "Scan W and Z"), so that opening the page starts no long computation and
   compiles nothing;
-- the first click on each button builds something once per visit, and pp_hj's own display
-  says so while it is built and after ([What is built, and when](#what-is-built-and-when)):
+- the first click on each button builds something once in the visitor's browser, and pp_hj's
+  own display says so while it is built and after
+  ([What is built, and when](#what-is-built-and-when)):
   the progress bar shows `compiling the two-loop coefficient functions of g g > H g for their
-  first use, once per visit of the page (30 to 50 s in our measurements; memory grows by about
+  first use, once in this browser (30 to 50 s in our measurements; memory grows by about
   0.9 GiB) · the page cannot update until it is done`, then `one-time set-up done in
   34.1 s` while the terms are evaluated, and the table of the result reads
   `42.55 s, of which 34.08 s one-time set-up`, with the sentence below it (the
@@ -2091,11 +2144,15 @@ before its first cell. The notebook is one source for both builds and adapts thr
   that one-time part, with the memory of the page they stand on: a page that has loaded
   HEPKit quotes other figures than one that has not (`COSTS` in `example/_display.py`), and
   the notes are shown again when the graphs have arrived or failed;
+- the page keeps what it compiled in the storage of the browser, and a later visit reads it
+  instead of compiling: the notice under the title and the notes under the buttons say which
+  of the two this visit does
+  ([Keeping the compiled evaluators](#keeping-the-compiled-evaluators));
 - the scan between the nodes, which needs the grid, is left out with one sentence;
 - the Feynman graphs of the named amplitudes come last: the table is there at once, and the
   page's last cell loads HEPKit and draws them (below).
 
-Of its 25 cells, 19 have run when the page is idle after opening and 23 after both buttons;
+Of its 29 cells, 21 have run when the page is idle after opening and 27 after both buttons;
 the two cells of the left-out scan never run.
 
 **The Feynman graphs.** HEPKit is not in pp_hj's wheel; it is the `symbolica` package, whose
@@ -2213,57 +2270,162 @@ The browser build asks for no licence key.
 
 ### Keeping the compiled evaluators
 
-A page compiles its evaluators at every visit because the evaluator cache lies in its memory.
-The cache can lie in the storage of the browser instead. We measured that with the page of
-`just wasm-notebook` in headless Chromium, at the revision that added the messages of the
-set-up stages (a page without Feynman graphs): before the first click the cache directory
-(`~/.cache/pp_hj` of Pyodide, or `$PP_HJ_EVALUATOR_CACHE`) was mounted on IndexedDB through
-Emscripten's IDBFS (`pyodide.FS.filesystems.IDBFS`) and filled from it (`FS.syncfs(true, ...)`),
-and after the clicks it was written back (`FS.syncfs(false, ...)`). Three visits in one
-browser profile, both buttons pressed at each:
+The evaluator cache of a page lies in its memory, so a page by itself compiles its evaluators
+at every visit. The page of `just wasm-notebook` keeps the cache directory in the storage of
+the browser (IndexedDB, through Emscripten's IDBFS, `pyodide.FS.filesystems.IDBFS`), and a
+later visit in the same browser reads the coefficient functions and the projection instead of
+compiling them. Nothing compiled is shipped: the wheel and what a visitor downloads are what
+they were, and each browser compiles once for itself.
+
+**What the page does.** All of it is in `example/_display.py` (`restore_evaluators`,
+`keep_evaluators`), called from three hidden cells of the notebook; natively the three do
+nothing, since the cache is a directory on disk.
+
+- *It fills the directory when it opens.* A cell mounts pp_hj's evaluator cache directory
+  (`~/.cache/pp_hj` of Pyodide, which the page also names to pp_hj in `PP_HJ_EVALUATOR_CACHE`)
+  on IDBFS and fills it from the storage, before any cell that computes. marimo's dataflow
+  holds that order, not the order of the cells in the file: the cell defines `evaluators`, the
+  two cells that wait for a button name it, and every cell that evaluates uses what those two
+  define. Opening the page still builds nothing and reads nothing.
+- *It writes the directory back after the cells of each button*, if a file changed since the
+  last exchange: pp_hj compiled one, or loaded one and so set its modification time. The cell
+  that writes uses a result of the button's last cell (the Laurent series, the scan), so it
+  runs after them every time they run.
+- *It exchanges its own mount only.* `FS.syncfs` exchanges every IDBFS mount of the Pyodide
+  instance with the storage, and marimo 0.26.0 has one of its own: its worker mounts its
+  working directory `/marimo` on IDBFS and fills it with `FS.syncfs(true)` before the notebook
+  starts, in run mode and in edit mode alike, and an edit-mode page saves its notebook into
+  that database from a second worker with a Pyodide of its own. The page therefore calls the
+  exchange of its mount alone (`mount.type.syncfs(mount, populate, callback)`), so that
+  nothing of marimo's is read again or written: the page test finds marimo's database as
+  empty after its visits as marimo left it.
+- *It tells pp_hj.* `PP_HJ_EVALUATOR_CACHE_KEPT` is set once the directory was filled without
+  an error and removed when a write fails; pp_hj's sentence of a compilation reads `once in
+  this browser` while it is set and `once per visit of the page` otherwise. pp_hj itself was
+  not changed for this: it finds its files, uses one only if its digest matches and it
+  reproduces its recorded values, and its cache keys cover what a file depends on, so a page
+  built from another revision of pp_hj compiles its own.
+- *It says what this visit costs*, in the notice under the title and in the notes under the
+  two buttons: at a first visit that the first click of each kind builds something once in
+  this browser and that the page keeps it; at a later visit that this browser has kept what an
+  earlier visit compiled, with the number of files and their size, and for each button whether
+  its first click reads (the coefficient functions of `g g → H g`, the projection) or still
+  compiles; once a write has succeeded, what the browser now holds; and in each case how to
+  remove it.
+
+**What it saves.** The page test with `--visits 3` in headless Chromium 149: three browser
+contexts with the page as it is exported and two with the page without HEPKit, three visits
+in each, both buttons pressed at every visit (host load 50 to 110). A browser context is one
+browser profile, and its later visits are reloads; the same was measured with the browser
+closed between the visits (below).
 
 | | first visit | later visits |
 |---|---|---|
-| mounting the directory and filling it from the storage | less than 0.01 s, nothing found | 0.10 and 0.13 s, 6 files, 31.8 MB |
-| "Evaluate at the two nodes", first click | 49.8 s, 37.7 s of which compile | 11.6 and 11.9 s, 0.5 s of which read the coefficient functions |
-| WebAssembly memory after that click | 1253 MiB | 443 MiB |
-| "Scan W and Z" | 35.6 s, 12.7 s of which build the engine and compile the projection | 24.7 and 24.6 s, 1.5 to 1.6 s of which build the engine and read the projection |
-| writing the directory back | 0.14 s | 0.17 and 0.15 s |
+| filling the directory when the page opens | less than 0.01 s, nothing found | 0.09 s: 10 files, 32.5 MB |
+| idle after opening | 18.1 to 19.5 s; 15.7 s without HEPKit | 18.2 to 19.5 s; 14.4 to 16.3 s without HEPKit |
+| "Evaluate at the two nodes", first click | 40.7 to 43.3 s, 30.0 to 32.1 s of them the compilation | 10.9 to 12.8 s, 0.5 to 0.6 s of them reading |
+| WebAssembly memory after that click | 1410 to 1412 MiB; 1253 to 1292 MiB without HEPKit | 644 to 646 MiB; 443 MiB without HEPKit |
+| "Scan W and Z" | 32.1 to 34.5 s, 11.2 to 12.0 s of them the engine with its projection | 22.1 to 24.0 s, 1.2 to 1.6 s of them the engine |
+| the largest browser process during the visit, at most | 2.3 to 2.5 GiB; 1.8 GiB without HEPKit | 1.7 to 2.1 GiB; 1.1 to 1.2 GiB without HEPKit |
+| writing the directory back | 0.10 to 0.14 s after the first button (5 files, 27.9 MB), 0.02 to 0.03 s after the scan (the projection, 4.0 MB) | 0.10 to 0.14 s after the first button (the files it loaded, with their new times), 0.02 to 0.04 s after the scan |
 
+After both buttons the storage holds 6 files, 31.8 MB: the two-loop program of `ytqcd` and
+`ybqcd` for `g g > H g` is 27.7 MB of them and the projection 4.0 MB. A quark channel adds 4
+files, 0.7 MB: the first visit of these runs also evaluated `q g → H q`, hence the 10 files.
+The values of every visit were those of the first, bit for bit, with their error estimates.
 So a later visit is spared the compilations and, more important on a small machine, the
-gigabyte of memory that the compilation for `g g > H g` takes. pp_hj's part is done: its
-sentences tell a read from a compilation (`reading the compiled two-loop coefficient functions
-of g g > H g from the evaluator cache for their first use, once per visit of the page`), the
-cache keys cover what the files depend on, so a page built from another revision of pp_hj
-compiles its own, and a file is used only if its digest matches and it reproduces its recorded
-values. A page that keeps the directory sets `PP_HJ_EVALUATOR_CACHE_KEPT` to any value, and the
-sentence of a compilation then reads `once in this browser` instead of `once per visit of the
-page`.
+gigabyte of memory that the compilation for `g g → H g` takes. It is not spared the download,
+as far as the browser's own cache does not hold it, the opening, and the evaluations: 7 to
+11 s at the nodes and 20 to 33 s for the scan.
 
-What the page must do, and where it can fail (the failures are what IndexedDB and IDBFS are
-documented to do; none of them was tried):
+The order of the buttons, one later visit of each page with the scan pressed first: the scan
+took 22.6 and 22.9 s and left the WebAssembly memory at 369 MiB without HEPKit and at 541 MiB
+with it, which is where that page opens; the first button then brought it to 532 and 744 MiB.
+Hence the figures in the notes of a visit that reads (`COSTS` in `example/_display.py`): 0.4
+to 0.5 GiB after the first button and 0.4 GiB after the scan alone, 0.6 to 0.7 GiB and
+0.5 GiB with HEPKit.
 
-- **Order.** The directory must be filled before the first call that looks into it, and
-  written back after a call that compiled. Both steps wait for the browser (they are
-  asynchronous): in a marimo notebook they are cells that `await`.
-- **Stale files.** The files of another revision stay in the storage until something removes
-  them. pp_hj touches a file when it loads it and removes stale files of the projection
-  itself; a page should remove the files it has not loaded for some weeks when it fills the
-  directory.
-- **Storage that is refused, full or gone.** IndexedDB can be unavailable (some private
-  windows), refuse a write (a full quota) or be emptied by the browser between visits. Each
-  shows as an error of `FS.syncfs` or as an empty directory, and the page then runs as it does
-  without the cache. `PP_HJ_EVALUATOR_CACHE_KEPT` should be set only once the directory has
-  been filled without an error; a write that fails later leaves a sentence that said `once in
-  this browser` and was not kept, which the page should then say.
-- **Two tabs.** Each fills its directory when it opens and writes back what it has, in one
-  transaction of the database, so a tab does not read half a file. A tab that opened before
-  another wrote can remove from the storage what it does not have itself; the next visit then
-  compiles that again.
-- **Other browsers.** Measured in Chromium only.
+A later visit of a browser context is a reload in a browser that stayed open. With the
+browser closed between the visits and its profile on disk (a probe of ours, three visits of
+each page; the page test does not do this), a new browser process found the 6 files, filled
+the directory in 0.09 to 0.15 s and read them: the first click took 10.9 to 11.1 s, the
+WebAssembly memory was 644 and 443 MiB after it, and the largest browser process held 1.8 GiB
+at most with HEPKit and 1.2 GiB without, against 2.3 and 1.7 GiB at the first visit. A write
+took 0.17 to 0.23 s there after the first button.
 
-The page of `just wasm-notebook` does not do this: it compiles at every visit, and its
-displays say `once per visit of the page`.
+**Stale files.** A page built from another revision of pp_hj finds the files of the earlier
+one, does not use them and compiles its own, and something has to remove the others, 28 to
+33 MB for each such revision. The rule is pp_hj's own one for the files of its projection
+([The compiled projection](#the-compiled-projection)), applied to the whole directory: when
+the page fills the directory it removes the files that no visit used for 30 days, and writes
+that back at once. Nothing new is needed for it: pp_hj sets a file's modification time when
+it loads it, IDBFS keeps the times, and since the page writes back after every click that
+loaded something, a file's time in the storage is that of the last visit that used it. A file
+that a visitor still uses is therefore never dropped, whatever its age, and a visitor who
+returns after more than 30 days compiles once more. The other rule we considered, to empty
+the storage when the build of the page is not the one that filled it, needs a mark of the
+build that changes exactly when the cache keys do, and the page has none: by the bytes of the
+wheel it would drop valid files at every rebuild, and two pages of different builds on one
+host would empty each other's. With the rule as it is, the storage holds the files of two
+such builds for up to 30 days, and at a visit in between the notes of the page promise a read
+where pp_hj compiles (its own display says which, once the click is made).
+
+**If the storage fails**, the page works as it did before it kept anything: the directory is
+then a part of its memory. It is never stopped by it, and says what happened in one sentence
+under its title and under each button.
+
+- *The page's database cannot be opened, or opening it is never answered.* The page compiles
+  at every visit, pp_hj says `once per visit of the page`, and the notice reads `This browser
+  does not keep what the page compiles, so every visit compiles again: its storage for this
+  site (IndexedDB) could not be read (SecurityError: The operation is insecure)`. It waits
+  20 s for an answer, no longer.
+- *A write is refused* (a quota that is used up, a transaction that the browser aborts). The
+  page says `What this visit compiled could not be kept: the browser's storage refused it
+  (QuotaExceededError: The quota has been exceeded), and a later visit compiles it again`,
+  pp_hj says `once per visit of the page` from then on, and the write after the next click
+  tries again.
+- *The browser emptied the storage between two visits.* The visit is a first one: it
+  compiles, and keeps.
+- *A browser without IndexedDB at all* does not get that far, with this or without: marimo
+  0.26.0 opens its own database before it runs a cell, and where that fails its page shows
+  `Something went wrong` with the browser's error, and where it is never answered the page
+  stays at `Loading marimo...`. That was tried on the page as it was before it kept anything.
+
+The first three are what `just wasm-notebook-test --storage unavailable`, `--storage
+unanswered` and `--storage full` test, the last with a second visit that finds nothing and
+compiles again ([Tests of the browser build](#tests-of-the-browser-build)); they make the
+storage fail for the page's own database, since a real browser in that state was not at hand.
+A private window was not tried either: browsers give such a window a storage of its own that
+ends with it, so each would be a first visit. The page does not ask the browser to protect
+its files from eviction (`navigator.storage.persist()`): a browser that is short of space may
+remove them, and the next visit compiles again.
+
+**Two tabs.** A write makes the storage the copy of the writing tab's directory, in one
+transaction of the database, so no tab reads half a file. A tab that opens after another has
+written finds its files and reads them (measured: 6 files, and a first click of 10.8 s). Two
+tabs that both opened before either had written know nothing of each other, and the one that
+writes last removes from the storage what it does not have itself. In our run tab A compiled
+the coefficient functions and wrote 5 files, 27.9 MB; tab B, open since before, then ran the
+scan and wrote its one file, the projection, after which the storage held that file alone; a
+third tab found it, compiled the coefficient functions again and left all 6 files. Nothing
+wrong is read that way; something is compiled once more.
+
+**Removing it.** The files are in the browser's storage for the site that serves the page:
+the IndexedDB database `/home/pyodide/.cache/pp_hj` (IDBFS names a database after the
+directory it holds). Clearing the site's data in the browser removes them, and so does
+deleting that database in the browser's developer tools; the next visit is a first one. The
+storage belongs to the origin of the page (scheme, host and port): every page of pp_hj that
+one host serves shares it, whatever its path, and uses the files whose keys are its own.
+
+**Other browsers.** Measured in Chromium, and once in Playwright's Firefox 151, which runs
+WebAssembly five times
+slower ([Known limits](#known-limits)): a test of two visits of the page with HEPKit passed
+there. The first visit took 235 s for the first click, 180 s of them the compilation, and
+234 s for the scan, 71 s of them the engine; the later visit filled the directory in 0.3 s
+(10 files, 32.5 MB), took 52 s for the first click, 2.0 s of them reading, and 167 s for the
+scan, 6.0 s of them the engine, and its WebAssembly memory was 646 MiB after the first button
+instead of 1417 MiB. A write took 0.3 s. Safari, a release build of Firefox or Chrome and a
+phone were not tried.
 
 ### Known limits
 
@@ -2279,7 +2441,8 @@ displays say `once per visit of the page`.
   mode, the self-contained page and the interrupt were tested in Chromium only. With the
   Feynman graphs the page passed its test there three times, at two revisions and in a
   review: HEPKit was loaded and had drawn after 15 to 16 s, and the tab took about 2 GiB more
-  than without it after opening.
+  than without it after opening. It also kept its compiled evaluators there and read them at
+  a second visit ([Keeping the compiled evaluators](#keeping-the-compiled-evaluators)).
 - **The Feynman graphs cost a second module.** HEPKit adds 43 MB to the download of a visit,
   0.2 GiB to the WebAssembly memory after opening (0.1 to 0.2 GiB to its largest size) and 0.4 to
   0.7 GiB to the memory of the tab ([Measurements](#measurements)); `just wasm-notebook
@@ -2294,7 +2457,9 @@ displays say `once per visit of the page`.
   font.
 - **Not tested at all:** release builds of Chrome, phones, a machine with less than 2 GB of
   free memory, a public host, and the browsers Playwright downloads itself (our runs used
-  browsers named by `PLAYWRIGHT_BROWSERS_PATH`).
+  browsers named by `PLAYWRIGHT_BROWSERS_PATH`). Of the storage that keeps the compiled
+  evaluators: a private window, a browser that removes a site's data by itself, and a quota
+  that is really used up (the page test makes the storage fail instead).
 - **What cannot be interrupted.** A set-up stage has no checkpoint: the construction of a
   two-loop transport kernel (60 to 90 s), the compilation of the two-loop coefficient
   functions of `g g > H g` (30 to 50 s) and the construction of the first electroweak engine
@@ -2308,9 +2473,20 @@ displays say `once per visit of the page`.
   (`CompiledAmplitude::new` in `crates/pp_hj/src/qcd_amplitude/coefficients.rs`). Compiling
   each program at its first use would spare such a call the 30 to 50 s and the 0.9 GiB; it was
   not done, because that file is part of the evaluator cache keys and of the numerics.
-- **No compiled evaluators are shipped.** Every visit compiles them again
-  ([Keeping the compiled evaluators](#keeping-the-compiled-evaluators) has what a cache
-  between visits saves).
+- **No compiled evaluators are shipped.** The first visit in a browser compiles them, and
+  so does a visit after 30 days without one, after the visitor cleared the site's data, in
+  another browser or in a browser that does not keep them; the other visits read them
+  ([Keeping the compiled evaluators](#keeping-the-compiled-evaluators)).
+- **A browser without IndexedDB cannot open the page.** That is marimo's part, not that of
+  the kept evaluators: marimo 0.26.0 opens its own IndexedDB database before the notebook
+  starts, and its page shows `Something went wrong` when the browser has no IndexedDB or
+  refuses to open it, and stays at `Loading marimo...` when the browser never answers
+  (tried on the page as it was before it kept anything, with the worker's `indexedDB`
+  removed, throwing, answering with an error, and silent).
+- **Two tabs that are open together can undo each other's keeping**: the tab that writes
+  last makes the storage the copy of its own directory
+  ([Keeping the compiled evaluators](#keeping-the-compiled-evaluators)). What the other
+  compiled is then compiled once more at a later visit; nothing wrong is read.
 - **One kernel per calculator.** Every calculator that transports two-loop masters builds its
   own kernel (`KernelTransport` in `crates/pp_hj/src/masters/kernel.rs` keeps its kernels, and
   a calculator has its own transport), 60 to 90 s each. Use one calculator per page for
@@ -2340,7 +2516,10 @@ displays say `once per visit of the page`.
   installation of the Deflate wheel.
 - **marimo.** The page and its test are tied to marimo 0.26.0: the rule that hides marimo's
   notice under a waiting cell follows that release's markup, and the test reads its event
-  stream. Another release needs both looked at again.
+  stream. Another release needs both looked at again, and with them what marimo mounts on
+  IDBFS itself: the page keeps its evaluators apart from that
+  ([Keeping the compiled evaluators](#keeping-the-compiled-evaluators)), and the page test
+  fails if anything is written into marimo's database.
 
 ## Performance and validation
 

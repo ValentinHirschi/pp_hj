@@ -669,7 +669,7 @@ class Session:
     # -- the page ---------------------------------------------------------------------------------
 
     def open(self, timeout: float = 120) -> None:
-        self.started = time.monotonic()
+        self.started, self.opened_at = time.monotonic(), time.time()
         self.page.goto(self.origin + "/", timeout=timeout * 1000, wait_until="load")
 
     def state(self) -> dict:
@@ -1032,11 +1032,13 @@ def megabytes(files: dict) -> str:
 
 
 def evaluators_on_opening(checks: Checks, session: Session, args: argparse.Namespace, cells: dict, groups: dict, text: str,
-                          when: str = "", left: dict | None = None, stale: tuple[str, ...] = ()) -> dict:
+                          when: str = "", left: dict | None = None, stale: tuple[str, ...] = (), costs: dict | None = None) -> dict:
     """What the page did with the browser's storage when it opened, and what it says of it.
     `left`: the files an earlier visit left in the storage, with their bytes (None: this is the
-    first visit); `stale`: those of them that this visit has to remove. Returns what the page
-    noted, the files of the directory and what pp_hj is told (`_EVALUATORS`)."""
+    first visit); `stale`: those of them that this visit has to remove; `costs`: the memory
+    figures of the page (`page_costs`), which the notes of a visit that reads must quote.
+    Returns what the page noted, the files of the directory and what pp_hj is told
+    (`_EVALUATORS`)."""
     seen = json.loads(session.python(_EVALUATORS))
     record, files = seen["record"], seen["files"]
     fill, said = record.get("fill") or {}, one_line(text)
@@ -1076,10 +1078,14 @@ def evaluators_on_opening(checks: Checks, session: Session, args: argparse.Names
     nodes_read, scan_read = any(name.startswith("qcd-gghg-2l-") for name in kept), any(name.startswith("projection-") for name in kept)
     counted = f"({len(kept)} file{'' if len(kept) == 1 else 's'}, {megabytes({name: [size] for name, size in kept.items()})})"
     wanted = [FOUND, counted, NODES_READ if nodes_read else NODES_KEEP, SCAN_READ if scan_read else SCAN_KEEP]
+    if costs and nodes_read:
+        wanted.append(f"its WebAssembly memory is then {costs['read']} (the browser tab as a whole took {costs['read tab']} at most in Chromium) instead of {costs['nodes']}")
+    if costs and scan_read:
+        wanted.append(f"Pressed first, the scan leaves the WebAssembly memory of the page at {costs['scan read']}.")
     missing = [phrase for phrase in wanted if phrase not in said]
     wrong = [phrase for phrase in (KEEPS, HAS_KEPT, NOT_KEPT, UNKEPT, NODES_NOT_KEPT, SCAN_NOT_KEPT) if phrase in said]
     checks.check(not missing and not wrong, f"{when}the notice under the title says that this browser has kept what an earlier visit compiled {counted}, and the notes "
-                 f"under the buttons say what a click reads: {'the coefficient functions of g g → H g' if nodes_read else 'nothing for the nodes'}, "
+                 f"under the buttons say what a click reads, with the memory of such a visit: {'the coefficient functions of g g → H g' if nodes_read else 'nothing for the nodes'}, "
                  f"{'the projection' if scan_read else 'nothing for the scan'}", f"not on the page: {missing}; on the page: {wrong}")
     return seen
 
@@ -1172,7 +1178,7 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
             if args.storage:
                 checks.check(session.worker_served >= 1, f"the page's worker runs with the line that makes the browser's storage fail (--storage {args.storage})")
             kept = evaluators_on_opening(checks, session, args, cells, groups, text)
-            visit = {"visit": 1, "opened at": round(time.time() - opened, 1), "idle after [s]": opened, "heap [MiB]": round(heap),
+            visit = {"visit": 1, "opened at": round(session.opened_at, 1), "idle after [s]": opened, "heap [MiB]": round(heap),
                      "fill": kept["record"].get("fill"), "removed": kept["record"].get("removed")}
             report["visits"] = [visit]
             without = args.block_graphs or args.stall_graphs or bool(args.manifest)
@@ -1419,11 +1425,11 @@ def later_visit(checks: Checks, session: Session, args: argparse.Namespace, repo
     check_cells(checks, state, cells, groups["nodes"] | groups["scan"] | groups["left out"], f"visit {number}, on opening")
     built = setup_stages(session)
     checks.check(not built, f"{when}opening the page built nothing and read nothing: no set-up stage has run", str(built))
-    kept = evaluators_on_opening(checks, session, args, cells, groups, session.text(), when, left, (stale,) if stale else ())
-    visit = {"visit": number, "opened at": round(time.time() - opened, 1), "idle after [s]": opened, "heap [MiB]": round(heap),
+    costs = page_costs()[graphs is not None]
+    kept = evaluators_on_opening(checks, session, args, cells, groups, session.text(), when, left, (stale,) if stale else (), costs)
+    visit = {"visit": number, "opened at": round(session.opened_at, 1), "idle after [s]": opened, "heap [MiB]": round(heap),
              "fill": kept["record"].get("fill"), "removed": kept["record"].get("removed")}
     report["visits"].append(visit)
-    costs = page_costs()[graphs is not None]
     checks.check(abs(heap / 1024 - gib(costs["opened"])) <= 0.1, f"{when}the page opened with {heap:.0f} MiB of WebAssembly memory, the {costs['opened']} its note quotes, to 0.1 GiB")
     if graphs is not None:
         drawn = json.loads(session.python(_GRAPHS))["state"]

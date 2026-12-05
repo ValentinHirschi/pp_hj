@@ -132,11 +132,11 @@ own (`symbolica` for Pyodide), and shows its table without graphs if that fails.
 
 **What a visitor waits for.** A first visit downloads about 98 MB, the wheel 29.7 MB and
 HEPKit 43 MB of them. With the page served from the same machine, in headless Chromium 149 on
-our loaded host, it was ready 19 to 27 s after opening, the last 4 to 5 s of that for HEPKit and
+our loaded host, it was ready 18 to 27 s after opening, the last 4 to 5 s of that for HEPKit and
 the graphs. Opening it computes nothing long and compiles nothing: the two long cells wait for a
-button. The first click of each kind builds something once per visit, and the progress bar says
-what, that it is once, and what it took when we measured it; the page cannot update while it is
-built:
+button. The first click of each kind builds something once in the visitor's browser, and the
+progress bar says what, that it is once, and what it took when we measured it; the page cannot
+update while it is built:
 
 - "Evaluate at the two nodes" compiles the two-loop coefficient functions of `g g → H g` at
   its first click, 30 to 50 s, and then evaluates, which is all a later click does: 7 to 11 s.
@@ -144,13 +144,25 @@ built:
 - "Scan W and Z" builds the electroweak engine and compiles its projection at its first click,
   11 to 18 s, and then evaluates its 26 terms with a live bar, 20 to 33 s.
 
-A reload of the page is a new visit and compiles again. Memory: the WebAssembly memory of the
-page is 0.5 GiB after opening and 1.4 GiB once the coefficient functions of `g g → H g` are
-compiled, for as long as the page is open; the browser tab as a whole took 1.2 GiB after
-opening and 2.1 to 2.5 GiB at most in Chromium. `just wasm-notebook --no-graphs` exports the
-page without HEPKit: 55 MB to download, ready after 15 to 21 s, 0.3 and 1.3 GiB of WebAssembly
-memory, and 0.7 and 1.7 to 1.8 GiB for the tab. The notes under the page's two buttons quote
-the memory of the page they stand on.
+**What a later visit repeats.** Not the compilations: the page keeps what it compiled in the
+browser's storage for its site (IndexedDB, 32 MB after both buttons; clearing the site's data
+removes it), and a later visit in the same browser, a reload included, reads it. The first
+click on "Evaluate at the two nodes" then took 11 to 13 s, half a second of it reading, and
+"Scan W and Z" 22 to 24 s, 1 to 2 s of it building the engine. Nothing compiled is in the wheel
+or in the page: each browser compiles once for itself. Files that no visit used for 30 days are
+removed at the next one. Where a browser gives the page no storage of its own, or refuses a
+write, the page says so and compiles at every visit
+([Keeping the compiled evaluators](DOCUMENTATION.md#keeping-the-compiled-evaluators)).
+
+Memory: the WebAssembly memory of the page is 0.5 GiB after opening and 1.4 GiB once the
+coefficient functions of `g g → H g` are compiled, for as long as the page is open; the browser
+tab as a whole took 1.2 GiB after opening and 2.1 to 2.5 GiB at most in Chromium. A visit that
+reads them instead stays at 0.6 to 0.7 GiB of WebAssembly memory, and its tab took 1.7 to
+2.1 GiB at most. `just wasm-notebook --no-graphs` exports the page without HEPKit: 55 MB to
+download, ready after 15 to 21 s, 0.3 and 1.3 GiB of WebAssembly memory (0.4 to 0.5 GiB at a
+visit that reads), and 0.7 and 1.7 to 1.8 GiB for the tab (1.1 to 1.2 GiB at most at a visit
+that reads). The notes under the page's two buttons quote the memory of the page they stand
+on, for the visit it is.
 Playwright's Firefox build passed the same test about five times slower and with far more
 memory for the tab: 3.7 to 4.0 GiB after opening in three runs, against 1.7 to 1.9 GiB
 without the graphs;
