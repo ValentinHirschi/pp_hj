@@ -47,6 +47,20 @@
 //! The Python module runs every evaluation on a worker thread under a monitor while the
 //! calling thread polls it about ten times a second, checks Python's signals (Ctrl-C,
 //! marimo's and Jupyter's interrupt buttons) and feeds a progress display.
+//!
+//! # Set-up stages
+//!
+//! Some constructions are made once, by the first call that needs them, and can take from
+//! seconds to more than a minute: the compiled coefficient functions of a QCD amplitude set
+//! (for the process, or read from the evaluator cache of the machine), the compiled
+//! projection and the engine of the electroweak amplitudes, a transport kernel of a
+//! calculator. Each is a [`Setup`]: what is built, how long it is kept ([`Kept`]) and how
+//! long it took where it was measured. [`begin_setup`] announces it as the stage
+//! [`Stage::Setup`] with the sentence [`Setup::announcement`] as its detail, so that every
+//! display says the same thing; when the construction is over the monitor's
+//! [`Snapshot::setups`] and the process-wide [`setup_log`] hold what it took
+//! ([`SetupRecord`]). The log is what shows that nothing is built before the first call
+//! that needs it, and nothing twice.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -120,6 +134,227 @@ impl fmt::Display for Stage {
     }
 }
 
+/// The kind of construction a set-up stage makes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+pub enum SetupKind {
+    /// The compiled coefficient functions of one QCD amplitude set at one loop order.
+    Coefficients,
+    /// The electroweak engine of a calculator, with the compiled projection onto the form
+    /// factors when the process has none yet.
+    ElectroweakEngine,
+    /// A transport kernel of the QCD master integrals.
+    TransportKernel,
+    /// The general route of the QCD master integrals.
+    GeneralRoute,
+}
+
+impl SetupKind {
+    /// A short name: `coefficients`, `electroweak engine`, `transport kernel`, `general route`.
+    pub fn name(self) -> &'static str {
+        match self {
+            SetupKind::Coefficients => "coefficients",
+            SetupKind::ElectroweakEngine => "electroweak engine",
+            SetupKind::TransportKernel => "transport kernel",
+            SetupKind::GeneralRoute => "general route",
+        }
+    }
+}
+
+/// How long what a set-up stage builds is kept, which is how often the stage runs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+pub enum Kept {
+    /// By the process: until it ends. In the browser build the process is the page, so
+    /// until the page is closed or loaded again.
+    Process,
+    /// In the evaluator cache ([`crate::ew::projection::evaluator_cache_dir`]) where it
+    /// outlives the process: natively a directory on disk of this machine, which later
+    /// processes read; in the browser build the storage of the browser, when the page keeps
+    /// the cache there between visits ([`crate::setup::KEPT_VARIABLE`]).
+    Machine,
+    /// By the calculator that built it.
+    Calculator,
+}
+
+impl Kept {
+    /// A short name: `process`, `machine`, `calculator`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Kept::Process => "process",
+            Kept::Machine => "machine",
+            Kept::Calculator => "calculator",
+        }
+    }
+
+    /// How often the stage runs, in the words of its announcement: `once per process` or,
+    /// in the browser build, `once per visit of the page`; `once on this machine` or, in the
+    /// browser build, `once in this browser`; `once per calculator`.
+    pub fn once(self) -> &'static str {
+        match self {
+            Kept::Process if crate::platform::WEBASSEMBLY => "once per visit of the page",
+            Kept::Process => "once per process",
+            Kept::Machine if crate::platform::WEBASSEMBLY => "once in this browser",
+            Kept::Machine => "once on this machine",
+            Kept::Calculator => "once per calculator",
+        }
+    }
+}
+
+/// A set-up stage: a construction made once, by the first call that needs it (module
+/// documentation, "Set-up stages").
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Setup {
+    /// The kind of construction.
+    pub kind: SetupKind,
+    /// The loop order of the amplitudes it serves: 1 or 2.
+    pub loops: u8,
+    /// What it is for: the subprocess of coefficient functions (`g g > H g`), else empty.
+    pub subject: String,
+    /// What the stage does, as its announcement starts: `compiling the two-loop coefficient
+    /// functions of g g > H g for their first use`.
+    pub doing: String,
+    /// The same in the past tense, for the report of a finished stage: `compiled the
+    /// two-loop coefficient functions of g g > H g`.
+    pub done: String,
+    /// How long what it builds is kept.
+    pub kept: Kept,
+    /// How long the stage took where we measured it, on the platform of this build (`35 to
+    /// 50 s`); `None` where it was not measured. A measurement on our host, not a bound.
+    pub measured: Option<&'static str>,
+    /// What else it costs, in words (the memory it takes in the browser build).
+    pub cost: Option<&'static str>,
+}
+
+impl Setup {
+    /// The sentence that announces the stage, its detail in a [`Snapshot`]: what is built,
+    /// that it is built once and for what, and how long it took where it was measured, for
+    /// example `compiling the two-loop coefficient functions of g g > H g for their first
+    /// use, once per visit of the page (30 to 50 s in our measurements; memory grows to about
+    /// 1.3 GiB)`.
+    pub fn announcement(&self) -> String {
+        let mut text = format!("{}, {}", self.doing, self.kept.once());
+        let notes: Vec<String> = [self.measured.map(|range| format!("{range} in our measurements")), self.cost.map(str::to_owned)]
+            .into_iter()
+            .flatten()
+            .collect();
+        if !notes.is_empty() {
+            text.push_str(&format!(" ({})", notes.join("; ")));
+        }
+        text
+    }
+}
+
+/// A set-up stage that is over: what was built and the seconds it took.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SetupRecord {
+    /// The stage.
+    pub setup: Setup,
+    /// The wall-clock seconds of the construction.
+    pub seconds: f64,
+}
+
+impl fmt::Display for SetupRecord {
+    /// `compiled the two-loop coefficient functions of g g > H g in 41.3 s (once per visit of
+    /// the page)`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} in {:.1} s ({})", self.setup.done, self.seconds, self.setup.kept.once())
+    }
+}
+
+/// Every set-up stage this process has finished, in order.
+static SETUP_LOG: Mutex<Vec<SetupRecord>> = Mutex::new(Vec::new());
+
+/// The set-up stages this process has finished, in the order in which they ended, whether
+/// a monitor watched them or not. A construction that failed or was cancelled is not in it.
+pub fn setup_log() -> Vec<SetupRecord> {
+    SETUP_LOG.lock().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// A set-up stage in progress ([`begin_setup`]). Dropping it puts the stage of the monitor
+/// back to what it was before the announcement.
+#[derive(Debug)]
+#[must_use = "a set-up stage is ended with `end`, which records it"]
+pub struct SetupStage {
+    setup: Option<Setup>,
+    monitor: Option<Monitor>,
+    before: Option<(Stage, String)>,
+    clock: Instant,
+}
+
+/// Announce a set-up stage to this thread's monitor, if any, and start its clock. The
+/// announcement runs the monitor's poll at once ([`Monitor::set_stage`]): call this while
+/// nothing is held that a progress display's own pp_hj call could need, never inside the
+/// slot the construction fills. Then check [`SetupStage::check`], run the construction and
+/// end the stage with [`SetupStage::end`].
+pub fn begin_setup(setup: Setup) -> SetupStage {
+    let monitor = current();
+    let before = monitor.as_ref().map(|m| (m.stage(), m.snapshot().detail));
+    if let Some(monitor) = &monitor {
+        monitor.set_stage(Stage::Setup, setup.announcement());
+    }
+    SetupStage {
+        setup: Some(setup),
+        monitor,
+        before,
+        clock: Instant::now(),
+    }
+}
+
+impl SetupStage {
+    /// `Err(Error::Cancelled)` when the monitor was cancelled, for instance by the display
+    /// that the announcement called: a construction that cannot be interrupted is then not
+    /// started.
+    ///
+    /// # Errors
+    /// [`crate::Error::Cancelled`] when cancelled.
+    pub fn check(&self) -> Result<()> {
+        self.monitor.as_ref().map_or(Ok(()), Monitor::check)
+    }
+
+    /// The monitor the stage was announced to.
+    pub fn monitor(&self) -> Option<&Monitor> {
+        self.monitor.as_ref()
+    }
+
+    /// The stage is over. With `built` (this call made the construction, and it succeeded)
+    /// it is recorded with the seconds since the announcement, in the monitor's
+    /// [`Snapshot::setups`] and in the process-wide [`setup_log`]; not when the construction
+    /// failed, was cancelled, or was found made by another call meanwhile. The monitor's
+    /// stage goes back to what it was, and a recorded stage runs the monitor's poll at once
+    /// (as [`Monitor::poll_now`] does, without starting its interval anew), so that a display
+    /// says without delay that the one-time work is over: like [`begin_setup`], call this
+    /// while nothing is held that a display's own pp_hj call could need.
+    pub fn end(mut self, built: bool) {
+        let record = self.setup.take().filter(|_| built).map(|setup| SetupRecord {
+            setup,
+            seconds: self.clock.elapsed().as_secs_f64(),
+        });
+        self.restore();
+        if let Some(record) = record {
+            if let Some(monitor) = &self.monitor {
+                monitor.shared.setups.lock().unwrap_or_else(PoisonError::into_inner).push(record.clone());
+            }
+            SETUP_LOG.lock().unwrap_or_else(PoisonError::into_inner).push(record);
+            if let Some(monitor) = &self.monitor {
+                monitor.poll_aside();
+            }
+        }
+    }
+
+    /// Put the monitor's stage back, without a poll.
+    fn restore(&mut self) {
+        if let (Some(monitor), Some((stage, detail))) = (&self.monitor, self.before.take()) {
+            monitor.shared.stage.store(stage.code(), Ordering::SeqCst);
+            *monitor.shared.detail.lock().unwrap_or_else(PoisonError::into_inner) = detail;
+        }
+    }
+}
+
+impl Drop for SetupStage {
+    fn drop(&mut self) {
+        self.restore();
+    }
+}
+
 /// The state of a [`Monitor`] at one moment ([`Monitor::snapshot`]). Every counter only
 /// grows during a call; the totals grow as the call announces work (a call with several
 /// pieces announces the points of each piece when it starts on it).
@@ -149,6 +384,9 @@ pub struct Snapshot {
     pub cancelled: bool,
     /// Seconds since the monitor was created, reset or last entered by [`Monitor::run`].
     pub elapsed: f64,
+    /// The set-up stages that the monitored calls have finished, in order (module
+    /// documentation, "Set-up stages"): one-time constructions, and what each took.
+    pub setups: Vec<SetupRecord>,
 }
 
 impl Snapshot {
@@ -193,6 +431,9 @@ impl fmt::Display for Snapshot {
             )?;
         }
         write!(f, ", {:.1} s", self.elapsed)?;
+        if !self.setups.is_empty() {
+            write!(f, ", of which {:.1} s one-time set-up", self.setups.iter().map(|record| record.seconds).sum::<f64>())?;
+        }
         if self.cancelled {
             f.write_str(", cancelled")?;
         }
@@ -213,6 +454,8 @@ struct Shared {
     bytes_done: AtomicU64,
     bytes_total: AtomicU64,
     start: Mutex<Instant>,
+    /// The set-up stages finished under this monitor ([`SetupStage::end`]).
+    setups: Mutex<Vec<SetupRecord>>,
     /// Flags of running RustFlow transports and electroweak points that
     /// [`Monitor::cancel`] sets (weak: a finished transport drops its flag).
     links: Mutex<Vec<Weak<AtomicBool>>>,
@@ -250,6 +493,7 @@ impl Default for Shared {
             bytes_done: AtomicU64::new(0),
             bytes_total: AtomicU64::new(0),
             start: Mutex::new(Instant::now()),
+            setups: Mutex::new(Vec::new()),
             links: Mutex::new(Vec::new()),
             polled: AtomicBool::new(false),
             poll: Mutex::new(None),
@@ -318,6 +562,7 @@ impl Monitor {
         s.bytes_done.store(0, Ordering::SeqCst);
         s.bytes_total.store(0, Ordering::SeqCst);
         *s.start.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+        s.setups.lock().unwrap_or_else(|e| e.into_inner()).clear();
         s.links.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
 
@@ -336,6 +581,7 @@ impl Monitor {
             bytes_total: s.bytes_total.load(Ordering::SeqCst),
             cancelled: self.is_cancelled(),
             elapsed: s.start.lock().unwrap_or_else(|e| e.into_inner()).elapsed().as_secs_f64(),
+            setups: s.setups.lock().unwrap_or_else(|e| e.into_inner()).clone(),
         }
     }
 
@@ -343,7 +589,8 @@ impl Monitor {
     /// construction that does not come back to the checks for a while (an electroweak
     /// engine, a transport kernel, compiled coefficients): a monitor polled on this thread
     /// is polled at once ([`Self::poll_now`]), so that its display names the construction
-    /// before the thread goes silent.
+    /// before the thread goes silent. Announce one with [`begin_setup`], which also words
+    /// it and records what it took.
     pub fn set_stage(&self, stage: Stage, detail: impl Into<String>) {
         self.shared.stage.store(stage.code(), Ordering::SeqCst);
         *self.shared.detail.lock().unwrap_or_else(|e| e.into_inner()) = detail.into();
@@ -429,16 +676,24 @@ impl Monitor {
     /// Run the function of [`Self::poll_on_this_thread`] if this is its thread and its
     /// interval has passed (called by the checks).
     pub fn poll(&self) {
-        self.poll_within(true);
+        self.poll_within(true, true);
     }
 
     /// Run the function of [`Self::poll_on_this_thread`] if this is its thread, whatever
     /// its interval: before a stretch of work without checks.
     pub fn poll_now(&self) {
-        self.poll_within(false);
+        self.poll_within(false, true);
     }
 
-    fn poll_within(&self, interval: bool) {
+    /// As [`Self::poll_now`], without starting the interval anew: for a state worth showing
+    /// at once (a set-up stage is over) that must not delay the poll of the next check,
+    /// which the work counts on where it times itself (the cap of a transport is looked at
+    /// again after the display of a chart).
+    fn poll_aside(&self) {
+        self.poll_within(false, false);
+    }
+
+    fn poll_within(&self, interval: bool, stamp: bool) {
         if !self.shared.polled.load(Ordering::Relaxed) {
             return;
         }
@@ -448,7 +703,7 @@ impl Monitor {
         if std::thread::current().id() != poll.thread {
             return;
         }
-        {
+        if interval || stamp {
             let mut last = poll.last.lock().unwrap_or_else(|e| e.into_inner());
             if interval && last.is_some_and(|at| at.elapsed() < poll.interval) {
                 return;
@@ -701,6 +956,95 @@ mod tests {
         let other = monitor.clone();
         std::thread::spawn(move || other.set_stage(Stage::Setup, "elsewhere")).join().expect("a thread");
         assert_eq!(shown.lock().unwrap().len(), 3);
+    }
+
+    fn a_setup(what: &str) -> Setup {
+        Setup {
+            kind: SetupKind::TransportKernel,
+            loops: 1,
+            subject: String::new(),
+            doing: format!("building {what}"),
+            done: format!("built {what}"),
+            kept: Kept::Calculator,
+            measured: Some("2 to 3 s"),
+            cost: None,
+        }
+    }
+
+    #[test]
+    fn a_set_up_stage_is_announced_in_words_and_recorded_when_it_is_over() {
+        let setup = a_setup("the kernel of a test");
+        assert_eq!(setup.announcement(), "building the kernel of a test, once per calculator (2 to 3 s in our measurements)");
+        let monitor = Monitor::new();
+        let shown = Arc::new(Mutex::new(Vec::new()));
+        let seen = shown.clone();
+        // an interval that does not pass during the test: only the stage itself polls
+        monitor.poll_on_this_thread(Duration::from_secs(3600), move |snapshot| {
+            seen.lock().unwrap().push((snapshot.stage, snapshot.detail.clone(), snapshot.setups.len()));
+            false
+        });
+        let before = setup_log().len();
+        monitor.run(|| {
+            report(|m| m.set_stage(Stage::Transports, "master integrals"));
+            // a construction that another call made meanwhile, or that failed: the stage is
+            // shown, and nothing is recorded
+            let stage = begin_setup(a_setup("nothing"));
+            assert!(stage.check().is_ok() && stage.monitor().is_some());
+            stage.end(false);
+            let now = current().expect("a monitor").snapshot();
+            assert_eq!((now.stage, now.detail.as_str(), now.setups.len()), (Stage::Transports, "master integrals", 0));
+            // dropped on an early return: the stage goes back all the same
+            drop(begin_setup(a_setup("nothing either")));
+            assert_eq!(current().expect("a monitor").stage(), Stage::Transports);
+            // the construction itself
+            let stage = begin_setup(setup.clone());
+            std::thread::sleep(Duration::from_millis(20));
+            stage.end(true);
+        });
+        let snapshot = monitor.snapshot();
+        assert_eq!(snapshot.setups.len(), 1);
+        let record = &snapshot.setups[0];
+        assert_eq!(record.setup, setup);
+        assert!(record.seconds >= 0.02 && record.seconds < 5.0, "{record:?}");
+        let text = record.to_string();
+        assert!(text.starts_with("built the kernel of a test in 0.") && text.ends_with(" s (once per calculator)"), "{text}");
+        assert!(snapshot.to_string().contains("one-time set-up"), "{snapshot}");
+        // the display saw each announcement at once, and the end of the recorded stage at once
+        let shown = shown.lock().unwrap().clone();
+        let details: Vec<(Stage, &str, usize)> = shown.iter().map(|(stage, detail, done)| (*stage, detail.as_str(), *done)).collect();
+        assert_eq!(
+            details,
+            vec![
+                (Stage::Setup, "building nothing, once per calculator (2 to 3 s in our measurements)", 0),
+                (Stage::Setup, "building nothing either, once per calculator (2 to 3 s in our measurements)", 0),
+                (Stage::Setup, "building the kernel of a test, once per calculator (2 to 3 s in our measurements)", 0),
+                (Stage::Transports, "master integrals", 1),
+            ]
+        );
+        // the process-wide log has it too (other tests of this binary may add their own)
+        let log = setup_log();
+        assert!(log.len() > before && log[before..].iter().any(|logged| logged == record), "{log:?}");
+        // without a monitor a stage is recorded in the log alone
+        begin_setup(a_setup("something unwatched")).end(true);
+        assert!(setup_log().iter().any(|logged| logged.setup.done == "built something unwatched"));
+        // a reset forgets the stages of the monitor, not those of the process
+        monitor.reset();
+        assert!(monitor.snapshot().setups.is_empty());
+        assert!(setup_log().iter().any(|logged| logged == record));
+    }
+
+    #[test]
+    fn a_cancellation_at_the_announcement_is_seen_before_the_construction() {
+        let monitor = Monitor::new();
+        monitor.poll_on_this_thread(Duration::from_secs(3600), |snapshot| snapshot.stage == Stage::Setup);
+        let checked = monitor.run(|| {
+            let stage = begin_setup(a_setup("what is never built"));
+            let checked = stage.check();
+            stage.end(false);
+            checked
+        });
+        assert!(matches!(checked, Err(Error::Cancelled(_))), "{checked:?}");
+        assert!(monitor.snapshot().setups.is_empty());
     }
 
     #[test]

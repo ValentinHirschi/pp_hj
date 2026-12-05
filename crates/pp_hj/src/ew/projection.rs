@@ -772,6 +772,19 @@ impl Projection {
             .map_err(Error::Unsupported)
     }
 
+    /// Whether the process-wide projection of [`Self::shared`] is built (or its
+    /// construction failed for good): `shared` then returns at once.
+    pub fn shared_is_built() -> bool {
+        SHARED.get().is_some()
+    }
+
+    /// Whether the evaluator cache holds a file of the compiled evaluator of
+    /// [`Self::shared`], which then reads it instead of compiling (and compiles all the same
+    /// if the file fails its checks). `false` without a cache directory.
+    pub fn in_cache() -> bool {
+        evaluator_cache_dir().is_some_and(|directory| directory.join(format!("projection-{}.bin", cache_key(HORNER_ITERATIONS))).is_file())
+    }
+
     /// Parse and compile the projection with the given number of Horner iterations,
     /// without the evaluator cache.
     ///

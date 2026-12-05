@@ -1467,17 +1467,30 @@ impl Calculator {
         if let Some(state) = self.ew.lock().expect("electroweak state").as_ref() {
             return Ok(state.clone());
         }
-        // announced before the lock is taken: the announcement of a set-up stage runs a
-        // monitor's poll (a display), which must not run under this lock
-        crate::progress::report(|monitor| {
-            monitor.set_stage(
-                crate::progress::Stage::Setup,
-                "loading the electroweak point bank and building the electroweak engine (once per calculator)",
-            );
-        });
+        // Announced before the lock is taken, and ended after it is released: the
+        // announcement of a set-up stage and its end run a monitor's poll (a display), which
+        // must not run under this lock. The engine belongs to this calculator; the compiled
+        // projection, the long part of the first construction, to the process (and to the
+        // evaluator cache), and the announcement says which of the two is built.
+        let projection = if crate::ew::projection::Projection::shared_is_built() {
+            crate::setup::ProjectionAt::Built
+        } else if crate::ew::projection::Projection::in_cache() {
+            crate::setup::ProjectionAt::Cached
+        } else {
+            crate::setup::ProjectionAt::Missing
+        };
+        let stage = crate::progress::begin_setup(crate::setup::electroweak_engine(projection));
+        let built = stage.check().and_then(|()| self.build_ew_state());
+        stage.end(matches!(built, Ok((_, true))));
+        built.map(|(state, _)| state)
+    }
+
+    /// The electroweak state, built unless another call built it meanwhile (`true`: built
+    /// here).
+    fn build_ew_state(&self) -> Result<(Arc<EwState>, bool)> {
         let mut slot = self.ew.lock().expect("electroweak state");
         if let Some(state) = slot.as_ref() {
-            return Ok(state.clone());
+            return Ok((state.clone(), false));
         }
         let bank = self.bank_state()?;
         let provider = Arc::new(EwProvider::from_bank(
@@ -1501,7 +1514,7 @@ impl Calculator {
             matrix_element,
         });
         *slot = Some(state.clone());
-        Ok(state)
+        Ok((state, true))
     }
 
     fn matrix_element_for(&self, needs_ew: bool) -> Result<MatrixElement> {

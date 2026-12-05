@@ -180,6 +180,18 @@ fn store(dir: &Path, path: &Path, key: &str, compiled: &Compiled, n_params: usiz
     })
 }
 
+/// The file of `name` with `key` in the cache directory `dir`.
+fn file_of(dir: &Path, name: &str, key: &str) -> PathBuf {
+    dir.join(format!("qcd-{name}-{key}.bin"))
+}
+
+/// Whether the cache directory holds a file for the program of `name` built from `data`
+/// with `horner` iterations: [`cached`] then reads it instead of compiling (and compiles
+/// all the same if the file fails its checks). `false` without a cache directory.
+pub fn is_stored(data: &[u8], name: &str, horner: usize) -> bool {
+    crate::ew::projection::evaluator_cache_dir().is_some_and(|dir| file_of(&dir, name, &key(data, name, horner)).is_file())
+}
+
 /// The program of `name` from the cache directory, or built with `build` and stored.
 /// Cache problems never fail: they are reported in the [`Origin`].
 pub fn cached(
@@ -192,7 +204,7 @@ pub fn cached(
 ) -> Result<(Compiled, Origin)> {
     let dir = crate::ew::projection::evaluator_cache_dir();
     let key = key(data, name, horner);
-    let file = dir.as_ref().map(|d| d.join(format!("qcd-{name}-{key}.bin")));
+    let file = dir.as_ref().map(|d| file_of(d, name, &key));
     let mut note = None;
     if let Some(path) = &file {
         match load(path, &key, n_params, n_outputs) {

@@ -309,6 +309,16 @@ pub fn record(set: AmplitudeSet, loops: u8) -> Result<AmplitudeRecord> {
 
 const NAMESPACE: &str = "pp_hj_qcd_amplitude";
 
+/// The Horner iterations of the process-wide compiled amplitudes ([`CompiledAmplitude::shared`]).
+const SHARED_HORNER: usize = 1;
+
+/// The data pieces of every amplitude set at `loops`, each compiled into one program: the
+/// one-loop amplitude, and at two loops the pieces by their closed heavy-quark loop (the
+/// bottom-Yukawa pieces are these with the masses exchanged).
+fn data_pieces(loops: u8) -> &'static [&'static str] {
+    if loops == 1 { &["top"] } else { &["ytqcd", "ytmt", "ytmb", "ybmt"] }
+}
+
 type SharedSlot = OnceLock<std::result::Result<Arc<CompiledAmplitude>, String>>;
 static SHARED: [SharedSlot; 6] = [const { OnceLock::new() }; 6];
 
@@ -328,26 +338,30 @@ impl CompiledAmplitude {
         // invoked it. Announced outside, that display's call builds them, and this one then
         // finds them built. The compilation cannot be interrupted (the compiled programs are
         // cached on disk, so later processes load them in a moment): a cancellation that
-        // came with the announcement stops the call before it starts.
-        let monitor = crate::progress::current();
-        let before = monitor.as_ref().map(|m| (m.stage(), m.snapshot().detail));
-        if let Some(monitor) = &monitor {
-            monitor.set_stage(
-                crate::progress::Stage::Setup,
-                format!(
-                    "loading or compiling the {loops}-loop {} coefficients (once per process)",
-                    set.name()
-                ),
-            );
-        }
-        let built = monitor.as_ref().map_or(Ok(()), crate::progress::Monitor::check).map(|()| {
-            slot.get_or_init(|| CompiledAmplitude::new(set, loops, 1).map(Arc::new).map_err(|e| e.to_string()))
-                .clone()
+        // came with the announcement stops the call before it starts. The announcement says
+        // whether the programs are compiled or read from the evaluator cache
+        // ([`crate::setup`]: its wording is not part of the build recipe of this file).
+        let stage = crate::progress::begin_setup(crate::setup::coefficients(set, loops, Self::in_cache(set, loops)));
+        let mut here = false;
+        let built = stage.check().map(|()| {
+            slot.get_or_init(|| {
+                here = true;
+                CompiledAmplitude::new(set, loops, SHARED_HORNER).map(Arc::new).map_err(|e| e.to_string())
+            })
+            .clone()
         });
-        if let (Some(monitor), Some((stage, detail))) = (&monitor, before) {
-            monitor.set_stage(stage, detail);
-        }
+        stage.end(here && matches!(built, Ok(Ok(_))));
         built?.map_err(Error::Unsupported)
+    }
+
+    /// Whether the evaluator cache holds a compiled program for every data piece of `set`
+    /// at `loops`, so that [`Self::shared`] reads them instead of compiling them (a file
+    /// that turns out unusable is compiled again all the same).
+    pub fn in_cache(set: AmplitudeSet, loops: u8) -> bool {
+        let loops = loops.clamp(1, 2);
+        data_pieces(loops).iter().all(|piece| {
+            super::evaluator_cache::is_stored(data_bytes(set, loops), &format!("{}-{}l-{piece}", set.name(), loops), SHARED_HORNER)
+        })
     }
 
     /// Parse and compile (Horner iterations `horner`; Symbolica's symbolic kernel).
