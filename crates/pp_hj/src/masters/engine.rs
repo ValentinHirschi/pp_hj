@@ -137,7 +137,7 @@
 //!
 //! # Threads and the licence
 //!
-//! Both transports use Symbolica: the kernel to build its exact data (8-44 s for the
+//! Both transports use Symbolica: the kernel to build its exact data (11 to 54 s for the
 //! two-loop system, once per process) and for the coordinates of every transport, the
 //! general route for every segment (and to build its systems, about half a minute for the
 //! two-loop system, once per process and route). With a licence

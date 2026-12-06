@@ -4,7 +4,7 @@
 //!
 //! # The kernel
 //!
-//! The kernel extracts the exact data of a system once per process (8-44 s for the two-loop
+//! The kernel extracts the exact data of a system once per process (11 to 54 s for the two-loop
 //! system, depending on [`KernelSettings::workers`], which a calculator sets to its threads;
 //! 0.4 GB; a cancelled monitor stops the construction, [`crate::progress`]) and then
 //! transports the coefficients of all masters and `eps` orders along a path in one numerical
@@ -37,7 +37,9 @@
 //!
 //! The kernel stays until the process ends (in the browser build: until the page is closed
 //! or loaded again), as the compiled coefficient functions do: its memory is not given back
-//! when the calculator that built it is dropped.
+//! when the calculator that built it is dropped. The slots belong to the process: a child
+//! forked while another thread builds a kernel inherits a slot that stays locked, and waits
+//! (a call with a monitor stops when that is cancelled).
 //!
 //! # Errors
 //!

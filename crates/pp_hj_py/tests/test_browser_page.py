@@ -354,7 +354,7 @@ def test_the_node_section_says_what_a_point_off_the_nodes_costs(page, monkeypatc
     said = text_of(page.node_section(page.mo.md("the controls")))
     assert "The master integrals of a node are stored, not transported" in said
     assert "the first such point of a visit builds the two-loop transport kernel (60 to 90 s, once per visit of this page" in said
-    assert "a later one costs its transport only" in said
+    assert "a later one costs its transport only" in said and "Leave the code alone while the kernel is built" in said
     setup = (REPOSITORY / "crates" / "pp_hj" / "src" / "setup.rs").read_text()
     assert '(true, true, _) => Some("60 to 90 s")' in setup
     # natively the grid decides, and the notebook says nothing of a page

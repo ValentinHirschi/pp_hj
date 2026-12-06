@@ -997,7 +997,8 @@ def node_choices(controls, evaluators=None):
 OFF_THE_NODES = (
     "A point that is not a node is transported from one: the first such point of a visit builds the two-loop "
     "transport kernel (60 to 90 s, once per visit of this page, whatever calculator asks for it), and a later one "
-    "costs its transport only."
+    "costs its transport only. Leave the code alone while the kernel is built: an edit made then stops the editor "
+    "from running cells until the page is reloaded (what the page compiled stays in the browser)."
 )
 
 

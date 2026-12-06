@@ -636,12 +636,13 @@ the cell after it, natively on the 44 shipped nodes: with `threads=8` the three 
 13.5, 1.1 and 1.5 s, the first of them 11.2 s for the two-loop kernel; before the kernels
 were shared the second and third took 12.6 and 13.0 s, 11.5 s of each for a kernel of their
 own. On one thread they took 44.5, 1.8 and 2.3 s, after 89.2 s (two kernels: the cell's
-calculator and the notebook's), 46.3 and 47.2 s, and the process was at 0.46 GiB after each
-run instead of 0.64 GiB. The values of the three runs are the same bit for bit before and
+calculator and the notebook's), 46.3 and 47.2 s, and the process was at 460 MiB after each
+run instead of 643 MiB. The values of the three runs are the same bit for bit before and
 after, and on one thread and eight. The kernel is not given back when its calculator is
 dropped: it stays with the process until it ends. The same holds for the differential
 equations of the general route (`qcd_transport="general"`), which are prepared once per
-process for each loop order and each of the grid's two masses.
+process for each loop order, with the mass ratio as a coordinate and at each of the grid's two
+masses (six routes at most).
 
 While such a set-up stage runs, the state of the call has `stage = "setup"` and a sentence as
 its `detail`: what is being built, that it is built once and for what, and what it took where
@@ -995,7 +996,7 @@ banks:
   `mH^2/m^2`. The transport is RustFlow's single-pass kernel for general algebraic systems
   (`AlgebraicKernel`): it extracts the exact data of a system once per process, on the
   threads of the calculator that needs it first (`threads`, one by default: about 44 s and
-  0.4 GB for the two-loop system; 15-25 s on 8 threads with a licence), and every calculator
+  0.4 GB for the two-loop system, 42 to 54 s in our runs; 11 to 17 s on 8 threads with a licence), and every calculator
   of the process transports with it,
   then carries all masters and `eps` orders along the path in one numerical pass, in
   double-double arithmetic at the default 16 digits. A two-loop transport takes about
@@ -2812,13 +2813,13 @@ the two-loop system, in the parts of the construction (one thread; eight in brac
 
 | part | time | what a stored kernel would do |
 |---|---|---|
-| parsing the matrices of the differential equations (447 masters, three variables, six orders in ε) | 2.2 to 2.4 s | not needed: the kernel only needs the names of its 3 variables and 35 roots |
+| parsing the matrices of the differential equations (447 masters, three variables, six orders in ε) | 2.2 to 2.4 s | kept, unless the reader checks a fingerprint of the shipped equations instead: the kernel itself needs only the names of its 3 variables and 35 roots |
 | RustFlow's exact connection: the 15,274 entries that are not zero as integer polynomials over the 56 irreducible factors of the system (`ExactConnection`, 1,000,223 numerator terms) | 40.2 s (8.9 s) | read from a file instead |
 | the kernel from that connection (`AlgebraicKernel::from_prepared`) | 0.015 s | the same |
 
-So a stored connection replaces all but a hundredth of a second of the construction by the
-reading of a file. The connection is small: 2.6 million integers with 7.5 million decimal
-digits between them, which is about 6 MB in a plain binary form (its `Debug` text is 20.8 MB,
+So a stored connection replaces all of the construction but the parse (2.2 to 2.4 s, or a
+hundredth of a second with a fingerprint) by the reading of a file. The connection is small: 2.6 million integers with 7.5 million decimal
+digits between them, an estimated 6 MB in a plain binary form (its `Debug` text is 20.8 MB,
 4.6 MB with gzip, 3.3 MB with zstd -19), against 27.7 MB for the coefficient functions of
 `g g > H g`, which the page reads back in 0.5 to 0.6 s. A visit that leaves the nodes would
 then save nearly all of the 60 to 90 s, and a native process nearly all of the kernel's
@@ -2890,6 +2891,12 @@ We have not made that change, and RustFlow has no such interface yet.
   browsers named by `PLAYWRIGHT_BROWSERS_PATH`). Of the storage that keeps the compiled
   evaluators: a private window, a browser that removes a site's data by itself, and a quota
   that is really used up (the page test makes the storage fail instead).
+- **An edit while a set-up stage runs for more than a minute.** marimo 0.26's editor gives an
+  edit 60 s to reach the kernel; one made while the page is held by the construction of the
+  transport kernel (60 to 90 s) is lost, and the editor runs no cell until the page is reloaded
+  (what the page compiled stays in the browser). An edit during the shorter compilation of a first
+  click is dropped and the next run works. The node section says to leave the code alone while the
+  kernel is built.
 - **What cannot be interrupted.** A set-up stage has no checkpoint: the construction of a
   two-loop transport kernel (60 to 90 s), the compilation of the two-loop coefficient
   functions of `g g > H g` (30 to 50 s) and the construction of the first electroweak engine
