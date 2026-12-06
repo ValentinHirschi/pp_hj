@@ -13,6 +13,8 @@
 //!   segment, and the choice of transport sources in a bank.
 //! * [`kernel`]: straight-segment transports with RustFlow's single-pass kernel for general
 //!   algebraic systems (the default transport), with the source's errors carried along.
+//! * [`kernel_file`]: the exact data of a kernel in the evaluator cache, which later
+//!   processes read instead of building the kernel.
 //! * [`transport`]: straight-segment transports with RustFlow's general route (for
 //!   validation).
 //! * [`grow`]: transported vectors kept as records of the grid's grown layer (growth during
@@ -29,6 +31,7 @@ pub mod engine;
 pub mod grid;
 pub mod grow;
 pub mod kernel;
+pub mod kernel_file;
 pub mod release;
 pub mod singular;
 pub mod systems;

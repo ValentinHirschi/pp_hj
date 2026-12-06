@@ -395,9 +395,10 @@ def test_the_general_route_announces_what_it_prepares():
 def test_calculators_share_the_transport_kernels():
     # A two-loop point that is not a node (next to the shipped one at 999 GeV) is transported
     # with the two-loop kernel, which the first calculator of the process that needs it builds
-    # (11 to 17 s on 8 threads, 42 to 54 s on one; 60 to 90 s in the browser build). A
-    # calculator made afterwards builds none: a notebook cell that makes its calculator at
-    # every run pays for the kernel once.
+    # (11 to 17 s on 8 threads, 42 to 54 s on one; 60 to 90 s in the browser build), or reads
+    # from the evaluator cache where an earlier process built it. A calculator made afterwards
+    # makes none: a notebook cell that makes its calculator at every run pays for the kernel
+    # once.
     point = dict(s=[998003.0], t=[-282785.0], terms="2Re(ytqcd top*)", detailed=True)
     kernels = lambda stages: [stage for stage in stages if stage["kind"] == "transport kernel"]  # noqa: E731
     wanted = [loops for loops in (1, 2) if not built("transport kernel", loops)]
@@ -408,9 +409,14 @@ def test_calculators_share_the_transport_kernels():
     assert [stage["loops"] for stage in kernels(first.setup)] == wanted, first.setup
     for loops in (1, 2):
         (stage,) = built("transport kernel", loops)
-        assert (stage["kept"], stage["once"]) == ("process", ONCE_PER_PROCESS), stage
         order = "one-loop" if loops == 1 else "two-loop"
-        assert stage["what"].startswith(f"built the {order} transport kernel on ") and "calculator" not in stage["text"], stage
+        # built (its exact data then kept where the evaluator cache keeps compiled evaluators),
+        # or read from there where an earlier process built it: once per process either way
+        if stage["what"] == f"read the {order} transport kernel from the evaluator cache":
+            assert (stage["kept"], stage["once"]) == ("process", ONCE_PER_PROCESS), stage
+        else:
+            assert stage["what"].startswith(f"built the {order} transport kernel on ") and stage["kept"] in ("process", "machine"), stage
+        assert "calculator" not in stage["text"], stage
     log = pp_hj.progress.setup_log()
     # a new calculator, with other options and other threads: no kernel, and for the same
     # options the same value bit for bit
@@ -423,8 +429,11 @@ def test_calculators_share_the_transport_kernels():
     other = third.evaluate(s=[998005.0], t=[-282787.0], terms="2Re(ytqcd top*)", detailed=True)
     assert other["failures"] == [None] and other.setup == [], other.setup
     assert pp_hj.progress.setup_log() == log
-    # the second call was shorter than the construction of the kernel alone
-    assert second.seconds < built("transport kernel", 2)[0]["seconds"], (second.seconds, built("transport kernel", 2))
+    # the second call was shorter than the construction of the kernel alone (where the process
+    # built it: a kernel read from the evaluator cache takes a fraction of a second)
+    (kernel,) = built("transport kernel", 2)
+    if kernel["what"].startswith("built "):
+        assert second.seconds < kernel["seconds"], (second.seconds, kernel)
 
 
 PROBE = pathlib.Path(__file__).with_name("first_call_probe.py").read_text()

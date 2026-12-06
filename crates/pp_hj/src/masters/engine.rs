@@ -232,7 +232,7 @@ pub struct TransportBudget {
     /// [`ONE_LOOP_CHART_FACTOR`] times as many. At least 1.
     pub charts: usize,
     /// The wall-clock cap of a transport in seconds, counted from its first segment
-    /// (building the kernel or the route, once per process, is not included) and checked
+    /// (making the kernel, read or built, or the route, once per process, is not included) and checked
     /// before every chart, after the progress display that the chart's announcement may
     /// run, and before a transport that came back complete is accepted (and on the general
     /// route before and after every stage of a segment: an exact pullback in progress, 2-10

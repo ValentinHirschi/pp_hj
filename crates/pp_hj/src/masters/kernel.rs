@@ -4,13 +4,14 @@
 //!
 //! # The kernel
 //!
-//! The kernel extracts the exact data of a system once per process (11 to 54 s for the two-loop
-//! system, depending on [`KernelSettings::workers`], which a calculator sets to its threads;
-//! 0.4 GB; a cancelled monitor stops the construction, [`crate::progress`]) and then
-//! transports the coefficients of all masters and `eps` orders along a path in one numerical
-//! pass. Nothing symbolic happens per segment: the polynomials are
-//! restricted to it with integer arithmetic, and the segment is tested exactly for
-//! singular points. A two-loop transport takes about 0.3-0.7 s in the bulk of the grid,
+//! The kernel extracts the exact data of a system once (11 to 54 s for the two-loop system,
+//! depending on [`KernelSettings::workers`], which a calculator sets to its threads; 0.4 GB; a
+//! cancelled monitor stops the construction, [`crate::progress`]), keeps them in the evaluator
+//! cache for later processes ([`super::kernel_file`]; a later process reads them in a
+//! twentieth of a second), and then transports the coefficients of all masters and `eps`
+//! orders along a path in one numerical pass. Nothing symbolic happens per segment: the
+//! polynomials are restricted to it with integer arithmetic, and the segment is tested
+//! exactly for singular points. A two-loop transport takes about 0.3-0.7 s in the bulk of the grid,
 //! about 1 s next to its collinear edges and 2-6 s around the thresholds, in the 129 GeV
 //! corners and outside the grid (16 digits in double-double arithmetic); changes of the
 //! mass ratio are ordinary segments.
@@ -19,17 +20,18 @@
 //!
 //! # One kernel per system and process
 //!
-//! The kernel of a system is built once per process, by the first transport that needs it,
+//! The kernel of a system is made once per process, by the first transport that needs it,
 //! and every [`KernelTransport`] of the process uses it from then on, whatever calculator
-//! it belongs to and whatever thread it runs on: a calculator made later builds none.
+//! it belongs to and whatever thread it runs on: a calculator made later makes none.
 //!
-//! Nothing of a kernel belongs to the transport that built it. A kernel is the exact data
-//! of its system: the shipped differential equations ([`ParsedSystem::load`]), parsed in a
-//! namespace of symbols of the kernel's own, for [`ORDERS`] orders of `eps`. The threads of
-//! the construction ([`KernelSettings::workers`]) decide how long it takes and nothing of
-//! what is built: RustFlow converts the matrix entries on them and collects the results in
-//! the order of the entries, and everything after that runs on one thread. The other
-//! settings ([`KernelSettings::digits`], [`KernelSettings::series_order`],
+//! Nothing of a kernel belongs to the transport that made it. A kernel is the exact data
+//! of its system: the shipped differential equations ([`super::systems::ParsedSystem::load`]),
+//! parsed in a namespace of symbols of the kernel's own ([`super::kernel_file::namespace`]),
+//! for [`super::kernel_file::orders`] orders of `eps`. The threads of the construction
+//! ([`KernelSettings::workers`]) decide how long it takes and nothing of what is built:
+//! RustFlow converts the matrix entries on them and collects the results in the order of
+//! the entries, and everything after that runs on one thread. The other settings
+//! ([`KernelSettings::digits`], [`KernelSettings::series_order`],
 //! [`KernelSettings::escalations`]) are read at every transport, and RustFlow's kernel is
 //! immutable once built (what it derives lazily, the dependencies of a request per number
 //! of `eps` orders, is a function of its data). So a transport returns the same bits
@@ -40,6 +42,18 @@
 //! when the calculator that built it is dropped. The slots belong to the process: a child
 //! forked while another thread builds a kernel inherits a slot that stays locked, and waits
 //! (a call with a monitor stops when that is cancelled).
+//!
+//! # Between processes
+//!
+//! A construction stores the exact data, RustFlow's prepared connection, in the evaluator
+//! cache directory ([`crate::ew::projection::evaluator_cache_dir`]), and the first transport
+//! of a later process that needs the kernel reads them from there and makes the kernel from
+//! them, without parsing the equations ([`super::kernel_file`]: the file, its key and its
+//! checks). The kernel made so is the one a construction makes, bit for bit. A file that is
+//! missing, damaged, of another version or refused for any other reason costs only the
+//! construction, which replaces it; `PP_HJ_EVALUATOR_CACHE=off` keeps nothing. In the browser
+//! build the directory is in the page's memory, and the page keeps it in the browser's
+//! storage between visits when that works.
 //!
 //! # Errors
 //!
@@ -105,10 +119,10 @@ use symbolica_amflow::transport_cache::{RootGerm, RootSheet};
 use symbolica_amflow::{FlowOptions, RunContext};
 
 use super::engine::{MasterTransport, RunControl, TransportJob, TransportOutcome, cancelled_transport};
-use super::systems::{ParsedSystem, System};
+use super::kernel_file;
+use super::systems::System;
 use super::transport::{ChartCounts, StageSeconds};
 use crate::binary64::nearest_f64;
-use crate::qcd_amplitude::masters::ORDERS;
 use crate::{Error, Result};
 
 /// The digits claimed for the boundary values handed to the kernel: the source's errors
@@ -227,11 +241,29 @@ impl KernelSettings {
     }
 }
 
+/// Where the kernel of a route came from.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KernelOrigin {
+    /// Read from its file in the evaluator cache.
+    Read(std::path::PathBuf),
+    /// Built: stored in its file, or not (`None`: no cache, or the write failed), with the
+    /// reason why a file there was not used or the store failed.
+    Built { stored: Option<std::path::PathBuf>, note: Option<String> },
+}
+
+impl KernelOrigin {
+    /// Whether the kernel was read from the evaluator cache.
+    pub fn is_read(&self) -> bool {
+        matches!(self, KernelOrigin::Read(_))
+    }
+}
+
 /// The kernel of one system.
 struct KernelRoute {
     kernel: AlgebraicKernel,
     variables: Vec<Symbol>,
     roots: Vec<Symbol>,
+    origin: KernelOrigin,
 }
 
 impl KernelRoute {
@@ -241,15 +273,30 @@ impl KernelRoute {
         crate::platform::threads(if crate::symbolic_guard::is_licensed() { workers.max(1) } else { 1 })
     }
 
-    /// Build the kernel of `system` on `workers` threads ([`Self::workers`]). The caller has
-    /// announced the construction to `monitor` and holds the slot of the kernel: nothing in
-    /// here runs a monitor's poll (a progress display must never run under that lock,
-    /// [`KernelTransport::route`]).
-    fn new(system: System, workers: usize, monitor: Option<&crate::progress::Monitor>) -> Result<KernelRoute> {
-        let namespace = format!("pp_hj_qcd_kernel_{}", system.name().replace('-', "_"));
-        let parsed = ParsedSystem::load(system, &namespace)?;
+    /// The kernel of `system`: read from its file in the evaluator cache `cache` when that
+    /// holds one that RustFlow accepts, else built on `workers` threads ([`Self::workers`])
+    /// and stored there (module documentation, "Between processes"; no cache: built and kept
+    /// nowhere). The caller has announced the stage to `monitor` and holds the slot of the
+    /// kernel: nothing in here runs a monitor's poll (a progress display must never run under
+    /// that lock, [`KernelTransport::route`]).
+    fn new(system: System, workers: usize, monitor: Option<&crate::progress::Monitor>, cache: Option<&std::path::Path>) -> Result<KernelRoute> {
+        let mut note = None;
+        if let Some(directory) = cache {
+            match kernel_file::read(directory, system) {
+                Ok(Some(read)) => {
+                    return Ok(KernelRoute {
+                        kernel: AlgebraicKernel::from_prepared(&read.connection),
+                        variables: read.variables,
+                        roots: read.roots,
+                        origin: KernelOrigin::Read(kernel_file::file(directory, system)),
+                    });
+                }
+                Ok(None) => {}
+                Err(problem) => note = Some(format!("kernel file not used: {problem}")),
+            }
+        }
         if workers == 1 && system == System::TwoLoop && crate::symbolic_guard::is_licensed() {
-            one_thread_hint();
+            one_thread_hint(cache.is_some());
         }
         // the construction checks the cancellation between its conversions: a cancelled
         // monitor stops it (the next transport builds the kernel again)
@@ -257,17 +304,25 @@ impl KernelRoute {
         if let Some(monitor) = monitor {
             monitor.link(&context.cancellation.flag());
         }
-        let built = AlgebraicKernel::new(&parsed.kinematic_system(), parsed.orders.max(ORDERS), workers, &context);
-        let kernel = match built {
+        let prepared = match kernel_file::prepare(system, workers, &context) {
             Err(_) if monitor.is_some_and(crate::progress::Monitor::is_cancelled) => {
                 return Err(Error::Cancelled(format!("the construction of the {system} transport kernel was cancelled")));
             }
             other => other?,
         };
+        let stored = cache.and_then(|directory| match kernel_file::store(directory, system, &prepared.connection) {
+            Ok(path) => Some(path),
+            Err(problem) => {
+                let problem = format!("kernel file not written: {problem}");
+                note = Some(note.take().map_or_else(|| problem.clone(), |earlier| format!("{earlier}; {problem}")));
+                None
+            }
+        });
         Ok(KernelRoute {
-            kernel,
-            variables: parsed.variables.clone(),
-            roots: parsed.roots.iter().map(|root| root.symbol).collect(),
+            kernel: AlgebraicKernel::from_prepared(&prepared.connection),
+            variables: prepared.variables,
+            roots: prepared.roots,
+            origin: KernelOrigin::Built { stored, note },
         })
     }
 
@@ -305,14 +360,16 @@ impl KernelRoute {
 }
 
 /// Print once per process that the two-loop kernel is being built on one thread while the
-/// machine has more (the threads of the calculator that builds it, default 1, bound it).
-fn one_thread_hint() {
+/// machine has more (the threads of the calculator that builds it, default 1, bound it);
+/// `kept`: with an evaluator cache, from which later processes read it.
+fn one_thread_hint(kept: bool) {
     static HINTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let more = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     if more > 1 && !HINTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        let once = if kept { "once: later processes read it from the evaluator cache" } else { "once per process" };
         eprintln!(
-            "pp_hj: building the two-loop transport kernel on 1 thread (about a minute, once per process); pass \
-             threads=N (Python), --threads N (command line) or CalculatorBuilder::threads to shorten it"
+            "pp_hj: building the two-loop transport kernel on 1 thread (about a minute, {once}); pass threads=N \
+             (Python), --threads N (command line) or CalculatorBuilder::threads to shorten it"
         );
     }
 }
@@ -340,6 +397,47 @@ fn slot(system: System) -> &'static RouteSlot {
     }]
 }
 
+/// The kernel of `system` in `slot` ([`KernelTransport::route`]), made on `workers` threads
+/// with the evaluator cache `cache` (the unit tests give slots and directories of their own).
+fn route_in(slot: &RouteSlot, system: System, workers: usize, cache: Option<std::path::PathBuf>) -> Result<(Arc<KernelRoute>, f64)> {
+    // another call may be making the kernel, for this calculator or for another: wait for
+    // it, but stop when cancelled
+    if let Some(route) = crate::progress::lock(slot)?.as_ref() {
+        return Ok((route.clone(), 0.0));
+    }
+    crate::symbolic_guard::enter("building a QCD transport kernel")?;
+    crate::progress::check()?;
+    let workers = KernelRoute::workers(workers);
+    let loops = if system == System::TwoLoop { 2 } else { 1 };
+    let stored = cache.as_deref().is_some_and(|directory| kernel_file::file(directory, system).is_file());
+    let whole = Instant::now();
+    let mut stage = crate::progress::begin_setup(crate::setup::transport_kernel(loops, workers, stored));
+    let built = (|| {
+        // a cancellation that came with the announcement stops the call before the
+        // construction, which checks only between its conversions
+        stage.check()?;
+        let mut guard = crate::progress::lock(slot)?;
+        if let Some(route) = guard.as_ref() {
+            return Ok((route.clone(), 0.0, false));
+        }
+        let clock = Instant::now();
+        let route = Arc::new(KernelRoute::new(system, workers, stage.monitor(), cache.as_deref())?);
+        *guard = Some(route.clone());
+        Ok((route, clock.elapsed().as_secs_f64(), true))
+    })();
+    // the record says what happened: a read, or a construction
+    if let Ok((route, _, true)) = &built
+        && route.origin.is_read() != stored
+    {
+        stage.turned_out(crate::setup::transport_kernel(loops, workers, route.origin.is_read()));
+    }
+    // the slot is free again: the end of the stage may call a display
+    stage.end(matches!(built, Ok((_, _, true))));
+    // the stage as a whole, with its two calls of a display (its record has the seconds
+    // from the announcement to the end of the construction)
+    built.map(|(route, seconds, made)| (route, if made { whole.elapsed().as_secs_f64() } else { seconds }))
+}
+
 /// RustFlow's single-pass kernel as a [`MasterTransport`] (module documentation): the
 /// settings of its transports. The kernels themselves, one per system, belong to the process
 /// and are built on first use.
@@ -365,14 +463,20 @@ impl KernelTransport {
         self.settings
     }
 
-    /// The process's kernel of a system, built here on first use, on this transport's
-    /// [`KernelSettings::workers`]; returns it and the seconds of its set-up stage: the
-    /// construction, and the progress display that its announcement and its end call (the
+    /// The process's kernel of a system, made here on first use: read from the evaluator
+    /// cache, or built on this transport's [`KernelSettings::workers`] and stored there
+    /// ([`KernelRoute::new`]); returns it and the seconds of its set-up stage: the read or
+    /// the construction, and the progress display that its announcement and its end call (the
     /// callers take these seconds off a transport's wall-clock cap, and a display that is
     /// slow there is no more time of the transport than the construction is). Zero for a
-    /// kernel that was there, whichever transport of the process built it. A build that
+    /// kernel that was there, whichever transport of the process made it. A build that
     /// fails or is cancelled leaves nothing behind: the next transport that needs the
-    /// kernel, of this calculator or of another, builds it again.
+    /// kernel, of this calculator or of another, makes it again.
+    ///
+    /// The stage is announced as a read when the evaluator cache holds a file of the kernel,
+    /// else as a construction; when it turns out otherwise (a file that RustFlow refuses is
+    /// built again, a file that another process stored meanwhile is read), the record of the
+    /// stage says what happened.
     ///
     /// The construction is announced to the monitor of this thread before the slot of the
     /// kernel is locked, and nothing runs the monitor's poll while the lock is held: the
@@ -381,36 +485,7 @@ impl KernelTransport {
     /// the process's) would otherwise wait for the lock of the call that invoked it. A
     /// kernel that such a call (or another thread) built meanwhile is used.
     fn route(&self, system: System) -> Result<(Arc<KernelRoute>, f64)> {
-        let slot = slot(system);
-        // another call may be building the kernel, for this calculator or for another: wait
-        // for it, but stop when cancelled
-        if let Some(route) = crate::progress::lock(slot)?.as_ref() {
-            return Ok((route.clone(), 0.0));
-        }
-        crate::symbolic_guard::enter("building a QCD transport kernel")?;
-        crate::progress::check()?;
-        let workers = KernelRoute::workers(self.settings.workers);
-        let loops = if system == System::TwoLoop { 2 } else { 1 };
-        let whole = Instant::now();
-        let stage = crate::progress::begin_setup(crate::setup::transport_kernel(loops, workers));
-        let built = (|| {
-            // a cancellation that came with the announcement stops the call before the
-            // construction, which checks only between its conversions
-            stage.check()?;
-            let mut guard = crate::progress::lock(slot)?;
-            if let Some(route) = guard.as_ref() {
-                return Ok((route.clone(), 0.0, false));
-            }
-            let clock = Instant::now();
-            let route = Arc::new(KernelRoute::new(system, workers, stage.monitor())?);
-            *guard = Some(route.clone());
-            Ok((route, clock.elapsed().as_secs_f64(), true))
-        })();
-        // the slot is free again: the end of the stage may call a display
-        stage.end(matches!(built, Ok((_, _, true))));
-        // the stage as a whole, with its two calls of a display (its record has the seconds
-        // from the announcement to the end of the construction)
-        built.map(|(route, seconds, made)| (route, if made { whole.elapsed().as_secs_f64() } else { seconds }))
+        route_in(slot(system), system, self.settings.workers, crate::ew::projection::evaluator_cache_dir())
     }
 
     /// The digits of a job's first attempt (module documentation, "Precision").
@@ -652,6 +727,7 @@ mod tests {
 
     use super::*;
     use crate::masters::banks::Mass;
+    use crate::qcd_amplitude::masters::ORDERS;
     use crate::masters::engine::TransportBudget;
     use crate::masters::release::grid_point;
     use crate::masters::test_support::symbolic;
@@ -717,8 +793,8 @@ mod tests {
     /// threads of the one that built it.
     fn same_on_any_threads(system: System) {
         let more = KernelRoute::workers(4);
-        let one = KernelRoute::new(system, 1, None).expect("the kernel on one thread");
-        let other = KernelRoute::new(system, more, None).expect("the kernel on more threads");
+        let one = KernelRoute::new(system, 1, None, None).expect("the kernel on one thread");
+        let other = KernelRoute::new(system, more, None, None).expect("the kernel on more threads");
         assert_eq!(digest(&one), digest(&other), "{system}: 1 and {more} threads build other kernels");
         let (values, errors) = transported(&one, system);
         let (other_values, other_errors) = transported(&other, system);
@@ -739,6 +815,165 @@ mod tests {
     #[ignore = "slow: builds the two-loop kernel twice, run with --include-ignored in a release build"]
     fn the_two_loop_kernel_is_the_same_on_however_many_threads_it_was_built() {
         symbolic(|| same_on_any_threads(System::TwoLoop));
+    }
+
+    /// A directory of its own for a test, empty.
+    fn fresh_directory(name: &str) -> std::path::PathBuf {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let directory = std::env::temp_dir().join(format!("pp_hj-kernel-{name}-{}-{number}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    /// The kernel of `system` in a slot of its own (as in a new process) with the evaluator
+    /// cache `cache`, under a monitor: the route and the set-up stages the call recorded.
+    fn in_a_new_process(system: System, cache: Option<&std::path::Path>) -> (Arc<KernelRoute>, Vec<crate::progress::SetupRecord>) {
+        let slot: RouteSlot = Mutex::new(None);
+        let monitor = crate::progress::Monitor::new();
+        let (route, _) = monitor.run(|| route_in(&slot, system, 1, cache.map(std::path::Path::to_path_buf))).expect("the kernel");
+        assert!(slot.lock().unwrap().is_some(), "the slot holds the kernel");
+        (route, monitor.snapshot().setups)
+    }
+
+    /// What the set-up stages of a call made: `read` or `built`, by their records.
+    fn made(setups: &[crate::progress::SetupRecord]) -> Vec<&'static str> {
+        setups
+            .iter()
+            .filter(|record| record.setup.kind == crate::progress::SetupKind::TransportKernel)
+            .map(|record| if record.setup.done.starts_with("read the ") { "read" } else { "built" })
+            .collect()
+    }
+
+    /// A kernel built and stored by one process is read by the next one, which parses no
+    /// equations, and is the same kernel: what it holds and what it transports, bit for bit.
+    /// The records of the two set-up stages say which made what.
+    fn stored_and_read(system: System) {
+        let directory = fresh_directory("read");
+        let (built, setups) = in_a_new_process(system, Some(&directory));
+        let file = kernel_file::file(&directory, system);
+        assert_eq!(built.origin, KernelOrigin::Built { stored: Some(file.clone()), note: None });
+        assert!(file.is_file());
+        assert_eq!(made(&setups), ["built"], "{setups:?}");
+        let (read, setups) = in_a_new_process(system, Some(&directory));
+        assert_eq!(read.origin, KernelOrigin::Read(file.clone()));
+        assert_eq!(made(&setups), ["read"], "{setups:?}");
+        let loops = if system == System::TwoLoop { "two" } else { "one" };
+        assert_eq!(setups[0].to_string().split(" in ").next(), Some(format!("read the {loops}-loop transport kernel from the evaluator cache").as_str()));
+        assert_eq!(digest(&built), digest(&read), "{system}: the kernel read is another kernel");
+        assert_eq!((&built.variables, &built.roots), (&read.variables, &read.roots));
+        let (values, errors) = transported(&built, system);
+        assert!(values == transported(&read, system).0 && errors == transported(&read, system).1, "{system}: other bits");
+        // the kernel that a construction without a cache makes is the same as well
+        let plain = KernelRoute::new(system, 1, None, None).expect("a kernel without a cache");
+        assert_eq!(plain.origin, KernelOrigin::Built { stored: None, note: None });
+        assert_eq!(digest(&plain), digest(&built));
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[test]
+    fn a_kernel_stored_by_one_process_is_read_by_the_next() {
+        symbolic(|| stored_and_read(System::OneLoop));
+    }
+
+    #[test]
+    #[ignore = "slow: builds the two-loop kernel twice, run with --include-ignored in a release build"]
+    fn the_two_loop_kernel_stored_by_one_process_is_read_by_the_next() {
+        symbolic(|| stored_and_read(System::TwoLoop));
+    }
+
+    /// A damaged, truncated, foreign or emptied file is refused: the kernel is built as
+    /// without it, the record says so although a read was announced, and the file is replaced
+    /// by the same bytes as the first construction wrote, which the next process reads.
+    #[test]
+    fn a_kernel_file_that_fails_its_checks_is_built_again_and_replaced() {
+        symbolic(|| {
+            let system = System::OneLoop;
+            let directory = fresh_directory("refused");
+            let (first, _) = in_a_new_process(system, Some(&directory));
+            let file = kernel_file::file(&directory, system);
+            let good = std::fs::read(&file).unwrap();
+            let mut damaged = good.clone();
+            let middle = damaged.len() / 2;
+            damaged[middle] ^= 0x10;
+            let mut version = good.clone();
+            version[20] = version[20].wrapping_add(1);
+            let foreign = std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/qcd/systems/1l.json.gz")).unwrap();
+            for (what, bytes) in [("damaged", damaged), ("truncated", good[..good.len() / 2].to_vec()), ("of another version", version), ("foreign", foreign), ("empty", Vec::new())] {
+                std::fs::write(&file, &bytes).unwrap();
+                let (route, setups) = in_a_new_process(system, Some(&directory));
+                match &route.origin {
+                    KernelOrigin::Built { stored: Some(path), note: Some(note) } => {
+                        assert_eq!(path, &file);
+                        assert!(note.starts_with("kernel file not used: "), "{what}: {note}");
+                    }
+                    other => panic!("{what}: {other:?}"),
+                }
+                assert_eq!(made(&setups), ["built"], "{what}: {setups:?}");
+                assert_eq!(digest(&route), digest(&first), "{what}");
+                assert!(std::fs::read(&file).unwrap() == good, "{what}: the file was not replaced by the same bytes");
+                assert!(in_a_new_process(system, Some(&directory)).0.origin.is_read(), "{what}");
+            }
+            // nothing else was left in the directory (no temporary files)
+            let names: Vec<_> = std::fs::read_dir(&directory).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+            assert_eq!(names, [file.file_name().unwrap().to_owned()]);
+            std::fs::remove_dir_all(&directory).unwrap();
+        });
+    }
+
+    /// Without an evaluator cache (`PP_HJ_EVALUATOR_CACHE=off`) a kernel is built in every
+    /// process and stored nowhere; a cache directory that cannot be written costs only the file.
+    #[test]
+    fn without_a_cache_a_kernel_is_built_and_stored_nowhere() {
+        symbolic(|| {
+            let (route, setups) = in_a_new_process(System::OneLoop, None);
+            assert_eq!(route.origin, KernelOrigin::Built { stored: None, note: None });
+            assert_eq!(made(&setups), ["built"]);
+            let directory = fresh_directory("unwritable");
+            let blocked = directory.join("a file, not a directory");
+            std::fs::write(&blocked, b"").unwrap();
+            let (route, _) = in_a_new_process(System::OneLoop, Some(&blocked));
+            match &route.origin {
+                KernelOrigin::Built { stored: None, note: Some(note) } => assert!(note.contains("kernel file not written: "), "{note}"),
+                other => panic!("{other:?}"),
+            }
+            std::fs::remove_dir_all(&directory).unwrap();
+        });
+    }
+
+    /// Writers that store the same kernel at once, as processes sharing a directory do,
+    /// leave one whole file and no temporary one; a read marks the file as used.
+    #[test]
+    fn writers_at_once_leave_one_whole_file_and_a_read_marks_it() {
+        symbolic(|| {
+            let system = System::OneLoop;
+            let directory = fresh_directory("writers");
+            let prepared = kernel_file::prepare(system, 1, &RunContext::default()).unwrap();
+            let store = || kernel_file::store(&directory, system, &prepared.connection).expect("a store");
+            if crate::symbolic_guard::is_licensed() {
+                std::thread::scope(|scope| {
+                    for _ in 0..8 {
+                        scope.spawn(store);
+                    }
+                });
+            } else {
+                // without a licence Symbolica belongs to one thread: one writer after another
+                (0..8).for_each(|_| {
+                    store();
+                });
+            }
+            let file = kernel_file::file(&directory, system);
+            let names: Vec<_> = std::fs::read_dir(&directory).unwrap().map(|entry| entry.unwrap().path()).collect();
+            assert_eq!(names, [file.clone()]);
+            assert!(std::fs::read(&file).unwrap() == prepared.connection.to_bytes(kernel_file::key(system).as_bytes()).unwrap());
+            let old = std::time::SystemTime::now() - std::time::Duration::from_secs(10 * 24 * 3600);
+            std::fs::OpenOptions::new().append(true).open(&file).unwrap().set_modified(old).unwrap();
+            assert!(kernel_file::read(&directory, system).unwrap().is_some());
+            let modified = std::fs::metadata(&file).unwrap().modified().unwrap();
+            assert!(modified > old + std::time::Duration::from_secs(9 * 24 * 3600), "the read did not mark the file");
+            std::fs::remove_dir_all(&directory).unwrap();
+        });
     }
 
     #[test]

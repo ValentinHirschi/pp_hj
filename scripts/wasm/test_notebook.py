@@ -66,8 +66,13 @@
                      node cell to points that are not nodes (990 GeV for 999 GeV, then 995 GeV)
                      and run the cell each time, as a visitor would. The cell makes a new
                      calculator at every run: the first run must build the two-loop transport
-                     kernel, once per visit of the page, and the second must build nothing and
-                     be much shorter (minutes more: the kernel takes 60 to 90 s)
+                     kernel (once in this browser where the storage works, else once per visit
+                     of the page), and the second must build nothing and be much shorter
+                     (minutes more: the kernel takes 60 to 90 s). With --visits 2 or more the
+                     same at the end of the first visit too, which must leave the kernel in the
+                     browser's storage; the last visit's first run must then read it instead
+                     of building it, be shorter by most of the construction, and give the
+                     values of the first visit at a point off the nodes, bit for bit
     --screenshot     a PNG of the whole page at the end
     --screenshot-stages   with --screenshot FILE.png: also the page as a visitor sees it on the
                      way: FILE-opened.png (idle after opening), FILE-compiling.png (the first
@@ -75,7 +80,8 @@
                      while its engine is built) and FILE-both.png (after both buttons)
     --report         what was measured and seen, as JSON
     --timeout        deadline of the whole test in seconds (default 1500, 400 more for every
-                     visit after the first and 600 more with --off-nodes); the process ends with
+                     visit after the first, 600 more with --off-nodes and 300 more with both);
+                     the process ends with
                      exit code 124 when it expires
 
 It needs Playwright in this Python and a browser Playwright can start (`just wasm-notebook-test`
@@ -536,6 +542,10 @@ STANDS_STILL = "the page cannot update until it is done"
 ONCE_PER_VISIT = "once per visit of the page"
 ONCE_IN_BROWSER = "once in this browser"
 SETUP_DONE = "one-time set-up done in"
+# What a set-up stage says of a two-loop transport kernel read from the evaluator cache, and how
+# the name of its file begins (crates/pp_hj/src/masters/kernel_file.rs).
+KERNEL_READ = "read the two-loop transport kernel from the evaluator cache"
+KERNEL_FILE = "transport-kernel-qcd-2l-"
 
 # What the page says of its compiled evaluators and the browser's storage (example/_display.py:
 # `_first_clicks` under the title, `node_cost` and `scan_cost` under the buttons).
@@ -652,6 +662,22 @@ def _graphs():
     return json.dumps({"loaded": dict(g["show"].GRAPHS_LOADED), "state": g["graphs"](), "catalogue": catalogue})
 
 _graphs()
+"""
+
+# --off-nodes: one two-loop value at a point off the nodes, with the page's own calculator, the
+# same in every visit whatever the controls say (g g > H g at 990 GeV, z = 403/1400).
+_OFF_NODE_VALUE = """
+import json
+from marimo._runtime.context import get_context
+
+def _off_node_value():
+    calc = get_context().globals["calc"]
+    s = 990.0**2
+    t = -403 / 1400 * (s - calc.parameters.mh**2)
+    out = calc.evaluate(s=[s], t=[t], terms=["2Re(ytqcd top*)"], process="g g > h g", detailed=True)
+    return json.dumps({"value": float(out["values"]["2Re(ytqcd top*)"][0]).hex(), "failure": None if out["failures"][0] is None else str(out["failures"][0])})
+
+_off_node_value()
 """
 
 _VALUES = """
@@ -1549,17 +1575,28 @@ def visitors_edit(checks: Checks, session: Session, args: argparse.Namespace, ce
     session.saved_address = page.url
 
 
-def off_the_nodes(checks: Checks, session: Session, args: argparse.Namespace, report: dict) -> None:
-    """--off-nodes, on an edit-mode page whose node button was pressed in this visit: a visitor
-    changes the first energy of the node cell to one that is not a node and runs the cell,
-    then to another and runs it again. Each run makes a new calculator (the cell does), and the
-    cell after it evaluates at the same point with the page's own calculator. The first run
-    builds the transport kernels, which are the page's: once per visit, whatever calculator
-    asks for them. The second run builds nothing, and is shorter by the kernel."""
+def off_the_nodes(checks: Checks, session: Session, args: argparse.Namespace, report: dict, number: int, earlier: dict | None = None) -> dict:
+    """--off-nodes, on an edit-mode page whose node button was pressed in this visit (`number`):
+    a visitor changes the first energy of the node cell to one that is not a node and runs the
+    cell, then to another and runs it again. Each run makes a new calculator (the cell does), and
+    the cell after it evaluates at the same point with the page's own calculator. The first run
+    makes the transport kernels, which are the page's: once per visit, whatever calculator asks
+    for them. The second run makes nothing, and is shorter by the kernel.
+
+    `earlier`: what this function returned at an earlier visit. Where that visit left the two-loop
+    kernel in the browser's storage, the first run here reads it instead of building it, is
+    shorter by most of that construction, and the value at a point off the nodes is the earlier
+    one bit for bit. Without it the first run builds the kernel: once in this browser while the
+    page keeps its evaluators, and the browser's storage then holds it after the run; else once
+    per visit of the page."""
     page = session.page
+    when = f"visit {number}: "
     cell = page.locator(".marimo-cell", has_text=OFF_NODES_LINE)
-    if not checks.check(cell.count() == 1, "the page shows the code of the node cell, in an editor", f"{cell.count()} cells with {OFF_NODES_LINE!r}"):
-        return
+    if not checks.check(cell.count() == 1, f"{when}the page shows the code of the node cell, in an editor", f"{cell.count()} cells with {OFF_NODES_LINE!r}"):
+        return {}
+    before_runs = json.loads(session.python(_EVALUATORS))
+    kept, directory = before_runs["told"] is not None, before_runs["record"].get("directory")
+    reads = bool(earlier and earlier.get("stored"))
     current, rows = OFF_NODES_PUBLISHED, []
     for root in OFF_NODES_ROOTS:
         before = setup_log(session)
@@ -1579,29 +1616,57 @@ def off_the_nodes(checks: Checks, session: Session, args: argparse.Namespace, re
         stages = setup_log(session)[len(before):]
         rows.append({"sqrt(s) [GeV]": root, "line": line, "idle after [s]": round(took, 1), "heap [MiB]": round(session.heap()),
                      "outcome": state["cells"].get(nodes[0] if nodes else "", {}).get("outcome"),
-                     "set-up stages": [(stage["kind"], stage["loops"], stage["subject"], round(stage["seconds"], 2), stage["once"]) for stage in stages],
+                     "set-up stages": [(stage["kind"], stage["loops"], stage["subject"], round(stage["seconds"], 2), stage["once"], stage["what"]) for stage in stages],
                      "table": table})
-        print(f"--off-nodes, {root} GeV: idle after {took:.1f} s, heap {rows[-1]['heap [MiB]']} MiB, set-up {[stage['text'] for stage in stages]}", flush=True)
+        print(f"--off-nodes, visit {number}, {root} GeV: idle after {took:.1f} s, heap {rows[-1]['heap [MiB]']} MiB, set-up {[stage['text'] for stage in stages]}", flush=True)
         current = root
-    report["off the nodes"] = [{key: value for key, value in row.items() if key != "table"} for row in rows]
     first, second = rows
     wanted = [f"{OFF_NODES_LINE}{root}, 2001.0]) ** 2" for root in OFF_NODES_ROOTS]
     checks.check([row["line"] for row in rows] == wanted and all(row["outcome"] == "succeeded" for row in rows),
-                 f"a visitor's edits of the node cell ran: {OFF_NODES_ROOTS[0]} GeV, then {OFF_NODES_ROOTS[1]} GeV, for the node at {OFF_NODES_PUBLISHED} GeV",
+                 f"{when}a visitor's edits of the node cell ran: {OFF_NODES_ROOTS[0]} GeV, then {OFF_NODES_ROOTS[1]} GeV, for the node at {OFF_NODES_PUBLISHED} GeV",
                  f"the cell's second line was {[row['line'] for row in rows]}, its outcomes {[row['outcome'] for row in rows]}")
-    # (the one-loop kernel, a fraction of a second, is built where the subprocess needs one-loop masters)
+    # (the one-loop kernel, a fraction of a second, is made where the subprocess needs one-loop masters)
     kernels = [stage for stage in first["set-up stages"] if stage[0] == "transport kernel"]
+    two_loop = [stage for stage in kernels if stage[1] == 2]
     seconds = sum(stage[3] for stage in kernels)
-    checks.check([stage[1] for stage in kernels] in ([1, 2], [2]) and all(stage[4] == ONCE_PER_VISIT for stage in kernels),
-                 f"the first run at a point off the nodes built the two-loop transport kernel, {ONCE_PER_VISIT} ({seconds:.1f} s), and was idle after {first['idle after [s]']:.1f} s",
-                 str(first["set-up stages"]))
-    named = "One-time set-up of this call: built the two-loop transport kernel on 1 thread in" in first["table"] and f"({ONCE_PER_VISIT})" in first["table"]
-    checks.check(named, "the table of that run names the kernel as its one-time set-up", first["table"][-400:])
+    if reads:
+        checks.check([stage[1] for stage in kernels] in ([1, 2], [2]) and all(stage[5].startswith("read the") and stage[4] == ONCE_PER_VISIT for stage in kernels)
+                     and [stage[5] for stage in two_loop] == [KERNEL_READ],
+                     f"{when}the first run at a point off the nodes read the two-loop transport kernel that visit {earlier['visit']} left in the browser's storage "
+                     f"instead of building it ({seconds:.2f} s), and was idle after {first['idle after [s]']:.1f} s", str(first["set-up stages"]))
+        built = earlier["kernel [s]"]
+        checks.check(first["idle after [s]"] < earlier["first run [s]"] - 0.5 * built,
+                     f"{when}that run was shorter than the first run of visit {earlier['visit']}, which built the kernels, by most of their construction",
+                     f"{first['idle after [s]']:.1f} s after {earlier['first run [s]']:.1f} s, of which {built:.1f} s built the kernels")
+    else:
+        once = ONCE_IN_BROWSER if kept else ONCE_PER_VISIT
+        checks.check([stage[1] for stage in kernels] in ([1, 2], [2]) and all(stage[4] == once and stage[5].startswith("built the") for stage in kernels),
+                     f"{when}the first run at a point off the nodes built the two-loop transport kernel, {once} ({seconds:.1f} s), and was idle after {first['idle after [s]']:.1f} s",
+                     str(first["set-up stages"]))
+        named = "One-time set-up of this call: built the two-loop transport kernel on 1 thread in" in first["table"] and f"({once})" in first["table"]
+        checks.check(named, f"{when}the table of that run names the kernel as its one-time set-up", first["table"][-400:])
     checks.check(not second["set-up stages"] and "set-up" not in second["table"],
-                 f"the second run, at another point and with the new calculator its cell makes, built nothing: the kernels are the page's (idle after {second['idle after [s]']:.1f} s)",
+                 f"{when}the second run, at another point and with the new calculator its cell makes, made nothing: the kernels are the page's (idle after {second['idle after [s]']:.1f} s)",
                  f"set-up stages {second['set-up stages']}, the table says {second['table'][-300:]!r}")
-    checks.check(second["idle after [s]"] < first["idle after [s]"] - 0.5 * seconds, "that run was shorter than the first by most of the kernels' construction",
-                 f"{second['idle after [s]']:.1f} s after {first['idle after [s]']:.1f} s, of which {seconds:.1f} s built the kernels")
+    if not reads:
+        checks.check(second["idle after [s]"] < first["idle after [s]"] - 0.5 * seconds, f"{when}that run was shorter than the first by most of the kernels' construction",
+                     f"{second['idle after [s]']:.1f} s after {first['idle after [s]']:.1f} s, of which {seconds:.1f} s built the kernels")
+    # what the browser's storage holds now: the cell after the node cell has written the
+    # directory back, the kernels among it
+    stored = sorted(name for name in (session.stored(directory) or {}) if name.startswith(KERNEL_FILE)) if directory else []
+    if kept and not reads:
+        checks.check(len(stored) == 1, f"{when}the browser's storage holds the two-loop kernel that the run built, for a later visit ({stored[0] if stored else 'none'})",
+                     f"its kernel files: {stored}")
+    # one value at a point off the nodes with the page's own calculator, the same at every visit
+    off = json.loads(session.python(_OFF_NODE_VALUE))
+    checks.check(off["failure"] is None, f"{when}the page's calculator evaluates g g > H g at 990 GeV, off the nodes", str(off))
+    if earlier and earlier.get("value"):
+        checks.check(off["value"] == earlier["value"], f"{when}that value is the one of visit {earlier['visit']}, bit for bit ({float.fromhex(off['value']):.16e})",
+                     f"{off['value']} at this visit, {earlier['value']} at visit {earlier['visit']}")
+    report.setdefault("off the nodes", []).append({"visit": number, "runs": [{key: value for key, value in row.items() if key != "table"} for row in rows],
+                                                  "stored": stored, "value": off.get("value")})
+    return {"visit": number, "stored": bool(stored) and kept, "value": off.get("value") if off["failure"] is None else None,
+            "first run [s]": first["idle after [s]"], "kernel [s]": seconds if not reads else (earlier or {}).get("kernel [s]", 0.0)}
 
 
 def marimo_writes_back(checks: Checks, session: Session, args: argparse.Namespace) -> None:
@@ -1987,6 +2052,10 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
             if good:
                 shown(checks, f"{OTHER_LABEL} at the two nodes", table, values, range(3, 10))
 
+            # -- with --off-nodes and later visits: a visitor's points off the nodes, which the
+            # browser then keeps for the last visit ---------------------------------------------
+            off_nodes = off_the_nodes(checks, session, args, report, 1) if args.off_nodes and args.visits > 1 else None
+
             # -- what the browser keeps of this visit, and the visits after it ---------------------
             kept = kept_after(checks, session, args, "at the end of the visit")
             visit["writes"], visit["kept"] = kept["record"].get("writes"), {name: entry[0] for name, entry in (kept["stored"] or {}).items()}
@@ -2006,7 +2075,7 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
                     print(f"--stale: the storage holds {stale}, unused for {STALE_DAYS} days; {aged} is {AGED_DAYS} days old", flush=True)
                 kept = later_visit(checks, session, args, report, number, graphs, cases, first_visit, left, stale, aged)
             if args.off_nodes:
-                off_the_nodes(checks, session, args, report)
+                off_the_nodes(checks, session, args, report, args.visits, off_nodes)
             own = session.stored(MARIMO_DATABASE)
             if args.mode == "edit":
                 checks.check(set(own or {}) <= {"notebook.py"}, "marimo's own database of the browser's storage (/marimo) holds its notebook and nothing else",
@@ -2222,13 +2291,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--new-worker", action="store_true", help="with --visits 2 or more: the host delivers another version of the page's service worker from the second visit on")
     parser.add_argument("--color-scheme", choices=["light", "dark"], help="the theme the browser asks for (default: light)")
     parser.add_argument("--interrupt", action="store_true")
-    parser.add_argument("--off-nodes", action="store_true", help="an edit-mode page: at the end, run the node cell twice at points off the nodes; the second run builds no kernel")
+    parser.add_argument("--off-nodes", action="store_true", help="an edit-mode page: at the end, run the node cell twice at points off the nodes; the second run builds no kernel (with --visits: also at the end of the first visit, and the last visit reads the kernel)")
     parser.add_argument("--install-browser", action="store_true", help="let Playwright download the browser first if it is missing")
     parser.add_argument("--keep-ld-library-path", action="store_true", help="start the browser (and that of a self-contained export) with this process's LD_LIBRARY_PATH")
     parser.add_argument("--screenshot")
     parser.add_argument("--screenshot-stages", action="store_true")
     parser.add_argument("--report")
-    parser.add_argument("--timeout", type=float, help="seconds for the whole test (default 1500, 400 more for every visit after the first and 600 more with --off-nodes)")
+    parser.add_argument("--timeout", type=float, help="seconds for the whole test (default 1500, 400 more for every visit after the first, 600 more with --off-nodes and 300 more with both)")
     parser.add_argument("--open-timeout", type=float, default=600, help="seconds for the page to load and run its first cells")
     parser.add_argument("--cell-timeout", type=float, default=600, help="seconds for the cells of one button")
     args = parser.parse_args(argv)
@@ -2253,7 +2322,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.stale and (args.visits < 2 or args.storage):
         parser.error("--stale needs --visits 2 or more, and a storage that works")
     if args.timeout is None:
-        args.timeout = 1500 + 400 * (args.visits - 1) + 600 * args.off_nodes
+        args.timeout = 1500 + 400 * (args.visits - 1) + 600 * args.off_nodes + 300 * (args.off_nodes and args.visits > 1)
     if not args.no_export:
         command = [sys.executable, str(HERE / "export_notebook.py"), str(directory), "--if-needed", "--mode", args.mode]
         command += ["--offline"] * args.offline + (["--wheel", args.wheel] if args.wheel else []) + ["--install-browser"] * args.install_browser

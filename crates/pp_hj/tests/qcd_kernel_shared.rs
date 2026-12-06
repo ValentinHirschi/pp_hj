@@ -17,7 +17,10 @@
 //!   stays with the transport that built it.
 //!
 //! Each system has one test, which takes its steps in order: a process builds the kernel of
-//! a system once, so a second test of the same system would find it built. The one-loop
+//! a system once, so a second test of the same system would find it built. A kernel that an
+//! earlier process stored in the evaluator cache ([`pp_hj::masters::kernel_file`]) would be
+//! read instead of built: each test removes the file of its system first, and the
+//! construction it tests stores it again. The one-loop
 //! kernel takes a tenth of a second. The two-loop test builds the two-loop kernel (8-44 s,
 //! and a few seconds more for the construction it cancels) and compiles the two-loop
 //! coefficient functions of `g g > H g` where the evaluator cache has none (half a minute):
@@ -193,6 +196,9 @@ fn cancel_during_the_construction(monitor: &Monitor, after: Duration) -> std::th
 fn one_kernel_for_every_transport(system: System, during: Option<Duration>) -> Arc<MasterVector> {
     let budget = TransportBudget::default();
     assert!(kernels(system).is_empty(), "this test must be the first of its process to need the kernel of {system}");
+    if let Some(directory) = pp_hj::ew::projection::evaluator_cache_dir() {
+        let _ = std::fs::remove_file(pp_hj::masters::kernel_file::file(&directory, system));
+    }
 
     // -- a first construction that is cancelled ------------------------------------------------
     let first = engine(kernel(1), budget);
@@ -286,9 +292,10 @@ fn one_kernel_for_every_transport(system: System, during: Option<Duration>) -> A
     assert_eq!(built.len(), 1, "{system}: two transports at once built {} kernels: {built:?}", built.len());
     assert_eq!(kernels(system), built, "the log of the process has the kernel once");
     let record = &built[0];
-    assert_eq!(record.setup.kept, Kept::Process);
+    // built once per process, its exact data kept in the evaluator cache for later processes
+    assert!(matches!(record.setup.kept, Kept::Machine | Kept::Process), "{record}");
     assert!(record.setup.done.starts_with(&format!("built the {}-loop transport kernel on ", if system == System::TwoLoop { "two" } else { "one" })));
-    assert!(!record.setup.done.contains("calculator") && record.to_string().ends_with("(once per process)"), "{record}");
+    assert!(!record.setup.done.contains("calculator") && record.to_string().ends_with(&format!("({})", record.setup.kept.once())), "{record}");
     println!(
         "{system}: two transports at once took {:.2} s and {:.2} s ({:.2} s together); one of them {record}",
         seconds[0],

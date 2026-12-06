@@ -349,11 +349,14 @@ def test_the_notice_says_what_a_visitor_can_do_on_the_page_it_stands_on(page, mo
 
 def test_the_node_section_says_what_a_point_off_the_nodes_costs(page, monkeypatch):
     # in the browser a visitor can change the points of the node cell: the section says that a
-    # point off the nodes builds the two-loop kernel once per visit, with the range that pp_hj's
-    # display quotes for that stage (crates/pp_hj/src/setup.rs)
+    # point off the nodes builds the two-loop kernel, with the range that pp_hj's display quotes
+    # for that stage (crates/pp_hj/src/setup.rs), and that a browser that keeps the page's
+    # evaluators keeps it, while without that storage every visit builds it
     said = text_of(page.node_section(page.mo.md("the controls")))
     assert "The master integrals of a node are stored, not transported" in said
-    assert "the first such point of a visit builds the two-loop transport kernel (60 to 90 s, once per visit of this page" in said
+    assert "the first such point builds the two-loop transport kernel (60 to 90 s, whatever calculator asks for it)" in said
+    assert "A browser that keeps what this page compiles keeps the kernel too, and a later visit reads it" in said
+    assert "without that storage every visit builds it once" in said
     assert "a later one costs its transport only" in said and "Leave the code alone while the kernel is built" in said
     setup = (REPOSITORY / "crates" / "pp_hj" / "src" / "setup.rs").read_text()
     assert '(true, true, _) => Some("60 to 90 s")' in setup
@@ -443,6 +446,7 @@ def test_the_charts_are_drawn_for_a_light_ground_and_for_a_dark_one(page):
 
 DAY = 24 * 3600.0
 GG, PROJECTION, ONE_LOOP = "qcd-gghg-2l-ytqcd-5847b2c1.bin", "projection-b3b41e67.bin", "qcd-gghg-1l-top-02d458fc.bin"
+KERNEL = "transport-kernel-qcd-2l-0123456789abcdef0123456789abcdef.bin"
 
 
 class Storage:
@@ -590,6 +594,25 @@ def test_a_later_visit_reads_what_was_kept_and_removes_what_no_visit_used(page, 
     assert f"Pressed first, the scan leaves the WebAssembly memory of the page at {page.COSTS[False]['scan read']}." in scan
     # a page that has HEPKit in its memory quotes its own figures there too
     assert page.COSTS[True]["read"] in text_of(page.node_cost(lambda: "loading", kept)) and page.COSTS[True]["read"] != page.COSTS[False]["read"]
+
+
+def test_a_transport_kernel_among_the_files_is_named_as_built(page, storage):
+    # a point off the nodes builds a transport kernel, which pp_hj keeps in the same directory:
+    # the notice counts its file with the compiled evaluators and says "compiled and built"
+    evaluators, kept = asyncio.run(page.restore_evaluators())
+    compile_into(storage, GG, 2_700_000)
+    compile_into(storage, KERNEL, 6_900_000)
+    asyncio.run(page.keep_evaluators(evaluators, after=object()))
+    assert kept().kernel and kept().written == (2, 9_600_000)
+    assert "This browser has kept what this visit compiled and built (2 files, 10 MB)" in said(page, kept)[0]
+
+
+def test_a_later_visit_finds_the_kernel_with_the_evaluators(page, storage):
+    now = time.time()
+    storage.held = {GG: (b"g" * 2_700_000, now - DAY), KERNEL: (b"k" * 6_900_000, now - DAY)}
+    _, kept = asyncio.run(page.restore_evaluators())
+    assert kept() == page.Kept(files=2, size=9_600_000, coefficients=True, kernel=True)
+    assert "This browser has kept what an earlier visit compiled and built (2 files, 10 MB)" in said(page, kept)[0]
 
 
 def test_a_visit_says_for_each_button_what_it_finds(page, storage):

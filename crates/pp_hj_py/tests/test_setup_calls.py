@@ -1,7 +1,8 @@
 """Set-up stages and the calls around them: a result holds the set-up stages of its own
 call, also when a display makes another call; one construction is recorded as the one that
-read or compiled the projection of the process; and a display that is slow when a kernel is
-built does not use up the wall-clock cap of the transport that follows.
+read or compiled the projection of the process; a display that is slow when a kernel is
+built does not use up the wall-clock cap of the transport that follows; and a transport
+kernel that one process built is read by the next one from the evaluator cache.
 
 Each case runs in a child process with an evaluator cache of its own, so that it builds what
 it tests whatever the tests before it built.
@@ -151,3 +152,48 @@ def test_a_display_that_is_slow_when_the_kernel_is_built_leaves_the_transport_it
     assert said["kernel"] and said["slept"] and said["charts"] == 0
     assert said["failure"] is None and said["finite"], said
     assert said["value"] == pytest.approx(9.9429e-4, rel=1e-3)
+
+
+A_POINT_OFF_THE_NODES = r"""
+import json
+import pp_hj
+
+# next to the node at 999 GeV, a node of every grid: a two-loop transport whatever grid is installed
+threads = 8 if pp_hj.licence_status()["licensed"] else 1
+calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4), threads=threads)
+term = "2Re(ytqcd top*)"
+result = calc.evaluate(s=[998003.0], t=[-282785.0], process="q g > h q", terms=[term], detailed=True)
+two_loop = lambda stages: [stage for stage in stages if (stage["kind"], stage["loops"]) == ("transport kernel", 2)]
+print("RESULT " + json.dumps(dict(
+    failure=result["failures"][0],
+    value=float(result["values"][term][0]).hex(),
+    kernels=[dict(what=stage["what"], kept=stage["kept"], seconds=stage["seconds"]) for stage in two_loop(result.setup)],
+    log=[stage["what"] for stage in two_loop(pp_hj.progress.setup_log())],
+)))
+"""
+
+
+def test_a_kernel_that_one_process_built_is_read_by_the_next(tmp_path):
+    # Two fresh interpreters with the same evaluator cache evaluate a two-loop point that is
+    # not a node. The first builds the two-loop transport kernel and keeps its exact data in
+    # the cache (once on this machine); the second reads it from there instead of building it
+    # (once per process, a fraction of a second) and gives the same value, bit for bit.
+    env = own_cache(tmp_path, as_the_tests_run())
+    first = result_of(A_POINT_OFF_THE_NODES, env)
+    assert first["failure"] is None, first
+    (built,) = first["kernels"]
+    assert built["what"].startswith("built the two-loop transport kernel on ") and built["kept"] == "machine", built
+    assert first["log"] == [built["what"]]
+    files = sorted(path.name for path in (tmp_path / "evaluators").glob("transport-kernel-qcd-2l-*.bin"))
+    assert len(files) == 1, files
+    second = result_of(A_POINT_OFF_THE_NODES, env)
+    assert second["failure"] is None, second
+    (read,) = second["kernels"]
+    assert read["what"] == "read the two-loop transport kernel from the evaluator cache" and read["kept"] == "process", read
+    assert second["log"] == [read["what"]]
+    assert read["seconds"] < 0.25 * built["seconds"], (read, built)
+    assert second["value"] == first["value"], (first, second)
+    assert sorted(path.name for path in (tmp_path / "evaluators").glob("transport-kernel-*.bin")) == sorted(
+        files + [path.name for path in (tmp_path / "evaluators").glob("transport-kernel-qcd-1l-*.bin")]
+    )
+

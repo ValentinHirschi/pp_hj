@@ -531,7 +531,8 @@ def _graphs_note(state: str):
 # --- the compiled evaluators between visits ----------------------------------------------
 #
 # pp_hj keeps what it compiles in its evaluator cache, a directory: the coefficient functions of
-# a subprocess and the projection of the electroweak engine. Natively the directory is on disk.
+# a subprocess and the projection of the electroweak engine, and the exact data of a transport
+# kernel that it builds for a point off the nodes. Natively the directory is on disk.
 # In the browser it lies in the page's memory, so the page keeps it in the browser's storage
 # (IndexedDB, through Emscripten's IDBFS): `restore_evaluators` mounts the directory there and
 # fills it from the storage before any cell computes, and `keep_evaluators` writes it back after
@@ -572,8 +573,10 @@ KEPT_FOR = 30 * 24 * 3600.0
 # one thing at a time: a storage that never answers must not hold the page for ever.
 STORAGE_PATIENCE = 20.0
 # How pp_hj's file names begin for the two things the notes under the buttons speak of: the
-# two-loop coefficient functions of g g → H g, and the projection of the electroweak engine.
-GG_TWO_LOOP, PROJECTION = "qcd-gghg-2l-", "projection-"
+# two-loop coefficient functions of g g → H g, and the projection of the electroweak engine;
+# and for a transport kernel, which a point off the nodes builds (the notice under the title
+# says "compiled and built" when one is among the files it counts).
+GG_TWO_LOOP, PROJECTION, KERNEL = "qcd-gghg-2l-", "projection-", "transport-kernel-"
 # What the page did with the storage at this visit, for the page test: the directory, how it was
 # filled (seconds, files, bytes, or the error), the stale files that were removed, and every
 # write (seconds, files, bytes, or the error).
@@ -595,6 +598,8 @@ class Kept(NamedTuple):
     written: tuple[int, int] | None = None
     # why the last write failed ('' when it did not)
     failed: str = ""
+    # whether a transport kernel is among the files the storage holds, as of the last exchange
+    kernel: bool = False
 
     @property
     def works(self) -> bool:
@@ -641,6 +646,11 @@ def _files(directory: str) -> dict[str, tuple[int, float]]:
                 status = entry.stat(follow_symlinks=False)
                 found[entry.name] = (status.st_size, status.st_mtime)
     return found
+
+
+def _has_kernel(files: dict[str, tuple[int, float]]) -> bool:
+    """Whether a transport kernel is among the files."""
+    return any(name.startswith(KERNEL) for name in files)
 
 
 def _stale(files: dict[str, tuple[int, float]], now: float) -> list[str]:
@@ -715,7 +725,10 @@ async def _write(evaluators: Evaluators, files: dict[str, tuple[int, float]]) ->
         failed = _storage_reason(error)
     EVALUATORS["writes"].append({"seconds": time.perf_counter() - began, "files": len(files), "bytes": size, "error": failed or None})
     kept = evaluators.kept
-    _say(evaluators, kept._replace(written=kept.written if failed else (len(files), size), failed=failed))
+    if failed:
+        _say(evaluators, kept._replace(failed=failed))
+    else:
+        _say(evaluators, kept._replace(written=(len(files), size), failed="", kernel=_has_kernel(files)))
 
 
 async def _restore() -> Evaluators:
@@ -756,6 +769,7 @@ async def _restore() -> Evaluators:
             size=sum(size for size, _ in files.values()),
             coefficients=any(name.startswith(GG_TWO_LOOP) for name in files),
             projection=any(name.startswith(PROJECTION) for name in files),
+            kernel=_has_kernel(files),
         ),
     )
     if files != evaluators.holds:
@@ -824,16 +838,18 @@ def _first_clicks(kept: Kept | None) -> str:
     files, size = kept.written or (kept.files, kept.size)
     stored = f"{files} file{'' if files == 1 else 's'}, {_megabytes(size) if size >= 500_000 else 'less than 1 MB'}"
     where = "in its storage for this site (IndexedDB; clearing the site's data in the browser removes it)"
+    # a transport kernel among the files: a point off the nodes built it (OFF_THE_NODES)
+    made = "compiled and built" if kept.kernel else "compiled"
     if kept.files:
         found = (
-            f"**This browser has kept what an earlier visit compiled** ({stored}), {where}. The first click of each kind "
+            f"**This browser has kept what an earlier visit {made}** ({stored}), {where}. The first click of each kind "
             "reads it, in a second or two, instead of compiling it; what is not among it, or was compiled by another "
             f"version of pp_hj, is built once: {_MEASURED}."
         )
         return f"{found} {_unkept(kept)}" if kept.failed else found
     first = f"The first click of each kind builds something once in this browser: {_MEASURED}."
     if kept.written and kept.written[0]:
-        said = f"{first} **This browser has kept what this visit compiled** ({stored}), {where}: a later visit reads it instead of compiling."
+        said = f"{first} **This browser has kept what this visit {made}** ({stored}), {where}: a later visit reads it instead of compiling."
         return f"{said} {_unkept(kept)}" if kept.failed else said
     if kept.failed:
         return f"{per_visit} {_unkept(kept)}"
@@ -993,12 +1009,15 @@ def node_choices(controls, evaluators=None):
 
 
 # In the browser: what a visitor who changes the points of the node cell should know (pp_hj's
-# display says the same while the kernel is built, with the range of pp_hj::setup).
+# display says the same while the kernel is built, with the range of pp_hj::setup). The page
+# keeps the kernel with the compiled evaluators: a later visit in a browser that keeps them reads it.
 OFF_THE_NODES = (
-    "A point that is not a node is transported from one: the first such point of a visit builds the two-loop "
-    "transport kernel (60 to 90 s, once per visit of this page, whatever calculator asks for it), and a later one "
-    "costs its transport only. Leave the code alone while the kernel is built: an edit made then stops the editor "
-    "from running cells until the page is reloaded (what the page compiled stays in the browser)."
+    "A point that is not a node is transported from one: the first such point builds the two-loop transport "
+    "kernel (60 to 90 s, whatever calculator asks for it), and a later one costs its transport only. A browser that "
+    "keeps what this page compiles keeps the kernel too, and a later visit reads it in about a second instead of "
+    "building it; without that storage every visit builds it once. Leave the code alone while the kernel is built: "
+    "an edit made then stops the editor from running cells until the page is reloaded (what the page compiled stays "
+    "in the browser)."
 )
 
 

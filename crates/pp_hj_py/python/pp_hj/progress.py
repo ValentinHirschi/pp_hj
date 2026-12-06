@@ -54,10 +54,13 @@ kept: natively in the evaluator cache on disk (``$PP_HJ_EVALUATOR_CACHE``, else
 ``~/.cache/pp_hj``), so they are compiled once on a machine and read by later processes; in
 the browser build that cache lies in the memory of the page, so they are compiled once per
 visit (unless the page keeps the directory in the storage of the browser and says so with
-``PP_HJ_EVALUATOR_CACHE_KEPT``: then once in that browser). The transport kernels and the
-general route's equations are kept by the process, for all its calculators, and are in no
-cache: every process builds them once (in the browser build: every visit of the page). An
-electroweak engine belongs to its calculator.
+``PP_HJ_EVALUATOR_CACHE_KEPT``: then once in that browser). A transport kernel is made
+once per process, for all its calculators: its construction keeps the kernel's exact data in
+the same cache, from which a later process reads it in a fraction of a second instead of
+building it (the stage then says ``read the two-loop transport kernel from the evaluator
+cache``), natively and in a browser that keeps the cache. The general route's equations are
+kept by the process and are in no cache: every process builds them once (in the browser
+build: every visit of the page). An electroweak engine belongs to its calculator.
 
 While such a stage runs, ``stage`` is ``"setup"`` and ``detail`` is a sentence that says
 what is being built, that it is built once and for what, and what it took where we measured
@@ -83,7 +86,7 @@ with ``one-time set-up`` and the seconds of the call so far.
 
 A stage that states no duration is a brief one (``setup_brief``): compiled evaluators read
 back from the evaluator cache, which every process does at its first two-loop call, a
-one-loop kernel. It takes a fraction of a second. The displays treat it like any other work:
+transport kernel read from it, a one-loop kernel. It takes a fraction of a second. The displays treat it like any other work:
 no line of its own on a terminal, and no display that appears for it before its usual delay.
 
 Where a call works on the calling thread, a set-up stage runs without a state in between,

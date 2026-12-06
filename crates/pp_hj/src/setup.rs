@@ -9,7 +9,7 @@
 //! |---|---|---|
 //! | the compiled coefficient functions of a subprocess at one or two loops ([`coefficients`]) | the first evaluation of a QCD piece of that subprocess and loop order | by the process, and in the evaluator cache of the machine |
 //! | the electroweak engine, with the compiled projection onto the form factors ([`electroweak_engine`]) | the first evaluation of a calculator with the W or Z amplitudes | the engine by its calculator; the projection by the process, and in the evaluator cache |
-//! | a transport kernel ([`transport_kernel`]) | the first QCD point of the process that is not a stored node, per loop order | by the process |
+//! | a transport kernel ([`transport_kernel`]) | the first QCD point of the process that is not a stored node, per loop order | by the process, and its exact data in the evaluator cache of the machine |
 //! | the differential equations of the general route ([`general_route`]) | the first transport of the process with `qcd_transport = general`, per loop order and for each way the mass ratio enters ([`RouteMass`]: a coordinate, or one of the grid's two values) | by the process |
 //!
 //! The evaluator cache is a directory on disk natively
@@ -17,9 +17,11 @@
 //! memory of the page: there the process is the page, and everything is built again at the
 //! next visit, unless the page keeps that directory in the storage of the browser. A page
 //! that does says so with the environment variable [`KEPT_VARIABLE`], and the sentences
-//! then read "once in this browser" instead of "once per visit of the page". Only compiled
-//! evaluators are in that cache: a transport kernel and the general route's equations are
-//! built once per process, which is once per visit of the page, whatever the page keeps.
+//! then read "once in this browser" instead of "once per visit of the page". The compiled
+//! evaluators are in that cache, and the exact data of a transport kernel, from which a later
+//! process makes the kernel in a fraction of a second ([`crate::masters::kernel_file`]); the
+//! general route's equations are built once per process, which is once per visit of the
+//! page, whatever the page keeps.
 //!
 //! The durations are what the stages took in our own runs: the browser build in the page of
 //! `just wasm-notebook` in Chromium and under Node, the native build on one core, all on one
@@ -177,10 +179,27 @@ pub fn electroweak_engine(projection: ProjectionAt) -> Setup {
     }
 }
 
-/// The transport kernel of the QCD master integrals at `loops`, built on `workers` threads:
-/// one for the process, which every calculator uses ([`crate::masters::kernel`]).
-pub fn transport_kernel(loops: u8, workers: usize) -> Setup {
+/// The transport kernel of the QCD master integrals at `loops`: one for the process, which
+/// every calculator uses ([`crate::masters::kernel`]). Built on `workers` threads, which stores
+/// its exact data in the evaluator cache where that outlives the process; or with `stored`
+/// read from there ([`crate::masters::kernel_file`]). An announcement goes by the file it
+/// finds there; a file that fails its checks is built again, and the stage is then recorded
+/// as built.
+pub fn transport_kernel(loops: u8, workers: usize, stored: bool) -> Setup {
     let order = loop_word(loops);
+    if stored {
+        // a twentieth of a second natively, without parsing the equations
+        return Setup {
+            kind: SetupKind::TransportKernel,
+            loops: loops.clamp(1, 2),
+            subject: String::new(),
+            doing: format!("reading the {order} transport kernel from the evaluator cache"),
+            done: format!("read the {order} transport kernel from the evaluator cache"),
+            kept: Kept::Process,
+            measured: None,
+            cost: None,
+        };
+    }
     let threads = format!("{workers} thread{}", if workers == 1 { "" } else { "s" });
     // the one-loop kernel takes a tenth of a second; natively the two-loop one was measured
     // on one thread and on the eight of the examples
@@ -196,7 +215,7 @@ pub fn transport_kernel(loops: u8, workers: usize) -> Setup {
         subject: String::new(),
         doing: format!("building the {order} transport kernel on {threads}"),
         done: format!("built the {order} transport kernel on {threads}"),
-        kept: Kept::Process,
+        kept: compiled_kept(),
         measured,
         cost: None,
     }
@@ -290,15 +309,22 @@ mod tests {
         assert_eq!(later.kept, Kept::Calculator);
         assert!(later.announcement().starts_with("building the electroweak engine of this calculator, once per calculator"));
         assert!(electroweak_engine(ProjectionAt::Cached).announcement().contains("read from the evaluator cache, once per "));
-        // a transport kernel is the process's: every calculator uses the one that was built first
-        let kernel = transport_kernel(2, 1);
-        assert_eq!(kernel.kept, Kept::Process);
-        let once = Kept::Process.once();
-        assert_eq!(kernel.announcement().split(" (").next(), Some(format!("building the two-loop transport kernel on 1 thread, {once}").as_str()));
-        assert_eq!(once, if WEBASSEMBLY { "once per visit of the page" } else { "once per process" });
+        // a transport kernel is the process's: every calculator uses the one that was made
+        // first. A construction keeps its exact data where compiled evaluators stay, and a
+        // later process reads them, once per process
+        let kernel = transport_kernel(2, 1, false);
+        assert_eq!(kernel.kept, compiled_kept());
+        let built = kernel.kept.once();
+        assert_eq!(kernel.announcement().split(" (").next(), Some(format!("building the two-loop transport kernel on 1 thread, {built}").as_str()));
         assert!(kernel.measured.is_some() && !kernel.announcement().contains("calculator"));
-        assert_eq!(transport_kernel(1, 8).announcement(), format!("building the one-loop transport kernel on 8 threads, {once}"));
-        assert_eq!(transport_kernel(1, 8).done, "built the one-loop transport kernel on 8 threads");
+        assert_eq!(transport_kernel(1, 8, false).announcement(), format!("building the one-loop transport kernel on 8 threads, {built}"));
+        assert_eq!(transport_kernel(1, 8, false).done, "built the one-loop transport kernel on 8 threads");
+        let once = Kept::Process.once();
+        assert_eq!(once, if WEBASSEMBLY { "once per visit of the page" } else { "once per process" });
+        let read = transport_kernel(2, 8, true);
+        assert_eq!((read.kind, read.loops, read.kept, read.measured), (SetupKind::TransportKernel, 2, Kept::Process, None));
+        assert_eq!(read.announcement(), format!("reading the two-loop transport kernel from the evaluator cache, {once}"));
+        assert_eq!(read.done, "read the two-loop transport kernel from the evaluator cache");
         // so are the differential equations of the general route, one set for each way the mass
         // ratio enters, which the sentence and the subject name
         let route = general_route(2, RouteMass::Grid(Mass::Top));
