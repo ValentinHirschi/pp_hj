@@ -194,7 +194,7 @@ calculator that the cell makes at every run, so a later run with other points co
 transports and its evaluation only (11 to 15 s for the cell's two points in our runs, 76 s
 before the kernel was shared). The page keeps the kernel with its compiled evaluators, and a
 later visit in the same browser reads it in a tenth of a second instead of building it: its
-first run off the nodes took 15.6 s, where it took 77.3 s when every visit built the kernel
+first run off the nodes took 14 to 16 s, where it took 77 s when every visit built the kernel
 ([Off the nodes](DOCUMENTATION.md#off-the-nodes-one-kernel-for-the-page)).
 
 **What a later visit repeats.** Not the compilations: the page keeps what it compiled in the

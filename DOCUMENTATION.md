@@ -1849,7 +1849,7 @@ revision that keeps its compiled evaluators between visits
 | building the engine of a further calculator | about 1 s | 0.9 to 1.0 s |
 | building the engine with the projection read from a kept cache | 1 to 2 s | 1.2 to 1.6 s |
 | building the two-loop transport kernel | 60 to 90 s | 61 to 87 s |
-| the one-loop coefficient functions, a one-loop kernel, a set or a transport kernel read back from a kept cache | no duration | 0.6 s or less (0.5 to 0.6 s for the two-loop set of `g g > H g`, 27.7 MB; 0.13 s for the two-loop transport kernel, 6.9 MB) |
+| the one-loop coefficient functions, a one-loop kernel, a set or a transport kernel read back from a kept cache | no duration | 0.6 s or less (0.5 to 0.6 s for the two-loop set of `g g > H g`, 27.7 MB; 0.12 to 0.13 s for the two-loop transport kernel, 6.9 MB) |
 
 Visits of the page that were made while a compilation started on the same host took longer:
 44.1 and 51.2 s for the coefficient functions, 15.2, 16.7, 18.4 and 18.7 s for the engine with
@@ -2873,13 +2873,14 @@ read costs instead:
 | part | built | read |
 |---|---|---|
 | parsing the matrices of the differential equations (447 masters, three variables, six orders in ε) | 2.2 to 2.4 s | not done: the reader names its 3 variables and 35 roots, and RustFlow matches them by name |
-| RustFlow's exact connection (`ExactConnection`: 15,274 nonzero entries, 1,000,223 numerator terms over 56 irreducible factors) | 40.2 s (8.9 s) | its file, 6.9 MB, read and checked: 0.12 s natively, 0.13 s in Chromium |
+| RustFlow's exact connection (`ExactConnection`: 15,274 nonzero entries, 1,000,223 numerator terms over 56 irreducible factors) | 40.2 s (8.9 s) | its file, 6.9 MB, read and checked: 0.12 s natively, 0.12 to 0.13 s in Chromium |
 | the kernel from that connection (`AlgebraicKernel::from_prepared`) | 0.015 s | the same |
 
 Leaving the parse out matters in the browser too: with the Symbolica that HEPKit brings to
 the page, the page's own Python parses the same 41,633 entries and 35 radicands in 2.8 to
 3.0 s in Chromium (2.0 s natively with the same Symbolica), and unpacks the document in
-0.15 s more: a read that parsed the equations first would take about 3 s instead of 0.13 s.
+0.15 s more: a read that parsed the equations first would take about 3 s instead of 0.12 to
+0.13 s.
 
 The owner's case at a second visit, with the page test
 (`just wasm-notebook-test DIR --offline --visits 2 --no-isolation --interrupt --color-scheme
@@ -2892,12 +2893,12 @@ is idle again, the node cell and the two cells after it.
 
 | second visit | before | now |
 |---|---|---|
-| first run, 990 GeV | 77.3 s: the two-loop kernel built again, 62.7 s | 15.6 s: the kernel read, 0.13 s |
-| second run, 995 GeV | 12.0 s | 12.6 s |
+| first run, 990 GeV | 77.3 s: the two-loop kernel built again, 62.7 s | 14.3 and 15.6 s: the kernel read, 0.12 and 0.13 s |
+| second run, 995 GeV | 12.0 s | 11.8 and 12.6 s |
 | WebAssembly memory after the first run | 1030 MiB | 741 MiB |
 
-At the first visit the first run took 81.9 s, 67.1 s of them the kernel, built `once in this
-browser`, and the write that followed added the two kernels to the storage in 0.04 s: 12
+Now is two runs of the test at the final revision. At their first visits the first run took
+75.7 and 81.9 s, 62.3 and 67.1 s of them the kernel, built `once in this browser`, and the write that followed added the two kernels to the storage in 0.04 s: 12
 files, 39.4 MB, against 10 files, 32.5 MB, before. The value of the page's calculator at
 990 GeV was the same at both visits, bit for bit. The display of the read says `reading the
 two-loop transport kernel from the evaluator cache, once per visit of the page` and states no
