@@ -609,7 +609,7 @@ them, and that call is longer than every later one by what they take:
 |---|---|---|---|
 | the compiled coefficient functions of a subprocess at one or two loops | the first evaluation of a QCD piece of that subprocess and loop order | in [the evaluator cache](#the-compiled-projection) of the machine | 22 to 32 s for the two loops of `g g > H g`; 0.3 to 0.9 s for the two loops of a quark channel, less at one loop; 0.3 to 0.4 s to read those of `g g > H g` back |
 | the electroweak engine of a calculator, and the compiled projection onto the form factors | the first evaluation of a calculator with the W or Z amplitudes; the projection by the first engine of a process | the engine by its calculator, the projection in the evaluator cache | 7 to 9 s with the compilation of the projection; 1.1 s when the projection is read back; 0.5 to 0.7 s for the engine alone |
-| a transport kernel of a calculator, one per loop order | the first QCD point of a calculator that is not a stored node | by its calculator | 42 to 54 s at two loops on one thread, 11 to 17 s on 8; nothing to speak of at one loop |
+| a transport kernel, one per loop order | the first QCD point of a process that is not a stored node, whichever calculator asks for it | by the process, for all its calculators | 42 to 54 s at two loops on one thread, 11 to 17 s on 8 (the threads of the calculator that builds it); nothing to speak of at one loop |
 
 Importing pp_hj and making a calculator build none of them, and the one-loop closed forms
 (HEFT, the top and bottom loops, the quark channels at one loop) need none. A set of
@@ -621,6 +621,28 @@ and two on eight, and two with a filled one), in its review, and at the revision
 them (five more with an empty cache, one of them without a licence, and four with a filled
 one; one kernel on one thread and one on eight). The displays quote the same ranges.
 
+A transport kernel belongs to the process, not to the calculator that asked for it first:
+every calculator made later, with whatever options and threads, transports with the same
+kernel, builds none and returns the same bits. A kernel is the exact data of its
+differential equations, which depend on nothing of a calculator, and it is the same on
+however many threads it was built (`crates/pp_hj/src/masters/kernel.rs`, whose tests compare
+all it holds and what it transports for one thread and four; `tests/qcd_kernel_shared.rs`
+has two calculators, two threads that ask at once, and a construction that is cancelled:
+the next transport then builds the kernel). So a script or a notebook cell
+that makes a new calculator at every run pays for the kernel at its first run only. The cell
+of the example notebook that evaluates at two nodes, changed to points next to them
+(`nodes_s = np.array([990.0, 2001.0]) ** 2`, then 995 and 992 GeV) and run three times with
+the cell after it, natively on the 44 shipped nodes: with `threads=8` the three runs took
+13.5, 1.1 and 1.5 s, the first of them 11.2 s for the two-loop kernel; before the kernels
+were shared the second and third took 12.6 and 13.0 s, 11.5 s of each for a kernel of their
+own. On one thread they took 44.5, 1.8 and 2.3 s, after 89.2 s (two kernels: the cell's
+calculator and the notebook's), 46.3 and 47.2 s, and the process was at 0.46 GiB after each
+run instead of 0.64 GiB. The values of the three runs are the same bit for bit before and
+after, and on one thread and eight. The kernel is not given back when its calculator is
+dropped: it stays with the process until it ends. The same holds for the differential
+equations of the general route (`qcd_transport="general"`), which are prepared once per
+process for each loop order and each of the grid's two masses.
+
 While such a set-up stage runs, the state of the call has `stage = "setup"` and a sentence as
 its `detail`: what is being built, that it is built once and for what, and what it took where
 we measured it, for instance
@@ -630,7 +652,8 @@ compiling the two-loop coefficient functions of g g > H g for their first use, o
 ```
 
 or, in a later process, `reading the compiled two-loop coefficient functions of g g > H g
-from the evaluator cache for their first use, once per process`. The durations in these
+from the evaluator cache for their first use, once per process`, or `building the two-loop
+transport kernel on 8 threads, once per process (11 to 17 s in our measurements)`. The durations in these
 sentences are our measurements, quoted so that a reader knows whether to expect a second or a
 minute; they are no bounds. `once on this machine` is said where a file can be stored in the
 evaluator cache; with the cache switched off, or a directory that cannot be made or written,
@@ -970,9 +993,10 @@ banks:
   straight segment avoids every singular locus (exact test), else along two segments; at
   another mass ratio than the grid's (`MT`, `MB` off the grid) the segment also moves in
   `mH^2/m^2`. The transport is RustFlow's single-pass kernel for general algebraic systems
-  (`AlgebraicKernel`): it extracts the exact data of a system once per calculator on the
-  calculator's threads (`threads`, one by default: about 44 s and 0.4 GB for the two-loop
-  system; 15-25 s on 8 threads with a licence),
+  (`AlgebraicKernel`): it extracts the exact data of a system once per process, on the
+  threads of the calculator that needs it first (`threads`, one by default: about 44 s and
+  0.4 GB for the two-loop system; 15-25 s on 8 threads with a licence), and every calculator
+  of the process transports with it,
   then carries all masters and `eps` orders along the path in one numerical pass, in
   double-double arithmetic at the default 16 digits. A two-loop transport takes about
   0.4-1.2 s next to a node and next to the collinear edges (one or two Taylor charts; C4,
@@ -1587,7 +1611,7 @@ marimo is pinned because a release of marimo fixes the Pyodide its pages load.
 | `just wasm-test [ARGUMENTS]` | installs the wheel in Pyodide under Node and runs the smoke test and pytest ([Tests](#tests-of-the-browser-build)), once per Pyodide release | `--quick` (without the off-node two-loop QCD transports), `--smoke` (the smoke test only), `--wheel PATH` (a wheel, or a directory with exactly one; default `dist`), `--report FILE` (what was measured, as JSON), `-- PYTEST ARGUMENTS` |
 | `just wasm-notebook [OUTDIR]` | exports `example/notebook.py` with the wheel as a static page into `OUTDIR` (default `dist/notebook`), an editable notebook ([The notebook page](#the-notebook-page)), with the licence files of the wheel in `licenses/`, and writes `pp_hj-page.json`, what was exported from what. The page is built beside `OUTDIR` and takes the place of an earlier one only when it is complete: a failed or interrupted export leaves the earlier page as it was. Files in `OUTDIR` that are not part of a page stay; a directory that holds such files and no page is refused | `--mode edit` (default) or `run`, `--offline`, `--no-graphs` (a page that loads no HEPKit), `--hepkit-wheels DIRECTORY` (with `--offline`: HEPKit's wheels from there, not from PyPI), `--wheel PATH`, `--if-needed` (nothing when the page is up to date), `--keep-ld-library-path` (with `--offline`: start marimo's browser with the caller's `LD_LIBRARY_PATH`; by default without it, as the test does) |
 | `just wasm-notebook-serve [DIRECTORY]` | serves the page with Python's own server and the two isolation headers ([The notebook page](#the-notebook-page)) | `--port PORT` (default 8000; 0: a free port), `--bind ADDRESS` (default 127.0.0.1), `--no-isolation` |
-| `just wasm-notebook-test [DIRECTORY]` | exports the page if it is not up to date, serves it and checks it in a headless browser | `--browser chromium` (default), `firefox` or `webkit`; `--mode`, `--offline`, `--no-graphs`, `--hepkit-wheels` and `--wheel` as for the export; `--color-scheme light` (default) or `dark` (the theme the browser asks for); `--block-graphs`, `--stall-graphs`, `--manifest missing` or `refused` (the page that cannot get HEPKit: [Tests](#tests-of-the-browser-build)); `--visits N` (N visits in one browser context: the later ones must read what the first compiled), with it `--stale` and `--new-worker`, and `--storage unavailable`, `unanswered` or `full` (the storage that keeps the compiled evaluators fails); `--no-isolation` (a host without the two isolation headers), `--service-workers block`, `--subpath PATH` (the page below a path of Python's own server); `--no-export`, `--interrupt`, `--screenshot FILE` (with `--screenshot-stages` also the page on the way), `--report FILE`, `--timeout SECONDS` (the whole test, default 1500, and 400 more for every visit after the first), `--open-timeout` and `--cell-timeout` (default 600 each), `--keep-ld-library-path` (start the browser with the caller's `LD_LIBRARY_PATH`) |
+| `just wasm-notebook-test [DIRECTORY]` | exports the page if it is not up to date, serves it and checks it in a headless browser | `--browser chromium` (default), `firefox` or `webkit`; `--mode`, `--offline`, `--no-graphs`, `--hepkit-wheels` and `--wheel` as for the export; `--color-scheme light` (default) or `dark` (the theme the browser asks for); `--block-graphs`, `--stall-graphs`, `--manifest missing` or `refused` (the page that cannot get HEPKit: [Tests](#tests-of-the-browser-build)); `--visits N` (N visits in one browser context: the later ones must read what the first compiled), with it `--stale` and `--new-worker`, and `--storage unavailable`, `unanswered` or `full` (the storage that keeps the compiled evaluators fails); `--no-isolation` (a host without the two isolation headers), `--service-workers block`, `--subpath PATH` (the page below a path of Python's own server); `--no-export`, `--interrupt`, `--off-nodes` (at the end, the node cell at points off the nodes, twice: [Off the nodes](#off-the-nodes-one-kernel-for-the-page)), `--screenshot FILE` (with `--screenshot-stages` also the page on the way), `--report FILE`, `--timeout SECONDS` (the whole test, default 1500, 400 more for every visit after the first and 600 more with `--off-nodes`), `--open-timeout` and `--cell-timeout` (default 600 each), `--keep-ld-library-path` (start the browser with the caller's `LD_LIBRARY_PATH`) |
 
 | variable | meaning |
 |---|---|
@@ -1767,8 +1791,8 @@ load 216 to 265) and at the one that merged them with the Feynman graphs (load 1
 | the first two-loop QCD evaluation of `g g > H g`: three terms at two nodes, or `ytmt` alone at one | 39 to 47 s, or 31 to 51 s | 1188 to 1211 MiB | the two-loop coefficient functions of `g g > H g` |
 | the same call again by a new calculator, also with another `nf`, scale, output or precision target | 5 to 12 s | unchanged | nothing |
 | the same call again by the same calculator | 0.01 s | unchanged | nothing: its results are kept |
-| the first two-loop point of a page that is not a node, `g g > H g` | 156 to 198 s | 1226 to 1260 MiB | the two-loop transport kernel of its calculator (its one-loop kernel takes 0.2 s or less) and the coefficient functions as above; the rest is the transport |
-| another such point of the same calculator | 75 to 78 s | unchanged | nothing: it is transported |
+| the first two-loop point of a page that is not a node, `g g > H g` | 156 to 198 s | 1226 to 1260 MiB | the two-loop transport kernel (the one-loop kernel takes 0.2 s or less) and the coefficient functions as above; the rest is the transport |
+| another such point, of the same calculator or of a new one | 75 to 78 s (the same calculator) | unchanged | nothing: it is transported, with the kernel of the page |
 
 The heap of each row is that of a page that has done only this step and the cheap ones above
 it; it never shrinks, so a page that has compiled the coefficient functions of `g g > H g`
@@ -1789,7 +1813,7 @@ revision that keeps its compiled evaluators between visits
 | building the electroweak engine and compiling its projection | 11 to 18 s | 11.1 to 14.8 s, and 17.3 s in one visit of the page |
 | building the engine of a further calculator | about 1 s | 0.9 to 1.0 s |
 | building the engine with the projection read from a kept cache | 1 to 2 s | 1.2 to 1.6 s |
-| building the two-loop transport kernel of a calculator | 60 to 90 s | 61 to 87 s |
+| building the two-loop transport kernel | 60 to 90 s | 61 to 87 s |
 | the one-loop coefficient functions, a one-loop kernel, a set read back from a kept cache | no duration | 0.6 s or less (0.5 to 0.6 s for the two-loop set of `g g > H g`, 27.7 MB) |
 
 Visits of the page that were made while a compilation started on the same host took longer:
@@ -1816,10 +1840,12 @@ its projection. Of these, 51.2 s, 18.4 s and 18.7 s are outside the range the di
   belong to the page). A later evaluation of two-loop terms costs their evaluation, 5 to 12 s
   for three terms at two nodes with a new calculator, as the page's cell makes one per
   click; the same calculator returns the same points in 0.01 s. Each calculator builds its
-  own electroweak engine (about 1 s without the projection) and, off the nodes, its own
-  transport kernels (60 to 90 s at two loops): the reason to use one calculator for such
-  points ([Known limits](#known-limits)). A second run of the W and Z scan on the same
-  calculator took 18 to 20 s after 30 to 38 s: it evaluates its 26 terms again.
+  own electroweak engine (about 1 s without the projection). The transport kernels are the
+  page's: the first point off the nodes builds the two-loop one (60 to 90 s), whichever
+  calculator asks for it, and no calculator of the visit builds it again
+  ([Off the nodes](#off-the-nodes-one-kernel-for-the-page)). A second run of the W and Z
+  scan on the same calculator took 18 to 20 s after 30 to 38 s: it evaluates its 26 terms
+  again.
 - **What is repeated at the next visit?** Under Node, and on a page that does not keep its
   evaluator cache, everything in the table: a reload is a new visit, and the cache lies in
   the memory of the page. The page of `just wasm-notebook` keeps the cache in the storage of
@@ -1827,7 +1853,9 @@ its projection. Of these, 51.2 s, 18.4 s and 18.7 s are outside the range the di
   projection instead of compiling them: its first two-loop evaluation of `g g > H g` took
   11 to 13 s instead of 40 to 55 s and left the heap at 0.4 to 0.7 GiB instead of 1.3 to
   1.4 GiB, and its first electroweak evaluation built the engine in 1.2 to 1.6 s
-  ([Keeping the compiled evaluators](#keeping-the-compiled-evaluators)). The download, the
+  ([Keeping the compiled evaluators](#keeping-the-compiled-evaluators)). The transport
+  kernels are not among what the page keeps: a visit that leaves the nodes builds the
+  two-loop one once, at every visit ([Known limits](#known-limits)). The download, the
   installation and the evaluations themselves are repeated.
 
 ### Measurements
@@ -2015,7 +2043,9 @@ it
    with one warning; the embedded nodes; the wall-clock cap of a QCD transport, also when the
    display of a chart takes longer than the cap; interrupts through the interrupt buffer,
    written by a second thread of the harness; progress states during a call; displays that
-   evaluate with another calculator at every stage of a call; the errors of `pp_hj.grids` and
+   evaluate with another calculator at every stage of a call, also from inside the
+   announcement of a kernel, which that calculator then builds for the page; the transport
+   kernels, built once per visit; the errors of `pp_hj.grids` and
    of growth; the displays; the two licence files in the wheel; the set-up stages: what is
    built and when, below; and the Feynman graphs: none with the wheel alone, and all of them,
    as still pictures, with HEPKit in the same Pyodide, which the test installs from PyPI at the
@@ -2051,6 +2081,18 @@ native child process without a licence) it must have written the whole sentence 
 and what holds until the stage is done, before the stage ended. A further test compiles the two-loop coefficient
 functions of `g g > H g` from inside a display and checks the sentence of that stage, that
 the log holds it once, and that a third calculator with other options compiles nothing.
+
+**The transport kernels** are tested in a Pyodide of their own too
+(`test_the_transport_kernels_are_built_once_per_visit`, left out with `--quick`): the first
+calculator evaluates a two-loop point next to a node under a wall-clock cap of 30 s for each
+of its transports, which is shorter than the construction of the kernel. It must build both
+kernels, say `once per visit of the page` in the sentence and in the record of the stage,
+and return its value: the construction is not part of the cap. A second calculator at
+another point must then build nothing, show no set-up state and take less than the
+construction took, and a third one at the first point must return the first one's value bit
+for bit ([Off the nodes](#off-the-nodes-one-kernel-for-the-page)). In the Pyodide of the
+other tests the kernel is built by the first test that leaves the nodes, and the test of
+the wall-clock cap reads what it took from the log.
 
 The exit code is 0 only if everything passed. A full run in one release took 759 s at this
 revision (host load 150 to 175), and 697 to 909 s at the two revisions it merges (load 195 to
@@ -2172,6 +2214,14 @@ are checked in every run:
   mount of the page back to the browser's storage after an operation of its file panel:
   the storage of the evaluators must then hold what the directory holds, and marimo's own
   database its notebook only.
+- **Off the nodes** (`--off-nodes`, an edit-mode page). At the end of the last visit the test
+  changes the first energy of the node cell from 999 GeV, a node, to 990 GeV and runs the
+  cell, then to 995 GeV and runs it again, as a visitor would. The cell makes a new
+  calculator at every run. The first run must build the two-loop transport kernel, say
+  `once per visit of the page` and name it in its table; the second must build nothing,
+  show no set-up in its table, and be shorter than the first by most of the kernel's
+  construction ([Off the nodes](#off-the-nodes-one-kernel-for-the-page)). It is left out by
+  default: it adds the kernel's 60 to 90 s and four transports to a visit.
 
 `--screenshot FILE` writes a picture of the whole page at the end, and with
 `--screenshot-stages` also after opening, during each one-time set-up and after both buttons.
@@ -2706,6 +2756,89 @@ button instead of 1411 and 1417 MiB, and the tab, which HEPKit fills there, held
 instead of 4.5 GiB. A write took 0.3 s. Safari, a release build of Firefox or Chrome and a
 phone were not tried.
 
+### Off the nodes: one kernel for the page
+
+A two-loop point that is not one of the 44 nodes is transported from a node with RustFlow's
+kernel, and the kernel of a system is built once per visit: by the first such point,
+whichever calculator asks for it, for every calculator of the page
+(`crates/pp_hj/src/masters/kernel.rs`). Before that, each calculator built its own. The node
+cell of the page makes a new calculator at every run, so a visitor who changed its points to
+points off the nodes built the two-loop kernel at every run, 60 to 90 s each time, and once
+more for the notebook's own calculator, which the cell after it uses.
+
+That case, measured in the self-contained page served without the isolation headers, in
+headless Chromium 149 on our loaded host: the button of the two nodes is pressed (the
+coefficient functions of `g g > H g` compile, 31 to 32 s), then the first energy of the node
+cell is changed to 990 GeV and the cell run with Ctrl-Enter, then to 995 GeV, then to
+992 GeV (`nodes_s = np.array([990.0, 2001.0]) ** 2`, the three default pieces). The seconds
+are until the page is idle again: the node cell and the two cells after it.
+
+| | before (each calculator its own kernel) | now (one kernel for the page) |
+|---|---|---|
+| first run, 990 GeV | 143.9 s: two two-loop kernels, 64.6 and 62.2 s | 77.9 s: one two-loop kernel, 62.2 s |
+| second run, 995 GeV | 75.7 s: a kernel, 64.0 s | 11.5 s: nothing built |
+| third run, 992 GeV | 76.2 s: a kernel, 61.6 s | 13.9 s: nothing built |
+| WebAssembly memory after each run | 1422 MiB | 1422 MiB |
+| largest process of the browser during a run | 2.55 to 2.62 GiB | 2.45 to 2.48 GiB |
+
+The WebAssembly memory is that of the compilation before it in both columns: the kernels fit
+into what the compilation left free. On a later visit, which reads its coefficient functions
+from the browser's storage instead, the memory was 644 MiB before the first point off the
+nodes and 1030 MiB after it (the page test with `--off-nodes`, at its second visit): the
+construction of the kernel takes about 0.4 GiB. The values of the three runs are the same bit for bit
+before and after, and they are the values of the native build on the same 44 nodes. While
+the kernel is built the display says `building the two-loop transport kernel on 1 thread,
+once per visit of the page (60 to 90 s in our measurements)`, and the table of the call that
+built it `built the two-loop transport kernel on 1 thread in 62.2 s (once per visit of the
+page)`; a later run shows no set-up. `just wasm-notebook-test --off-nodes` repeats the first
+two runs as a test, and `just wasm-test` has the same case in a Pyodide of its own
+([Tests of the browser build](#tests-of-the-browser-build)).
+
+**The kernel is not kept between visits.** The page keeps its compiled evaluators in the
+browser's storage ([Keeping the compiled evaluators](#keeping-the-compiled-evaluators)), and
+a native installation keeps them on disk. The kernel is in neither: every visit that leaves
+the nodes builds it once, and so does every native process (42 to 54 s on one thread, 11 to
+17 s on eight). It could be kept, and it would be worth it. What we measured natively for
+the two-loop system, in the parts of the construction (one thread; eight in brackets):
+
+| part | time | what a stored kernel would do |
+|---|---|---|
+| parsing the matrices of the differential equations (447 masters, three variables, six orders in ε) | 2.2 to 2.4 s | not needed: the kernel only needs the names of its 3 variables and 35 roots |
+| RustFlow's exact connection: the 15,274 entries that are not zero as integer polynomials over the 56 irreducible factors of the system (`ExactConnection`, 1,000,223 numerator terms) | 40.2 s (8.9 s) | read from a file instead |
+| the kernel from that connection (`AlgebraicKernel::from_prepared`) | 0.015 s | the same |
+
+So a stored connection replaces all but a hundredth of a second of the construction by the
+reading of a file. The connection is small: 2.6 million integers with 7.5 million decimal
+digits between them, which is about 6 MB in a plain binary form (its `Debug` text is 20.8 MB,
+4.6 MB with gzip, 3.3 MB with zstd -19), against 27.7 MB for the coefficient functions of
+`g g > H g`, which the page reads back in 0.5 to 0.6 s. A visit that leaves the nodes would
+then save nearly all of the 60 to 90 s, and a native process nearly all of the kernel's
+construction.
+
+It cannot be done in pp_hj alone. RustFlow's `AlgebraicKernel` and `ExactConnection` have no
+serialised form, and the connection is private to RustFlow (pin `2107348`); the only public
+way to a kernel that skips the exact work is `AlgebraicKernel::from_prepared`, from a
+`PreparedAlgebraicConnection`, which cannot be written or read either. What it takes:
+
+1. in RustFlow, the serde and bincode derivations for the connection and what it holds (nine
+   plain types of `src/algebraic/connection.rs`: polynomials as lists of integers, the
+   table of monomials, roots, terms, positions, singular polynomials), and a public pair
+   that writes a `PreparedAlgebraicConnection` and reads one back for a given
+   `AlgebraicKinematicSystem`, refusing a file made for another system, another number of
+   ε orders or another layout. Symbolica's integers, rationals and symbols already
+   serialise (a symbol by its name), and RustFlow's transport cache
+   (`src/transport_cache.rs`) stores exact data in this way;
+2. in pp_hj, a file per system in the evaluator cache, next to the compiled evaluators and
+   written the same way (`kernel-qcd-2l-<key>.bin`, the key over the fingerprint of the
+   system, RustFlow's revision, the ε orders and the arithmetic), accepted only if its digest
+   matches and it reproduces a stored transport bit for bit, else built again; the set-up
+   stage then says `once on this machine`, or `once in this browser` on a page that keeps
+   its cache, and a later process `reading ...`;
+3. the page needs no new mechanism: it already writes that directory back to the browser's
+   storage after the node cells, which would grow from 32 MB to about 38 MB.
+
+We have not made that change, and RustFlow has no such interface yet.
+
 ### Known limits
 
 - **WebKit and Safari.** Playwright's WebKit build (26.5, Linux) cannot load the page: the tab
@@ -2790,10 +2923,15 @@ phone were not tried.
   last makes the storage the copy of its own directory
   ([Keeping the compiled evaluators](#keeping-the-compiled-evaluators)). What the other
   compiled is then compiled once more at a later visit; nothing wrong is read.
-- **One kernel per calculator.** Every calculator that transports two-loop masters builds its
-  own kernel (`KernelTransport` in `crates/pp_hj/src/masters/kernel.rs` keeps its kernels, and
-  a calculator has its own transport), 60 to 90 s each. Use one calculator per page for
-  points off the nodes. The page of `just wasm-notebook` transports nothing.
+- **The transport kernels are built at every visit.** A page that leaves the nodes builds
+  the two-loop kernel once per visit, 60 to 90 s, whatever calculators its cells make (the
+  kernels are the page's, one per loop order: `crates/pp_hj/src/masters/kernel.rs`), and
+  keeps its memory for the visit. The kernel is not among what the page keeps in the
+  browser's storage: RustFlow's kernel has no form in which it could be written to a file
+  ([Off the nodes](#off-the-nodes-one-kernel-for-the-page) says what that would take). The
+  page of `just wasm-notebook` transports nothing as it is published; a visitor who changes
+  the points of its node cell to points that are not nodes pays for the kernel at the first
+  run of that cell.
 - **Off the nodes** every transport starts from one of 44 nodes and is long. Batches of
   hundreds of points and the quark channels off the nodes on the kernel were not run in
   WebAssembly.
@@ -2804,8 +2942,9 @@ phone were not tried.
   minutes). No stage of a segment can be interrupted from outside, and the pullback has no
   checkpoint at all, so the wall-clock cap is seen only where a stage ends: with
   `qcd_transport_seconds=12` the same request raised `BudgetError` after 5.8 minutes, 3.6
-  minutes of them in the pullback (the kernel and the route, about a minute each, are not
-  counted by the cap). A bound inside a stage needs checkpoints in RustFlow.
+  minutes of them in the pullback (the kernel and the route, about a minute each and built
+  once per visit, are not counted by the cap). A bound inside a stage needs checkpoints in
+  RustFlow.
 - **Records written with the pure-Rust arithmetic.** pp_hj's Rust tests built for x86-64 with
   the `wasm` feature ([Cargo features](#cargo-features)): 488 passed, 5 failed, 53 ignored.
   Three failures have one cause: Symbolica's pure-Rust floats keep whole limbs, so a number
