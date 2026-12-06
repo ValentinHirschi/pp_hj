@@ -71,8 +71,9 @@ machine: later processes read them from the evaluator cache in less than a secon
 electroweak evaluation builds the engine and compiles its projection (7 to 9 s, once on a
 machine), and the first point of a process that is not a grid node builds the transport kernel
 (42 to 54 s at two loops on one thread, 11 to 17 s with `threads=8` as in
-the examples; once per process: a calculator made later, as a notebook cell makes one at every
-run, uses the same kernel). The progress display says what is being built, that it is built once, and what it
+the examples; once on a machine: later processes read it from the evaluator cache in about a
+tenth of a second, and a calculator made later, as a notebook cell makes one at every run, uses
+the same kernel). The progress display says what is being built, that it is built once, and what it
 took: a terminal writes that sentence on a line of its own and counts the seconds below it. The
 result of such a call says what part of its seconds was this one-time set-up, and
 `pp_hj.progress.setup_log()` lists what the process has built
@@ -121,7 +122,8 @@ once in this browser, what it took when we measured it in Chromium, and that the
 update until it is done; then it says that the one-time set-up is done, and the table of the
 result says what part of its seconds it was. A later click takes 7 to 11 s for the nodes (the
 button runs its cells when a control has changed) and 20 to 33 s for the scan. The page keeps
-what it compiled in the browser's storage for its site (IndexedDB, 32 MB), and a later visit in
+what it compiled in the browser's storage for its site (IndexedDB, 32 MB; 39 MB with the
+transport kernel that a point off the nodes builds, which a later visit reads too), and a later visit in
 the same browser reads it in about half a second, and builds the engine in 1 to 2 s, instead of
 compiling; the notice under the title and the notes under the buttons say which of the two this
 visit does, and say so too when a browser does not keep it. The notes under the buttons also

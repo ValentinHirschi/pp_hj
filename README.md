@@ -189,15 +189,18 @@ saves the notebook, and a first visit on a static host loads the page twice.
 
 The page is a notebook, and a visitor can change the points of the node cell to points that
 are not nodes: their master integrals are then transported from the nodes. The first such run
-of a visit builds the two-loop transport kernel, 60 to 90 s, once per visit: the kernel
-belongs to the page, not to the calculator that the cell makes at every run, so a later run
-with other points costs its transports and its evaluation only (11 to 15 s for the cell's two
-points in our runs, 76 s before the kernel was shared). The kernel is not kept between visits
+builds the two-loop transport kernel, 60 to 90 s: the kernel belongs to the page, not to the
+calculator that the cell makes at every run, so a later run with other points costs its
+transports and its evaluation only (11 to 15 s for the cell's two points in our runs, 76 s
+before the kernel was shared). The page keeps the kernel with its compiled evaluators, and a
+later visit in the same browser reads it in a tenth of a second instead of building it: its
+first run off the nodes took 15.6 s, where it took 77.3 s when every visit built the kernel
 ([Off the nodes](DOCUMENTATION.md#off-the-nodes-one-kernel-for-the-page)).
 
 **What a later visit repeats.** Not the compilations: the page keeps what it compiled in the
-browser's storage for its site (IndexedDB, 32 MB after both buttons; clearing the site's data
-removes it), and a later visit in the same browser, a reload included, reads it. The first
+browser's storage for its site (IndexedDB, 32 MB after both buttons, 39 MB with the transport
+kernels of a visit that left the nodes; clearing the site's data removes it), and a later visit
+in the same browser, a reload included, reads it. The first
 click on "Evaluate at the two nodes" then took 11 to 13 s, half a second of it reading, and
 "Scan W and Z" 22 to 24 s, 1 to 2 s of it building the engine. Nothing compiled is in the wheel
 or in the page: each browser compiles once for itself. Files that no visit used for 30 days are
@@ -234,7 +237,8 @@ files served as `application/wasm` and its `.mjs` files as JavaScript: Python's 
 Caddy and npm's `http-server` do so as they come, while nginx as it comes has no type for
 `.mjs` and the page never starts (`types { application/javascript mjs; }` cures it). Its largest
 file, the wheel, is 29.7 MB: a host that limits a file to 25 MiB refuses it. A visitor's browser
-keeps about 32 MB of compiled functions for the page's origin (scheme, host and port; over HTTP
+keeps about 32 MB of compiled functions (39 MB with the transport kernels of a visit that left
+the nodes) for the page's origin (scheme, host and port; over HTTP
 as over HTTPS): serve the page from one origin, since `http://` and `https://` of one host keep
 apart.
 The interrupt button needs a secure address (HTTPS, or localhost) and, on a host that does not
