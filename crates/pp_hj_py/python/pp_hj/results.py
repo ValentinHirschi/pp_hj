@@ -79,7 +79,8 @@ class _Result(dict):
         """The set-up stages the call finished on its way, each a dict as in
         ``pp_hj.progress.setup_log()``: one-time constructions (compiled coefficient
         functions, an electroweak engine, a transport kernel) that the first call that needs
-        them makes. Their seconds are part of ``seconds``; a later call does not pay them."""
+        them makes. Their seconds are part of ``seconds``; a later call does not pay them,
+        nor does a call of another calculator for what the process keeps (``kept``)."""
         return list(self.meta.get("setup") or [])
 
     @property

@@ -27,6 +27,10 @@ wheel with micropip and runs pytest inside it. Natively these tests are skipped.
   long stage, are compiled once for all calculators;
 * a progress display that evaluates with another calculator gets its values at every stage of
   the call it reports on (a call that waits for itself would never return on one thread);
+* the transport kernels are built once per visit of the page: in a fresh Pyodide the first
+  calculator that evaluates a two-loop point off the nodes builds the two-loop kernel, which
+  is not part of the wall-clock cap of its transport, and a calculator made afterwards
+  builds none and returns the same bits;
 * the wheel carries Symbolica's licence next to pp_hj's own;
 * the Feynman graphs: the wheel alone draws none; with HEPKit (the ``symbolica`` package of the
   release the page installs, fetched from PyPI) in the same Pyodide, imported after pp_hj or
@@ -87,8 +91,9 @@ _calculators: dict[str, pp_hj.Calculator] = {}
 
 
 def calculator(qcd: dict) -> pp_hj.Calculator:
-    """One calculator per set of QCD options for the whole run: a calculator builds its
-    transport kernels once (about a minute for the two-loop one here)."""
+    """One calculator per set of QCD options for the whole run: a calculator keeps the
+    results of its points (the transport kernels are the page's: whichever calculator needs
+    one first builds it, about a minute for the two-loop one here)."""
     key = json.dumps(qcd, sort_keys=True)
     if key not in _calculators:
         _calculators[key] = pp_hj.Calculator(qcd=pp_hj.QcdOptions(**qcd))
@@ -388,15 +393,16 @@ MH2 = 125.0**2
 OFF_NODE = (640000.0, -211000.0)   # some forty Taylor charts from the nearest node
 one_loop = pp_hj.QcdOptions(output="orders:1,0")
 
-def reentering(make, call, what):
+def reentering(make, call, what, when=lambda state: True):
     # the display of one calculator runs the same call on another calculator the first time
-    # it sees each stage: set-up stages always (they are shown at once), and whatever else
-    # arrives while the call runs (transports, form factors, electroweak points)
+    # it sees each stage (of those that `when` admits): set-up stages always (they are shown
+    # at once), and whatever else arrives while the call runs (transports, form factors,
+    # electroweak points)
     calc, other = make(), make()
     seen, values = [], []
     def display(state):
         key = state["stage"], state["detail"]
-        if state["finished"] or key in seen:
+        if state["finished"] or key in seen or not when(state):
             return
         seen.append(key)
         values.append(call(other, None))
@@ -406,10 +412,22 @@ def reentering(make, call, what):
     assert seen and all(v == value for v in values), (value, values, seen)
     return seen
 
-# one-loop QCD off the nodes: a transport kernel, transports, form factors
+# one-loop QCD off the nodes: a transport kernel, transports, form factors. The kernel is the
+# page's: the other calculator, asked from inside the announcement of its construction, builds
+# it, and the call that announced it uses that one. (A display that evaluated before the
+# announcement would have had it built by then, and nothing would be announced.)
 qcd = lambda c, display: float(c.evaluate(s=OFF_NODE[0], t=OFF_NODE[1], terms="|top|^2", progress=display)["|top|^2"][0])
-seen = reentering(lambda: pp_hj.Calculator(qcd=one_loop), qcd, "one-loop QCD off the nodes")
-assert any(stage == "setup" and "transport kernel" in detail for stage, detail in seen), seen
+assert pp_hj.progress.setup_log() == []
+seen = reentering(lambda: pp_hj.Calculator(qcd=one_loop), qcd, "one-loop QCD off the nodes, from inside the kernel's announcement",
+                  when=lambda state: state["stage"] == "setup")
+assert len(seen) == 1 and seen[0][1].startswith("building the one-loop transport kernel on 1 thread, once per visit of the page"), seen
+kernels = [stage for stage in pp_hj.progress.setup_log() if stage["kind"] == "transport kernel"]
+assert len(kernels) == 1 and kernels[0]["loops"] == 1, pp_hj.progress.setup_log()
+# and at every stage of a call that finds the kernel built: nothing is announced, nothing built
+other_point = lambda c, display: float(c.evaluate(s=OFF_NODE[0], t=OFF_NODE[1] + 1000.0, terms="|top|^2", progress=display)["|top|^2"][0])
+seen = reentering(lambda: pp_hj.Calculator(qcd=one_loop), other_point, "one-loop QCD off the nodes, with the kernel built")
+assert not any(stage == "setup" and "transport kernel" in detail for stage, detail in seen), seen
+assert [stage for stage in pp_hj.progress.setup_log() if stage["kind"] == "transport kernel"] == kernels
 
 # two-loop electroweak: the engine's set-up stage and the points
 s = [250000.0, 260000.0, 270000.0]
@@ -597,7 +615,7 @@ def test_the_wall_clock_cap_holds_when_the_display_is_slow():
     # come back complete, after its cap, and must not be accepted.
     cap = 0.1
     calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(output="orders:1,0"), qcd_transport_seconds=cap)
-    slept = []
+    slept, waited = [], []
 
     def busy(seconds):
         end = time.perf_counter() + seconds
@@ -605,10 +623,13 @@ def test_the_wall_clock_cap_holds_when_the_display_is_slow():
             pass
 
     def slow(state):
-        if state["stage"] == "setup" and "transport kernel" in state["detail"]:
-            # The construction of the kernel is not part of a transport's cap. A display is
-            # called at most every 0.1 s: staying here longer makes sure that it is called
-            # again when the first chart is announced.
+        if (state["stage"] == "setup" and "transport kernel" in state["detail"]) or (not waited and state["charts"] == 0 and not state["finished"]):
+            # A display is called at most every 0.1 s: staying longer in the first state of
+            # the call, before its transport, makes sure that the display is called again when
+            # the first chart is announced. The same in the announcement of the kernel, where
+            # this call is the first of the page to need it: its construction is not part of
+            # a transport's cap.
+            waited.append(state["stage"])
             busy(0.15)
         elif not state["finished"] and state["charts"] >= 1 and state["transports_done"] < state["transports_planned"] and not slept:
             slept.append(state["charts"])
@@ -687,7 +708,7 @@ def test_an_interrupt_stops_an_electroweak_batch():
 def test_an_interrupt_stops_a_qcd_transport():
     calc = calculator({"nf": 4})
     node = calc.evaluate(s=[NODE[0]], t=[NODE[1]], terms="2Re(ytqcd top*)")["2Re(ytqcd top*)"][0]
-    # the transport kernels are built by the off-node reference point (or here)
+    # the transport kernels are built by the first off-node point of the run (or here)
     calc.evaluate(s=[OFF_NODE[0]], t=[OFF_NODE[1]], terms="2Re(ytqcd top*)")
     log = pp_hj.progress.Recorder()
     delay = 4.0
@@ -704,9 +725,74 @@ def test_an_interrupt_stops_a_qcd_transport():
     assert calc.evaluate(s=[NODE[0]], t=[NODE[1]], terms="2Re(ytqcd top*)")["2Re(ytqcd top*)"][0] == node
 
 
+# The owner of a page changes the points of its node cell to points off the nodes and runs the
+# cell several times: each run makes a new calculator. In a Pyodide of its own (a page that has
+# just been opened): the first calculator builds the two-loop kernel, under a wall-clock cap of
+# its transports that is shorter than the construction; the calculators made afterwards build
+# none.
+_ONE_KERNEL_PER_VISIT = """
+import time
+import pp_hj
+
+MH2 = 125.0**2
+TERM = "2Re(ytqcd top*)"
+CAP = 30.0
+
+def point(root):
+    # next to the shipped node at 999 GeV (z = 403/1400)
+    s = root * root
+    return dict(s=[s], t=[-(403 / 1400) * (s - MH2)], terms=TERM, detailed=True)
+
+kernels = lambda stages: [(stage["loops"], stage["once"]) for stage in stages if stage["kind"] == "transport kernel"]
+assert pp_hj.progress.setup_log() == []
+# the first calculator, with a cap of its transports: the kernel is built first and is not part of the cap
+seen = pp_hj.progress.Recorder()
+began = time.perf_counter()
+first = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4), qcd_transport_seconds=CAP).evaluate(**point(990.0), progress=seen)
+took = time.perf_counter() - began
+assert first["failures"] == [None], first["failures"]
+once = "once per visit of the page"
+assert kernels(first.setup) == [(1, once), (2, once)], first.setup
+(kernel,) = [stage for stage in first.setup if (stage["kind"], stage["loops"]) == ("transport kernel", 2)]
+print(f"the first calculator: {took:.1f} s; {kernel['text']}; a cap of {CAP:.0f} s on each of its transports", flush=True)
+assert kernel["what"] == "built the two-loop transport kernel on 1 thread" and kernel["kept"] == "process", kernel
+announced = [state["detail"] for state in seen.states if state["stage"] == "setup" and "two-loop transport kernel" in state["detail"]]
+assert announced and announced[0].startswith("building the two-loop transport kernel on 1 thread, once per visit of the page ("), announced
+assert "in our measurements" in announced[0] and "calculator" not in announced[0], announced
+log = pp_hj.progress.setup_log()
+# a new calculator at another point, as the next run of the cell: no kernel, no set-up at all
+seen = pp_hj.progress.Recorder()
+began = time.perf_counter()
+second = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4)).evaluate(**point(995.0), progress=seen)
+again = time.perf_counter() - began
+print(f"a new calculator at another point: {again:.1f} s; set-up: {second.setup}", flush=True)
+assert second["failures"] == [None] and second.setup == [], second.setup
+assert not [state for state in seen.states if state["stage"] == "setup"], [state["detail"] for state in seen.states if state["stage"] == "setup"]
+assert again < kernel["seconds"], (again, kernel["seconds"])
+# a third one at the first point: the bits of the calculator that built the kernel
+third = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4)).evaluate(**point(990.0))
+assert third.setup == [] and third["values"][TERM][0] == first["values"][TERM][0], (third.setup, third["values"], first["values"])
+# (an error estimate is a sum of binary64 numbers whose order is not fixed: to its last bits)
+assert abs(third["errors"][TERM][0] / first["errors"][TERM][0] - 1.0) < 1e-12, (third["errors"], first["errors"])
+assert pp_hj.progress.setup_log() == log
+print(f"the log of the page has each kernel once: {[stage['text'] for stage in log if stage['kind'] == 'transport kernel']}", flush=True)
+"""
+
+
+@slow
+@needs_harness
+def test_the_transport_kernels_are_built_once_per_visit():
+    # the two-loop kernel (60 to 90 s), the two-loop coefficient functions of g g > H g (30 to
+    # 50 s) and four short transports
+    run_isolated(_ONE_KERNEL_PER_VISIT, 1200.0)
+
+
 @slow
 def test_the_wall_clock_cap_of_a_qcd_transport_is_honoured():
     cap = 12.0
+    two_loop_kernels = lambda: [stage for stage in pp_hj.progress.setup_log() if (stage["kind"], stage["loops"]) == ("transport kernel", 2)]  # noqa: E731
+    # the kernel is the page's: an earlier test has built it, or this call does
+    had = bool(two_loop_kernels())
     calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4), qcd_transport_seconds=cap)
     log = pp_hj.progress.Recorder()
     began = time.perf_counter()
@@ -714,26 +800,31 @@ def test_the_wall_clock_cap_of_a_qcd_transport_is_honoured():
         calc.evaluate(s=[OFF_NODE[0]], t=[OFF_NODE[1]], terms="2Re(ytqcd top*)", progress=log)
     total = time.perf_counter() - began
     message = str(raised.value)
-    print(f"  BudgetError after {total:.1f} s (the kernels were built first): {message}")
+    print(f"  BudgetError after {total:.1f} s ({'the kernels were there' if had else 'the kernels were built first'}): {message}")
     assert "qcd_transport_seconds" in message and isinstance(raised.value, pp_hj.TransportError)
-    # The cap counts from the start of the two-loop transport: the construction of its
-    # kernel, which comes first, is not included. The display is told of the construction
-    # when it starts (a set-up state), and the next state it gets is the first chart of the
-    # transport, a few seconds into it (the transport prepares its path first; 3 to 4 s
-    # here). The cap is checked before every chart: from its first chart on the transport
-    # runs no longer than the cap and a few charts, and not for a small part of it only.
+    # The cap counts from the start of the two-loop transport: the construction of the
+    # kernel, which comes first where the page has none yet, is not included. The display is
+    # told of the construction when it starts (a set-up state), and the next state it gets is
+    # the first chart of the transport, a few seconds into it (the transport prepares its
+    # path first; 3 to 4 s here). The cap is checked before every chart: from its first chart
+    # on the transport runs no longer than the cap and a few charts, and not for a small part
+    # of it only.
     states = log.states
     building = [i for i, state in enumerate(states) if state["stage"] == "setup" and "two-loop transport kernel" in state["detail"]]
-    assert building, [(state["stage"], state["detail"]) for state in states][:20]
-    assert "once per calculator" in states[building[-1]]["detail"], states[building[-1]]["detail"]
-    # the display is called again when the kernel is built (the stage is over), then with the first chart
-    built = states[building[-1] + 1]
-    assert built["stage"] != "setup" and [stage["kind"] for stage in built["setup_done"]][-1:] == ["transport kernel"], built
-    first = next(state for state in states[building[-1] + 1 :] if state["charts"] >= 1)
+    assert bool(building) != had, [(state["stage"], state["detail"]) for state in states][:20]
+    after = 0
+    if building:
+        assert "once per visit of the page" in states[building[-1]]["detail"], states[building[-1]]["detail"]
+        # the display is called again when the kernel is built (the stage is over), then with the first chart
+        after = building[-1] + 1
+        built = states[after]
+        assert built["stage"] != "setup" and [stage["kind"] for stage in built["setup_done"]][-1:] == ["transport kernel"], built
+    first = next(state for state in states[after:] if state["charts"] >= 1)
     assert first["stage"] != "setup", first
     transported = states[-1]["elapsed"] - first["elapsed"]
-    construction = built["setup_done"][-1]["seconds"]
-    print(f"  the two-loop kernel was built in {construction:.1f} s; the transport ran {transported:.1f} s under a cap of {cap} s")
+    (kernel,) = two_loop_kernels()
+    construction = kernel["seconds"]
+    print(f"  the two-loop kernel was built in {construction:.1f} s, once for the page; the transport ran {transported:.1f} s under a cap of {cap} s")
     if harness is not None:
         harness.record("two-loop transport kernel built in [s]", construction)
         harness.record("QCD transport with a 12 s cap ran for [s]", transported)

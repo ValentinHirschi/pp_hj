@@ -4,9 +4,9 @@
 //!
 //! A set-up stage is announced to the display at once, before the thread goes silent for the
 //! construction. The announcement must come before pp_hj takes what the construction fills:
-//! the once-only slot of the compiled QCD coefficients (process-wide, so a display that
-//! evaluates with another calculator needs it too) and the slot of a transport's kernel. A
-//! display called from inside either would wait for itself for ever.
+//! the once-only slot of the compiled QCD coefficients and the slot of a transport kernel
+//! (both process-wide, so a display that evaluates with another calculator needs them too).
+//! A display called from inside either would wait for itself for ever.
 //!
 //! Every body runs on a thread of its own with a hard time limit, so a wait that never ends
 //! fails the test instead of stopping the suite. The tests run one after the other: without
@@ -99,16 +99,20 @@ fn a_cancellation_at_the_announcement_stops_the_call_before_it_compiles() {
 }
 
 #[test]
-fn a_display_that_asks_the_same_transport_while_its_kernel_is_announced_gets_its_point() {
-    let (entered, outer, inner) = within_the_limit("a transport from inside the announcement of its kernel", || {
+fn a_display_that_asks_a_transport_while_the_kernel_is_announced_gets_its_point() {
+    let (entered, outer, inner, other) = within_the_limit("a transport from inside the announcement of its kernel", || {
         let shipped = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data/cache/qcd");
-        let engine = Arc::new(MasterEngine::new(
-            EngineOptions {
-                directories: vec![shipped],
-                ..EngineOptions::default()
-            },
-            Arc::new(KernelTransport::default()),
-        ));
+        // an engine with a transport of its own, as every calculator has one
+        let an_engine = || {
+            Arc::new(MasterEngine::new(
+                EngineOptions {
+                    directories: vec![shipped.clone()],
+                    ..EngineOptions::default()
+                },
+                Arc::new(KernelTransport::default()),
+            ))
+        };
+        let (engine, another) = (an_engine(), an_engine());
         let request = |sqrt_s: u32| VectorRequest {
             system: System::OneLoop,
             mass: Mass::Top,
@@ -116,7 +120,7 @@ fn a_display_that_asks_the_same_transport_while_its_kernel_is_announced_gets_its
         };
         let monitor = Monitor::new();
         let entered = Arc::new(AtomicUsize::new(0));
-        let inner = Arc::new(Mutex::new(None));
+        let inner = Arc::new(Mutex::new(Vec::new()));
         {
             let (engine, entered, inner) = (engine.clone(), entered.clone(), inner.clone());
             let other = request(1003);
@@ -125,19 +129,28 @@ fn a_display_that_asks_the_same_transport_while_its_kernel_is_announced_gets_its
                     entered.fetch_add(1, Ordering::SeqCst);
                     // another point of the same engine: the same transport, the same kernel
                     let vector = engine.vector(&other).expect("the other point, from inside the display");
-                    *inner.lock().unwrap() = Some(vector.origin.clone());
+                    inner.lock().unwrap().push(vector.origin.clone());
+                    // and a point of another engine, as a display that evaluates with another
+                    // calculator asks for it: a transport of its own, and the kernel of the
+                    // process, whose slot the call that reports here is about to take
+                    let vector = another.vector(&other).expect("a point of another engine, from inside the display");
+                    inner.lock().unwrap().push(vector.origin.clone());
                 }
                 false
             });
         }
         let outer = monitor.run(|| engine.vector(&request(1001))).expect("the point").origin.clone();
-        let inner = inner.lock().unwrap().take();
-        (entered.load(Ordering::SeqCst), outer, inner)
+        // the call found the kernel that its display's call built: no stage of its own
+        assert!(monitor.snapshot().setups.is_empty(), "{:?}", monitor.snapshot().setups);
+        let mut inner = std::mem::take(&mut *inner.lock().unwrap());
+        let other = inner.pop();
+        (entered.load(Ordering::SeqCst), outer, inner.pop(), other)
     });
     assert_eq!(entered, 1, "the display saw the construction of the kernel once");
     assert!(matches!(outer, VectorOrigin::Transported { .. }), "{outer:?}");
     assert!(matches!(inner, Some(VectorOrigin::Transported { .. })), "{inner:?}");
-    // one kernel was built, and the log says so once
+    assert!(matches!(other, Some(VectorOrigin::Transported { .. })), "{other:?}");
+    // one kernel was built for the three transports of the two engines, and the log says so once
     let kernels = pp_hj::progress::setup_log()
         .into_iter()
         .filter(|record| record.setup.kind == SetupKind::TransportKernel && record.setup.loops == 1)

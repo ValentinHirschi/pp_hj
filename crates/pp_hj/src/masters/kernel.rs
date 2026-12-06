@@ -4,11 +4,11 @@
 //!
 //! # The kernel
 //!
-//! The kernel extracts the exact data of a system once (8-44 s for the two-loop system,
-//! depending on [`KernelSettings::workers`], which a calculator sets to its threads; 0.4 GB;
-//! once per transport and system, shared by all threads; a cancelled monitor stops the
-//! construction, [`crate::progress`]) and then transports the coefficients of all masters and `eps` orders along
-//! a path in one numerical pass. Nothing symbolic happens per segment: the polynomials are
+//! The kernel extracts the exact data of a system once per process (8-44 s for the two-loop
+//! system, depending on [`KernelSettings::workers`], which a calculator sets to its threads;
+//! 0.4 GB; a cancelled monitor stops the construction, [`crate::progress`]) and then
+//! transports the coefficients of all masters and `eps` orders along a path in one numerical
+//! pass. Nothing symbolic happens per segment: the polynomials are
 //! restricted to it with integer arithmetic, and the segment is tested exactly for
 //! singular points. A two-loop transport takes about 0.3-0.7 s in the bulk of the grid,
 //! about 1 s next to its collinear edges and 2-6 s around the thresholds, in the 129 GeV
@@ -16,6 +16,28 @@
 //! mass ratio are ordinary segments.
 //!
 //! All of pp_hj's use of the kernel's interface is in this module.
+//!
+//! # One kernel per system and process
+//!
+//! The kernel of a system is built once per process, by the first transport that needs it,
+//! and every [`KernelTransport`] of the process uses it from then on, whatever calculator
+//! it belongs to and whatever thread it runs on: a calculator made later builds none.
+//!
+//! Nothing of a kernel belongs to the transport that built it. A kernel is the exact data
+//! of its system: the shipped differential equations ([`ParsedSystem::load`]), parsed in a
+//! namespace of symbols of the kernel's own, for [`ORDERS`] orders of `eps`. The threads of
+//! the construction ([`KernelSettings::workers`]) decide how long it takes and nothing of
+//! what is built: RustFlow converts the matrix entries on them and collects the results in
+//! the order of the entries, and everything after that runs on one thread. The other
+//! settings ([`KernelSettings::digits`], [`KernelSettings::series_order`],
+//! [`KernelSettings::escalations`]) are read at every transport, and RustFlow's kernel is
+//! immutable once built (what it derives lazily, the dependencies of a request per number
+//! of `eps` orders, is a function of its data). So a transport returns the same bits
+//! whichever transport built the kernel, and on however many threads.
+//!
+//! The kernel stays until the process ends (in the browser build: until the page is closed
+//! or loaded again), as the compiled coefficient functions do: its memory is not given back
+//! when the calculator that built it is dropped.
 //!
 //! # Errors
 //!
@@ -68,7 +90,7 @@
 //! do not see how the segments after it amplify their errors. Real paths are transported
 //! exactly as before.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -281,13 +303,13 @@ impl KernelRoute {
 }
 
 /// Print once per process that the two-loop kernel is being built on one thread while the
-/// machine has more (the calculator's threads, default 1, bound it).
+/// machine has more (the threads of the calculator that builds it, default 1, bound it).
 fn one_thread_hint() {
     static HINTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let more = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
     if more > 1 && !HINTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         eprintln!(
-            "pp_hj: building the two-loop transport kernel on 1 thread (about a minute, once per calculator); pass \
+            "pp_hj: building the two-loop transport kernel on 1 thread (about a minute, once per process); pass \
              threads=N (Python), --threads N (command line) or CalculatorBuilder::threads to shorten it"
         );
     }
@@ -300,15 +322,28 @@ struct Attempt {
     working: u32,
 }
 
-/// The kernel of one system, built on first use by the first transport that needs it (the
-/// others wait for it).
-type RouteSlot = Arc<Mutex<Option<Arc<KernelRoute>>>>;
+/// The kernel of one system, built on first use by the first transport of the process that
+/// needs it (the others wait for it).
+type RouteSlot = Mutex<Option<Arc<KernelRoute>>>;
 
-/// RustFlow's single-pass kernel as a [`MasterTransport`] (module documentation): one
-/// kernel per system, built on first use.
+/// The kernels of the process, one per system (module documentation, "One kernel per system
+/// and process"): [`System::OneLoop`], then [`System::TwoLoop`].
+static ROUTES: [RouteSlot; 2] = [const { Mutex::new(None) }; 2];
+
+/// The slot of the process's kernel of `system`.
+fn slot(system: System) -> &'static RouteSlot {
+    &ROUTES[match system {
+        System::OneLoop => 0,
+        System::TwoLoop => 1,
+    }]
+}
+
+/// RustFlow's single-pass kernel as a [`MasterTransport`] (module documentation): the
+/// settings of its transports. The kernels themselves, one per system, belong to the process
+/// and are built on first use.
+#[derive(Debug)]
 pub struct KernelTransport {
     settings: KernelSettings,
-    routes: Mutex<HashMap<System, RouteSlot>>,
 }
 
 impl Default for KernelTransport {
@@ -317,21 +352,10 @@ impl Default for KernelTransport {
     }
 }
 
-impl std::fmt::Debug for KernelTransport {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("KernelTransport")
-            .field("settings", &self.settings)
-            .finish_non_exhaustive()
-    }
-}
-
 impl KernelTransport {
     /// A transport with the given settings.
     pub fn new(settings: KernelSettings) -> KernelTransport {
-        KernelTransport {
-            settings,
-            routes: Mutex::new(HashMap::new()),
-        }
+        KernelTransport { settings }
     }
 
     /// The settings.
@@ -339,24 +363,26 @@ impl KernelTransport {
         self.settings
     }
 
-    /// The kernel of a system, built on first use; returns it and the seconds of its set-up
-    /// stage: the construction, and the progress display that its announcement and its end
-    /// call (the callers take these seconds off a transport's wall-clock cap, and a display
-    /// that is slow there is no more time of the transport than the construction is). Zero
-    /// for a kernel that was there. A build that fails is tried again by the next transport.
+    /// The process's kernel of a system, built here on first use, on this transport's
+    /// [`KernelSettings::workers`]; returns it and the seconds of its set-up stage: the
+    /// construction, and the progress display that its announcement and its end call (the
+    /// callers take these seconds off a transport's wall-clock cap, and a display that is
+    /// slow there is no more time of the transport than the construction is). Zero for a
+    /// kernel that was there, whichever transport of the process built it. A build that
+    /// fails or is cancelled leaves nothing behind: the next transport that needs the
+    /// kernel, of this calculator or of another, builds it again.
     ///
     /// The construction is announced to the monitor of this thread before the slot of the
     /// kernel is locked, and nothing runs the monitor's poll while the lock is held: the
-    /// announcement of a set-up stage calls a progress display, and a display that asks this
-    /// transport for another point would otherwise wait for the lock of the call that
-    /// invoked it. A kernel that such a call (or another thread) built meanwhile is used.
+    /// announcement of a set-up stage calls a progress display, and a display that asks a
+    /// transport for another point (this one, or that of another calculator: the slot is
+    /// the process's) would otherwise wait for the lock of the call that invoked it. A
+    /// kernel that such a call (or another thread) built meanwhile is used.
     fn route(&self, system: System) -> Result<(Arc<KernelRoute>, f64)> {
-        let slot = {
-            let mut routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
-            routes.entry(system).or_insert_with(|| Arc::new(Mutex::new(None))).clone()
-        };
-        // another call may be building the kernel: wait for it, but stop when cancelled
-        if let Some(route) = crate::progress::lock(&slot)?.as_ref() {
+        let slot = slot(system);
+        // another call may be building the kernel, for this calculator or for another: wait
+        // for it, but stop when cancelled
+        if let Some(route) = crate::progress::lock(slot)?.as_ref() {
             return Ok((route.clone(), 0.0));
         }
         crate::symbolic_guard::enter("building a QCD transport kernel")?;
@@ -369,7 +395,7 @@ impl KernelTransport {
             // a cancellation that came with the announcement stops the call before the
             // construction, which checks only between its conversions
             stage.check()?;
-            let mut guard = crate::progress::lock(&slot)?;
+            let mut guard = crate::progress::lock(slot)?;
             if let Some(route) = guard.as_ref() {
                 return Ok((route.clone(), 0.0, false));
             }
@@ -620,7 +646,106 @@ impl MasterTransport for KernelTransport {
 
 #[cfg(test)]
 mod tests {
+    use sha2::{Digest, Sha256};
+
     use super::*;
+    use crate::masters::banks::Mass;
+    use crate::masters::engine::TransportBudget;
+    use crate::masters::release::grid_point;
+    use crate::masters::test_support::symbolic;
+
+    /// The SHA-256 of everything a kernel holds, as its `Debug` text (which goes into the
+    /// hash, not into memory: that of the two-loop kernel is large).
+    fn digest(route: &KernelRoute) -> String {
+        struct Hashed(Sha256);
+        impl std::fmt::Write for Hashed {
+            fn write_str(&mut self, text: &str) -> std::fmt::Result {
+                self.0.update(text.as_bytes());
+                Ok(())
+            }
+        }
+        let mut hashed = Hashed(Sha256::new());
+        std::fmt::Write::write_fmt(&mut hashed, format_args!("{:?} {:?} {:?}", route.kernel, route.variables, route.roots))
+            .expect("a hash takes any text");
+        hashed.0.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// One transport with `route` from the grid point (999 GeV, 6) to (1002 GeV, 6) at the
+    /// top mass, of made-up boundary values (the equations are linear: any values are a
+    /// boundary): every coefficient at the destination, and its error.
+    fn transported(route: &KernelRoute, system: System) -> (Vec<Vec<Complex<Float>>>, Vec<Vec<Float>>) {
+        let (start, end) = (grid_point(Mass::Top, 999, 6), grid_point(Mass::Top, 1002, 6));
+        let values: Vec<Vec<Complex<Float>>> = (0..ORDERS)
+            .map(|k| {
+                (0..system.dimension())
+                    .map(|i| {
+                        let part = |n: usize| Float::with_val(200, ((7 * i + 3 * k + n) % 11) as f64 / 8.0 - 0.5);
+                        Complex::new(part(1), part(5))
+                    })
+                    .collect()
+            })
+            .collect();
+        let errors = vec![vec![0.0; system.dimension()]; ORDERS];
+        let job = TransportJob {
+            system,
+            mass: Mass::Top,
+            start: &start,
+            values: &values,
+            errors: &errors,
+            path: std::slice::from_ref(&end),
+            imaginary: &[],
+            budget: TransportBudget::default(),
+            target: 1e-16,
+        };
+        let transport = KernelTransport::default();
+        let attempt = Attempt {
+            working: MIN_DIGITS + guard_digits(MIN_DIGITS),
+        };
+        let max_steps = job.chart_limit().saturating_mul(PROPOSALS_PER_CHART);
+        let solution = transport
+            .attempt(route, &job, attempt, max_steps, &RunContext::default())
+            .expect("a transport between neighbouring grid points");
+        (solution.coefficients, solution.errors)
+    }
+
+    /// Build the kernel of `system` twice, outside the slot of the process: on one thread
+    /// and, with a licence, on four (without one a kernel is built on one thread, and the two
+    /// are two builds of the same kind). What they hold and what they transport must be the
+    /// same, bit for bit: a kernel serves every calculator of the process, whatever the
+    /// threads of the one that built it.
+    fn same_on_any_threads(system: System) {
+        let more = KernelRoute::workers(4);
+        let one = KernelRoute::new(system, 1, None).expect("the kernel on one thread");
+        let other = KernelRoute::new(system, more, None).expect("the kernel on more threads");
+        assert_eq!(digest(&one), digest(&other), "{system}: 1 and {more} threads build other kernels");
+        let (values, errors) = transported(&one, system);
+        let (other_values, other_errors) = transported(&other, system);
+        assert_eq!(values.len(), ORDERS);
+        assert!(values.iter().flatten().any(|value| value.re.to_f64() != 0.0), "nothing was transported");
+        assert!(values == other_values, "{system}: the kernels built on 1 and {more} threads transport other values");
+        assert!(errors == other_errors, "{system}: the kernels built on 1 and {more} threads give other errors");
+        // and a kernel transports the same bits twice
+        assert!(transported(&one, system).0 == values);
+    }
+
+    #[test]
+    fn a_kernel_is_the_same_on_however_many_threads_it_was_built() {
+        symbolic(|| same_on_any_threads(System::OneLoop));
+    }
+
+    #[test]
+    #[ignore = "slow: builds the two-loop kernel twice, run with --include-ignored in a release build"]
+    fn the_two_loop_kernel_is_the_same_on_however_many_threads_it_was_built() {
+        symbolic(|| same_on_any_threads(System::TwoLoop));
+    }
+
+    #[test]
+    fn the_kernels_of_the_process_have_a_slot_per_system() {
+        assert!(!std::ptr::eq(slot(System::OneLoop), slot(System::TwoLoop)));
+        assert!(std::ptr::eq(slot(System::TwoLoop), slot(System::TwoLoop)));
+        // a transport holds its settings and no kernel
+        assert_eq!(std::mem::size_of::<KernelTransport>(), std::mem::size_of::<KernelSettings>());
+    }
 
     #[test]
     fn first_digits_follow_the_target_and_the_source() {

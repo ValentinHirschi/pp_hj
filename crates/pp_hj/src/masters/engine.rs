@@ -138,9 +138,9 @@
 //! # Threads and the licence
 //!
 //! Both transports use Symbolica: the kernel to build its exact data (8-44 s for the
-//! two-loop system, once per calculator) and for the coordinates of every transport, the
+//! two-loop system, once per process) and for the coordinates of every transport, the
 //! general route for every segment (and to build its systems, about half a minute for the
-//! two-loop system, once per calculator and route). With a licence
+//! two-loop system, once per process and route). With a licence
 //! [`MasterEngine::vectors`] runs the requests of a batch in parallel; without one they
 //! run one after the other on the calling thread, which must be (or become) the owner of
 //! the restricted state ([`crate::symbolic_guard`]). Bank lookups need no licence.
@@ -148,7 +148,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
@@ -166,6 +166,7 @@ use super::transport::{ChartCounts, GeneralRoute, StageSeconds};
 use crate::binary64::nearest_f64;
 use crate::cache::v2::{BankFile, CODE_QCD_ONE_LOOP, CODE_QCD_TWO_LOOP, Record};
 use crate::qcd_amplitude::masters::{DiffExpVector, ORDERS};
+use crate::setup::RouteMass;
 use crate::{Error, Result};
 
 /// Binary precision of the master values handed out (about 58 digits; the banks hold 25-30
@@ -984,11 +985,32 @@ impl FlowSettings {
 /// Key of a route: the system and the fixed mass ratio (`None`: `pp4` is a coordinate).
 type RouteKey = (System, Option<Rational>);
 
+/// A route, built on first use by the first transport that needs it (the others wait for
+/// it).
+type RouteSlot = Arc<Mutex<Option<Arc<GeneralRoute>>>>;
+
+/// The routes of the process: for each system the route in all three coordinates and the
+/// routes at the two mass ratios of the grid ([`Mass::pp4`]), six at most. A route is the
+/// differential equations of its system as RustFlow takes them (with `pp4` substituted or
+/// not), in symbols of a namespace of the routes' own ([`GeneralRoute::new`]): nothing of
+/// it belongs to the transport that prepared it, whose settings ([`FlowSettings`]) are read
+/// at every transport, and it is not changed once it is built. Every
+/// [`GeneralRouteTransport`] of the process uses the same ones, as every
+/// [`KernelTransport`] uses the process's kernels.
+static SHARED_ROUTES: LazyLock<Mutex<HashMap<RouteKey, RouteSlot>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
 /// RustFlow's general route as a [`MasterTransport`] ([`GeneralRoute`]), for validation: a
 /// route per system and fixed mass ratio (built once, about half a minute for the two-loop
 /// system); segments at a fixed `pp4` use the route with `pp4` substituted, others the
-/// route in all three coordinates. A segment whose compilation fails in the pole-root
-/// finding is retried with 30 more guard digits (twice at most).
+/// route in all three coordinates. The routes in all three coordinates and those at the
+/// grid's two mass ratios ([`Mass::pp4`]) are the process's, six at most, built once for
+/// all calculators: a route is the differential equations of its system as RustFlow takes
+/// them, nothing of it belongs to the transport that prepared it, and it is not changed
+/// once it is built. The engine asks for no other: its sources are records of the banks,
+/// which are at the grid's mass ratios. A route at another fixed mass ratio (a job given to
+/// the transport directly, from a source at a mass ratio of its own) stays with this
+/// transport, since the number of such ratios has no bound. A segment whose compilation
+/// fails in the pole-root finding is retried with 30 more guard digits (twice at most).
 ///
 /// The general route transports the values only. The source's errors are carried along
 /// the same segments by the kernel's propagators ([`KernelTransport`] at 30 + 10 digits:
@@ -997,9 +1019,12 @@ type RouteKey = (System, Option<Rational>);
 /// those of its own values, which differ from the general route's by the two transports'
 /// own errors; the kernel's own error is part of what is added.
 pub struct GeneralRouteTransport {
-    routes: Mutex<HashMap<RouteKey, Arc<Mutex<Option<Arc<GeneralRoute>>>>>>,
+    /// The routes of this transport alone: those at a fixed mass ratio that is not the
+    /// grid's.
+    routes: Mutex<HashMap<RouteKey, RouteSlot>>,
     overrides: Mutex<HashMap<(System, Mass), FlowSettings>>,
-    /// The kernel that carries the source's errors along the segments.
+    /// The settings of the kernel that carries the source's errors along the segments (the
+    /// kernel is the process's).
     errors: KernelTransport,
 }
 
@@ -1011,6 +1036,7 @@ impl Default for GeneralRouteTransport {
 
 impl std::fmt::Debug for GeneralRouteTransport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // its own routes: those of the process are not this transport's
         let routes = self.routes.lock().map(|r| r.len()).unwrap_or(0);
         f.debug_struct("GeneralRouteTransport").field("routes", &routes).finish()
     }
@@ -1054,30 +1080,41 @@ impl GeneralRouteTransport {
             .unwrap_or_else(|| FlowSettings::default_for(system, mass))
     }
 
-    /// The route of a system, built on first use; returns it and the seconds spent building.
+    /// The route of a system, built on first use; returns it and the seconds spent building
+    /// (zero for a route that was there, whichever transport of the process built it). A
+    /// route in all three coordinates or at a mass ratio of the grid is the process's
+    /// ([`SHARED_ROUTES`]); a build that fails leaves nothing behind, and the next transport
+    /// that needs the route builds it.
     ///
     /// The construction (half a minute to a minute for the two-loop system) is a set-up
     /// stage, announced to the monitor of this thread before the slot of the route is
     /// locked for it: the announcement calls a progress display, which must not run under
-    /// that lock ([`super::kernel::KernelTransport`] does the same for its kernels).
+    /// that lock ([`super::kernel::KernelTransport`] does the same for the kernels). A call
+    /// that finds the route being built, by this calculator or by another, waits for it and
+    /// stops when it is cancelled.
     fn route(&self, system: System, fixed: Option<Rational>) -> Result<(Arc<GeneralRoute>, f64)> {
+        let at = match &fixed {
+            None => RouteMass::Coordinate,
+            Some(pp4) => Mass::of_pp4(pp4).map_or(RouteMass::Other, RouteMass::Grid),
+        };
         let slot = {
-            let mut routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
+            let routes = if at.shared() { &*SHARED_ROUTES } else { &self.routes };
+            let mut routes = routes.lock().unwrap_or_else(|e| e.into_inner());
             routes
                 .entry((system, fixed.clone()))
                 .or_insert_with(|| Arc::new(Mutex::new(None)))
                 .clone()
         };
-        if let Some(route) = slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if let Some(route) = crate::progress::lock(&slot)?.as_ref() {
             return Ok((route.clone(), 0.0));
         }
         let loops = if system == System::TwoLoop { 2 } else { 1 };
-        let stage = crate::progress::begin_setup(crate::setup::general_route(loops));
+        let stage = crate::progress::begin_setup(crate::setup::general_route(loops, at));
         let built = (|| {
             // a cancellation that came with the announcement stops the call before the
             // construction, which cannot be interrupted
             stage.check()?;
-            let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+            let mut guard = crate::progress::lock(&slot)?;
             if let Some(route) = guard.as_ref() {
                 return Ok((route.clone(), 0.0, false));
             }
@@ -1146,7 +1183,7 @@ impl MasterTransport for GeneralRouteTransport {
                 other => other,
             })?;
         // what remains of the cap: positive or infinite (the budget is validated). Building the
-        // error kernel, once per transport, is not part of a transport's cap
+        // error kernel, once per process, is not part of a transport's cap
         // ([`TransportBudget::seconds`]), here as for the kernel's own transports.
         let remaining = job.budget.seconds - (clock.elapsed().as_secs_f64() - carried.route_seconds).max(0.0);
         if remaining <= 0.0 {

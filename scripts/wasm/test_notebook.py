@@ -7,7 +7,7 @@
                                          [--visits N [--stale] [--new-worker]] [--storage unavailable|unanswered|full]
                                          [--color-scheme light|dark]
                                          [--no-export] [--no-isolation] [--service-workers block] [--subpath PATH]
-                                         [--interrupt]
+                                         [--interrupt] [--off-nodes]
                                          [--screenshot FILE [--screenshot-stages]] [--report FILE]
                                          [--timeout SECONDS]
 
@@ -62,14 +62,21 @@
     --interrupt      also press marimo's interrupt button during the W and Z scan (an edit-mode
                      page that is cross-origin isolated, by its host or by its service worker) and
                      check that the scan stops
+    --off-nodes      an edit-mode page: at the end of the last visit, change the points of the
+                     node cell to points that are not nodes (990 GeV for 999 GeV, then 995 GeV)
+                     and run the cell each time, as a visitor would. The cell makes a new
+                     calculator at every run: the first run must build the two-loop transport
+                     kernel, once per visit of the page, and the second must build nothing and
+                     be much shorter (minutes more: the kernel takes 60 to 90 s)
     --screenshot     a PNG of the whole page at the end
     --screenshot-stages   with --screenshot FILE.png: also the page as a visitor sees it on the
                      way: FILE-opened.png (idle after opening), FILE-compiling.png (the first
                      click, while its coefficient functions compile), FILE-engine.png (the scan,
                      while its engine is built) and FILE-both.png (after both buttons)
     --report         what was measured and seen, as JSON
-    --timeout        deadline of the whole test in seconds (default 1500, and 400 more for every
-                     visit after the first); the process ends with exit code 124 when it expires
+    --timeout        deadline of the whole test in seconds (default 1500, 400 more for every
+                     visit after the first and 600 more with --off-nodes); the process ends with
+                     exit code 124 when it expires
 
 It needs Playwright in this Python and a browser Playwright can start (`just wasm-notebook-test`
 installs both; with PLAYWRIGHT_BROWSERS_PATH set, the browsers found there are used).
@@ -241,6 +248,10 @@ ISOLATION_PENDING = ("waiting", "reloading")
 ABORTED = ("net::ERR_ABORTED", "NS_BINDING_ABORTED", "cancelled", "Load request cancelled")
 # The comment the test adds to a cell, as a visitor's edit.
 VISITORS_EDIT = "# edited by a visitor of the page"
+# --off-nodes: how the second line of the node cell starts, the first of its two energies as the
+# notebook has it (a node of the shipped QCD grid), and the energies a visitor puts in its place,
+# one after the other (GeV; no node within 9 GeV of them).
+OFF_NODES_LINE, OFF_NODES_PUBLISHED, OFF_NODES_ROOTS = "nodes_s = np.array([", "999.0", ("990.0", "995.0")
 # The least contrast (WCAG) of a text of pp_hj's against the ground behind it, and of a line or
 # a mark: below them it is in the ink of the other theme. (The faintest text of the tables has
 # 3.0 on white; the series colours have 2.9 or more on marimo's dark ground.)
@@ -1538,6 +1549,61 @@ def visitors_edit(checks: Checks, session: Session, args: argparse.Namespace, ce
     session.saved_address = page.url
 
 
+def off_the_nodes(checks: Checks, session: Session, args: argparse.Namespace, report: dict) -> None:
+    """--off-nodes, on an edit-mode page whose node button was pressed in this visit: a visitor
+    changes the first energy of the node cell to one that is not a node and runs the cell,
+    then to another and runs it again. Each run makes a new calculator (the cell does), and the
+    cell after it evaluates at the same point with the page's own calculator. The first run
+    builds the transport kernels, which are the page's: once per visit, whatever calculator
+    asks for them. The second run builds nothing, and is shorter by the kernel."""
+    page = session.page
+    cell = page.locator(".marimo-cell", has_text=OFF_NODES_LINE)
+    if not checks.check(cell.count() == 1, "the page shows the code of the node cell, in an editor", f"{cell.count()} cells with {OFF_NODES_LINE!r}"):
+        return
+    current, rows = OFF_NODES_PUBLISHED, []
+    for root in OFF_NODES_ROOTS:
+        before = setup_log(session)
+        # the first number of the cell's second line (its first line is a comment)
+        cell.first.locator(".cm-content").first.click(timeout=30000)
+        for key in ["Control+Home", "ArrowDown", "Home"] + ["ArrowRight"] * len(OFF_NODES_LINE) + ["Shift+ArrowRight"] * len(current):
+            page.keyboard.press(key)
+        page.keyboard.type(root)
+        mark, began = session.state()["events"], time.monotonic()
+        page.keyboard.press("Control+Enter")
+        state = session.wait_idle(2 * args.cell_timeout, since=mark)
+        took = time.monotonic() - began
+        cells = json.loads(session.python(_CELLS))
+        nodes = [cid for cid, entry in cells.items() if OFF_NODES_LINE in entry["code"]]
+        line = cells[nodes[0]]["code"].splitlines()[1] if len(nodes) == 1 else None
+        table = one_line("\n".join(state["cells"][cid]["text"] for cid in nodes if cid in state["cells"]))
+        stages = setup_log(session)[len(before):]
+        rows.append({"sqrt(s) [GeV]": root, "line": line, "idle after [s]": round(took, 1), "heap [MiB]": round(session.heap()),
+                     "outcome": state["cells"].get(nodes[0] if nodes else "", {}).get("outcome"),
+                     "set-up stages": [(stage["kind"], stage["loops"], stage["subject"], round(stage["seconds"], 2), stage["once"]) for stage in stages],
+                     "table": table})
+        print(f"--off-nodes, {root} GeV: idle after {took:.1f} s, heap {rows[-1]['heap [MiB]']} MiB, set-up {[stage['text'] for stage in stages]}", flush=True)
+        current = root
+    report["off the nodes"] = [{key: value for key, value in row.items() if key != "table"} for row in rows]
+    first, second = rows
+    wanted = [f"{OFF_NODES_LINE}{root}, 2001.0]) ** 2" for root in OFF_NODES_ROOTS]
+    checks.check([row["line"] for row in rows] == wanted and all(row["outcome"] == "succeeded" for row in rows),
+                 f"a visitor's edits of the node cell ran: {OFF_NODES_ROOTS[0]} GeV, then {OFF_NODES_ROOTS[1]} GeV, for the node at {OFF_NODES_PUBLISHED} GeV",
+                 f"the cell's second line was {[row['line'] for row in rows]}, its outcomes {[row['outcome'] for row in rows]}")
+    # (the one-loop kernel, a fraction of a second, is built where the subprocess needs one-loop masters)
+    kernels = [stage for stage in first["set-up stages"] if stage[0] == "transport kernel"]
+    seconds = sum(stage[3] for stage in kernels)
+    checks.check([stage[1] for stage in kernels] in ([1, 2], [2]) and all(stage[4] == ONCE_PER_VISIT for stage in kernels),
+                 f"the first run at a point off the nodes built the two-loop transport kernel, {ONCE_PER_VISIT} ({seconds:.1f} s), and was idle after {first['idle after [s]']:.1f} s",
+                 str(first["set-up stages"]))
+    named = "One-time set-up of this call: built the two-loop transport kernel on 1 thread in" in first["table"] and f"({ONCE_PER_VISIT})" in first["table"]
+    checks.check(named, "the table of that run names the kernel as its one-time set-up", first["table"][-400:])
+    checks.check(not second["set-up stages"] and "set-up" not in second["table"],
+                 f"the second run, at another point and with the new calculator its cell makes, built nothing: the kernels are the page's (idle after {second['idle after [s]']:.1f} s)",
+                 f"set-up stages {second['set-up stages']}, the table says {second['table'][-300:]!r}")
+    checks.check(second["idle after [s]"] < first["idle after [s]"] - 0.5 * seconds, "that run was shorter than the first by most of the kernels' construction",
+                 f"{second['idle after [s]']:.1f} s after {first['idle after [s]']:.1f} s, of which {seconds:.1f} s built the kernels")
+
+
 def marimo_writes_back(checks: Checks, session: Session, args: argparse.Namespace) -> None:
     """marimo's kernel writes every mount of the page's Python back to the browser's storage
     after an operation of its file panel (an edit-mode page has one). Make that very call: the
@@ -1939,6 +2005,8 @@ def run(args: argparse.Namespace, directory: Path, made_from: dict, graphs: dict
                     left[stale] = 1000
                     print(f"--stale: the storage holds {stale}, unused for {STALE_DAYS} days; {aged} is {AGED_DAYS} days old", flush=True)
                 kept = later_visit(checks, session, args, report, number, graphs, cases, first_visit, left, stale, aged)
+            if args.off_nodes:
+                off_the_nodes(checks, session, args, report)
             own = session.stored(MARIMO_DATABASE)
             if args.mode == "edit":
                 checks.check(set(own or {}) <= {"notebook.py"}, "marimo's own database of the browser's storage (/marimo) holds its notebook and nothing else",
@@ -2154,12 +2222,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--new-worker", action="store_true", help="with --visits 2 or more: the host delivers another version of the page's service worker from the second visit on")
     parser.add_argument("--color-scheme", choices=["light", "dark"], help="the theme the browser asks for (default: light)")
     parser.add_argument("--interrupt", action="store_true")
+    parser.add_argument("--off-nodes", action="store_true", help="an edit-mode page: at the end, run the node cell twice at points off the nodes; the second run builds no kernel")
     parser.add_argument("--install-browser", action="store_true", help="let Playwright download the browser first if it is missing")
     parser.add_argument("--keep-ld-library-path", action="store_true", help="start the browser (and that of a self-contained export) with this process's LD_LIBRARY_PATH")
     parser.add_argument("--screenshot")
     parser.add_argument("--screenshot-stages", action="store_true")
     parser.add_argument("--report")
-    parser.add_argument("--timeout", type=float, help="seconds for the whole test (default 1500, and 400 more for every visit after the first)")
+    parser.add_argument("--timeout", type=float, help="seconds for the whole test (default 1500, 400 more for every visit after the first and 600 more with --off-nodes)")
     parser.add_argument("--open-timeout", type=float, default=600, help="seconds for the page to load and run its first cells")
     parser.add_argument("--cell-timeout", type=float, default=600, help="seconds for the cells of one button")
     args = parser.parse_args(argv)
@@ -2170,6 +2239,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--interrupt needs an edit-mode page that is cross-origin isolated: by its host, or by its own service worker")
     if args.subpath and args.storage:
         parser.error("--subpath serves the page as it is, with Python's own server: --storage needs the test's own")
+    if args.off_nodes and (args.mode != "edit" or args.block_graphs or args.stall_graphs or args.manifest):
+        parser.error("--off-nodes edits a cell of an edit-mode page after its buttons were pressed")
     if args.new_worker and (args.visits < 2 or args.mode != "edit" or not args.no_isolation or args.service_workers or args.browser != "chromium"):
         parser.error("--new-worker needs --visits 2 or more, an edit-mode page, --no-isolation, service workers, and Chromium (whose service workers Playwright shows)")
     without = [bool(args.block_graphs), bool(args.stall_graphs), bool(args.manifest)]
@@ -2182,7 +2253,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.stale and (args.visits < 2 or args.storage):
         parser.error("--stale needs --visits 2 or more, and a storage that works")
     if args.timeout is None:
-        args.timeout = 1500 + 400 * (args.visits - 1)
+        args.timeout = 1500 + 400 * (args.visits - 1) + 600 * args.off_nodes
     if not args.no_export:
         command = [sys.executable, str(HERE / "export_notebook.py"), str(directory), "--if-needed", "--mode", args.mode]
         command += ["--offline"] * args.offline + (["--wheel", args.wheel] if args.wheel else []) + ["--install-browser"] * args.install_browser

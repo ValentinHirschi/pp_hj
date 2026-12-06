@@ -8,6 +8,8 @@
 * The set-up stages: the displays word them (what is built, that it is built once, what it
   took), and in a fresh process nothing is built before the first call that needs it, and
   nothing twice (``first_call_probe.py``, run in child processes).
+* The transport kernels and the general route's differential equations are built once per
+  process: a calculator made later builds none, and returns the same bits.
 * The result objects are the dicts the calls always returned, with an HTML display.
 
 The QCD cases use the shipped subset of the QCD banks of the source tree (or
@@ -26,9 +28,11 @@ import numpy as np
 import pytest
 
 import pp_hj
-from conftest import run_python, unlicensed_environment
+from conftest import BROWSER, run_python, unlicensed_environment
 
 MH2 = 125.0**2
+# how often what the process keeps is built, in the words of a set-up stage
+ONCE_PER_PROCESS = "once per visit of the page" if BROWSER else "once per process"
 licensed = pytest.mark.skipif(
     not pp_hj.licence_status()["licensed"], reason="the worker-thread path needs a Symbolica licence"
 )
@@ -311,7 +315,7 @@ def test_a_terminal_writes_the_sentence_of_a_set_up_stage_whole_and_its_own_line
     monkeypatch.setenv("COLUMNS", "80")
     monkeypatch.setattr(pp_hj.progress, "_on_calling_thread", lambda: blocks)
     sentence = "compiling the two-loop coefficient functions of g g > H g for their first use, once on this machine (22 to 32 s in our measurements)"
-    kernel = "building the two-loop transport kernel of this calculator on 8 threads, once per calculator (11 to 17 s in our measurements)"
+    kernel = "building the two-loop transport kernel on 8 threads, once per process (11 to 17 s in our measurements)"
     base = dict(title="test", stage="setup", detail=sentence, points_done=0, points_total=2, transports_done=0,
                 transports_planned=1, charts=0, cancelled=False, elapsed=0.5, fraction=0.0, finished=False,
                 status="running", setup_done=[])
@@ -355,23 +359,72 @@ def test_the_log_of_set_up_stages_is_a_list_of_dicts():
     assert len(keys) == len(set(keys)), log
 
 
+def built(kind: str, loops: int, subject: str = "") -> list[dict]:
+    """The stages of this kind in the log of the process."""
+    return [stage for stage in pp_hj.progress.setup_log() if (stage["kind"], stage["loops"], stage["subject"]) == (kind, loops, subject)]
+
+
 def test_the_general_route_announces_what_it_prepares():
-    # the general route (for validation) has two constructions of its own per calculator: the
-    # kernel that carries the errors of the source, and its differential equations; one loop
-    # next to a shipped node takes a second
+    # the general route (for validation) needs two constructions, each made once per process,
+    # by the first call that needs it: the kernel that carries the errors of the source, and
+    # its differential equations at the mass of the loop; one loop next to a shipped node
+    # takes a second. Another test of this process may have made either before.
+    wanted = [key for key in (("transport kernel", 1, ""), ("general route", 1, "top mass")) if not built(*key)]
     calc = pp_hj.Calculator(qcd=pp_hj.QcdOptions(output="orders:1,0"), qcd_transport="general")
     before = len(pp_hj.progress.setup_log())
     out = calc.evaluate(s=[998003.0], t=[-282785.0], terms="|top|^2", detailed=True)
     assert out["failures"] == [None], out["failures"]
     stages = pp_hj.progress.setup_log()[before:]
-    own = {stage["kind"]: stage for stage in stages if stage["kept"] == "calculator"}
-    assert set(own) == {"transport kernel", "general route"}, stages
-    assert own["general route"]["what"] == "prepared the one-loop differential equations of this calculator for the general route"
-    assert own["general route"]["once"] == "once per calculator" and own["general route"]["loops"] == 1
     assert out.setup == stages, (out.setup, stages)
+    assert [(stage["kind"], stage["loops"], stage["subject"]) for stage in stages if stage["kind"] != "coefficients"] == wanted, stages
+    (route,) = built("general route", 1, "top mass")
+    assert route["what"] == "prepared the one-loop differential equations for the general route at the top mass"
+    assert (route["kept"], route["once"]) == ("process", ONCE_PER_PROCESS)
+    assert len(built("transport kernel", 1)) == 1
     # the same calculator prepares nothing again for another point
     again = calc.evaluate(s=[998005.0], t=[-282787.0], terms="|top|^2", detailed=True)
     assert again["failures"] == [None] and again.setup == [], again.setup
+    # nor does another calculator, which gets the same value
+    other = pp_hj.Calculator(qcd=pp_hj.QcdOptions(output="orders:1,0"), qcd_transport="general", threads=2)
+    same = other.evaluate(s=[998003.0], t=[-282785.0], terms="|top|^2", detailed=True)
+    assert same["failures"] == [None] and same.setup == [], same.setup
+    assert same["values"]["|top|^2"][0] == out["values"]["|top|^2"][0]
+
+
+@pytest.mark.skipif(BROWSER and os.environ.get("PP_HJ_WASM_QUICK", "") not in ("", "0"), reason="PP_HJ_WASM_QUICK is set: the off-node QCD transports are left out")
+def test_calculators_share_the_transport_kernels():
+    # A two-loop point that is not a node (next to the shipped one at 999 GeV) is transported
+    # with the two-loop kernel, which the first calculator of the process that needs it builds
+    # (11 to 17 s on 8 threads, 42 to 54 s on one; 60 to 90 s in the browser build). A
+    # calculator made afterwards builds none: a notebook cell that makes its calculator at
+    # every run pays for the kernel once.
+    point = dict(s=[998003.0], t=[-282785.0], terms="2Re(ytqcd top*)", detailed=True)
+    kernels = lambda stages: [stage for stage in stages if stage["kind"] == "transport kernel"]  # noqa: E731
+    wanted = [loops for loops in (1, 2) if not built("transport kernel", loops)]
+    threads = 8 if pp_hj.licence_status()["licensed"] else 1
+    first = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4), threads=threads).evaluate(**point)
+    assert first["failures"] == [None], first["failures"]
+    # (another test of this process may have built them: then this calculator builds none either)
+    assert [stage["loops"] for stage in kernels(first.setup)] == wanted, first.setup
+    for loops in (1, 2):
+        (stage,) = built("transport kernel", loops)
+        assert (stage["kept"], stage["once"]) == ("process", ONCE_PER_PROCESS), stage
+        order = "one-loop" if loops == 1 else "two-loop"
+        assert stage["what"].startswith(f"built the {order} transport kernel on ") and "calculator" not in stage["text"], stage
+    log = pp_hj.progress.setup_log()
+    # a new calculator, with other options and other threads: no kernel, and for the same
+    # options the same value bit for bit
+    second = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=4), threads=1).evaluate(**point)
+    assert second["failures"] == [None] and second.setup == [], second.setup
+    assert second["values"]["2Re(ytqcd top*)"][0] == first["values"]["2Re(ytqcd top*)"][0]
+    # (an error estimate is a sum of binary64 numbers whose order is not fixed: to its last bits)
+    assert second["errors"]["2Re(ytqcd top*)"][0] == pytest.approx(first["errors"]["2Re(ytqcd top*)"][0], rel=1e-12)
+    third = pp_hj.Calculator(qcd=pp_hj.QcdOptions(nf=5, mu_r=250.0), precision_target=1e-8, threads=2)
+    other = third.evaluate(s=[998005.0], t=[-282787.0], terms="2Re(ytqcd top*)", detailed=True)
+    assert other["failures"] == [None] and other.setup == [], other.setup
+    assert pp_hj.progress.setup_log() == log
+    # the second call was shorter than the construction of the kernel alone
+    assert second.seconds < built("transport kernel", 2)[0]["seconds"], (second.seconds, built("transport kernel", 2))
 
 
 PROBE = pathlib.Path(__file__).with_name("first_call_probe.py").read_text()

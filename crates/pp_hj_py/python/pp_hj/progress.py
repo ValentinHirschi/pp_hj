@@ -43,8 +43,10 @@ call then takes seconds to more than a minute longer than every later one:
 * the electroweak engine of a calculator, by its first evaluation with the W or Z
   amplitudes; the first engine of a process also compiles the projection onto the form
   factors, which is the long part and is shared by all calculators;
-* a transport kernel of a calculator, by its first QCD point that is not a stored node
-  (and the differential equations of the general route, with ``qcd_transport="general"``).
+* a transport kernel, one per loop order for the whole process, by the first QCD point
+  that is not a stored node, whichever calculator asks for it (and the differential
+  equations of the general route, with ``qcd_transport="general"``): a calculator made
+  later builds none.
 
 Nothing of this is built when pp_hj is imported or a calculator is made, and the one-loop
 closed forms (HEFT, the top and bottom loops) need none of it. The compiled evaluators are
@@ -52,8 +54,10 @@ kept: natively in the evaluator cache on disk (``$PP_HJ_EVALUATOR_CACHE``, else
 ``~/.cache/pp_hj``), so they are compiled once on a machine and read by later processes; in
 the browser build that cache lies in the memory of the page, so they are compiled once per
 visit (unless the page keeps the directory in the storage of the browser and says so with
-``PP_HJ_EVALUATOR_CACHE_KEPT``: then once in that browser). Engines and kernels belong to
-their calculator.
+``PP_HJ_EVALUATOR_CACHE_KEPT``: then once in that browser). The transport kernels and the
+general route's equations are kept by the process, for all its calculators, and are in no
+cache: every process builds them once (in the browser build: every visit of the page). An
+electroweak engine belongs to its calculator.
 
 While such a stage runs, ``stage`` is ``"setup"`` and ``detail`` is a sentence that says
 what is being built, that it is built once and for what, and what it took where we measured
@@ -62,7 +66,8 @@ use, once per visit of the page (30 to 50 s in our measurements; memory grows by
 0.9 GiB)``. The durations are measurements on our host, not bounds. When the stage is over, ``setup_done`` gains a
 dict: ``kind`` (``"coefficients"``, ``"electroweak engine"``, ``"transport kernel"``,
 ``"general route"``), ``loops`` (1 or 2), ``subject`` (the subprocess of coefficient
-functions), ``what`` (what was built), ``kept`` (``"process"``, ``"machine"`` or
+functions; ``"top mass"``, ``"bottom mass"`` or ``"any mass"`` for the equations of the
+general route), ``what`` (what was built), ``kept`` (``"process"``, ``"machine"`` or
 ``"calculator"``), ``once`` (the same in words), ``seconds`` and ``text`` (``compiled the
 two-loop coefficient functions of g g > H g in 41.3 s (once per visit of the page)``). The
 displays show the sentence while the stage runs, then that the set-up is done and what it

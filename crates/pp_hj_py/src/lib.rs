@@ -250,10 +250,10 @@ impl<'py> Report<'py> {
 
 /// A finished set-up stage as Python sees it: ``kind`` (``"coefficients"``, ``"electroweak
 /// engine"``, ``"transport kernel"``, ``"general route"``), ``loops`` (1 or 2), ``subject``
-/// (the subprocess of coefficient functions, else empty), ``what`` (what was built, in the
-/// past tense), ``kept`` (``"process"``, ``"machine"`` or ``"calculator"``), ``once`` (the
-/// same in words: ``"once per visit of the page"``), ``seconds``, and ``text``, the sentence
-/// made of them.
+/// (the subprocess of coefficient functions, the mass of a general route's equations, else
+/// empty), ``what`` (what was built, in the past tense), ``kept`` (``"process"``,
+/// ``"machine"`` or ``"calculator"``), ``once`` (the same in words: ``"once per visit of the
+/// page"``), ``seconds``, and ``text``, the sentence made of them.
 fn setup_dict<'py>(py: Python<'py>, record: &SetupRecord) -> PyResult<Bound<'py, PyDict>> {
     let dict = PyDict::new(py);
     dict.set_item("kind", record.setup.kind.name())?;

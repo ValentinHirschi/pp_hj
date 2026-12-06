@@ -53,11 +53,11 @@
 //! Some constructions are made once, by the first call that needs them, and can take from
 //! seconds to more than a minute: the compiled coefficient functions of a QCD amplitude set
 //! (for the process, or read from the evaluator cache of the machine), the compiled
-//! projection and the engine of the electroweak amplitudes, a transport kernel of a
-//! calculator. Each is a [`Setup`]: what is built, how long it is kept ([`Kept`]) and how
-//! long it took where it was measured. [`begin_setup`] announces it as the stage
-//! [`Stage::Setup`] with the sentence [`Setup::announcement`] as its detail, so that every
-//! display says the same thing; when the construction is over the monitor's
+//! projection and the engine of the electroweak amplitudes, a transport kernel (for the
+//! process: every calculator uses it). Each is a [`Setup`]: what is built, how long it is
+//! kept ([`Kept`]) and how long it took where it was measured. [`begin_setup`] announces it
+//! as the stage [`Stage::Setup`] with the sentence [`Setup::announcement`] as its detail,
+//! so that every display says the same thing; when the construction is over the monitor's
 //! [`Snapshot::setups`] and the process-wide [`setup_log`] hold what it took
 //! ([`SetupRecord`]). The log is what shows that nothing is built before the first call
 //! that needs it, and nothing twice.
@@ -163,15 +163,15 @@ impl SetupKind {
 /// How long what a set-up stage builds is kept, which is how often the stage runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 pub enum Kept {
-    /// By the process: until it ends. In the browser build the process is the page, so
-    /// until the page is closed or loaded again.
+    /// By the process: until it ends, for every calculator of it. In the browser build the
+    /// process is the page, so until the page is closed or loaded again.
     Process,
     /// In the evaluator cache ([`crate::ew::projection::evaluator_cache_dir`]) where it
     /// outlives the process: natively a directory on disk of this machine, which later
     /// processes read; in the browser build the storage of the browser, when the page keeps
     /// the cache there between visits ([`crate::setup::KEPT_VARIABLE`]).
     Machine,
-    /// By the calculator that built it.
+    /// By the calculator that built it: another calculator builds its own.
     Calculator,
 }
 
@@ -207,7 +207,9 @@ pub struct Setup {
     pub kind: SetupKind,
     /// The loop order of the amplitudes it serves: 1 or 2.
     pub loops: u8,
-    /// What it is for: the subprocess of coefficient functions (`g g > H g`), else empty.
+    /// What it is for: the subprocess of coefficient functions (`g g > H g`), the mass of a
+    /// general route's equations (`top mass`, `bottom mass`, `any mass` where the mass ratio
+    /// is a coordinate; [`crate::setup::RouteMass`]), else empty.
     pub subject: String,
     /// What the stage does, as its announcement starts: `compiling the two-loop coefficient
     /// functions of g g > H g for their first use`.

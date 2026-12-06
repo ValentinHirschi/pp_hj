@@ -347,6 +347,21 @@ def test_the_notice_says_what_a_visitor_can_do_on_the_page_it_stands_on(page, mo
     assert "the page's service worker could not add them" in said and "stops a running evaluation" not in said
 
 
+def test_the_node_section_says_what_a_point_off_the_nodes_costs(page, monkeypatch):
+    # in the browser a visitor can change the points of the node cell: the section says that a
+    # point off the nodes builds the two-loop kernel once per visit, with the range that pp_hj's
+    # display quotes for that stage (crates/pp_hj/src/setup.rs)
+    said = text_of(page.node_section(page.mo.md("the controls")))
+    assert "The master integrals of a node are stored, not transported" in said
+    assert "the first such point of a visit builds the two-loop transport kernel (60 to 90 s, once per visit of this page" in said
+    assert "a later one costs its transport only" in said
+    setup = (REPOSITORY / "crates" / "pp_hj" / "src" / "setup.rs").read_text()
+    assert '(true, true, _) => Some("60 to 90 s")' in setup
+    # natively the grid decides, and the notebook says nothing of a page
+    monkeypatch.setattr(page, "BROWSER", False)
+    assert "transport kernel" not in text_of(page.node_section(page.mo.md("the controls")))
+
+
 def test_the_page_reads_its_manifest_once_and_its_mode_in_it(page, storage):
     # the page's first cell reads the manifest on the way, so that the title knows the page's mode
     page.browser.fetch = answered(manifest_of("edit"))

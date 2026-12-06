@@ -9,15 +9,17 @@
 //! |---|---|---|
 //! | the compiled coefficient functions of a subprocess at one or two loops ([`coefficients`]) | the first evaluation of a QCD piece of that subprocess and loop order | by the process, and in the evaluator cache of the machine |
 //! | the electroweak engine, with the compiled projection onto the form factors ([`electroweak_engine`]) | the first evaluation of a calculator with the W or Z amplitudes | the engine by its calculator; the projection by the process, and in the evaluator cache |
-//! | a transport kernel ([`transport_kernel`]) | the first QCD point of a calculator that is not a stored node, per loop order | by its calculator |
-//! | the differential equations of the general route ([`general_route`]) | the first transport of a calculator with `qcd_transport = general` | by its calculator |
+//! | a transport kernel ([`transport_kernel`]) | the first QCD point of the process that is not a stored node, per loop order | by the process |
+//! | the differential equations of the general route ([`general_route`]) | the first transport of the process with `qcd_transport = general`, per loop order and for each way the mass ratio enters ([`RouteMass`]: a coordinate, or one of the grid's two values) | by the process |
 //!
 //! The evaluator cache is a directory on disk natively
 //! ([`crate::ew::projection::evaluator_cache_dir`]). In the browser build it lies in the
 //! memory of the page: there the process is the page, and everything is built again at the
 //! next visit, unless the page keeps that directory in the storage of the browser. A page
 //! that does says so with the environment variable [`KEPT_VARIABLE`], and the sentences
-//! then read "once in this browser" instead of "once per visit of the page".
+//! then read "once in this browser" instead of "once per visit of the page". Only compiled
+//! evaluators are in that cache: a transport kernel and the general route's equations are
+//! built once per process, which is once per visit of the page, whatever the page keeps.
 //!
 //! The durations are what the stages took in our own runs: the browser build in the page of
 //! `just wasm-notebook` in Chromium and under Node, the native build on one core, all on one
@@ -32,6 +34,7 @@
 //! of the compiled evaluators cover the source files that build them, and a reworded
 //! sentence must not make every installation compile again.
 
+use crate::masters::banks::Mass;
 use crate::platform::WEBASSEMBLY;
 use crate::progress::{Kept, Setup, SetupKind};
 use crate::qcd_amplitude::coefficients::AmplitudeSet;
@@ -174,7 +177,8 @@ pub fn electroweak_engine(projection: ProjectionAt) -> Setup {
     }
 }
 
-/// The transport kernel of the QCD master integrals at `loops`, built on `workers` threads.
+/// The transport kernel of the QCD master integrals at `loops`, built on `workers` threads:
+/// one for the process, which every calculator uses ([`crate::masters::kernel`]).
 pub fn transport_kernel(loops: u8, workers: usize) -> Setup {
     let order = loop_word(loops);
     let threads = format!("{workers} thread{}", if workers == 1 { "" } else { "s" });
@@ -190,25 +194,54 @@ pub fn transport_kernel(loops: u8, workers: usize) -> Setup {
         kind: SetupKind::TransportKernel,
         loops: loops.clamp(1, 2),
         subject: String::new(),
-        doing: format!("building the {order} transport kernel of this calculator on {threads}"),
-        done: format!("built the {order} transport kernel of this calculator on {threads}"),
-        kept: Kept::Calculator,
+        doing: format!("building the {order} transport kernel on {threads}"),
+        done: format!("built the {order} transport kernel on {threads}"),
+        kept: Kept::Process,
         measured,
         cost: None,
     }
 }
 
+/// How the mass ratio `mH^2/m^2` enters the differential equations of a general route: the
+/// general route has a set of equations for each
+/// ([`crate::masters::engine::GeneralRouteTransport`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteMass {
+    /// As a coordinate, for transports that change it.
+    Coordinate,
+    /// At the value of the grid for this quark, substituted.
+    Grid(Mass),
+    /// At another value, substituted: the equations of one calculator (the engine asks for
+    /// none: the records of the banks are at the grid's two values).
+    Other,
+}
+
+impl RouteMass {
+    /// Whether the equations are those of the process, which every calculator uses: all but
+    /// those at a mass ratio that is not the grid's, of which there can be any number.
+    pub fn shared(self) -> bool {
+        self != RouteMass::Other
+    }
+}
+
 /// The differential equations of the master integrals at `loops` as the general route
-/// takes them (`qcd_transport = general`, for validation).
-pub fn general_route(loops: u8) -> Setup {
+/// takes them (`qcd_transport = general`, for validation), for the mass ratio `mass`: one
+/// set for the process ([`RouteMass::shared`]), or one for the calculator.
+pub fn general_route(loops: u8, mass: RouteMass) -> Setup {
     let order = loop_word(loops);
+    let (subject, at) = match mass {
+        RouteMass::Coordinate => ("any mass".to_owned(), "with the mass ratio as a coordinate".to_owned()),
+        RouteMass::Grid(mass) => (format!("{} mass", mass.name()), format!("at the {} mass", mass.name())),
+        RouteMass::Other => ("another mass".to_owned(), "at a mass ratio of its own".to_owned()),
+    };
+    let (whose, kept) = if mass.shared() { ("", Kept::Process) } else { (" of this calculator", Kept::Calculator) };
     Setup {
         kind: SetupKind::GeneralRoute,
         loops: loops.clamp(1, 2),
-        subject: String::new(),
-        doing: format!("preparing the {order} differential equations of this calculator for the general route"),
-        done: format!("prepared the {order} differential equations of this calculator for the general route"),
-        kept: Kept::Calculator,
+        subject,
+        doing: format!("preparing the {order} differential equations{whose} for the general route {at}"),
+        done: format!("prepared the {order} differential equations{whose} for the general route {at}"),
+        kept,
         measured: if WEBASSEMBLY && loops >= 2 { Some("about a minute") } else { None },
         cost: None,
     }
@@ -257,14 +290,33 @@ mod tests {
         assert_eq!(later.kept, Kept::Calculator);
         assert!(later.announcement().starts_with("building the electroweak engine of this calculator, once per calculator"));
         assert!(electroweak_engine(ProjectionAt::Cached).announcement().contains("read from the evaluator cache, once per "));
+        // a transport kernel is the process's: every calculator uses the one that was built first
         let kernel = transport_kernel(2, 1);
+        assert_eq!(kernel.kept, Kept::Process);
+        let once = Kept::Process.once();
+        assert_eq!(kernel.announcement().split(" (").next(), Some(format!("building the two-loop transport kernel on 1 thread, {once}").as_str()));
+        assert_eq!(once, if WEBASSEMBLY { "once per visit of the page" } else { "once per process" });
+        assert!(kernel.measured.is_some() && !kernel.announcement().contains("calculator"));
+        assert_eq!(transport_kernel(1, 8).announcement(), format!("building the one-loop transport kernel on 8 threads, {once}"));
+        assert_eq!(transport_kernel(1, 8).done, "built the one-loop transport kernel on 8 threads");
+        // so are the differential equations of the general route, one set for each way the mass
+        // ratio enters, which the sentence and the subject name
+        let route = general_route(2, RouteMass::Grid(Mass::Top));
+        assert!(route.announcement().starts_with(&format!("preparing the two-loop differential equations for the general route at the top mass, {once}")));
+        assert!(route.kind == SetupKind::GeneralRoute && route.kept == Kept::Process && route.subject == "top mass");
+        let bottom = general_route(2, RouteMass::Grid(Mass::Bottom));
+        assert_eq!((bottom.subject.as_str(), bottom.kept), ("bottom mass", Kept::Process));
+        assert_eq!(bottom.done, "prepared the two-loop differential equations for the general route at the bottom mass");
+        let any = general_route(1, RouteMass::Coordinate);
+        assert_eq!(any.announcement(), format!("preparing the one-loop differential equations for the general route with the mass ratio as a coordinate, {once}"));
+        assert_eq!((any.subject.as_str(), any.kept), ("any mass", Kept::Process));
+        // but at a mass ratio that is not the grid's: those stay with their calculator
+        let own = general_route(1, RouteMass::Other);
         assert_eq!(
-            kernel.announcement().split(" (").next(),
-            Some("building the two-loop transport kernel of this calculator on 1 thread, once per calculator")
+            own.announcement(),
+            "preparing the one-loop differential equations of this calculator for the general route at a mass ratio of its own, once per calculator"
         );
-        assert!(kernel.measured.is_some());
-        assert!(transport_kernel(1, 8).announcement().contains("one-loop transport kernel of this calculator on 8 threads"));
-        let route = general_route(2);
-        assert!(route.announcement().contains("general route, once per calculator") && route.kind == SetupKind::GeneralRoute);
+        assert_eq!((own.subject.as_str(), own.kept), ("another mass", Kept::Calculator));
+        assert!(RouteMass::Coordinate.shared() && RouteMass::Grid(Mass::Top).shared() && !RouteMass::Other.shared());
     }
 }

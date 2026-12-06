@@ -992,6 +992,15 @@ def node_choices(controls, evaluators=None):
     return values["channel"], values["pieces"], values["output"], values["target"]
 
 
+# In the browser: what a visitor who changes the points of the node cell should know (pp_hj's
+# display says the same while the kernel is built, with the range of pp_hj::setup).
+OFF_THE_NODES = (
+    "A point that is not a node is transported from one: the first such point of a visit builds the two-loop "
+    "transport kernel (60 to 90 s, once per visit of this page, whatever calculator asks for it), and a later one "
+    "costs its transport only."
+)
+
+
 def node_section(controls):
     """The section text and the controls (in the browser what a click costs follows in a cell
     of its own, ``node_cost``: it depends on the graphs, and the controls must not be made anew
@@ -1015,7 +1024,7 @@ def node_section(controls):
             mo.md(
                 "## At two nodes of the QCD grid\n\nThe master integrals of a node are stored, not transported; "
                 "the wheel of this page holds 44 nodes, these two among them. The controls drive the next two "
-                f"cells, which run when the button is pressed; {modes}"
+                f"cells, which run when the button is pressed; {modes} {OFF_THE_NODES}"
             ),
             controls,
         ]
