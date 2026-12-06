@@ -5,7 +5,9 @@
 //! * a first construction that is cancelled leaves nothing behind, and the next transport,
 //!   of another calculator, builds the kernel;
 //! * two transports of their own, asked at once on two threads, build one kernel between
-//!   them, and the log of set-up stages has it once;
+//!   them, and the log of set-up stages has it once; a third one, which waits for that
+//!   construction and is cancelled meanwhile, stops waiting at once (the two-loop test, whose
+//!   construction takes seconds);
 //! * a transport made later builds nothing and returns the bits that the transport that
 //!   built the kernel returns, whatever the threads either asks for;
 //! * two calculators evaluate a point off the nodes: neither builds a kernel again, and
@@ -105,8 +107,8 @@ fn kernel(workers: usize) -> Arc<dyn MasterTransport> {
     }))
 }
 
-/// The masters of `system` at the top mass at `sqrt(s)` GeV, angle index 6: between the
-/// shipped nodes at 999 and 2001 GeV unless `sqrt_s` is one of them.
+/// The masters of `system` at the top mass at `sqrt(s)` GeV, angle index 6. The shipped
+/// subset has nodes at 999, 1002 and 1005 GeV there: 1000, 1001 and 1003 GeV are transported.
 fn request(system: System, sqrt_s: u32) -> VectorRequest {
     VectorRequest {
         system,
@@ -224,8 +226,9 @@ fn one_kernel_for_every_transport(system: System, during: Option<Duration>) -> A
     assert!(kernels(system).is_empty() && monitor.snapshot().setups.is_empty(), "a cancelled construction is not recorded");
 
     // -- two transports of their own at once: one kernel between them -------------------------
+    type Call = Box<dyn FnOnce() -> (Result<Arc<MasterVector>>, Vec<SetupRecord>, f64) + Send>;
     let clock = Instant::now();
-    let calls: Vec<Box<dyn FnOnce() -> (Result<Arc<MasterVector>>, Vec<SetupRecord>, f64) + Send>> = [(1001, 2), (1003, 4)]
+    let mut calls: Vec<Call> = [(1001, 2), (1003, 4)]
         .into_iter()
         .map(|(sqrt_s, workers)| {
             Box::new(move || {
@@ -234,11 +237,47 @@ fn one_kernel_for_every_transport(system: System, during: Option<Duration>) -> A
                 let clock = Instant::now();
                 let vector = monitor.run(|| engine.vector(&request(system, sqrt_s)));
                 (vector, monitor.snapshot().setups, clock.elapsed().as_secs_f64())
-            }) as Box<dyn FnOnce() -> _ + Send>
+            }) as Call
         })
         .collect();
+    // A third transport, of another calculator again, asks half a second later, while the
+    // kernel is being built, and is cancelled a second after that: it must stop waiting then,
+    // and the construction goes on for the others. (Where the construction takes seconds, and
+    // with a licence: without one the calls run one after the other.)
+    let waits = during.is_some() && pp_hj::symbolic_guard::is_licensed();
+    if waits {
+        calls.push(Box::new(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            let engine = engine(kernel(8), budget);
+            let monitor = Monitor::new();
+            let canceller = {
+                let monitor = monitor.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(1));
+                    monitor.cancel();
+                })
+            };
+            let clock = Instant::now();
+            let vector = monitor.run(|| engine.vector(&request(system, 1000)));
+            let took = clock.elapsed().as_secs_f64();
+            canceller.join().expect("the canceller");
+            (vector, monitor.snapshot().setups, took)
+        }));
+    }
+    let mut results = at_once(calls);
+    if waits {
+        let (vector, setups, took) = results.pop().expect("the call that waited");
+        match vector {
+            Err(Error::Cancelled(message)) => println!("{system}: a call that waited for the kernel was cancelled after {took:.2} s: {message}"),
+            Err(other) => panic!("{system}: the call that waited failed otherwise: {other}"),
+            Ok(vector) => panic!("{system}: the call that waited returned a vector after {took:.2} s ({:?})", vector.origin),
+        }
+        assert!(setups.is_empty(), "{setups:?}");
+        let shortest = results.iter().map(|(_, _, seconds)| *seconds).fold(f64::INFINITY, f64::min);
+        assert!(took < 5.0 && took + 0.5 < shortest, "{system}: the cancelled call waited {took:.2} s; the others took {shortest:.2} s and more");
+    }
     let (mut vectors, mut built, mut seconds) = (Vec::new(), Vec::new(), Vec::new());
-    for (vector, setups, took) in at_once(calls) {
+    for (vector, setups, took) in results {
         vectors.push(vector.expect("a transported vector"));
         built.extend(stages(&setups, SetupKind::TransportKernel, system));
         seconds.push(took);
