@@ -2,13 +2,13 @@
 //! evaluator cache.
 //!
 //! Building a kernel ([`super::kernel`]) is RustFlow's exact preparation of the system's
-//! connection (about 40 s for the two-loop system on one thread) and then the kernel made from
-//! it in milliseconds. The prepared connection is written to pp_hj's evaluator cache
-//! directory ([`crate::ew::projection::evaluator_cache_dir`]: `$PP_HJ_EVALUATOR_CACHE`,
-//! `$XDG_CACHE_HOME/pp_hj` or `~/.cache/pp_hj`; `off` disables it) as
-//! `transport-kernel-<system>-<key>.bin` (6.9 MB for the two-loop system, 2.6 kB for the
-//! one-loop one), and a later process reads it instead of preparing it: in a twentieth of a
-//! second natively, without parsing the equations.
+//! connection and then the kernel made from it in milliseconds. The prepared connection is
+//! written to pp_hj's evaluator cache directory ([`crate::ew::projection::evaluator_cache_dir`]:
+//! `$PP_HJ_EVALUATOR_CACHE`, `$XDG_CACHE_HOME/pp_hj` or `~/.cache/pp_hj`; `off` disables it) as
+//! `transport-kernel-<system>-<key>.bin`, and a later process reads it instead of preparing it,
+//! without parsing the equations. (Sizes and times are in [`super::kernel`], not here: this
+//! file is part of the key, and a reworded sentence must not make every installation build its
+//! kernels again.)
 //!
 //! The key covers what the connection depends on: the shipped equations (their compressed
 //! document, byte for byte), the epsilon orders, the namespace of the kernel's symbols, the

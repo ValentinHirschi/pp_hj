@@ -654,7 +654,9 @@ compiling the two-loop coefficient functions of g g > H g for their first use, o
 
 or, in a later process, `reading the compiled two-loop coefficient functions of g g > H g
 from the evaluator cache for their first use, once per process`, or `building the two-loop
-transport kernel on 8 threads, once per process (11 to 17 s in our measurements)`. The durations in these
+transport kernel on 8 threads, once on this machine (11 to 17 s in our measurements)`, and in a
+later process `reading the two-loop transport kernel from the evaluator cache, once per
+process`. The durations in these
 sentences are our measurements, quoted so that a reader knows whether to expect a second or a
 minute; they are no bounds. `once on this machine` is said where a file can be stored in the
 evaluator cache; with the cache switched off, or a directory that cannot be made or written,
@@ -668,7 +670,8 @@ work is on the calling thread: every display then shows the sentence at once, fo
 `this display stands still until it is done`, and the line below it has no seconds. A stage
 whose sentence states no duration is a brief one (`setup_brief` in the state of the call):
 compiled evaluators read back from the evaluator cache, which every process does at its
-first two-loop call in a fraction of a second, or a one-loop kernel. The displays treat it as
+first two-loop call in a fraction of a second, a transport kernel read from it, or a
+one-loop kernel. The displays treat it as
 any other work: a terminal gives it no line of its own, and no display appears for it before
 its usual delay.
 
@@ -681,7 +684,8 @@ result of the call carries it: `result.setup` is a list with one dict per stage 
 numbers of one of our runs). A stage of less than half a
 second (a one-loop kernel, a file read from the evaluator cache) is in these lists and is not
 mentioned by the displays. They say what was done: a file of the cache that fails its checks
-is compiled again, and the stage that was announced as a read is reported as `compiled ...`.
+is compiled again, and the stage that was announced as a read is reported as `compiled ...`
+(a kernel file that RustFlow refuses: `built ...`).
 `pp_hj.progress.setup_log()` returns the stages of the whole
 process, in order: it is empty until a call needs one, and what the process keeps is in it
 once. In Rust the same
@@ -3114,13 +3118,15 @@ The WebAssembly build takes the same crates from the same lock file with their `
 features: Symbolica's pure-Rust arithmetic instead of GMP and MPFR, and neither the tools nor
 the archives ([Cargo features](#cargo-features)).
 
-The workspace `Cargo.toml` pins RustFlow to the revision `21073483` of its `main`, with
+The workspace `Cargo.toml` pins RustFlow to the revision `8e5cb6cf` of its `main`, with
 [alphal00p/RustFlow#38](https://github.com/alphal00p/RustFlow/pull/38) (the single-pass
 kernel of general algebraic systems, which transports the QCD masters),
 [#39](https://github.com/alphal00p/RustFlow/pull/39) (that kernel's transport along complex
-paths, which carries the points reached through complex kinematics) and
+paths, which carries the points reached through complex kinematics),
 [#37](https://github.com/alphal00p/RustFlow/pull/37) (a whole-step bound of the canonical
-kernel's truncation) merged. Every GammaLoop crate, Symbolica and RustRed follow RustFlow's
+kernel's truncation) and [#40](https://github.com/alphal00p/RustFlow/pull/40) (a prepared
+connection written to bytes and read back, with which the kernel of the QCD masters is kept
+between processes and visits) merged. Every GammaLoop crate, Symbolica and RustRed follow RustFlow's
 own pins (its `docs/dependency-embedding.md`), as Cargo requires one source per crate.
 
 ## Licence, acknowledgements and citation

@@ -188,7 +188,7 @@ pub fn electroweak_engine(projection: ProjectionAt) -> Setup {
 pub fn transport_kernel(loops: u8, workers: usize, stored: bool) -> Setup {
     let order = loop_word(loops);
     if stored {
-        // a twentieth of a second natively, without parsing the equations
+        // about a tenth of a second natively, without parsing the equations
         return Setup {
             kind: SetupKind::TransportKernel,
             loops: loops.clamp(1, 2),

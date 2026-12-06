@@ -143,7 +143,8 @@ def _(calc, channel, nodes_s, nodes_t, pp_hj):
 
 @app.cell(hide_code=True)
 async def _(evaluators, series, show):
-    # In the browser: what the two cells above compiled goes into the browser's storage, for the next visit.
+    # In the browser: what the two cells above compiled, and a transport kernel that points off the nodes built, goes
+    # into the browser's storage, for the next visit.
     await show.keep_evaluators(evaluators, after=series)
     return
 

@@ -7,9 +7,10 @@
 //! The kernel extracts the exact data of a system once (11 to 54 s for the two-loop system,
 //! depending on [`KernelSettings::workers`], which a calculator sets to its threads; 0.4 GB; a
 //! cancelled monitor stops the construction, [`crate::progress`]), keeps them in the evaluator
-//! cache for later processes ([`super::kernel_file`]; a later process reads them in a
-//! twentieth of a second), and then transports the coefficients of all masters and `eps`
-//! orders along a path in one numerical pass. Nothing symbolic happens per segment: the
+//! cache for later processes ([`super::kernel_file`]: 6.9 MB for the two-loop system, 2.9 kB
+//! for the one-loop one; a later process reads the two-loop file in about a tenth of a
+//! second), and then transports the coefficients of all masters and `eps` orders along a path
+//! in one numerical pass. Nothing symbolic happens per segment: the
 //! polynomials are restricted to it with integer arithmetic, and the segment is tested
 //! exactly for singular points. A two-loop transport takes about 0.3-0.7 s in the bulk of the grid,
 //! about 1 s next to its collinear edges and 2-6 s around the thresholds, in the 129 GeV
