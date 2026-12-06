@@ -17,11 +17,11 @@ description = "Two-loop mixed QCD-EW, finite-top one-loop and HEFT amplitudes fo
 # One Symbolica kernel for the whole graph: see [patch.crates-io] below.
 symbolica = { version = "3.0.2", default-features = false }
 # RustFlow: the canonical kernel of the electroweak masters, the AlgebraicKernel of the QCD
-# masters, the general route, the boundary cache, Higgs+jet systems. The rev is the branch of
-# alphal00p/RustFlow#40 (a prepared connection to bytes and back, so that the kernel of the QCD
-# masters is kept between processes) on RustFlow main with #37 (whole-step truncation bound of the
-# canonical kernel), #38 (AlgebraicKernel) and #39 (its transport along complex paths) merged.
-symbolica-amflow = { git = "https://github.com/alphal00p/RustFlow", rev = "8de7617691a91282c270cf0bdca8a09077d82850", default-features = false }
+# masters, the general route, the boundary cache, Higgs+jet systems. The rev is RustFlow main with
+# alphal00p/RustFlow#37 (whole-step truncation bound of the canonical kernel), #38
+# (AlgebraicKernel), #39 (its transport along complex paths) and #40 (a prepared connection to
+# bytes and back, so that the kernel of the QCD masters is kept between processes) merged.
+symbolica-amflow = { git = "https://github.com/alphal00p/RustFlow", rev = "8e5cb6cf9b2bd416784557a3a3cfd558b699bea5", default-features = false }
 # HEPKit / FeynKIT from GammaLoop main. These must use the same source identity as RustFlow's
 # own declarations, which pin this revision (a `branch` would be another source).
 feynkit-model = { git = "https://github.com/alphal00p/gammaloop", rev = "cd79757a5285b44dbe29feed37040a731ace795e", default-features = false }
