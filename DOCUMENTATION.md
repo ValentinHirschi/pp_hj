@@ -2095,9 +2095,10 @@ other tests the kernel is built by the first test that leaves the nodes, and the
 the wall-clock cap reads what it took from the log.
 
 The exit code is 0 only if everything passed. With the transport kernels shared, a full run
-in one release took 658 s (host load 120 to 140; 73 tests passed, 54 skipped): the Pyodide of
-the tests builds the two-loop kernel once where it built it three times, and the seven tests
-in a Pyodide of their own take 267 s of it, the one of the kernels 108 s. At the revision
+in one release took 655 and 658 s (host load 120 to 140; 73 tests passed, 54 skipped): the
+Pyodide of the tests builds the two-loop kernel once where it built it three times, and the
+seven tests in a Pyodide of their own take 267 to 271 s of it, the one of the kernels 108 to
+114 s. At the revision
 before, a full run took 759 s (host load 150 to 175), and 697 to 909 s at the two revisions
 that one merges (load 195 to 290, one of the five runs beside a build); 172 s of the 759 were
 its six tests in a Pyodide of their own, the two with HEPKit 26 s each, its download included.
@@ -2784,19 +2785,21 @@ are until the page is idle again: the node cell and the two cells after it.
 | WebAssembly memory after each run | 1422 MiB | 1422 MiB |
 | largest process of the browser during a run | 2.55 to 2.62 GiB | 2.45 to 2.48 GiB |
 
+A repetition of the right-hand column at the final revision gave 80.7, 12.0 and 14.7 s.
 The WebAssembly memory is that of the compilation before it in both columns: the kernels fit
 into what the compilation left free. On a later visit, which reads its coefficient functions
 from the browser's storage instead, the memory was 644 MiB before the first point off the
 nodes and 1030 MiB after it (the page test with `--off-nodes`, at its second visit): the
-construction of the kernel takes about 0.4 GiB. The values of the three runs are the same bit for bit
-before and after, and they are the values of the native build on the same 44 nodes. While
+construction of the kernel takes about 0.4 GiB. The values of the three runs are the same
+bit for bit before and after, and they are the values of the native build on the same 44
+nodes. While
 the kernel is built the display says `building the two-loop transport kernel on 1 thread,
 once per visit of the page (60 to 90 s in our measurements)`, and the table of the call that
 built it `built the two-loop transport kernel on 1 thread in 62.2 s (once per visit of the
 page)`; a later run shows no set-up. `just wasm-notebook-test --off-nodes` repeats the first
-two runs as a test, at the end of its last visit (74.4 and 76.6 s for the first run in two
-tests, 11.6 s for the second in both), and `just wasm-test` has the same case in a Pyodide
-of its own: 97 to 104 s for the first calculator in three runs, which also compiles the
+two runs as a test, at the end of its last visit (74 to 78 s for the first run in three
+tests, 11.6 to 12.0 s for the second), and `just wasm-test` has the same case in a Pyodide
+of its own: 97 to 104 s for the first calculator in four runs, which also compiles the
 coefficient functions there, and 1.8 to 1.9 s for a new one at another point
 ([Tests of the browser build](#tests-of-the-browser-build)).
 

@@ -191,7 +191,7 @@ The page is a notebook, and a visitor can change the points of the node cell to 
 are not nodes: their master integrals are then transported from the nodes. The first such run
 of a visit builds the two-loop transport kernel, 60 to 90 s, once per visit: the kernel
 belongs to the page, not to the calculator that the cell makes at every run, so a later run
-with other points costs its transports and its evaluation only (11 to 14 s for the cell's two
+with other points costs its transports and its evaluation only (11 to 15 s for the cell's two
 points in our runs, 76 s before the kernel was shared). The kernel is not kept between visits
 ([Off the nodes](DOCUMENTATION.md#off-the-nodes-one-kernel-for-the-page)).
 
