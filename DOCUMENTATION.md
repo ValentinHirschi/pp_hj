@@ -2058,7 +2058,7 @@ it
 
 A call that waited for itself could not be ended from inside Pyodide, which has one thread.
 The tests of displays that compute therefore run in a Pyodide of their own, a second Node
-process that the harness ends after a time limit (10 and 15 minutes), so that such a call
+process that the harness ends after a time limit (5 to 20 minutes), so that such a call
 fails its test instead of stopping the run.
 
 **What is built and when** is tested where nothing has been built yet: a Pyodide of its own
@@ -2094,12 +2094,15 @@ for bit ([Off the nodes](#off-the-nodes-one-kernel-for-the-page)). In the Pyodid
 other tests the kernel is built by the first test that leaves the nodes, and the test of
 the wall-clock cap reads what it took from the log.
 
-The exit code is 0 only if everything passed. A full run in one release took 759 s at this
-revision (host load 150 to 175), and 697 to 909 s at the two revisions it merges (load 195 to
-290, one of the five runs beside a build); 172 s of the 759 are its six tests in a Pyodide of
-their own, the two with HEPKit 26 s each, its download included. Before those six tests were
-added a run took 541 to 674 s, and 299 s with `--quick`. The smoke test alone (`--smoke`) took
-80 s. Natively `test_browser_build.py` is skipped.
+The exit code is 0 only if everything passed. With the transport kernels shared, a full run
+in one release took 658 s (host load 120 to 140; 73 tests passed, 54 skipped): the Pyodide of
+the tests builds the two-loop kernel once where it built it three times, and the seven tests
+in a Pyodide of their own take 267 s of it, the one of the kernels 108 s. At the revision
+before, a full run took 759 s (host load 150 to 175), and 697 to 909 s at the two revisions
+that one merges (load 195 to 290, one of the five runs beside a build); 172 s of the 759 were
+its six tests in a Pyodide of their own, the two with HEPKit 26 s each, its download included.
+Before those six tests were added a run took 541 to 674 s, and 299 s with `--quick`. The smoke
+test alone (`--smoke`) took 80 s. Natively `test_browser_build.py` is skipped.
 
 **The `native` marker.** A test of the Python suite that needs what the browser build does not
 have (threads, child processes, signals, file locks, grid archives) carries
@@ -2791,7 +2794,10 @@ the kernel is built the display says `building the two-loop transport kernel on 
 once per visit of the page (60 to 90 s in our measurements)`, and the table of the call that
 built it `built the two-loop transport kernel on 1 thread in 62.2 s (once per visit of the
 page)`; a later run shows no set-up. `just wasm-notebook-test --off-nodes` repeats the first
-two runs as a test, and `just wasm-test` has the same case in a Pyodide of its own
+two runs as a test, at the end of its last visit (74.4 and 76.6 s for the first run in two
+tests, 11.6 s for the second in both), and `just wasm-test` has the same case in a Pyodide
+of its own: 97 to 104 s for the first calculator in three runs, which also compiles the
+coefficient functions there, and 1.8 to 1.9 s for a new one at another point
 ([Tests of the browser build](#tests-of-the-browser-build)).
 
 **The kernel is not kept between visits.** The page keeps its compiled evaluators in the
