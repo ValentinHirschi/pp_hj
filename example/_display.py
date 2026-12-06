@@ -843,7 +843,9 @@ def _first_clicks(kept: Kept | None) -> str:
     if kept.files:
         found = (
             f"**This browser has kept what an earlier visit {made}** ({stored}), {where}. The first click of each kind "
-            "reads it, in a second or two, instead of compiling it; what is not among it, or was compiled by another "
+            "reads it, in a second or two, instead of compiling it"
+            + (", and a point off the grid's nodes reads the transport kernel instead of building it" if kept.kernel else "")
+            + "; what is not among it, or was compiled by another "
             f"version of pp_hj, is built once: {_MEASURED}."
         )
         return f"{found} {_unkept(kept)}" if kept.failed else found

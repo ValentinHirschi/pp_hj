@@ -655,7 +655,7 @@ the source that parses the equations; RustFlow checks the file's hash, version, 
 symbols, and the indices and bounds of its data, before it is used. A file that is missing or
 refused costs only the construction, which replaces it, and `PP_HJ_EVALUATOR_CACHE=off` keeps
 nothing. Files are written whole (a temporary file and a rename), a read marks its file as used,
-and a store removes the kernel files that no process read for 30 days. The kernel read is the
+and a store or a read removes the kernel files of another key that no process read for 30 days. The kernel read is the
 kernel built, bit for bit (the tests of `crates/pp_hj/src/masters/kernel.rs` compare all it
 holds and what it transports). The same cell as above, run once by a second process after a
 first one that built the kernel, natively on the 44 shipped nodes (the node cell at 990 GeV,
@@ -1554,6 +1554,9 @@ update of pp_hj that touches it compiles them once more (the update that brought
 WebAssembly build did, and so did the one that made the set-up stages say what they build;
 the sentences themselves are in `pp_hj::setup`, outside that source). The `qcd-*.bin` files of
 an earlier key are not removed: after such an update they can be deleted by hand (29 MB).
+The transport kernels of the QCD masters are kept there too, as `transport-kernel-*.bin`
+(6.9 MB for the two-loop one, [Off the nodes: one kernel for the page](#off-the-nodes-one-kernel-for-the-page)):
+those of another key that no process has read for 30 days are removed when one is stored or read.
 Which of the two happens, a compilation or a read, is said by the progress display of the
 call that needs the evaluators, and recorded
 ([What the first calls build](#python)). In the browser build the directory lies in the
@@ -2708,8 +2711,12 @@ After both buttons the storage holds 6 files, 31.8 MB: the two-loop program of `
 files, 0.7 MB: the first visit of these runs also evaluated `q g → H q`, hence the 10 files.
 A visit that leaves the nodes adds the two transport kernels, 2 files, 6.9 MB (the one-loop
 one 2.9 kB): the page test with `--off-nodes` and two visits found 12 files, 39.4 MB, after
-its first visit (the write after the runs off the nodes took 0.04 s), and its second visit
-filled the directory with them in 0.12 s.
+its first visit (the write after the runs off the nodes took 0.03 to 0.04 s in two runs), and
+its second visit filled the directory with them in 0.12 to 0.14 s. The page writes its storage
+back after the cell after the node cell and after the scan: a kernel built by a run of the node
+cell that was stopped or failed before the cell after it, or by a cell a visitor added, reaches
+the storage at the next of these writes, and a visit that ends before it leaves the kernel to
+be built again at the next visit.
 The values of every visit were those of the first, bit for bit, with their error estimates.
 So a later visit is spared the compilations and, more important on a small machine, the
 gigabyte of memory that the compilation for `g g → H g` takes. It is not spared the download,
@@ -2846,10 +2853,10 @@ test with `--off-nodes`, at its second visit): the construction of the kernel ta
 bit for bit before and after, and they are the values of the native build on the same 44
 nodes. While
 the kernel is built the display says `building the two-loop transport kernel on 1 thread,
-once per visit of the page (60 to 90 s in our measurements)`, and the table of the call that
-built it `built the two-loop transport kernel on 1 thread in 62.2 s (once per visit of the
-page)`; a later run shows no set-up (with the kernel kept, the sentences say `once in this
-browser` where the browser keeps the page's evaluators). `just wasm-notebook-test --off-nodes`
+once in this browser (60 to 90 s in our measurements)`, and the table of the call that built
+it `built the two-loop transport kernel on 1 thread in 62.2 s (once in this browser)`, where
+the browser keeps the page's evaluators (`once per visit of the page` where it does not, as
+all sentences said at revision `7d906d3`); a later run shows no set-up. `just wasm-notebook-test --off-nodes`
 repeats the first two runs as a test, at the end of its last visit (74 to 78 s for the first
 run in three tests, 11.6 to 12.0 s for the second; with `--visits 2` also at the end of the
 first visit, below), and `just wasm-test` has the same case in a Pyodide
@@ -2898,7 +2905,7 @@ is idle again, the node cell and the two cells after it.
 | WebAssembly memory after the first run | 1030 MiB | 741 MiB |
 
 Now is two runs of the test at the final revision. At their first visits the first run took
-75.7 and 81.9 s, 62.3 and 67.1 s of them the kernel, built `once in this browser`, and the write that followed added the two kernels to the storage in 0.04 s: 12
+75.7 and 81.9 s, 62.3 and 67.1 s of them the kernel, built `once in this browser`, and the write that followed added the two kernels to the storage in 0.03 and 0.04 s: 12
 files, 39.4 MB, against 10 files, 32.5 MB, before. The value of the page's calculator at
 990 GeV was the same at both visits, bit for bit. The display of the read says `reading the
 two-loop transport kernel from the evaluator cache, once per visit of the page` and states no

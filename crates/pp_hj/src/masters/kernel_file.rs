@@ -100,10 +100,10 @@ pub fn file(directory: &Path, system: System) -> PathBuf {
     directory.join(format!("{PREFIX}{}-{}.bin", system.name(), key(system)))
 }
 
-/// Whether the evaluator cache holds a kernel file of `system` (it is read then, and the
-/// kernel is built all the same if the file fails its checks). `false` without a cache.
-pub fn is_stored(system: System) -> bool {
-    crate::ew::projection::evaluator_cache_dir().is_some_and(|directory| file(&directory, system).is_file())
+/// Whether the cache directory `directory` holds a kernel file of `system` (it is read then,
+/// and the kernel is built all the same if the file fails its checks).
+pub fn is_stored(directory: &Path, system: System) -> bool {
+    file(directory, system).is_file()
 }
 
 /// The exact connection of a system with the symbols of its kernel: the coordinates
@@ -165,9 +165,10 @@ pub fn signature(system: System) -> Result<(ConnectionSignature, Vec<Symbol>, Ve
     Ok((signature, variables, roots))
 }
 
-/// The connection of `system` from its kernel file in `directory`, which is then touched.
-/// `Ok(None)` when there is none; `Err` with the reason when it cannot be read or RustFlow
-/// refuses it.
+/// The connection of `system` from its kernel file in `directory`, which is then touched;
+/// stale kernel files there are removed as after a store (a process that only reads would
+/// otherwise keep the file of an earlier installation for good). `Ok(None)` when there is
+/// none; `Err` with the reason when it cannot be read or RustFlow refuses it.
 pub fn read(directory: &Path, system: System) -> std::result::Result<Option<Prepared>, String> {
     let path = file(directory, system);
     let bytes = match std::fs::read(&path) {
@@ -179,6 +180,7 @@ pub fn read(directory: &Path, system: System) -> std::result::Result<Option<Prep
     let connection = PreparedAlgebraicConnection::from_bytes(&bytes, &signature, key(system).as_bytes())
         .map_err(|error| error.to_string())?;
     touch(&path);
+    prune_stale(directory, &path, STALE_EVALUATOR_AGE);
     Ok(Some(Prepared {
         connection,
         variables,

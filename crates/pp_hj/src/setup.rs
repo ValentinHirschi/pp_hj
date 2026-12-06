@@ -58,7 +58,7 @@ pub const KEPT_VARIABLE: &str = "PP_HJ_EVALUATOR_CACHE_KEPT";
 /// keeps it, [`KEPT_VARIABLE`]) and a file can be stored there, else with the process (a
 /// page that keeps nothing, a process whose cache is switched off, a cache directory that
 /// cannot be made or written).
-fn compiled_kept() -> Kept {
+pub(crate) fn compiled_kept() -> Kept {
     let outlives = if WEBASSEMBLY { std::env::var_os(KEPT_VARIABLE).is_some_and(|value| !value.is_empty()) } else { true };
     let stores = outlives && crate::ew::projection::evaluator_cache_dir().is_some_and(|directory| takes_files(&directory));
     if stores { Kept::Machine } else { Kept::Process }

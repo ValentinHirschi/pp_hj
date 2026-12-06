@@ -614,6 +614,18 @@ impl Monitor {
         }
     }
 
+    /// The set-up stage in progress turned out to be `setup` (a kernel file announced as a
+    /// read failed its checks, and the kernel is built instead): its sentence and whether it
+    /// is brief become those of `setup`. Unlike [`Self::set_stage`] this runs no poll, so it
+    /// may be called while the slot of the construction is held; the record is corrected by
+    /// [`SetupStage::turned_out`].
+    pub(crate) fn reannounce(&self, setup: &Setup) {
+        if self.stage() == Stage::Setup {
+            self.shared.setup_brief.store(setup.measured.is_none(), Ordering::SeqCst);
+            *self.shared.detail.lock().unwrap_or_else(PoisonError::into_inner) = setup.announcement();
+        }
+    }
+
     /// Report the current stage and what it works on (for providers). A set-up stage is a
     /// construction that does not come back to the checks for a while (an electroweak
     /// engine, a transport kernel, compiled coefficients): a monitor polled on this thread
@@ -891,6 +903,34 @@ mod tests {
             assert!(matches!(result, Err(Error::Cancelled(_))), "{result:?}");
         });
         assert_eq!(*held, 1);
+    }
+
+    /// A kernel file announced as a read that fails its checks is built instead: the
+    /// stage's sentence and briefness become the construction's, with no poll, and the
+    /// record says built.
+    #[test]
+    fn a_read_that_turns_into_a_construction_is_announced_again() {
+        let monitor = Monitor::new();
+        monitor.run(|| {
+            let mut stage = begin_setup(crate::setup::transport_kernel(2, 1, true));
+            let before = current().expect("a monitor").snapshot();
+            assert_eq!(before.stage, Stage::Setup);
+            assert!(before.setup_brief && before.detail.starts_with("reading the two-loop"), "{before:?}");
+            let build = crate::setup::transport_kernel(2, 1, false);
+            current().expect("a monitor").reannounce(&build);
+            let during = current().expect("a monitor").snapshot();
+            assert!(!during.setup_brief, "a construction of the two-loop kernel is not brief");
+            assert_eq!(during.detail, build.announcement());
+            stage.turned_out(build.clone());
+            stage.end(true);
+            let after = current().expect("a monitor").snapshot();
+            assert!(!after.setup_brief);
+            assert_eq!(after.setups.last().map(|record| record.setup.done.clone()), Some(build.done.clone()));
+        });
+        // outside a set-up stage it changes nothing
+        let idle = Monitor::new();
+        idle.reannounce(&crate::setup::transport_kernel(2, 1, false));
+        assert!(idle.snapshot().detail.is_empty() && !idle.snapshot().setup_brief);
     }
 
     #[test]

@@ -296,8 +296,14 @@ impl KernelRoute {
                 Err(problem) => note = Some(format!("kernel file not used: {problem}")),
             }
         }
+        // the stage may have been announced as a read (a file was there): it is a
+        // construction now, and a display must say so (no poll here: the slot is held)
+        let loops = if system == System::TwoLoop { 2 } else { 1 };
+        if let Some(monitor) = monitor {
+            monitor.reannounce(&crate::setup::transport_kernel(loops, workers, false));
+        }
         if workers == 1 && system == System::TwoLoop && crate::symbolic_guard::is_licensed() {
-            one_thread_hint(cache.is_some());
+            one_thread_hint(cache.is_some() && crate::setup::compiled_kept() == crate::progress::Kept::Machine);
         }
         // the construction checks the cancellation between its conversions: a cancelled
         // monitor stops it (the next transport builds the kernel again)
@@ -362,7 +368,7 @@ impl KernelRoute {
 
 /// Print once per process that the two-loop kernel is being built on one thread while the
 /// machine has more (the threads of the calculator that builds it, default 1, bound it);
-/// `kept`: with an evaluator cache, from which later processes read it.
+/// `kept`: with an evaluator cache that takes files, from which later processes read it.
 fn one_thread_hint(kept: bool) {
     static HINTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     let more = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
@@ -410,7 +416,7 @@ fn route_in(slot: &RouteSlot, system: System, workers: usize, cache: Option<std:
     crate::progress::check()?;
     let workers = KernelRoute::workers(workers);
     let loops = if system == System::TwoLoop { 2 } else { 1 };
-    let stored = cache.as_deref().is_some_and(|directory| kernel_file::file(directory, system).is_file());
+    let stored = cache.as_deref().is_some_and(|directory| kernel_file::is_stored(directory, system));
     let whole = Instant::now();
     let mut stage = crate::progress::begin_setup(crate::setup::transport_kernel(loops, workers, stored));
     let built = (|| {
