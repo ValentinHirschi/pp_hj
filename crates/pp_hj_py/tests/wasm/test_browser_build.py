@@ -623,22 +623,24 @@ def test_the_wall_clock_cap_holds_when_the_display_is_slow():
             pass
 
     def slow(state):
-        if (state["stage"] == "setup" and "transport kernel" in state["detail"]) or (not waited and state["charts"] == 0 and not state["finished"]):
-            # A display is called at most every 0.1 s: staying longer in the first state of
-            # the call, before its transport, makes sure that the display is called again when
-            # the first chart is announced. The same in the announcement of the kernel, where
-            # this call is the first of the page to need it: its construction is not part of
-            # a transport's cap.
+        if state["finished"]:
+            return
+        if state["charts"] == 0:
+            # A display is called at most every 0.1 s. Staying longer in every state before
+            # the first chart makes sure that it is called again when that chart is
+            # announced: the states before it come before the transport, whose cap they are
+            # no part of, and so is the announcement of the kernel where this call is the
+            # first of the page to need it.
             waited.append(state["stage"])
             busy(0.15)
-        elif not state["finished"] and state["charts"] >= 1 and state["transports_done"] < state["transports_planned"] and not slept:
+        elif state["transports_done"] < state["transports_planned"] and not slept:
             slept.append(state["charts"])
             busy(3 * cap)
 
     with pytest.raises(pp_hj.BudgetError, match="wall-clock cap of 0.1 s") as raised:
         calc.evaluate(s=[998003.0], t=[-282785.0], terms=["|top|^2"], progress=slow)
-    print(f"  the display took {3 * cap:.1f} s when chart {slept} of a transport was announced: {str(raised.value)[:260]}")
-    assert slept == [1], slept
+    print(f"  the display took {3 * cap:.1f} s when chart {slept} of a transport was announced (after the states {waited}): {str(raised.value)[:260]}")
+    assert slept == [1] and waited, (slept, waited)
     # the same kind of point is served within the cap when the display does not hold it up
     assert calc.evaluate(s=[998005.0], t=[-282787.0], terms=["|top|^2"], detailed=True)["failures"] == [None]
 
